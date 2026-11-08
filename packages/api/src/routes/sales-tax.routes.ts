@@ -446,8 +446,12 @@ salesTaxReportsRouter.use(companyContext);
 // passing through (ask, email) to an 'update' check, which no one passes:
 // 'reports' is read-only (capped at view), so even the owner got 403.
 salesTaxReportsRouter.use(requirePermission('reports', 'read'));
-salesTaxReportsRouter.use(expensiveOpLimiter);
-salesTaxReportsRouter.use((_req, res, next) => {
+// Scoped to this router's own paths: the router shares the /reports base
+// with reportsRouter, which applies the same limiter to every other report
+// (a bare use() here would count those requests twice).
+const SALES_TAX_REPORT_PATHS = ['/sales-tax-liability', '/sales-tax-payments', '/exemptions-expiring'];
+salesTaxReportsRouter.use(SALES_TAX_REPORT_PATHS, expensiveOpLimiter);
+salesTaxReportsRouter.use(SALES_TAX_REPORT_PATHS, (_req, res, next) => {
   res.setHeader('X-Report-Schema-Version', REPORT_SCHEMA_VERSION);
   next();
 });
