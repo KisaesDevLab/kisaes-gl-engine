@@ -11,9 +11,22 @@ import { reconciliations, reconciliationLines, journalLines, accounts, bankState
 import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
 import { invalidateForReopen } from './reconciliation-signoff.service.js';
-import { postTransaction, checkLockDate } from './ledger.service.js';
+import { postTransaction, checkLockDate, refuseAgentInClosedPeriod } from './ledger.service.js';
+import { isAgentPrincipal } from './principal-context.js';
 
 type ReconRow = typeof reconciliations.$inferSelect;
+
+/**
+ * U-298 (agent-no-override-v1): an AI connection may not work on a
+ * reconciliation whose statement date is on or before the closing date
+ * (start, ticks, refresh, header edit, finish, discard): 423
+ * TB_PERIOD_LOCKED, details.agent. A no-op for people.
+ */
+async function refuseAgentClosedRecon(executor: DbOrTx, tenantId: string, accountId: string, ...dates: string[]): Promise<void> {
+  if (!isAgentPrincipal()) return;
+  const acct = await accountOf(executor, tenantId, accountId);
+  for (const d of dates) await refuseAgentInClosedPeriod(executor, tenantId, d, acct?.companyId ?? null);
+}
 
 export interface ContinuityWarning {
   expected: number; // prior completed reconciliation's ending balance
@@ -492,6 +505,7 @@ export async function start(
   }
   const acct = await accountOf(db, tenantId, accountId);
   if (!acct) throw AppError.notFound('Account not found');
+  await refuseAgentClosedRecon(db, tenantId, accountId, statementDate);
   // Manual start (no driving statement): orient a liability's entered
   // balance the same way a statement-driven start does, so a user can type
   // the credit-card statement balance as printed (a positive amount owed)
@@ -599,6 +613,7 @@ export async function refreshLines(
 ): Promise<{ added: number; removed: number; prechecked: number }> {
   return await db.transaction(async (tx) => {
     let recon = await lockInProgress(tx, tenantId, reconciliationId);
+    await refuseAgentClosedRecon(tx, tenantId, recon.accountId, recon.statementDate);
     if (opts.includeLaterLines !== undefined && opts.includeLaterLines !== recon.includeLaterLines) {
       const [updated] = await tx.update(reconciliations)
         .set({ includeLaterLines: opts.includeLaterLines, updatedAt: new Date() })
@@ -909,7 +924,8 @@ export async function applyLineUpdates(
   lineUpdates: Array<{ journalLineId: string; isCleared: boolean }>,
 ): Promise<void> {
   await db.transaction(async (tx) => {
-    await lockInProgress(tx, tenantId, reconciliationId);
+    const recon = await lockInProgress(tx, tenantId, reconciliationId);
+    await refuseAgentClosedRecon(tx, tenantId, recon.accountId, recon.statementDate);
 
     const wanted = new Map<string, boolean>();
     for (const u of lineUpdates) wanted.set(u.journalLineId, u.isCleared);
@@ -1027,6 +1043,7 @@ async function postCharge(
 export async function complete(tenantId: string, reconciliationId: string, userId?: string) {
   await db.transaction(async (tx) => {
     const recon = await lockInProgress(tx, tenantId, reconciliationId);
+    await refuseAgentClosedRecon(tx, tenantId, recon.accountId, recon.statementDate);
 
     // Rows whose entry is no longer posted (voided since the worksheet loaded
     // it) or whose journal line is gone can never clear against the
@@ -1272,6 +1289,8 @@ export async function applyHeaderUpdate(
 ): Promise<void> {
   await db.transaction(async (tx) => {
     const recon = await lockInProgress(tx, tenantId, reconciliationId);
+    await refuseAgentClosedRecon(tx, tenantId, recon.accountId, recon.statementDate,
+      ...(input.statementDate !== undefined ? [input.statementDate] : []));
     const acct = await accountOf(tx, tenantId, recon.accountId);
     const set: Partial<typeof reconciliations.$inferInsert> = {};
     const before: Record<string, unknown> = {};
@@ -1344,6 +1363,7 @@ export async function cancel(tenantId: string, reconciliationId: string, userId?
   await db.transaction(async (tx) => {
     const recon = await lockInProgress(tx, tenantId, reconciliationId,
       'A completed reconciliation cannot be canceled — use Undo instead.');
+    await refuseAgentClosedRecon(tx, tenantId, recon.accountId, recon.statementDate);
 
     // Reset statement lines this reconciliation had matched (same as undo).
     await tx.execute(sql`

@@ -15,6 +15,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Request, Response, NextFunction } from 'express';
 import type { LockDateContext } from './ledger.service.js';
+import { isAgentPrincipal } from './principal-context.js';
 
 const storage = new AsyncLocalStorage<LockDateContext>();
 
@@ -75,10 +76,16 @@ export function runWithLockContext<T>(ctx: LockDateContext, fn: () => Promise<T>
 }
 
 export function lockContextMiddleware(req: Request, res: Response, next: NextFunction) {
-  const closingPassword = takeClosingPassword(req);
+  // Taken out of the body for everyone, so it never reaches a schema or a log.
+  const taken = takeClosingPassword(req);
+  // U-298 (agent-no-override-v1, Q-332): an AI connection never opens a
+  // closed period, so neither its closing-date password nor its override
+  // confirmation enters the context (checkLockDate refuses it as well).
+  const agent = isAgentPrincipal(req);
+  const closingPassword = agent ? undefined : taken;
   const ctx: LockDateContext = {
     userType: req.userType === 'client' ? 'client' : 'staff',
-    overrideConfirmed: (req.body as { overrideConfirmed?: unknown } | undefined)?.overrideConfirmed === true,
+    overrideConfirmed: !agent && (req.body as { overrideConfirmed?: unknown } | undefined)?.overrideConfirmed === true,
     userId: req.userId,
     ...(closingPassword !== undefined ? { closingPassword } : {}),
   };
