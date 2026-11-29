@@ -13,7 +13,8 @@
  *      `mcpSwitchesRefusal`.
  *   2. Company binding (S10): the request runs in the connection's company.
  *      X-Company-Id / ?_company are set to it; naming another company
- *      (those, or a `company` / `companyId` query) is 403 MCP_OFF_LIMITS.
+ *      (those, a `company` / `companyId` query, or a top-level body
+ *      `companyId`) is 403 MCP_OFF_LIMITS.
  *   3. The allow-list (desktop/route-classes.ts MCP_AGENT_RULES): any route
  *      not listed, of any method, is 403 MCP_OFF_LIMITS. The matched rule
  *      (class, stepKind) is kept on the request for U-300.
@@ -109,6 +110,13 @@ export function bindAgentCompany(req: Request, companyId: string): void {
     if (v === undefined) continue;
     if (key === 'company' && v === 'current') continue;
     if (v.toLowerCase() !== companyId.toLowerCase()) throw mcpOffLimits('company');
+  }
+  // A top-level body companyId (e.g. a bank rule's scope) must be this
+  // company too; null (every company of the file) is refused as well.
+  const body = req.body as Record<string, unknown> | undefined;
+  if (body && typeof body === 'object' && !Array.isArray(body) && 'companyId' in body) {
+    const v = body['companyId'];
+    if (typeof v !== 'string' || v.toLowerCase() !== companyId.toLowerCase()) throw mcpOffLimits('company');
   }
   req.headers['x-company-id'] = companyId;
   if (query['_company'] !== undefined) query['_company'] = companyId;

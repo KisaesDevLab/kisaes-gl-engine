@@ -682,6 +682,9 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
     'snapshot', 'summary', 'trend'].map((d) => [`GET /api/v1/dashboard/${d}`, RD, 'none'] as const),
   ['GET /api/v1/changes', RD, 'none'], ['GET /api/v1/ledger-version', RD, 'none'], ['GET /api/v1/audit-log', RD, 'none'],
   ['GET /api/v1/billable-costs', RD, 'none'], ['GET /api/v1/estimates', RD, 'none'], ['GET /api/v1/feature-flags', RD, 'none'],
+  // Form numbers: read the next one, claim it for a form being entered.
+  ['GET /api/v1/document-numbers', RD, 'none'], ['GET /api/v1/document-numbers/next', RD, 'none'],
+  ['POST /api/v1/document-numbers/claim', CR, 'ledger'],
 ];
 
 /**
@@ -845,6 +848,7 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   'POST /api/v1/report-builder/draft': 'the engine AI',
   'GET /api/v1/dashboard/tax-estimates': 'firm tool', 'POST /api/v1/dashboard/tax-estimates/**': 'firm tool',
   'POST /api/v1/estimates': 'not an MCP tool', 'POST /api/v1/estimates/*/convert': 'not an MCP tool',
+  'PUT /api/v1/document-numbers/*': 'numbering settings (company settings, Q-A11f)',
   // Probes and routes that never take an API key.
   '* /health': 'probe', '* /ping': 'probe', '* /api/health': 'probe', '* /api/ping': 'probe',
   '* /api/v1/health': 'probe', '* /api/v1/ping': 'probe',

@@ -1,0 +1,202 @@
+// Copyright 2026 Kisaes LLC
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
+
+// U-299 (agent-allow-list-v1, ClientLedger A11 T1/T2 over HTTP) in desktop
+// mode: an agent key reaches only the routes in MCP_AGENT_RULES (403
+// MCP_OFF_LIMITS for the rest, GET included), every request runs in the
+// connection's company (S10), and a removed or unbound connection is 403
+// MCP_OFF. People are unchanged. The route-table walk is in
+// desktop/route-classes.test.ts.
+
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import type { AddressInfo } from 'node:net';
+import type { Express } from 'express';
+import jwt from 'jsonwebtoken';
+
+const TOKEN = 'agentallow_' + 'a'.repeat(40);
+let dataDir = '';
+let app: Express;
+let server: http.Server;
+let port = 0;
+let workspaceId = '';
+let ownerId = '';
+let tenantId = '';
+let companyId = '';
+let otherCompanyId = '';
+let ownerJwt = '';
+let agent = { id: '', key: '' };
+const stamp = crypto.randomUUID().slice(0, 8);
+
+type Db = typeof import('../db/index.js');
+let dbm: Db;
+
+type Res = { status: number; json: Record<string, any> };
+
+async function call(
+  method: string, p: string, body?: unknown,
+  auth: { jwt?: string; key?: string; company?: string | null } = { jwt: ownerJwt },
+): Promise<Res> {
+  const headers: Record<string, string> = { 'x-cl-token': TOKEN };
+  const company = auth.company === undefined ? companyId : auth.company;
+  if (company) headers['x-company-id'] = company;
+  if (auth.key) headers['x-api-key'] = auth.key;
+  else if (auth.jwt) headers['authorization'] = `Bearer ${auth.jwt}`;
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  const r = await fetch(`http://127.0.0.1:${port}${p}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const ct = r.headers.get('content-type') ?? '';
+  return { status: r.status, json: ct.includes('application/json') ? (await r.json()) as Record<string, any> : {} };
+}
+const code = (r: Res): string | undefined => r.json['error']?.code ?? r.json['code'];
+const reason = (r: Res): string | undefined => r.json['error']?.details?.reason;
+const asAgent = (company?: string | null) => ({ key: agent.key, company });
+
+async function q<T>(text: string, params: unknown[] = []): Promise<T[]> {
+  const { sql } = await import('drizzle-orm');
+  const chunks = text.split(/\$(\d+)/);
+  let query = sql.raw(chunks[0]!);
+  for (let i = 1; i < chunks.length; i += 2) query = sql`${query}${params[Number(chunks[i]) - 1]}${sql.raw(chunks[i + 1]!)}`;
+  return (await dbm.db.execute(query)).rows as T[];
+}
+
+beforeAll(async () => {
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cl-agent-allow-'));
+  vi.resetModules();
+  const profile = await import('../desktop/profile.js');
+  profile.loadDesktopProfile({ CL_MODE: 'desktop', CL_TOKEN: TOKEN, CL_BIND: '127.0.0.1:0', CL_DATA_DIR: dataDir });
+  ({ app } = await import('../app.js'));
+  dbm = await import('../db/index.js');
+  server = http.createServer(app);
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  port = (server.address() as AddressInfo).port;
+  const { setDesktopBoundAddress } = await import('../middleware/desktop-gate.js');
+  setDesktopBoundAddress('127.0.0.1', port);
+  const ws = await import('../desktop/workspace.js');
+  ws._resetWorkspaceCacheForTests();
+  const created = await ws.createWorkspaceWithOwner({ email: `u299-owner-${stamp}@example.test`, displayName: 'Owner', password: 'owner password 1234' });
+  workspaceId = created.workspaceTenantId;
+  ownerId = created.userId;
+  const { env } = await import('../config/env.js');
+  const wsJwt = jwt.sign({ userId: ownerId, tenantId: workspaceId, role: 'owner', isSuperAdmin: true }, env.JWT_SECRET, { expiresIn: '30m' });
+  const r = await fetch(`http://127.0.0.1:${port}/api/v1/tenants`, {
+    method: 'POST', headers: { 'x-cl-token': TOKEN, authorization: `Bearer ${wsJwt}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ name: `U299 Co ${stamp}`, businessType: 'default' }),
+  });
+  expect(r.status).toBe(201);
+  tenantId = ((await r.json()) as { id: string }).id;
+  companyId = (await q<{ id: string }>('SELECT id FROM companies WHERE tenant_id = $1 LIMIT 1', [tenantId]))[0]!.id;
+  // A second company in the same file: the connection must never reach it.
+  otherCompanyId = (await q<{ id: string }>(`INSERT INTO companies (tenant_id, business_name) VALUES ($1, 'Other Co') RETURNING id`, [tenantId]))[0]!.id;
+  ownerJwt = jwt.sign({ userId: ownerId, tenantId, role: 'owner', isSuperAdmin: true }, env.JWT_SECRET, { expiresIn: '30m' });
+  const m = await call('POST', '/api/v1/mcp-connections', { name: 'Claude', role: 'owner' });
+  expect(m.status, JSON.stringify(m.json)).toBe(201);
+  agent = { id: m.json['connection'].id, key: m.json['apiKey'] };
+}, 300_000);
+
+afterAll(async () => {
+  server?.closeAllConnections();
+  if (!dbm) return;
+  await new Promise<void>((r) => (server ? server.close(() => r()) : r()));
+  const { sql } = await import('drizzle-orm');
+  const { buildPortabilityPlan, scopeSql } = await import('../services/tenant-portability/plan.js');
+  const plan = await buildPortabilityPlan(dbm.db);
+  if (tenantId) {
+    await dbm.db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL session_replication_role = replica`);
+      for (const t of [...plan.scoped].reverse()) {
+        const where = scopeSql(plan, t, 'a').replace('$1', `'${tenantId}'::uuid`);
+        await tx.execute(sql.raw(`DELETE FROM "${t}" a WHERE ${where}`));
+      }
+      await tx.execute(sql`DELETE FROM api_keys WHERE tenant_id = ${tenantId}`);
+      await tx.execute(sql`DELETE FROM user_tenant_access WHERE tenant_id = ${tenantId}`);
+      await tx.execute(sql`DELETE FROM tenants WHERE id = ${tenantId}`);
+    }).catch(() => undefined);
+  }
+  for (const u of [agent.id, ownerId].filter(Boolean)) {
+    await dbm.db.execute(sql`DELETE FROM api_keys WHERE user_id = ${u}`);
+    await dbm.db.execute(sql`DELETE FROM sessions WHERE user_id = ${u}`);
+    await dbm.db.execute(sql`DELETE FROM user_permissions WHERE user_id = ${u}`);
+    await dbm.db.execute(sql`DELETE FROM user_tenant_access WHERE user_id = ${u}`);
+  }
+  await dbm.db.execute(sql`DELETE FROM audit_log WHERE tenant_id = ${workspaceId}`);
+  await dbm.db.execute(sql`DELETE FROM users WHERE tenant_id = ${workspaceId}`);
+  await dbm.db.execute(sql`DELETE FROM tenants WHERE id = ${workspaceId}`);
+  (await import('../desktop/workspace.js'))._resetWorkspaceCacheForTests();
+  (await import('../desktop/profile.js'))._resetDesktopProfileForTests();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+describe('the agent allow-list (U-299)', () => {
+  it('is advertised; the connection is bound to the minting company', async () => {
+    const info = await call('GET', '/api/v1/desktop/info');
+    expect(info.json['capabilities']).toEqual(expect.arrayContaining(['agent-allow-list-v1']));
+    const list = await call('GET', '/api/v1/mcp-connections');
+    expect(list.json['connections']).toEqual([expect.objectContaining({ id: agent.id, companyId })]);
+    const [k] = await q<{ allowed_companies: string }>('SELECT allowed_companies FROM api_keys WHERE user_id = $1', [agent.id]);
+    expect(k!.allowed_companies).toBe(companyId);
+  });
+
+  it('listed routes work; anything else, GET included, is 403 MCP_OFF_LIMITS (T2)', async () => {
+    expect((await call('GET', '/api/v1/accounts', undefined, asAgent())).status).toBe(200);
+    expect((await call('GET', '/api/v1/reports/profit-loss?start_date=2026-01-01&end_date=2026-12-31', undefined, asAgent())).status).toBe(200);
+    const made = await call('POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `U299 Vendor ${stamp}` }, asAgent());
+    expect(made.status, JSON.stringify(made.json)).toBe(201);
+    for (const [m, p, b] of [
+      ['GET', '/api/v1/company', undefined], ['GET', '/api/v1/company/users', undefined], ['GET', '/api/v1/mcp-connections', undefined],
+      ['GET', '/api/v1/api-keys', undefined], ['GET', '/api/v1/auth/me', undefined], ['GET', '/api/v1/tenants', undefined],
+      ['PUT', '/api/v1/company/settings', { lockDate: '2026-01-31' }], ['PUT', '/api/v1/accounts/bulk', { accounts: [] }],
+      ['POST', '/api/v1/batch/save', {}], ['POST', '/api/v1/imports/upload', {}], ['POST', '/api/v1/banking/feed/import', {}],
+      ['GET', '/api/v1/accounts/export', undefined], ['GET', "/api/v1/bills/${crypto.randomUUID()}/no-such-action", undefined],
+      ['GET', '/api/v2/accounts', undefined], ['POST', '/api/v1/integrity/checks', {}],
+    ] as const) {
+      const r = await call(m, p, b, asAgent());
+      expect([r.status, code(r), reason(r)], `${m} ${p}`).toEqual([403, 'MCP_OFF_LIMITS', 'route']);
+    }
+    // A person reaches the same routes as before.
+    expect((await call('GET', '/api/v1/company')).status).toBe(200);
+    expect((await call('GET', '/api/v1/company/users')).status).toBe(200);
+  });
+
+  it('every request runs in the connection company; naming another one is 403 (S10)', async () => {
+    // No X-Company-Id: the bound company is used.
+    const noHeader = await call('POST', '/api/v1/contacts', { contactType: 'customer', displayName: `U299 Customer ${stamp}` }, asAgent(null));
+    expect(noHeader.status, JSON.stringify(noHeader.json)).toBe(201);
+    const [row] = await q<{ company_id: string | null }>('SELECT company_id FROM contacts WHERE id = $1', [noHeader.json['contact'].id]);
+    expect([companyId, null]).toContain(row!.company_id);
+    for (const [p, company] of [
+      ['/api/v1/accounts', otherCompanyId],
+      [`/api/v1/accounts?_company=${otherCompanyId}`, null],
+      [`/api/v1/audit-log?company=${otherCompanyId}`, undefined],
+    ] as const) {
+      const r = await call('GET', p, undefined, asAgent(company));
+      expect([r.status, code(r), reason(r)], p).toEqual([403, 'MCP_OFF_LIMITS', 'company']);
+    }
+    for (const scope of [otherCompanyId, null]) {
+      const rule = await call('POST', '/api/v1/practice/conditional-rules', { name: 'x', companyId: scope }, asAgent());
+      expect([rule.status, code(rule), reason(rule)], String(scope)).toEqual([403, 'MCP_OFF_LIMITS', 'company']);
+    }
+    expect((await call('GET', '/api/v1/audit-log?company=current', undefined, asAgent())).status).toBe(200);
+    expect((await call('GET', `/api/v1/audit-log?company=${companyId}`, undefined, asAgent())).status).toBe(200);
+    // A person may still open the other company.
+    expect((await call('GET', '/api/v1/accounts', undefined, { jwt: ownerJwt, company: otherCompanyId })).status).toBe(200);
+  });
+
+  it('a connection with no company is 403 MCP_OFF (unbound); a removed one is 403 MCP_OFF (revoked)', async () => {
+    await q('UPDATE api_keys SET allowed_companies = NULL WHERE user_id = $1', [agent.id]);
+    const unbound = await call('GET', '/api/v1/accounts', undefined, asAgent());
+    expect([unbound.status, code(unbound), reason(unbound)]).toEqual([403, 'MCP_OFF', 'unbound']);
+    await q('UPDATE api_keys SET allowed_companies = $1 WHERE user_id = $2', [companyId, agent.id]);
+    expect((await call('GET', '/api/v1/accounts', undefined, asAgent())).status).toBe(200);
+
+    expect((await call('DELETE', `/api/v1/mcp-connections/${agent.id}`)).status).toBe(200);
+    for (const p of ['/api/v1/accounts', '/api/v1/company']) {
+      const r = await call('GET', p, undefined, asAgent());
+      expect([r.status, code(r), reason(r)], p).toEqual([403, 'MCP_OFF', 'revoked']);
+    }
+  });
+});

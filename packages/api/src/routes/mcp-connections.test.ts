@@ -49,6 +49,9 @@ async function call(method: string, p: string, body?: unknown, auth: { jwt?: str
   return { status: r.status, json: ct.includes('application/json') ? (await r.json()) as Record<string, any> : {} };
 }
 const code = (r: Res): string | undefined => r.json['error']?.code ?? r.json['code'];
+// Since agent-allow-list-v1 (U-299) the engine gate answers first for a route an agent may never call; the U-297
+// refusal behind it stays in place (defence in depth).
+const refusedFor = (r: Res, u297Code: string) => expect([r.status, [u297Code, 'MCP_OFF_LIMITS'].includes(code(r) ?? '')], JSON.stringify(r.json)).toEqual([403, true]);
 
 async function q<T>(text: string, params: unknown[] = []): Promise<T[]> {
   const { sql } = await import('drizzle-orm');
@@ -171,7 +174,7 @@ describe('agent principals (U-297)', () => {
     const byKey = await call('POST', '/api/v1/mcp-connections', { name: 'x', role: 'owner' }, { key: human.json['apiKey'] });
     expect([byKey.status, code(byKey)]).toEqual([403, 'SESSION_AUTH_REQUIRED']);
     const byAgent = await call('POST', '/api/v1/mcp-connections', { name: 'x', role: 'owner' }, { key: admin.key });
-    expect([byAgent.status, code(byAgent)]).toEqual([403, 'SESSION_AUTH_REQUIRED']);
+    refusedFor(byAgent, 'SESSION_AUTH_REQUIRED');
     const byViewer = await call('POST', '/api/v1/mcp-connections', { name: 'x', role: 'owner' }, { jwt: viewerJwt });
     expect(byViewer.status).toBe(403);
     const badTemplate = await call('POST', '/api/v1/mcp-connections', { name: 'x', role: 'owner', templateId: crypto.randomUUID() });
@@ -206,7 +209,7 @@ describe('agent principals (U-297)', () => {
   it('an owner-role agent never passes the Q-332 powers', async () => {
     const asAgent = { key: admin.key };
     const invite = await call('POST', '/api/v1/company/invite-user', { email: `x-${stamp}@example.test`, displayName: 'X', role: 'owner' }, asAgent);
-    expect([invite.status, code(invite)]).toEqual([403, 'OWNER_REQUIRED']);
+    refusedFor(invite, 'OWNER_REQUIRED');
     const role = await call('PATCH', `/api/v1/company/users/${ownerId}`, { role: 'readonly' }, asAgent);
     expect(role.status).toBe(403);
     const templates = await call('GET', '/api/v1/company/permission-templates', undefined, asAgent);
@@ -216,21 +219,21 @@ describe('agent principals (U-297)', () => {
     const sensitive = await call('PUT', `/api/v1/accounts/${acct[0]!.id}/sensitive`, { isSensitive: true }, asAgent);
     expect(sensitive.status).toBe(403);
     const lockDate = await call('PUT', '/api/v1/company/settings', { lockDate: '2026-01-31' }, asAgent);
-    expect([lockDate.status, code(lockDate)]).toEqual([403, 'CLOSING_DATE_ADMIN_ONLY']);
+    refusedFor(lockDate, 'CLOSING_DATE_ADMIN_ONLY');
     const pw = await call('PUT', '/api/v1/company/closing-password', { newPassword: 'agent closing pw 1' }, asAgent);
-    expect([pw.status, code(pw)]).toEqual([403, 'CLOSING_PASSWORD_OWNER_REQUIRED']);
+    refusedFor(pw, 'CLOSING_PASSWORD_OWNER_REQUIRED');
     await q(`INSERT INTO tenant_feature_flags (tenant_id, flag_key, enabled) VALUES ($1, 'TRIAL_BALANCE_V1', true)
       ON CONFLICT (tenant_id, flag_key) DO UPDATE SET enabled = true`, [tenantId]);
     const tb = await call('PUT', '/api/v1/tb/closing-date', { closingDate: '2026-01-31' }, asAgent);
-    expect([tb.status, code(tb)]).toEqual([403, 'AGENT_NOT_ALLOWED']);
+    refusedFor(tb, 'AGENT_NOT_ALLOWED');
     const undo = await call('POST', `/api/v1/banking/reconciliations/${crypto.randomUUID()}/undo`, {}, asAgent);
-    expect([undo.status, code(undo)]).toEqual([403, 'AGENT_NOT_ALLOWED']);
+    refusedFor(undo, 'AGENT_NOT_ALLOWED');
     const archive = await call('POST', `/api/v1/tenants/${tenantId}/archives`, { passphrase: 'x' }, asAgent);
     expect(archive.status).toBe(403);
     const del = await call('DELETE', `/api/v1/company/${companyId}`, undefined, asAgent);
-    expect([del.status, code(del)]).toEqual([403, 'AGENT_NOT_ALLOWED']);
+    refusedFor(del, 'AGENT_NOT_ALLOWED');
     const keys = await call('GET', '/api/v1/api-keys', undefined, asAgent);
-    expect([keys.status, code(keys)]).toEqual([403, 'SESSION_AUTH_REQUIRED']);
+    refusedFor(keys, 'SESSION_AUTH_REQUIRED');
     // Nothing above changed: no closing date, no password, no new user.
     const [co] = await q<{ lock_date: string | null; closing_password_hash: string | null }>(
       'SELECT lock_date, closing_password_hash FROM companies WHERE id = $1', [companyId]);
@@ -307,7 +310,8 @@ describe('agent principals (U-297)', () => {
     const del = await call('DELETE', `/api/v1/mcp-connections/${admin.id}`);
     expect(del.status, JSON.stringify(del.json)).toBe(200);
     const after = await call('GET', '/api/v1/accounts', undefined, { key: admin.key });
-    expect(after.status).toBe(401);
+    // agent-allow-list-v1: a removed connection is 403 MCP_OFF (reason revoked).
+    expect([after.status, code(after), after.json['error']?.details?.reason]).toEqual([403, 'MCP_OFF', 'revoked']);
     const list = await call('GET', '/api/v1/mcp-connections');
     expect(list.json['connections']).toEqual(expect.arrayContaining([expect.objectContaining({ id: admin.id, isActive: false })]));
     expect((await call('DELETE', `/api/v1/mcp-connections/${admin.id}`)).status).toBe(200);

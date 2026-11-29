@@ -226,7 +226,9 @@ describe('agent principals never open a closed period (U-298, T10)', () => {
       ['POST', `/api/v1/banking/reconciliations/${id}/cancel`, {}],
     ] as const) {
       const r = await call(m, p, b, asAgent());
-      expect([r.status, code(r)], `${m} ${p}`).toEqual([423, 'TB_PERIOD_LOCKED']);
+      // Since agent-allow-list-v1 (U-299), refresh and cancel are off the agent's list: 403 MCP_OFF_LIMITS before the 423.
+      const offList = p.endsWith('/refresh') || p.endsWith('/cancel');
+      expect([r.status, code(r)], `${m} ${p}`).toEqual(offList ? [403, 'MCP_OFF_LIMITS'] : [423, 'TB_PERIOD_LOCKED']);
     }
     // The person can still discard it; an open statement date works for the agent.
     expect((await call('POST', `/api/v1/banking/reconciliations/${id}/cancel`, {})).status).toBe(200);

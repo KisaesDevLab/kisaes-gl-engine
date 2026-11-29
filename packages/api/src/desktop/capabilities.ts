@@ -1994,11 +1994,11 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * 'agent' is an AI connection. POST /api/v1/mcp-connections {name, role: owner|accountant|bookkeeper|readonly,
    * templateId? (bookkeeper only)} -> 201 {connection: {id, name, role, templateId, isActive, keyPrefix, lastUsedAt,
    * createdAt}, apiKey} mints the agent user and its API key in one transaction (key shown once); GET -> {connections};
-   * DELETE /{id} -> {revoked: true} (keys, access and user off; the next request is 401). Session only (403
+   * DELETE /{id} -> {revoked: true} (keys, access and user off; the next request is 401, 403 MCP_OFF since agent-allow-list-v1). Session only (403
    * SESSION_AUTH_REQUIRED for any API key) and team_management (403 OWNER_REQUIRED); host only in LAN mode. The
    * connection id is the agent user id. An agent key's role is read live from its access row on every request (never the
    * key's stored role), so Team role/template changes (PATCH /company/users/{id}, PUT /company/users/{id}/permissions)
-   * apply on its next request; a deactivated access row is 401 AGENT_REVOKED. Agents never sign in, hold a session,
+   * apply on its next request; a deactivated access row is 401 AGENT_REVOKED (403 MCP_OFF since agent-allow-list-v1). Agents never sign in, hold a session,
    * download token or password reset, and never pass the Q-332 powers even as owner: team_management (users, roles,
    * permissions, sensitive accounts), the closing date and its password (CLOSING_DATE_ADMIN_ONLY /
    * CLOSING_PASSWORD_OWNER_REQUIRED), TB owner routes, reconciliation undo, backup/restore/export and company archive
@@ -2018,4 +2018,19 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * an agent on start, ticks (PUT lines), refresh, header edit, complete and cancel. People are unchanged.
    */
   'agent-no-override-v1',
+  /**
+   * U-299 (ClientLedger A11, S10; no migration: the company sits in api_keys.allowed_companies). The engine gate for agent
+   * principals, run in apiKeyAuth before any router: (1) a removed connection (key, agent user or access off, or key
+   * expired) is 403 MCP_OFF {reason: 'revoked'} (was 401 under agent-principal-v1 alone), one minted before this capability
+   * (no company) 403 MCP_OFF {reason: 'unbound'}; U-300 adds reasons switched_off / unconfirmed. (2) Allow-list:
+   * desktop/route-classes.ts MCP_AGENT_RULES rows (method, route, class read|create|edit|deleteVoid|sendPrint, stepKind
+   * ledger|setIdem|none); any other route, of any method including GET, is 403 MCP_OFF_LIMITS {reason: 'route'}. `{id}` in a
+   * rule only takes a UUID, so a literal sibling route is never captured; MCP_AGENT_REFUSED names every other mounted route
+   * with its reason, and a test fails on a route on neither list. (3) Company binding: POST /mcp-connections binds the
+   * connection to the X-Company-Id it was made under (connection.companyId); every agent request runs there (X-Company-Id
+   * and ?_company are set to it); naming another company in X-Company-Id, ?_company, ?company (except 'current'),
+   * ?companyId or a top-level body companyId (null included) is 403 MCP_OFF_LIMITS {reason: 'company'}. People are
+   * unchanged.
+   */
+  'agent-allow-list-v1',
 ];
