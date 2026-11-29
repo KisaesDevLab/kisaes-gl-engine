@@ -102,10 +102,10 @@ export interface McpSettings {
   deleteVoidAvailable: boolean;
 }
 
-interface SettingsRow {
+type SettingsRow = {
   enabled: boolean; read_on: boolean; create_on: boolean; edit_on: boolean; delete_void_on: boolean; send_print_on: boolean;
   review_create: boolean; review_edit: boolean; review_delete_void: boolean; review_send_print: boolean; generation: string;
-}
+};
 
 /** No row: MCP off; Q-328 starting values for when it is first turned on (Read on, writes off, review on). */
 function settingsOf(row: SettingsRow | undefined): McpSettings {
@@ -268,13 +268,13 @@ export interface StoredStep {
   fileName: string | null;
 }
 
-interface ActionRow {
+type ActionRow = {
   id: string; tenant_id: string; company_id: string; connection_id: string; status: McpStatus; classes: string[];
   summary: string; steps: StoredStep[]; payload: string; payload_sha256: string; before_text: string | null;
   account_ids: string[]; ref_ids: string[]; reason: string | null; refused_reason: string | null; next_step: number;
   claimed_by: string | null; claimed_at: Date | null; claim_touched_at: Date | null; accepted_by: string | null; accepted_at: Date | null;
   created_at: Date; updated_at: Date;
-}
+};
 
 const iso = (d: Date | string | null): string | null => (d ? new Date(d).toISOString() : null);
 
