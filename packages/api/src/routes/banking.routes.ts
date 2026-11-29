@@ -1198,7 +1198,7 @@ const RECON_RESPONSE_DOC = 'The reconciliation: its stored columns (beginningBal
   + 'string), afterStatementDate, fromBankFeed (an accepted bank-file row stands behind the line), source, sourceId, '
   + 'likely_duplicate, duplicate_of. view=summary leaves lines out.';
 
-bankingRouter.post('/reconciliations', validate(startReconciliationSchema), describe({
+bankingRouter.post('/reconciliations', idempotent({ successStatus: 201 }), validate(startReconciliationSchema), describe({
   summary: 'Start a reconciliation (reconcile-exact-v1, reconcile-begin-v1)',
   description: 'Manual (accountId, statementDate, statementEndingBalance) or from a stored statement (statementId). A liability\'s '
     + 'ending balance is typed as printed (positive = owed) and stored flipped. serviceCharge / interest {amount > 0 (2 places), '
@@ -1473,7 +1473,7 @@ bankingRouter.post('/reconciliations/:id/refresh', validate(refreshReconciliatio
   res.json(result);
 });
 
-bankingRouter.post('/reconciliations/:id/complete', closingPasswordLimiter, lockContextMiddleware, describe({
+bankingRouter.post('/reconciliations/:id/complete', closingPasswordLimiter, lockContextMiddleware, idempotent({ successStatus: 200 }), describe({
   summary: 'Finish a reconciliation (reconcile-exact-v1, reconcile-begin-v1)',
   description: 'Only at a difference of exactly 0 (4 places): else 400 RECONCILE_DIFFERENCE_NOT_ZERO {difference}. In one '
     + 'transaction posts the pending service charge (an expense: debit its account, credit the reconciled account) and interest '

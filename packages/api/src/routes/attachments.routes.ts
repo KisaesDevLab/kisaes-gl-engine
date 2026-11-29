@@ -22,6 +22,8 @@ import { parseLimit, parseOffset } from '../utils/pagination.js';
 import { log } from '../utils/logger.js';
 import { describe } from '../middleware/describe.js';
 import { reenterViewer } from '../services/visibility.js';
+import { idempotent } from '../middleware/idempotent.js';
+import { assertAgentFileStep } from '../services/mcp-step-ledger.js';
 
 const ALLOWED_MIME_TYPES = [
   'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/tiff', 'image/bmp',
@@ -227,6 +229,8 @@ attachmentsRouter.post('/', describe({
   }),
 }), upload.single('file'), reenterViewer, async (req, res) => {
   if (!req.file) { res.status(400).json({ error: { message: 'No file uploaded' } }); return; }
+  // U-300 (mcp-step-ledger-v1): an agent's upload must be the file it proposed.
+  assertAgentFileStep(req, req.file.buffer);
 
   const { attachableType, attachableId } = req.body;
   if (!attachableType || !attachableId) {
@@ -297,7 +301,7 @@ attachmentsRouter.get('/unlinked', async (req, res) => {
 
 // companyContext (review M2, now router-wide since U-90): an accountant
 // excluded from a company can't move its files.
-attachmentsRouter.post('/:id/link', async (req, res) => {
+attachmentsRouter.post('/:id/link', idempotent({ successStatus: 200 }), async (req, res) => {
   const { attachableType, attachableId } = req.body;
   if (!attachableType || !attachableId) {
     res.status(400).json({ error: { message: 'attachableType and attachableId required' } });

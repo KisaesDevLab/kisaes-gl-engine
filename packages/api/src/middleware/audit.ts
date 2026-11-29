@@ -6,7 +6,7 @@ import { db, type DbOrTx } from '../db/index.js';
 import { auditLog as auditLogTable } from '../db/schema/audit-log.js';
 import { stripSecretKeys } from '../utils/secret-keys.js';
 import { currentLanContext } from '../desktop/lan-context.js';
-import { auditPrincipalColumns } from '../services/principal-context.js';
+import { auditPrincipalColumns, currentPrincipal } from '../services/principal-context.js';
 
 /**
  * LAN workstation requests (U-289) record the workstation: its address in
@@ -29,6 +29,21 @@ export function auditOrigin(): { origin?: string; actionId?: string } {
     ...(p.origin ? { origin: p.origin } : {}),
     ...(p.actionId ? { actionId: p.actionId } : {}),
   };
+}
+
+/**
+ * U-300 (mcp-step-ledger-v1): a bound agent step (or a person's
+ * X-CL-Supersedes) is recorded on the transaction of any audit row written
+ * on one, so a service that writes without the idempotency choke points
+ * still records its step in its own transaction. Entity ids come from
+ * recordIdempotentEntity only.
+ */
+async function recordStepOn(exec: DbOrTx): Promise<void> {
+  if (exec === db) return;
+  const p = currentPrincipal();
+  if (!p?.step && !p?.supersede) return;
+  const { recordActionStep } = await import('../services/mcp-step-ledger.js');
+  await recordActionStep(exec as Parameters<typeof recordActionStep>[0], null);
 }
 
 /**
@@ -56,6 +71,7 @@ export async function auditLog(
   executor?: DbOrTx,
 ): Promise<void> {
   const exec = executor ?? db;
+  await recordStepOn(exec);
   await exec.insert(auditLogTable).values({
     tenantId,
     action,
@@ -82,6 +98,7 @@ export async function auditLogMany(
   executor?: DbOrTx,
 ): Promise<void> {
   const exec = executor ?? db;
+  await recordStepOn(exec);
   const origin = { ...lanOrigin(), ...auditOrigin() };
   for (let i = 0; i < rows.length; i += 500) {
     await exec.insert(auditLogTable).values(rows.slice(i, i + 500).map((r) => ({

@@ -13,6 +13,7 @@ import type {
   UpdateConditionalRuleInput,
 } from '@kis-books/shared';
 import { db } from '../db/index.js';
+import { claimAndRecord } from './idempotency.service.js';
 import { conditionalRules, conditionalRuleAudit } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import { takeExpectedStamp, staleCondition, staleConflictOf } from './stale-context.js';
@@ -250,7 +251,12 @@ export async function create(
   createdBy?: string,
 ): Promise<ConditionalRule> {
   const insertValues = buildInsertForScope(tenantId, input, ctx, createdBy);
-  const [row] = await db.insert(conditionalRules).values(insertValues).returning();
+  // U-300: one transaction, so an Idempotency-Key and the MCP step ledger record the rule with it.
+  const row = await db.transaction(async (tx) => {
+    const [r] = await tx.insert(conditionalRules).values(insertValues).returning();
+    if (r) await claimAndRecord(tx, 'conditional_rule', r.id);
+    return r;
+  });
   return mapRow(row!);
 }
 

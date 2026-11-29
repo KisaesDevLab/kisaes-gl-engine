@@ -35,6 +35,7 @@ import * as featureFlagsService from '../services/feature-flags.service.js';
 import * as tenantFirmAssignmentService from '../services/tenant-firm-assignment.service.js';
 import * as firmUsersService from '../services/firm-users.service.js';
 import * as tiersService from '../services/conditional-rule-tiers.service.js';
+import { idempotent } from '../middleware/idempotent.js';
 
 export const conditionalRulesRouter = Router();
 
@@ -465,7 +466,7 @@ conditionalRulesRouter.post('/import', async (req, res) => {
   res.status(201).json(report);
 });
 
-conditionalRulesRouter.post('/', validate(createConditionalRuleSchema), async (req, res) => {
+conditionalRulesRouter.post('/', idempotent({ successStatus: 201 }), validate(createConditionalRuleSchema), async (req, res) => {
   const ctx = await resolveFirmContext(req);
   // Default scope is 'tenant_user' — preserves the Phase-1 wire
   // contract for clients that pre-date scope. Server-side gate

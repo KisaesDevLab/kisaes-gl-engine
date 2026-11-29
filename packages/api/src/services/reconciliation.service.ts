@@ -10,6 +10,7 @@ import { db, type DbOrTx, type Tx } from '../db/index.js';
 import { reconciliations, reconciliationLines, journalLines, accounts, bankStatements, transactions } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
+import { claimAndRecord } from './idempotency.service.js';
 import { invalidateForReopen } from './reconciliation-signoff.service.js';
 import { postTransaction, checkLockDate, refuseAgentInClosedPeriod } from './ledger.service.js';
 import { isAgentPrincipal } from './principal-context.js';
@@ -547,6 +548,8 @@ export async function start(
         ...(opts.interest ? chargeColumnsFor('interest', opts.interest) : {}),
       }).returning();
       if (!inserted) throw AppError.internal('Failed to create reconciliation');
+      // U-300: Idempotency-Key and the MCP step ledger record the new worksheet here.
+      await claimAndRecord(tx, 'reconciliation', inserted.id);
 
       // Beginning balance: the most recent completed reconciliation's ending
       // balance, or 0. Read after the insert, inside the transaction (U-193):
@@ -1042,6 +1045,8 @@ async function postCharge(
  */
 export async function complete(tenantId: string, reconciliationId: string, userId?: string) {
   await db.transaction(async (tx) => {
+    // U-300: the reconciliation is the step's first entity; posted charge ids follow (postTransaction records them).
+    await claimAndRecord(tx, 'reconciliation', reconciliationId);
     const recon = await lockInProgress(tx, tenantId, reconciliationId);
     await refuseAgentClosedRecon(tx, tenantId, recon.accountId, recon.statementDate);
 
