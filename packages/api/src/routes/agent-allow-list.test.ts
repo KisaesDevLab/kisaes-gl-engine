@@ -18,7 +18,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Express } from 'express';
 import jwt from 'jsonwebtoken';
-import { mcpAutoBind } from './mcp.test-support.js';
+import { closeAutoBound, mcpAutoBind } from './mcp.test-support.js';
 
 const TOKEN = 'agentallow_' + 'a'.repeat(40);
 let dataDir = '';
@@ -199,6 +199,8 @@ describe('the agent allow-list (U-299)', () => {
     await q('UPDATE api_keys SET allowed_companies = $1 WHERE user_id = $2', [companyId, agent.id]);
     expect((await call('GET', '/api/v1/accounts', undefined, asAgent())).status).toBe(200);
 
+    // mcp-store-v1: a revoke waits for applying rows; the auto-bound ones never finish.
+    await closeAutoBound(dbm.db, agent.id);
     expect((await call('DELETE', `/api/v1/mcp-connections/${agent.id}`)).status).toBe(200);
     for (const p of ['/api/v1/accounts', '/api/v1/company']) {
       const r = await call('GET', p, undefined, asAgent());

@@ -349,10 +349,15 @@ async function flipSuperseded(exec: Tx, c: SupersedeCtx): Promise<boolean> {
 export async function applySupersede(tx: Tx): Promise<void> {
   const c = currentPrincipal()?.supersede;
   if (!c || c.appliedTx) return;
-  if (!(await flipSuperseded(tx, c))) {
-    throw AppError.conflict('This change is no longer open in your form. Open it again from MCP Activity.', 'MCP_SUPERSEDE_LOST');
-  }
+  // Set first: calls on one transaction can interleave (and the audit row below re-enters here).
   c.appliedTx = tx;
+  let ok = false;
+  try {
+    ok = await flipSuperseded(tx, c);
+  } finally {
+    if (!ok) delete c.appliedTx;
+  }
+  if (!ok) throw AppError.conflict('This change is no longer open in your form. Open it again from MCP Activity.', 'MCP_SUPERSEDE_LOST');
 }
 
 /**

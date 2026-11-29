@@ -62,3 +62,8 @@ export async function mcpAutoBind(db: typeof Db, key: string | undefined, method
     [{ method, path, body: bodyText ?? null }], { summary: 'auto-bind' });
   return stepHeaders(id, 0);
 }
+
+/** Closes the auto-bound rows of a connection still applying (a refused write leaves one), so a revoke ends the key at once. */
+export async function closeAutoBound(db: typeof Db, connectionId: string): Promise<void> {
+  await db.execute(sql`UPDATE mcp_actions SET status = 'rejected' WHERE connection_id = ${connectionId} AND status = 'applying' AND summary = 'auto-bind'`);
+}
