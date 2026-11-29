@@ -139,7 +139,7 @@ const closedPeriodNote = 'A check dated on or before the closing date needs clos
 
 // Edit the memo that will print on a queued check — including the checks
 // created by paying bills, which POST /transactions/:id refuses to touch.
-checksRouter.patch('/:id/memo', closingPasswordLimiter, lockContextMiddleware, expectStamp('transactions'), validate(updateCheckMemoSchema), describe({
+checksRouter.patch('/:id/memo', idempotent({ successStatus: 200 }), closingPasswordLimiter,lockContextMiddleware, expectStamp('transactions'), validate(updateCheckMemoSchema), describe({
   summary: 'Set the memo printed on a queued check',
   description: closedPeriodNote,
   body: updateCheckMemoSchema.extend({ closingPassword: closingPasswordDoc }),

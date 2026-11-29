@@ -156,19 +156,28 @@ export async function update(tenantId: string, id: string, input: UpdateTagInput
   }
 
   const before = await db.query.tags.findFirst({ where: and(eq(tags.tenantId, tenantId), eq(tags.id, id)) });
+  // U-300: one transaction, so an Idempotency-Key and the MCP step ledger record the edit with its audit row.
+  // A tag-number race (23505) aborts it; the claim rolls back with it and the 409 is mapped after.
   let updated: typeof tags.$inferSelect | undefined;
   try {
-    [updated] = await db.update(tags)
-      .set({ ...changes, updatedAt: new Date() })
-      .where(and(eq(tags.tenantId, tenantId), eq(tags.id, id), staleCondition(tags.updatedAt, expectedStamp)))
-      .returning();
+    updated = await db.transaction(async (tx) => {
+      const [row] = await tx.update(tags)
+        .set({ ...changes, updatedAt: new Date() })
+        .where(and(eq(tags.tenantId, tenantId), eq(tags.id, id), staleCondition(tags.updatedAt, expectedStamp)))
+        .returning();
+      if (row) {
+        await claimIdempotency(tx);
+        await recordIdempotentEntity(tx, 'tag', row.id);
+        await auditLog(tenantId, 'update', 'tag', row.id, before ?? null, row, userId, tx);
+      }
+      return row;
+    });
   } catch (err) {
     if (changes.tagNumber && isTagNumberViolation(err)) throw tagNumberTaken(changes.tagNumber);
     throw err;
   }
   if (!updated && expectedStamp !== undefined) throw staleConflict(null, 'This tag');
   if (!updated) throw AppError.notFound('Tag not found');
-  await auditLog(tenantId, 'update', 'tag', updated.id, before ?? null, updated, userId);
   return updated;
 }
 
@@ -496,34 +505,37 @@ export async function removeTags(tenantId: string, transactionId: string, tagIds
   await onLockedTransaction(tenantId, transactionId, expectedUpdatedAt, (tx) => removeTagsIn(tx, tenantId, transactionId, tagIds));
 }
 
+/**
+ * PUT /tags/transactions/:id. One database transaction with the
+ * transaction row locked (U-300: an Idempotency-Key and the MCP step ledger
+ * record the change with it).
+ */
 export async function replaceTags(tenantId: string, transactionId: string, tagIds: string[]) {
-  await assertTransactionInTenant(tenantId, transactionId);
   if (tagIds.length > 0) await assertTagsInTenant(tenantId, tagIds);
 
-  // ADR 0XX §4 — split-level tags are line-authoritative. A 0- or 1-tag
-  // replace is the common single-tag case and must land on every
-  // journal line, not just the legacy junction. Delegating to
-  // `setTransactionLineTag` also takes care of the junction re-sync,
-  // so the dedupe logic below only applies to the legacy multi-tag
-  // path. Once the junction is retired in Phase 10, the multi-tag
-  // branch goes away with it.
-  if (tagIds.length <= 1) {
-    await setTransactionLineTag(tenantId, transactionId, tagIds[0] ?? null);
-    return;
-  }
-
-  // Multi-tag replace: junction-only (legacy). Lines keep whatever
-  // tag they already had — multi-tag-per-line is future work (ADR
-  // 0XX §5.3) and the junction is the only current home for it.
-  const existing = await db.select().from(transactionTags)
-    .where(and(eq(transactionTags.tenantId, tenantId), eq(transactionTags.transactionId, transactionId)));
-  const existingIds = existing.map((r) => r.tagId);
-
-  const toRemove = existingIds.filter((id) => !tagIds.includes(id));
-  if (toRemove.length > 0) await removeTags(tenantId, transactionId, toRemove);
-
-  const toAdd = tagIds.filter((id) => !existingIds.includes(id));
-  if (toAdd.length > 0) await addTags(tenantId, transactionId, toAdd);
+  await onLockedTransaction(tenantId, transactionId, undefined, async (tx) => {
+    // ADR 0XX §4 — split-level tags are line-authoritative. A 0- or 1-tag
+    // replace is the common single-tag case and must land on every
+    // journal line, not just the legacy junction. The line-tag path also
+    // takes care of the junction re-sync, so the dedupe logic below only
+    // applies to the legacy multi-tag path. Once the junction is retired
+    // in Phase 10, the multi-tag branch goes away with it.
+    if (tagIds.length <= 1) {
+      await setLineTagIn(tx, tenantId, transactionId, tagIds[0] ?? null);
+    } else {
+      // Multi-tag replace: junction-only (legacy). Lines keep whatever
+      // tag they already had — multi-tag-per-line is future work (ADR
+      // 0XX §5.3) and the junction is the only current home for it.
+      const existing = await tx.select().from(transactionTags)
+        .where(and(eq(transactionTags.tenantId, tenantId), eq(transactionTags.transactionId, transactionId)));
+      const existingIds = existing.map((r) => r.tagId);
+      await removeTagsIn(tx, tenantId, transactionId, existingIds.filter((id) => !tagIds.includes(id)));
+      const toAdd = tagIds.filter((id) => !existingIds.includes(id));
+      if (toAdd.length > 0) await addTagsIn(tx, tenantId, transactionId, toAdd);
+    }
+    await claimIdempotency(tx);
+    await recordIdempotentEntity(tx, 'transaction', transactionId);
+  });
 }
 
 // ADR 0XX §4 — set a single tag (or clear) on every journal line of a
@@ -546,6 +558,13 @@ export async function setTransactionLineTag(
     const [stampRow] = await tx.select({ updatedAt: transactions.updatedAt }).from(transactions)
       .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, transactionId))).limit(1);
     if (stampRow) checkExpectedStamp('transactions', transactionId, stampRow);
+    await setLineTagIn(tx, tenantId, transactionId, tagId);
+  });
+}
+
+/** setTransactionLineTag's writes, on a transaction whose row the caller locked. */
+async function setLineTagIn(tx: Tx, tenantId: string, transactionId: string, tagId: string | null): Promise<void> {
+  {
     await tx.update(journalLines).set({ tagId })
       .where(and(
         eq(journalLines.tenantId, tenantId),
@@ -575,7 +594,7 @@ export async function setTransactionLineTag(
       await tx.update(tags).set({ usageCount: sql`${tags.usageCount} + 1` })
         .where(and(eq(tags.tenantId, tenantId), eq(tags.id, tagId)));
     }
-  });
+  }
 }
 
 /**

@@ -3199,6 +3199,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -3302,6 +3312,7 @@
         "tags": [
           "accounts"
         ],
+        "x-idempotency": true,
         "x-lan": "workstation",
         "x-mcp": "edit",
         "x-mcp-step": "ledger",
@@ -25891,6 +25902,16 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -25934,6 +25955,7 @@
         "tags": [
           "checks"
         ],
+        "x-idempotency": true,
         "x-lan": "workstation",
         "x-mcp": "edit",
         "x-mcp-step": "ledger",
@@ -30872,6 +30894,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -31262,6 +31294,7 @@
         "tags": [
           "contacts"
         ],
+        "x-idempotency": true,
         "x-lan": "workstation",
         "x-mcp": "edit",
         "x-mcp-step": "ledger",
@@ -33772,6 +33805,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -33863,6 +33906,7 @@
         "tags": [
           "daily-sales"
         ],
+        "x-idempotency": true,
         "x-lan": "workstation",
         "x-mcp": "edit",
         "x-mcp-step": "ledger",
@@ -35617,6 +35661,16 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -35763,6 +35817,7 @@
         "tags": [
           "document-drafts"
         ],
+        "x-idempotency": true,
         "x-lan": "workstation",
         "x-mcp": "edit",
         "x-mcp-step": "ledger",
@@ -48255,6 +48310,16 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -48483,6 +48548,7 @@
         "tags": [
           "items"
         ],
+        "x-idempotency": true,
         "x-lan": "workstation",
         "x-mcp": "edit",
         "x-mcp-step": "ledger",
@@ -61392,6 +61458,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -61928,6 +62004,7 @@
         "tags": [
           "practice"
         ],
+        "x-idempotency": true,
         "x-lan": "workstation",
         "x-mcp": "edit",
         "x-mcp-step": "ledger",
@@ -68172,6 +68249,16 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -68238,6 +68325,7 @@
         "tags": [
           "price-levels"
         ],
+        "x-idempotency": true,
         "x-lan": "workstation",
         "x-mcp": "edit",
         "x-mcp-step": "ledger",
@@ -82704,6 +82792,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -82745,6 +82843,7 @@
         "tags": [
           "tags"
         ],
+        "x-idempotency": true,
         "x-lan": "workstation",
         "x-mcp": "edit",
         "x-mcp-step": "ledger",
@@ -83094,6 +83193,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -83303,6 +83412,7 @@
         "tags": [
           "tags"
         ],
+        "x-idempotency": true,
         "x-lan": "workstation",
         "x-mcp": "edit",
         "x-mcp-step": "ledger",
@@ -106445,6 +106555,16 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -106543,6 +106663,7 @@
         "tags": [
           "unit-sets"
         ],
+        "x-idempotency": true,
         "x-lan": "workstation",
         "x-mcp": "edit",
         "x-mcp-step": "ledger",

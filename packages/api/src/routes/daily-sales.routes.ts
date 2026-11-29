@@ -30,7 +30,7 @@ dailySalesRouter.use(authenticate);
 dailySalesRouter.use(companyContext);
 dailySalesRouter.use(requireResource('daily_sales'));
 
-// Idempotency-Key (idempotency-v1, U-18) on entry create, post and void: the
+// Idempotency-Key (idempotency-v1, U-18) on entry create, edit (U-300), post and void: the
 // readers replay the entry as it is now when no stored response is left.
 const keyedEntryCreate = idempotent({
   successStatus: 201,
@@ -100,7 +100,7 @@ dailySalesRouter.get('/entries/:id', async (req, res) => {
   res.json({ entry: await service.getEntry(req.tenantId, req.params['id']!, req.companyId) });
 });
 
-dailySalesRouter.put('/entries/:id', expectStamp('daily_sales_entries', 'id', { precheck: true }), validate(updateDailySalesEntrySchema), async (req, res) => {
+dailySalesRouter.put('/entries/:id', keyedEntryById, expectStamp('daily_sales_entries', 'id', { precheck: true }), validate(updateDailySalesEntrySchema), async (req, res) => {
   res.json({ entry: await service.updateDraft(req.tenantId, req.params['id']!, req.body, req.userId, req.companyId) });
 });
 

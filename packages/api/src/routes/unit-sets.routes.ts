@@ -4,7 +4,7 @@
 
 // Units of measure (U-161, units-of-measure-v1): unit sets with a base unit
 // and related units with fixed factors. The items resource (units belong to
-// items). Idempotency-Key on create, as items.
+// items). Idempotency-Key on create and edit, as items (edit: U-300).
 
 import { expectStamp } from '../services/stale-context.js';
 import { Router } from 'express';
@@ -63,7 +63,10 @@ unitSetsRouter.get('/:id', describe({
   res.json({ unitSet: await units.getUnitSet(req.tenantId, idOr404(req.params['id']), req.companyId) });
 });
 
-unitSetsRouter.put('/:id', validate(updateUnitSetSchema), describe({
+unitSetsRouter.put('/:id', idempotent({
+  successStatus: 200,
+  replay: async (req) => ({ unitSet: await units.getUnitSet(req.tenantId, idOr404(req.params['id']), req.companyId) }),
+}), validate(updateUnitSetSchema), describe({
   summary: 'Edit a unit set',
   description: 'Response {unitSet}. The set and its units are locked; expectedUpdatedAt (updatedAt as last read) that no longer matches is 409 '
     + 'STALE. units, when sent, is the whole list: kept units by id (an id not in the set is 400 VALIDATION_ERROR), new ones without; a unit '

@@ -56,7 +56,10 @@ priceLevelsRouter.get('/:id', describe({
   res.json({ priceLevel: await priceLevelsService.getById(req.tenantId, req.params['id']!, req.companyId) });
 });
 
-priceLevelsRouter.put('/:id', expectStamp('price_levels', 'id', { precheck: true }), validate(updatePriceLevelSchema), describe({
+priceLevelsRouter.put('/:id', idempotent({
+  successStatus: 200,
+  replay: async (req) => ({ priceLevel: await priceLevelsService.getById(req.tenantId, req.params['id']!, req.companyId) }),
+}), expectStamp('price_levels', 'id', { precheck: true }), validate(updatePriceLevelSchema), describe({
   summary: 'Edit a price level',
   description: `price-levels-v1: omitted fields keep their values; itemPrices sent replaces the whole list. Response {priceLevel}. Errors as create; 404 for another company's. ${rules}`,
   body: updatePriceLevelSchema,

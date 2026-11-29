@@ -99,7 +99,10 @@ contactsRouter.get('/:id', companyContext, describe({
   res.json({ contact });
 });
 
-contactsRouter.put('/:id', companyContext, expectStamp('contacts'), validate(updateContactSchema), async (req, res) => {
+contactsRouter.put('/:id', companyContext, idempotent({
+  successStatus: 200,
+  replay: async (req) => ({ contact: await contactsService.getById(req.tenantId, req.params['id']!) }),
+}), expectStamp('contacts'), validate(updateContactSchema), async (req, res) => {
   const contact = await contactsService.update(req.tenantId, req.params['id']!, req.body, req.userId, req.companyId);
   res.json({ contact });
 });

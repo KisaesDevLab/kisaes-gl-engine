@@ -142,6 +142,8 @@ export async function update(
       updatedAt: new Date(),
     }).where(and(eq(priceLevels.tenantId, tenantId), eq(priceLevels.id, id))).returning();
     if (prices) await writeItemPrices(tx, tenantId, id, prices);
+    // U-300: the edit, its Idempotency-Key and the MCP step commit together.
+    await claimAndRecord(tx, 'price_level', id);
     await auditLog(tenantId, 'update', 'price_level', id, before, { ...row, itemPrices: prices ?? before.itemPrices }, userId, tx);
   });
   return getById(tenantId, id, companyId);

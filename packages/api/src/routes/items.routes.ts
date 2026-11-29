@@ -92,7 +92,10 @@ itemsRouter.get('/:id', describe({
   res.json({ item });
 });
 
-itemsRouter.put('/:id', validate(updateItemSchema), describe({
+itemsRouter.put('/:id', idempotent({
+  successStatus: 200,
+  replay: async (req) => ({ item: await itemsService.getWithFigures(req.tenantId, req.params['id']!, undefined, req.companyId) }),
+}), validate(updateItemSchema), describe({
   summary: 'Edit an item',
   description: 'Response {item}; omitted fields keep their values and the kind rules apply to the result. The row is locked; '
     + 'expectedUpdatedAt (updatedAt as last read) that no longer matches is 409 STALE (details.updatedAt). Moving the kind to or from '

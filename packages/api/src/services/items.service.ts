@@ -260,6 +260,9 @@ export async function update(tenantId: string, id: string, input: UpdateItemInpu
     const [updated] = await tx.update(items).set({ ...set, updatedAt: new Date() })
       .where(and(eq(items.tenantId, tenantId), eq(items.id, id))).returning();
     if (!updated) throw AppError.notFound('Item not found');
+    // U-300: the edit, its Idempotency-Key and the MCP step commit together.
+    await claimIdempotency(tx);
+    await recordIdempotentEntity(tx, 'item', id);
     await auditLog(tenantId, 'update', 'item', id, existing, updated, userId, tx);
     return (await withFigures(tx, tenantId, [updated], companyId))[0]!;
   });

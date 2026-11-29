@@ -352,19 +352,48 @@ describe('mcp-step-ledger-v1', () => {
 // ── Every `ledger` rule records its step ─────────────────────────────
 
 describe('every ledger rule records a step', () => {
-  it('statically: every non-Delete/Void ledger rule takes an Idempotency-Key or is a stamped edit covered by the audit hook', async () => {
+  it('statically: every ledger rule takes an Idempotency-Key (the upload is keyed by its multipart step)', async () => {
     const { MCP_AGENT_RULES } = await import('../desktop/route-classes.js');
     const spec = JSON.parse(fs.readFileSync(fileURLToPath(new URL('../../../../openapi.json', import.meta.url)), 'utf8')) as { paths: Record<string, Record<string, Record<string, unknown>>> };
     const missing: string[] = [];
-    for (const [pattern, cls, step] of MCP_AGENT_RULES) {
-      if (step !== 'ledger' || cls === 'deleteVoid') continue;
+    for (const [pattern, , step] of MCP_AGENT_RULES) {
+      if (step !== 'ledger') continue;
       const [m, p] = pattern.split(' ') as [string, string];
       const op = spec.paths[p]?.[m.toLowerCase()];
       expect(op, pattern).toBeTruthy();
-      if (!op!['x-idempotency'] && cls !== 'edit' && pattern !== 'POST /api/v1/attachments') missing.push(pattern);
+      if (!op!['x-idempotency'] && pattern !== 'POST /api/v1/attachments') missing.push(pattern);
     }
     expect(missing).toEqual([]);
   });
+
+  // Records made by a person for the edit cases (created once, on first use).
+  const fx: Record<string, string> = {};
+  const once = async (k: string, make: () => Promise<string>): Promise<string> => (fx[k] ??= await make());
+  const made = async (r: Promise<Res>, pick: (j: Record<string, any>) => string): Promise<string> => {
+    const res = await r;
+    expect(res.status, JSON.stringify(res.json)).toBeLessThan(300);
+    return pick(res.json);
+  };
+  const u6 = () => crypto.randomUUID().slice(0, 6);
+  const itemId = () => once('item', () => made(call('POST', '/api/v1/items', { name: `Edit item ${u6()}`, incomeAccountId: revenueId, unitPrice: '10.00' }), (j) => j['item'].id));
+  const levelId = () => once('level', () => made(call('POST', '/api/v1/price-levels', { name: `Edit level ${u6()}`, percent: '2' }), (j) => j['priceLevel'].id));
+  const unitSetId = () => once('unitSet', () => made(call('POST', '/api/v1/unit-sets', { name: `Edit set ${u6()}`, baseUnitName: 'each', units: [] }), (j) => j['unitSet'].id));
+  const tagId = () => once('tag', () => made(call('POST', '/api/v1/tags', { name: `Edit tag ${u6()}` }), (j) => j['tag'].id));
+  const depositId = () => once('deposit', () => made(call('POST', '/api/v1/transactions', { txnType: 'deposit', txnDate: '2026-05-20', depositToAccountId: bankId, lines: [{ accountId: revenueId, amount: '3.00' }] }), (j) => j['transaction'].id));
+  const queuedCheckId = () => once('check', () => made(call('POST', '/api/v1/checks', { bankAccountId: bankId, payeeNameOnCheck: 'Memo Co', txnDate: '2026-05-21', amount: '4.00', printLater: true, lines: [{ accountId: expenseId, amount: '4.00' }] }), (j) => (j['check'] ?? j['transaction']).id));
+  const templateId = () => once('template', () => made(call('POST', '/api/v1/daily-sales/templates', { name: `Edit template ${u6()}` }), (j) => j['template'].id));
+  const salesEntryId = async () => once('entry', async () => made(call('POST', '/api/v1/daily-sales/entries', { templateId: await templateId(), businessDate: '2026-05-22' }), (j) => j['entry'].id));
+  const ruleId = () => once('rule', () => made(call('POST', '/api/v1/practice/conditional-rules', {
+    name: `Edit rule ${u6()}`, conditions: { type: 'group', op: 'AND', children: [{ type: 'leaf', field: 'descriptor', operator: 'contains', value: 'TEA' }] },
+    actions: [{ type: 'set_account', accountId: expenseId }] }), (j) => j['id']));
+  const draft = async (): Promise<{ id: string; updatedAt: string }> => {
+    const id = crypto.randomUUID();
+    await q(`INSERT INTO document_drafts (id, tenant_id, company_id, content_sha256, status) VALUES ($1, $2, $3, $4, 'new')`,
+      [id, tenantId, companyId, crypto.randomBytes(32).toString('hex')]);
+    const g = await call('GET', `/api/v1/document-drafts/${id}`);
+    expect(g.status, JSON.stringify(g.json)).toBe(200);
+    return { id, updatedAt: g.json['draft'].updatedAt };
+  };
 
   // Run as an agent through a bound action: each answers 2xx and leaves its step row.
   const cases: Array<[string, () => Promise<{ path: string; body?: unknown }>]> = [
@@ -381,10 +410,26 @@ describe('every ledger rule records a step', () => {
     ['POST /api/v1/practice/conditional-rules', async () => ({ path: '/api/v1/practice/conditional-rules', body: {
       name: `Rule ${crypto.randomUUID().slice(0, 6)}`, conditions: { type: 'group', op: 'AND', children: [{ type: 'leaf', field: 'descriptor', operator: 'contains', value: 'COFFEE' }] },
       actions: [{ type: 'set_account', accountId: expenseId }] } })],
+    // Edits (U-300 gap): each records its step in the edit's own transaction, with its Idempotency-Key claimed.
+    ['PUT /api/v1/items/{id}', async () => ({ path: `/api/v1/items/${await itemId()}`, body: { description: `Edited ${u6()}` } })],
+    ['PUT /api/v1/price-levels/{id}', async () => ({ path: `/api/v1/price-levels/${await levelId()}`, body: { percent: '3' } })],
+    ['PUT /api/v1/unit-sets/{id}', async () => ({ path: `/api/v1/unit-sets/${await unitSetId()}`, body: { name: `Edited set ${u6()}` } })],
+    ['PUT /api/v1/tags/{id}', async () => ({ path: `/api/v1/tags/${await tagId()}`, body: { description: `Edited ${u6()}` } })],
+    ['PUT /api/v1/tags/transactions/{id}', async () => ({ path: `/api/v1/tags/transactions/${await depositId()}`, body: { tagIds: [await tagId()] } })],
+    ['PATCH /api/v1/checks/{id}/memo', async () => ({ path: `/api/v1/checks/${await queuedCheckId()}/memo`, body: { printedMemo: `Memo ${u6()}` } })],
+    ['POST /api/v1/daily-sales/entries', async () => ({ path: '/api/v1/daily-sales/entries', body: { templateId: await templateId(), businessDate: '2026-05-23' } })],
+    ['PUT /api/v1/daily-sales/entries/{id}', async () => ({ path: `/api/v1/daily-sales/entries/${await salesEntryId()}`, body: { notes: `Edited ${u6()}` } })],
+    ['PUT /api/v1/document-drafts/{id}', async () => {
+      const d = await draft();
+      return { path: `/api/v1/document-drafts/${d.id}`, body: { expectedUpdatedAt: d.updatedAt, status: 'ready', docReference: 'INV-9' } };
+    }],
+    ['PUT /api/v1/practice/conditional-rules/{id}', async () => ({ path: `/api/v1/practice/conditional-rules/${await ruleId()}`, body: { name: `Edited rule ${u6()}` } })],
   ];
   it.each(cases)('%s', async (pattern, build) => {
     const { __mcpStepDiagnostics } = await import('../services/mcp-step-ledger.js');
+    const { __idempotencyDiagnostics } = await import('../services/idempotency.service.js');
     __mcpStepDiagnostics.unrecorded.length = 0;
+    __idempotencyDiagnostics.unclaimed.length = 0;
     const [method] = pattern.split(' ') as [string];
     const { path: p, body } = await build();
     const text = body === undefined ? undefined : JSON.stringify(body);
@@ -392,8 +437,12 @@ describe('every ledger rule records a step', () => {
     const r = await send(ag, method, p, text, hdr(id, 0));
     expect(r.status, JSON.stringify(r.json)).toBeGreaterThanOrEqual(200);
     expect(r.status, JSON.stringify(r.json)).toBeLessThan(300);
-    await vi.waitFor(async () => expect((await actionRow(id)).status).toBe('done'));
-    expect((await stepRows(id)).length).toBe(1);
+    // Recorded in the posting transaction: done when the response arrives, with the record's id.
+    expect((await actionRow(id)).status).toBe('done');
+    const rows = await stepRows(id);
+    expect(rows.length).toBe(1);
+    expect(rows[0]!.entity_ids.length, pattern).toBeGreaterThan(0);
     expect(__mcpStepDiagnostics.unrecorded).toEqual([]);
+    expect(__idempotencyDiagnostics.unclaimed).toEqual([]);
   });
 });
