@@ -55,7 +55,10 @@ export async function mcpAutoBind(db: typeof Db, key: string | undefined, method
     WHERE k.key_hash = ${hash} AND u.user_type = 'agent'`);
   const k = r.rows[0];
   if (!k || !k.allowed_companies) return {};
+  // An earlier auto-bound write the engine refused leaves its row applying; close it, so it never
+  // holds a later revoke open (a revoke waits for applying rows).
+  await db.execute(sql`UPDATE mcp_actions SET status = 'rejected' WHERE connection_id = ${k.user_id} AND status = 'applying' AND summary = 'auto-bind'`);
   const id = await seedApplying(db, { tenantId: k.tenant_id, companyId: k.allowed_companies, connectionId: k.user_id },
-    [{ method, path, body: bodyText ?? null }]);
+    [{ method, path, body: bodyText ?? null }], { summary: 'auto-bind' });
   return stepHeaders(id, 0);
 }

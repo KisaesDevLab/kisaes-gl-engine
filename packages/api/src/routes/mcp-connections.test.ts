@@ -205,11 +205,12 @@ describe('agent principals (U-297)', () => {
       `SELECT entity_id, user_id, origin, action_id FROM audit_log WHERE tenant_id = $1 AND entity_type = 'contact' AND entity_id IN ($2, $3)`,
       [tenantId, made.json['contact'].id, human.json['contact'].id]);
     expect(rows).toEqual(expect.arrayContaining([
-      { entity_id: made.json['contact'].id, user_id: admin.id, origin: `mcp:${admin.id}`, action_id: null },
+      // mcp-step-ledger-v1: an agent write names its action, and its audit rows carry it.
+      { entity_id: made.json['contact'].id, user_id: admin.id, origin: `mcp:${admin.id}`, action_id: expect.stringMatching(/^[0-9a-f-]{36}$/) },
       { entity_id: human.json['contact'].id, user_id: ownerId, origin: null, action_id: null },
     ]));
     const audit = await call('GET', `/api/v1/audit-log?entity_id=${made.json['contact'].id}`);
-    expect(audit.json['data'][0]).toMatchObject({ origin: `mcp:${admin.id}`, action_id: null });
+    expect(audit.json['data'][0]).toMatchObject({ origin: `mcp:${admin.id}`, action_id: expect.stringMatching(/^[0-9a-f-]{36}$/) });
   });
 
   it('an owner-role agent never passes the Q-332 powers', async () => {
