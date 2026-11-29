@@ -48766,6 +48766,18 @@
                       "items": {
                         "additionalProperties": true,
                         "properties": {
+                          "companyId": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "agent-allow-list-v1: the one company the connection works in (the X-Company-Id of the Admin who made it); null for one made before, which gets 403 MCP_OFF until made again."
+                          },
                           "createdAt": {
                             "type": [
                               "string",
@@ -48813,6 +48825,7 @@
                         "required": [
                           "id",
                           "name",
+                          "companyId",
                           "role",
                           "templateId",
                           "isActive",
@@ -48853,7 +48866,7 @@
         "x-lan": "host"
       },
       "post": {
-        "description": "Session only, team_management. The key (apiKey) is returned once and never again. The agent cannot sign in; its role is read live on every request. 400 AGENT_TEMPLATE_ROLE when templateId is sent without role bookkeeper.",
+        "description": "Session only, team_management. The key (apiKey) is returned once and never again. The agent cannot sign in; its role is read live on every request. 400 AGENT_TEMPLATE_ROLE when templateId is sent without role bookkeeper. The connection is bound to the company named by X-Company-Id (agent-allow-list-v1): every request it makes runs there.",
         "operationId": "post_api_v1_mcp_connections",
         "requestBody": {
           "content": {
@@ -48911,6 +48924,18 @@
                     "connection": {
                       "additionalProperties": true,
                       "properties": {
+                        "companyId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "agent-allow-list-v1: the one company the connection works in (the X-Company-Id of the Admin who made it); null for one made before, which gets 403 MCP_OFF until made again."
+                        },
                         "createdAt": {
                           "type": [
                             "string",
@@ -48958,6 +48983,7 @@
                       "required": [
                         "id",
                         "name",
+                        "companyId",
                         "role",
                         "templateId",
                         "isActive",
