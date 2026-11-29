@@ -473,6 +473,13 @@ export function routeClassExtensions(method: string, path: string): Record<`x-${
   const ext: Record<`x-${string}`, string> = { 'x-lan': lanClassOf(method, path) };
   const stale = staleClassOf(method, path);
   if (stale) ext['x-stale'] = stale;
+  // U-299 (agent-allow-list-v1): the MCP action class and step kind of an
+  // operation an agent may call; absent means refused for agents.
+  const agent = mcpAgentRuleOf(method, path, { template: true });
+  if (agent) {
+    ext['x-mcp'] = agent.cls;
+    ext['x-mcp-step'] = agent.stepKind;
+  }
   return ext;
 }
 
@@ -539,27 +546,27 @@ const DV = 'deleteVoid' as const;
 const SP = 'sendPrint' as const;
 
 export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, McpStepKind]> = [
-  // Accounts (a list), registers.
+  // Accounts (a list), registers. DELETE on accounts, contacts and items makes the record inactive (never a hard delete).
   ['GET /api/v1/accounts', RD, 'none'], ['GET /api/v1/accounts/{id}', RD, 'none'],
   ['GET /api/v1/accounts/{id}/ledger', RD, 'none'], ['GET /api/v1/accounts/{id}/register', RD, 'none'],
   ['GET /api/v1/accounts/{id}/register/summary', RD, 'none'],
-  ['POST /api/v1/accounts', CR, 'ledger'], ['PUT /api/v1/accounts/{id}', ED, 'ledger'], ['DELETE /api/v1/accounts/{id}', DV, 'ledger'],
+  ['POST /api/v1/accounts', CR, 'ledger'], ['PUT /api/v1/accounts/{id}', ED, 'ledger'], ['DELETE /api/v1/accounts/{id}', DV, 'setIdem'],
   // Contacts (customers, vendors).
   ['GET /api/v1/contacts', RD, 'none'], ['GET /api/v1/contacts/{id}', RD, 'none'],
   ['GET /api/v1/contacts/{id}/transactions', RD, 'none'], ['GET /api/v1/contacts/{id}/suggest-account', RD, 'none'],
-  ['POST /api/v1/contacts', CR, 'ledger'], ['PUT /api/v1/contacts/{id}', ED, 'ledger'], ['DELETE /api/v1/contacts/{id}', DV, 'ledger'],
+  ['POST /api/v1/contacts', CR, 'ledger'], ['PUT /api/v1/contacts/{id}', ED, 'ledger'], ['DELETE /api/v1/contacts/{id}', DV, 'setIdem'],
   // Items, price levels, units of measure, payment terms.
   ['GET /api/v1/items', RD, 'none'], ['GET /api/v1/items/{id}', RD, 'none'], ['GET /api/v1/items/reorder-alerts', RD, 'none'],
-  ['POST /api/v1/items', CR, 'ledger'], ['PUT /api/v1/items/{id}', ED, 'ledger'], ['DELETE /api/v1/items/{id}', DV, 'ledger'],
+  ['POST /api/v1/items', CR, 'ledger'], ['PUT /api/v1/items/{id}', ED, 'ledger'], ['DELETE /api/v1/items/{id}', DV, 'setIdem'],
   ['GET /api/v1/price-levels', RD, 'none'], ['GET /api/v1/price-levels/{id}', RD, 'none'],
-  ['POST /api/v1/price-levels', CR, 'ledger'], ['PUT /api/v1/price-levels/{id}', ED, 'ledger'], ['DELETE /api/v1/price-levels/{id}', DV, 'ledger'],
+  ['POST /api/v1/price-levels', CR, 'ledger'], ['PUT /api/v1/price-levels/{id}', ED, 'ledger'],
   ['GET /api/v1/unit-sets', RD, 'none'], ['GET /api/v1/unit-sets/{id}', RD, 'none'],
-  ['POST /api/v1/unit-sets', CR, 'ledger'], ['PUT /api/v1/unit-sets/{id}', ED, 'ledger'], ['DELETE /api/v1/unit-sets/{id}', DV, 'ledger'],
+  ['POST /api/v1/unit-sets', CR, 'ledger'], ['PUT /api/v1/unit-sets/{id}', ED, 'ledger'],
   ['GET /api/v1/payment-terms', RD, 'none'],
   // Tags.
   ['GET /api/v1/tags', RD, 'none'], ['GET /api/v1/tags/{id}', RD, 'none'], ['GET /api/v1/tags/{id}/usage', RD, 'none'],
   ['GET /api/v1/tags/groups/list', RD, 'none'], ['GET /api/v1/tags/usage-summary', RD, 'none'],
-  ['POST /api/v1/tags', CR, 'ledger'], ['PUT /api/v1/tags/{id}', ED, 'ledger'], ['DELETE /api/v1/tags/{id}', DV, 'ledger'],
+  ['POST /api/v1/tags', CR, 'ledger'], ['PUT /api/v1/tags/{id}', ED, 'ledger'],
   ['PUT /api/v1/tags/transactions/{id}', ED, 'ledger'],
   // Transactions: journal entries, transfers, deposits, expenses, card charges, owner money, loan payments.
   ['GET /api/v1/transactions', RD, 'none'], ['GET /api/v1/transactions/{id}', RD, 'none'],
@@ -623,7 +630,7 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   ['POST /api/v1/daily-sales/entries/preview', RD, 'none'],
   ['POST /api/v1/daily-sales/entries', CR, 'ledger'], ['POST /api/v1/daily-sales/entries/{id}/post', CR, 'ledger'],
   ['PUT /api/v1/daily-sales/entries/{id}', ED, 'ledger'],
-  ['POST /api/v1/daily-sales/entries/{id}/void', DV, 'ledger'], ['DELETE /api/v1/daily-sales/entries/{id}', DV, 'ledger'],
+  ['POST /api/v1/daily-sales/entries/{id}/void', DV, 'ledger'],
   // Bank feed: lines, accept (and split), bank rules.
   ['GET /api/v1/banking/feed', RD, 'none'], ['GET /api/v1/banking/feed/counts', RD, 'none'],
   ['GET /api/v1/banking/feed/suggest-account', RD, 'none'], ['GET /api/v1/banking/feed/accept-groups/{id}', RD, 'none'],
@@ -633,7 +640,6 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   ['GET /api/v1/practice/conditional-rules', RD, 'none'], ['GET /api/v1/practice/conditional-rules/{id}', RD, 'none'],
   ['GET /api/v1/practice/conditional-rules/bank-source-accounts', RD, 'none'],
   ['POST /api/v1/practice/conditional-rules', CR, 'ledger'], ['PUT /api/v1/practice/conditional-rules/{id}', ED, 'ledger'],
-  ['DELETE /api/v1/practice/conditional-rules/{id}', DV, 'ledger'],
   // Reconciliation: status, start (with charges), ticks, finish; statements.
   ['GET /api/v1/banking/reconciliations', RD, 'none'], ['GET /api/v1/banking/reconciliations/{id}', RD, 'none'],
   ['GET /api/v1/banking/reconciliations/{id}/proof', RD, 'none'],
@@ -677,14 +683,9 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   ['GET /api/v1/report-builder/definition-groups', RD, 'none'], ['GET /api/v1/report-builder/fields', RD, 'none'],
   ['GET /api/v1/report-builder/starters', RD, 'none'],
   ['POST /api/v1/report-builder/run', RD, 'none'], ['POST /api/v1/report-builder/run/detail', RD, 'none'],
-  // Dashboard, the change feed, audit trail, and small reads the forms need.
-  ...['account-balances', 'action-items', 'banking-health', 'budget-performance', 'cash-position', 'payables', 'receivables',
-    'snapshot', 'summary', 'trend'].map((d) => [`GET /api/v1/dashboard/${d}`, RD, 'none'] as const),
-  ['GET /api/v1/changes', RD, 'none'], ['GET /api/v1/ledger-version', RD, 'none'], ['GET /api/v1/audit-log', RD, 'none'],
-  ['GET /api/v1/billable-costs', RD, 'none'], ['GET /api/v1/estimates', RD, 'none'], ['GET /api/v1/feature-flags', RD, 'none'],
-  // Form numbers: read the next one, claim it for a form being entered.
+  // The audit trail; the next form numbers.
+  ['GET /api/v1/audit-log', RD, 'none'],
   ['GET /api/v1/document-numbers', RD, 'none'], ['GET /api/v1/document-numbers/next', RD, 'none'],
-  ['POST /api/v1/document-numbers/claim', CR, 'ledger'],
 ];
 
 /**
@@ -846,9 +847,14 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   'WRITE /api/v1/report-builder/definition-groups': 'saved reports are company setup',
   'WRITE /api/v1/report-builder/definition-groups/*': 'saved reports are company setup',
   'POST /api/v1/report-builder/draft': 'the engine AI',
-  'GET /api/v1/dashboard/tax-estimates': 'firm tool', 'POST /api/v1/dashboard/tax-estimates/**': 'firm tool',
-  'POST /api/v1/estimates': 'not an MCP tool', 'POST /api/v1/estimates/*/convert': 'not an MCP tool',
   'PUT /api/v1/document-numbers/*': 'numbering settings (company settings, Q-A11f)',
+  'POST /api/v1/document-numbers/claim': 'a claim records no entity for the U-300 step ledger; revisit with U-300',
+  'DELETE /api/v1/tags/*': 'deletes the tag (Lists: inactivate only)', 'DELETE /api/v1/price-levels/*': 'deletes the level (Lists: inactivate only)',
+  'DELETE /api/v1/unit-sets/*': 'deletes the set (Lists: inactivate only)', 'DELETE /api/v1/daily-sales/entries/*': 'daily sales: void only',
+  'DELETE /api/v1/practice/conditional-rules/*': 'bank rules: no delete in the tool matrix',
+  '* /api/v1/dashboard/**': 'not an MCP tool (reports are)', 'GET /api/v1/changes': 'the whole-file change feed (desktop host)',
+  'GET /api/v1/ledger-version': 'desktop host cache probe', 'GET /api/v1/feature-flags': 'desktop host',
+  '* /api/v1/estimates/**': 'estimates are not an MCP tool', 'GET /api/v1/billable-costs': 'not an MCP tool',
   // Probes and routes that never take an API key.
   '* /health': 'probe', '* /ping': 'probe', '* /api/health': 'probe', '* /api/ping': 'probe',
   '* /api/v1/health': 'probe', '* /api/v1/ping': 'probe',

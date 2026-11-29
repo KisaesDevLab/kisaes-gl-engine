@@ -86,7 +86,7 @@ tbRouter.use(requireResource('trial_balance'));
 // name): closing date, seed pinning, and custom codes are owner-level
 // acts. Bookkeeper/accountant staff do TB work but don't reshape the
 // firm's code library.
-function requireTenantOwnerForTb(req: Request, _res: Response, next: NextFunction) {
+export function requireTenantOwnerForTb(req: Request, _res: Response, next: NextFunction) {
   // U-297 / Q-332: an AI connection is never the firm administrator.
   if (isAgentPrincipal(req)) {
     next(agentNotAllowed());

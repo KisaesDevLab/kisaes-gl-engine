@@ -319,6 +319,33 @@ describe('agent principals (U-297)', () => {
   });
 });
 
+describe('the Q-332 predicates behind the agent gate (U-297)', () => {
+  // The U-299 gate refuses these routes first; the predicates must still say no on their own.
+  type Req = import('express').Request;
+  const agentOwner = { userId: crypto.randomUUID(), userRole: 'owner', isSuperAdmin: false, principalKind: 'agent' } as const;
+  const humanOwner = { userId: crypto.randomUUID(), userRole: 'owner', isSuperAdmin: false } as const;
+  const guard = (fn: (req: Req, res: import('express').Response, next: (e?: unknown) => void) => void, req: object) => {
+    let out: unknown = 'not called';
+    fn(req as Req, {} as import('express').Response, (e?: unknown) => { out = e ?? null; });
+    return out;
+  };
+
+  it('closing date admin, team_management, TB owner and reconcile undo are false for an owner-role agent', async () => {
+    const cps = await import('../services/closing-password.service.js');
+    expect(cps.isClosingDateAdmin(agentOwner)).toBe(false);
+    expect(cps.isClosingDateAdmin(humanOwner)).toBe(true);
+    const fc = await import('../middleware/firm-capabilities.js');
+    expect(await fc.hasTenantOwnerPower(agentOwner as unknown as Req, 'team_management')).toBe(false);
+    expect(await fc.hasTenantOwnerPower(humanOwner as unknown as Req, 'team_management')).toBe(true);
+    const { requireTenantOwnerForTb } = await import('./tb.routes.js');
+    const { requireReconcileAdmin } = await import('./banking.routes.js');
+    for (const g of [requireTenantOwnerForTb, requireReconcileAdmin]) {
+      expect(guard(g, agentOwner)).toMatchObject({ statusCode: 403, code: 'AGENT_NOT_ALLOWED' });
+      expect(guard(g, humanOwner)).toBeNull();
+    }
+  });
+});
+
 describe('principal store (U-297)', () => {
   it('stamps action_id once a validated action is named, and leaves human rows alone', async () => {
     const pc = await import('../services/principal-context.js');

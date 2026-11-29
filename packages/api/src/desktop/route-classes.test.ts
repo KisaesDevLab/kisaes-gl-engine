@@ -320,6 +320,17 @@ describe('MCP agent rules (U-299, agent-allow-list-v1)', () => {
     expect(wrong).toEqual([]);
   });
 
+  it('the spec carries x-mcp / x-mcp-step on exactly the operations an agent may call', () => {
+    const wrong: string[] = [];
+    for (const o of ops) {
+      const rule = mcpAgentRuleOf(o.method, o.path, { template: true });
+      const ext = o.op as Operation & { 'x-mcp'?: string; 'x-mcp-step'?: string };
+      if ((ext['x-mcp'] ?? null) !== (rule?.cls ?? null) || (ext['x-mcp-step'] ?? null) !== (rule?.stepKind ?? null)) wrong.push(key(o));
+    }
+    expect(wrong).toEqual([]);
+    expect(ops.filter((o) => (o.op as { 'x-mcp'?: string })['x-mcp']).length).toBeGreaterThan(200);
+  });
+
   it('is default refuse: an unknown route, any method, is refused; a literal sibling of {id} is not captured (T2)', () => {
     for (const m of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
       expect(mcpAgentRuleOf(m, '/api/v1/no-such-family'), m).toBeNull();
