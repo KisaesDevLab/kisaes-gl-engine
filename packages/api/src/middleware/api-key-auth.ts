@@ -10,6 +10,7 @@ import { apiKeys, users, userTenantAccess } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import { assertUserUsable } from './principal-check.js';
 import { agentOrigin } from '../services/principal-context.js';
+import { assertAgentCredentialLive, runAgentGate } from '../services/agent-gate.js';
 
 function hashKey(key: string): string {
   return crypto.createHash('sha256').update(key).digest('hex');
@@ -39,36 +40,46 @@ export async function apiKeyAuth(req: Request, _res: Response, next: NextFunctio
     throw AppError.unauthorized('Invalid API key');
   }
 
-  if (!record.isActive) {
-    throw AppError.unauthorized('API key has been revoked');
-  }
-
-  if (record.expiresAt && new Date() > record.expiresAt) {
-    throw AppError.unauthorized('API key has expired');
-  }
-
-  // The key is only as alive as its owner: a deactivated (offboarded) user
-  // must not keep API access through a key issued while they were active —
-  // JWT auth enforces the same check on every request.
-  // Security review S3: and while the owner must choose a new password (U-230), the key waits too.
   const owner = await db.query.users.findFirst({ where: eq(users.id, record.userId) });
-  assertUserUsable(req, owner);
-  if (!owner) throw AppError.unauthorized('Account is deactivated');
 
   // U-297 (agent-principal-v1): an agent user's key never replays the role
   // stored on the key. The role is read live from the agent's access row for
   // the key's company (falling back to users.role, as refresh() does), so a
-  // role or template change in Team applies on the agent's next request, and
-  // a removed access row ends the key at once.
+  // role or template change in Team applies on the agent's next request.
+  // U-299 (agent-allow-list-v1): a removed connection (key, user or access
+  // off) is 403 MCP_OFF, and every agent request then passes the agent gate
+  // (services/agent-gate.ts): company binding and the allow-list.
   let role = record.role;
-  const isAgent = owner.userType === 'agent';
+  const isAgent = owner?.userType === 'agent';
+  let agentCompanyId: string | null = null;
   if (isAgent) {
     const access = await db.query.userTenantAccess.findFirst({
       where: and(eq(userTenantAccess.userId, owner.id), eq(userTenantAccess.tenantId, record.tenantId)),
     });
-    if (!access || !access.isActive) throw AppError.unauthorized('This AI connection was removed.', 'AGENT_REVOKED');
-    role = access.role || owner.role;
+    agentCompanyId = assertAgentCredentialLive({
+      keyActive: record.isActive === true,
+      keyExpired: !!record.expiresAt && new Date() > record.expiresAt,
+      userActive: owner.isActive === true,
+      accessActive: access?.isActive === true,
+      boundCompanyId: record.allowedCompanies ?? null,
+    });
+    role = access!.role || owner.role;
+  } else {
+    if (!record.isActive) {
+      throw AppError.unauthorized('API key has been revoked');
+    }
+
+    if (record.expiresAt && new Date() > record.expiresAt) {
+      throw AppError.unauthorized('API key has expired');
+    }
+
+    // The key is only as alive as its owner: a deactivated (offboarded) user
+    // must not keep API access through a key issued while they were active —
+    // JWT auth enforces the same check on every request.
+    // Security review S3: and while the owner must choose a new password (U-230), the key waits too.
+    assertUserUsable(req, owner);
   }
+  if (!owner) throw AppError.unauthorized('Account is deactivated');
 
   // Set request context
   req.userId = record.userId;
@@ -85,6 +96,8 @@ export async function apiKeyAuth(req: Request, _res: Response, next: NextFunctio
   req.isSuperAdmin = false;
   req.impersonating = undefined;
   req.authKind = 'api_key';
+
+  if (isAgent) await runAgentGate(req, agentCompanyId!);
 
   // Update last used — log failures instead of silently swallowing
   db.update(apiKeys).set({ lastUsedAt: new Date() })
