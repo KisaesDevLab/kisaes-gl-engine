@@ -7,7 +7,8 @@
 --                     Delete-Void / Send-Print switches (Q-327, Q-329) and a
 --                     Require review per write class; `generation` rises on
 --                     every settings or connection change (restore detection).
---                     No row = MCP off.
+--                     No row = MCP off; a new row starts as Q-328 says
+--                     (Read on, writes off, review on) with MCP still off.
 --   mcp_connections   one per agent user (the connection id IS the agent user
 --                     id): confirm-again after a restore, pending revoke.
 --   mcp_actions       one proposal: its steps (method, concrete path, body
@@ -24,7 +25,7 @@ CREATE TABLE IF NOT EXISTS mcp_settings (
   company_id uuid PRIMARY KEY,
   tenant_id uuid NOT NULL,
   enabled boolean NOT NULL DEFAULT false,
-  read_on boolean NOT NULL DEFAULT false,
+  read_on boolean NOT NULL DEFAULT true,
   create_on boolean NOT NULL DEFAULT false,
   edit_on boolean NOT NULL DEFAULT false,
   delete_void_on boolean NOT NULL DEFAULT false,

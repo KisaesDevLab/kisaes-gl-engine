@@ -1,0 +1,268 @@
+// Copyright 2026 Kisaes LLC
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
+
+/**
+ * AI connection Activity (U-300, mcp-store-v1).
+ *
+ *   /api/v1/mcp-settings   GET, PUT       the company's MCP switches (session; PUT needs team_management)
+ *   /api/v1/mcp-actions    POST           propose (agent)
+ *                          GET            list (session: the company; agent: its own rows)
+ *     /{id}                GET            one row with its payload
+ *     /{id}/claim|release  POST           a person opens it in a form / closes the form (session)
+ *     /{id}/accept|reject  POST           a person decides (session)
+ *     /{id}/apply|fail     POST           the agent starts applying / reports a failure (agent, own row)
+ *     /after-restore       POST           accepted | applying -> interrupted; connections confirm again (session, team_management)
+ *
+ * Session routes refuse every API key (403 SESSION_AUTH_REQUIRED) and agents
+ * (403 AGENT_NOT_ALLOWED). Agent routes refuse people (403 MCP_AGENT_ONLY).
+ * Agents reach only the rows of their own connection (another row is 404).
+ */
+
+import { Router, type Request, type Response, type NextFunction } from 'express';
+import { z } from 'zod';
+import { authenticate, requireSessionAuth } from '../middleware/auth.js';
+import { requireTenantCapability } from '../middleware/firm-capabilities.js';
+import { validate } from '../middleware/validate.js';
+import { companyContext } from '../middleware/company.js';
+import { describe } from '../middleware/describe.js';
+import { AppError } from '../utils/errors.js';
+import { isAgentPrincipal, refuseAgentPrincipal } from '../services/principal-context.js';
+import { db } from '../db/index.js';
+import * as store from '../services/mcp-store.service.js';
+
+function noClient(req: Request, _res: Response, next: NextFunction): void {
+  if (req.userType === 'client') throw AppError.notFound('Not found');
+  next();
+}
+const human = [requireSessionAuth, refuseAgentPrincipal, noClient];
+const admin = [...human, requireTenantCapability('team_management', 'Only the Admin can change AI connection settings')];
+
+function agentOnly(req: Request, _res: Response, next: NextFunction): void {
+  if (!isAgentPrincipal(req)) throw AppError.forbidden('Only an AI connection proposes or applies changes.', 'MCP_AGENT_ONLY');
+  next();
+}
+
+/** 256 KB per proposal (plan §7), whatever the global JSON limit. */
+function proposeSize(req: Request, _res: Response, next: NextFunction): void {
+  const declared = Number(req.headers['content-length'] ?? NaN);
+  const size = Number.isFinite(declared) ? declared : Buffer.byteLength(JSON.stringify(req.body ?? null), 'utf8');
+  if (size > store.MCP_PROPOSE_MAX_BYTES) {
+    throw new AppError(413, 'This change is too large (256 KB at most).', 'MCP_PAYLOAD_TOO_LARGE');
+  }
+  next();
+}
+
+const idParams = z.object({ id: z.string().uuid() });
+function idOf(req: Request): string {
+  const id = req.params['id']!;
+  if (!z.string().uuid().safeParse(id).success) throw AppError.notFound('Change not found');
+  return id;
+}
+
+// ── Schemas ──────────────────────────────────────────────────────────
+
+const reviewSchema = z.object({ create: z.boolean(), edit: z.boolean(), deleteVoid: z.boolean(), sendPrint: z.boolean() });
+const settingsView = z.object({
+  enabled: z.boolean(), read: z.boolean(), create: z.boolean(), edit: z.boolean(), deleteVoid: z.boolean(), sendPrint: z.boolean(),
+  review: reviewSchema,
+  generation: z.string().describe('bigint as text; rises on every settings or connection change and on after-restore (restore detection). "0" before the first.'),
+  deleteVoidAvailable: z.boolean().describe('false until the engine reports txn-reinstate-v1; deleteVoid cannot be turned on before.'),
+});
+export const settingsInputSchema = z.object({
+  enabled: z.boolean().optional(), read: z.boolean().optional(), create: z.boolean().optional(), edit: z.boolean().optional(),
+  deleteVoid: z.boolean().optional(), sendPrint: z.boolean().optional(), review: reviewSchema.partial().strict().optional(),
+}).strict();
+
+const stepView = z.object({
+  method: z.string(), path: z.string().describe('Concrete path; a segment {step:N} is the first entity id step N recorded.'),
+  template: z.string().describe('The MCP_AGENT_RULES row it matched.'),
+  cls: z.enum(['read', 'create', 'edit', 'deleteVoid', 'sendPrint']), stepKind: z.enum(['ledger', 'setIdem', 'none']),
+  contentType: z.enum(['json', 'multipart', 'none']),
+  bodySha256: z.string().describe('SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).'),
+  body: z.string().nullable().optional().describe('The exact body text to send; only on one row reads.'),
+  fileName: z.string().nullable(),
+});
+const actionView = z.object({
+  id: z.string().uuid(), connectionId: z.string().uuid(),
+  status: z.enum(store.MCP_STATUSES), classes: z.array(z.string()),
+  summary: z.string().nullable(), steps: z.array(stepView).nullable(),
+  payload: z.string().nullable().optional().describe('Engine-built JSON text {summary, steps:[{method, path, body, file}], before}; the Waiting detail renders only this.'),
+  payloadSha256: z.string().describe('SHA-256 hex of payload (UTF-8); Accept sends it back.'),
+  before: z.string().nullable().optional(),
+  reason: z.string().nullable(), refusedReason: z.string().nullable(), nextStep: z.number().int(),
+  stepsDone: z.array(z.object({ step: z.number().int(), entityType: z.string().nullable(), entityIds: z.array(z.string().uuid()) })),
+  claimedBy: z.string().uuid().nullable(), claimedAt: z.string().nullable(),
+  acceptedBy: z.string().uuid().nullable(), acceptedAt: z.string().nullable(),
+  createdAt: z.string().nullable(), updatedAt: z.string().nullable(),
+  hidden: z.boolean().describe('S7: the row touches an account hidden from the viewer; summary, steps, payload and before are null.'),
+});
+const actionResponse = z.object({ action: actionView });
+
+export const proposeSchema = z.object({
+  summary: z.string().trim().min(1).max(200),
+  steps: z.array(z.object({
+    method: z.enum(['POST', 'PUT', 'PATCH', 'DELETE']),
+    path: z.string().min(8).max(2000),
+    body: z.string().nullable().optional().describe('The exact JSON text the bridge will send (amounts as strings).'),
+    file: z.object({ sha256: z.string().regex(/^[0-9a-f]{64}$/), name: z.string().max(255).nullable().optional() }).strict().nullable().optional()
+      .describe('A multipart step: the SHA-256 of the file it will upload.'),
+  }).strict()).min(1).max(store.MCP_MAX_STEPS),
+  before: z.string().max(200_000).nullable().optional().describe('For an edit: the record as the agent read it (shown as a diff).'),
+}).strict();
+
+const listQuery = z.object({
+  tab: z.enum(['waiting', 'attention', 'done', 'rejected', 'all']).optional(),
+  page: z.coerce.number().int().min(1).optional(),
+  connectionId: z.string().uuid().optional(),
+});
+
+// ── Settings ─────────────────────────────────────────────────────────
+
+export const mcpSettingsRouter = Router();
+mcpSettingsRouter.use(authenticate);
+mcpSettingsRouter.use(companyContext);
+
+mcpSettingsRouter.get('/', ...human, describe({
+  summary: 'The company\'s AI connection switches (mcp-store-v1)',
+  description: 'Session only. No row yet: enabled false with the Q-328 starting values (Read on, writes off, review on).',
+  tags: ['mcp-actions'],
+  response: z.object({ settings: settingsView }),
+}), async (req, res) => {
+  res.json({ settings: await store.loadSettings(db, req.tenantId, req.companyId) });
+});
+
+mcpSettingsRouter.put('/', ...admin, validate(settingsInputSchema), describe({
+  summary: 'Change the AI connection switches (mcp-store-v1)',
+  description: 'Session only, team_management. Fields left out keep their value. Raises generation. '
+    + '409 MCP_NOT_AVAILABLE when deleteVoid is turned on before txn-reinstate-v1.',
+  tags: ['mcp-actions'],
+  body: settingsInputSchema,
+  response: z.object({ settings: settingsView }),
+}), async (req, res) => {
+  res.json({ settings: await store.updateSettings(req.tenantId, req.companyId, req.body as store.SettingsInput, req.userId) });
+});
+
+// ── Actions ──────────────────────────────────────────────────────────
+
+export const mcpActionsRouter = Router();
+mcpActionsRouter.use(authenticate);
+mcpActionsRouter.use(companyContext);
+mcpActionsRouter.use(noClient);
+
+mcpActionsRouter.post('/', agentOnly, proposeSize, validate(proposeSchema), describe({
+  summary: 'Propose a change (agent; mcp-store-v1)',
+  description: 'The engine stores the steps and an engine-built payload, and picks the status: refused (a step class is switched off, '
+    + 'refusedReason switched_off; Delete/Void before txn-reinstate-v1, not_available), waiting (a step class has review on) or accepted. '
+    + 'Each step must match an allow-listed write route. 400 MCP_BAD_STEP {step, reason}; 413 MCP_PAYLOAD_TOO_LARGE over 256 KB; '
+    + '429 MCP_TOO_MANY_WAITING at 200 waiting rows of the connection.',
+  tags: ['mcp-actions'],
+  body: proposeSchema,
+  response: actionResponse,
+}), async (req, res) => {
+  res.status(201).json({ action: await store.propose(req, req.body as store.ProposeInput) });
+});
+
+mcpActionsRouter.get('/', describe({
+  summary: 'AI connection Activity (mcp-store-v1)',
+  description: 'Session: every row of the company; an agent: its own rows. Tabs (Q-A11c): waiting (waiting, claimed, accepted, applying), '
+    + 'attention (failed, interrupted, undo_partial), done (done, undoing, undone), rejected (rejected, refused, superseded). '
+    + '200 per page, newest first. Rows touching an account hidden from the viewer have hidden true and no summary or steps.',
+  tags: ['mcp-actions'],
+  query: listQuery,
+  response: z.object({ actions: z.array(actionView), page: z.number().int(), total: z.number().int() }),
+}), async (req, res) => {
+  const q = listQuery.parse(req.query);
+  const agent = isAgentPrincipal(req);
+  if (agent && req.authKind !== 'api_key') throw AppError.forbidden('Not allowed', 'AGENT_NOT_ALLOWED');
+  if (!agent && req.authKind && req.authKind !== 'session') throw AppError.forbidden('This action requires an interactive session (not an API key or download token)', 'SESSION_AUTH_REQUIRED');
+  res.json(await store.listActions(req, { tab: q.tab, page: q.page, connectionId: agent ? undefined : q.connectionId, agent }));
+});
+
+mcpActionsRouter.post('/after-restore', ...admin, describe({
+  summary: 'After a restore: interrupt in-flight changes; connections confirm again (mcp-store-v1)',
+  description: 'Session only, team_management. accepted | applying -> interrupted (a person re-accepts; never automatic); every connection '
+    + 'of the company needs Confirm again (POST /mcp-connections/{id}/confirm re-mints its key). Raises generation.',
+  tags: ['mcp-actions'],
+  response: z.object({ interrupted: z.number().int(), connectionsToConfirm: z.number().int(), generation: z.string() }),
+}), async (req, res) => {
+  res.json(await store.afterRestore(req));
+});
+
+mcpActionsRouter.get('/:id', describe({
+  summary: 'One proposed change with its payload (mcp-store-v1)',
+  tags: ['mcp-actions'],
+  params: idParams,
+  response: actionResponse,
+}), async (req, res) => {
+  const agent = isAgentPrincipal(req);
+  if (!agent && req.authKind && req.authKind !== 'session') throw AppError.forbidden('This action requires an interactive session (not an API key or download token)', 'SESSION_AUTH_REQUIRED');
+  res.json({ action: await store.getAction(req, idOf(req), agent) });
+});
+
+mcpActionsRouter.post('/:id/claim', ...human, describe({
+  summary: 'Open a waiting change in a form: waiting -> claimed (mcp-store-v1)',
+  description: 'Compare-and-set; again by the same person keeps the claim alive. Released by /release or after 30 minutes idle. '
+    + '409 MCP_CLAIMED {claimedBy} (someone else), MCP_ACTION_STATE {status}; 403 SENSITIVE_ACCOUNT, MCP_ACCEPT_PERMISSION.',
+  tags: ['mcp-actions'],
+  params: idParams,
+  response: actionResponse,
+}), async (req, res) => {
+  res.json({ action: await store.claimAction(req, idOf(req)) });
+});
+
+mcpActionsRouter.post('/:id/release', ...human, describe({
+  summary: 'Close the form without saving: claimed -> waiting (mcp-store-v1)',
+  tags: ['mcp-actions'],
+  params: idParams,
+  response: actionResponse,
+}), async (req, res) => {
+  res.json({ action: await store.releaseAction(req, idOf(req)) });
+});
+
+const acceptSchema = z.object({ payloadSha256: z.string().regex(/^[0-9a-fA-F]{64}$/) }).strict();
+mcpActionsRouter.post('/:id/accept', ...human, validate(acceptSchema), describe({
+  summary: 'Accept a change: waiting | interrupted -> accepted (mcp-store-v1)',
+  description: 'Needs the payloadSha256 shown (409 MCP_PAYLOAD_CHANGED otherwise). Re-reads the switches FOR SHARE (409 MCP_SETTINGS_CHANGED '
+    + '{class, reason}); the person must pass every target route\'s permissions (403 MCP_ACCEPT_PERMISSION) and see every account '
+    + 'it names (403 SENSITIVE_ACCOUNT). 409 MCP_CLAIMED while open in a form.',
+  tags: ['mcp-actions'],
+  params: idParams,
+  body: acceptSchema,
+  response: actionResponse,
+}), async (req, res) => {
+  res.json({ action: await store.acceptAction(req, idOf(req), (req.body as z.infer<typeof acceptSchema>).payloadSha256) });
+});
+
+const rejectSchema = z.object({ reason: z.string().trim().max(500).nullable().optional() }).strict();
+mcpActionsRouter.post('/:id/reject', ...human, validate(rejectSchema), describe({
+  summary: 'Reject a change: waiting | interrupted | accepted -> rejected (mcp-store-v1)',
+  tags: ['mcp-actions'],
+  params: idParams,
+  body: rejectSchema,
+  response: actionResponse,
+}), async (req, res) => {
+  res.json({ action: await store.rejectAction(req, idOf(req), (req.body as z.infer<typeof rejectSchema>).reason ?? null) });
+});
+
+mcpActionsRouter.post('/:id/apply', agentOnly, describe({
+  summary: 'Start applying an accepted change: accepted -> applying (agent; mcp-store-v1)',
+  description: 'Re-reads the switches FOR SHARE (409 MCP_SETTINGS_CHANGED). Then send each step with X-CL-Action (mcp-step-ledger-v1).',
+  tags: ['mcp-actions'],
+  params: idParams,
+  response: actionResponse,
+}), async (req, res) => {
+  res.json({ action: await store.applyAction(req, idOf(req)) });
+});
+
+const failSchema = z.object({ reason: z.string().trim().min(1).max(500) }).strict();
+mcpActionsRouter.post('/:id/fail', agentOnly, validate(failSchema), describe({
+  summary: 'Report that applying failed (agent; mcp-store-v1)',
+  description: 'applying -> waiting with the reason when no step committed (Q-A11e), else failed (the bridge compensates, plan §5).',
+  tags: ['mcp-actions'],
+  params: idParams,
+  body: failSchema,
+  response: actionResponse,
+}), async (req, res) => {
+  res.json({ action: await store.failAction(req, idOf(req), (req.body as z.infer<typeof failSchema>).reason) });
+});

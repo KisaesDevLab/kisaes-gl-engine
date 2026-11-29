@@ -107,6 +107,9 @@ export const LAN_HOST_RULES: readonly string[] = [
   '* /api/v1/api-keys/**',
   // AI connections (U-297): minted, listed and removed on the host only.
   '* /api/v1/mcp-connections/**',
+  // AI connection switches and Activity (U-300): accepted and decided on the host only.
+  '* /api/v1/mcp-settings/**',
+  '* /api/v1/mcp-actions/**',
   // Public API v2 writes (API-key callers; they send no record stamps).
   'WRITE /api/v2/**',
   // Report packs: a firm tool the desktop app does not offer.
@@ -686,6 +689,10 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   // The audit trail; the next form numbers.
   ['GET /api/v1/audit-log', RD, 'none'],
   ['GET /api/v1/document-numbers', RD, 'none'], ['GET /api/v1/document-numbers/next', RD, 'none'],
+  // The agent's own Activity rows (U-300): propose, read, start applying, report a failure. They touch no books, so
+  // they are 'read' (x-stale n-a) and need only MCP on; the gate checks the write's own class at each step.
+  ['GET /api/v1/mcp-actions', RD, 'none'], ['GET /api/v1/mcp-actions/{id}', RD, 'none'], ['POST /api/v1/mcp-actions', RD, 'none'],
+  ['POST /api/v1/mcp-actions/{id}/apply', RD, 'none'], ['POST /api/v1/mcp-actions/{id}/fail', RD, 'none'],
 ];
 
 /**
@@ -712,6 +719,10 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   '* /api/v1/users/**': 'users and the signed-in user (Q-332, Q-A11f my sign-in)',
   '* /api/v1/company/**': 'company information, settings, users, roles, closing date and password, company delete (Q-332, Q-A11f)',
   '* /api/v1/mcp-connections/**': 'MCP connections (Q-332)',
+  '* /api/v1/mcp-settings/**': 'MCP settings (Q-332)',
+  'POST /api/v1/mcp-actions/*/claim': 'a person opens a change in a form (Q-A11d)', 'POST /api/v1/mcp-actions/*/release': 'a person closes the form (Q-A11d)',
+  'POST /api/v1/mcp-actions/*/accept': 'only a person accepts (Q-A11d)', 'POST /api/v1/mcp-actions/*/reject': 'only a person rejects (Q-A11d)',
+  'POST /api/v1/mcp-actions/after-restore': 'restore (Q-332, Q-A11k)',
   '* /api/v1/api-keys/**': 'API keys (Q-332)',
   '* /api/v1/tenant-settings/**': 'company settings (Q-A11f)',
   '* /api/v1/settings/**': 'settings (Q-A11f)',
