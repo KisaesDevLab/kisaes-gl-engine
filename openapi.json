@@ -13133,6 +13133,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -13151,6 +13161,7 @@
         "tags": [
           "attachments"
         ],
+        "x-idempotency": true,
         "x-lan": "workstation",
         "x-mcp": "create",
         "x-mcp-step": "ledger",
@@ -18159,6 +18170,18 @@
       "post": {
         "description": "Manual (accountId, statementDate, statementEndingBalance) or from a stored statement (statementId). A liability's ending balance is typed as printed (positive = owed) and stored flipped. serviceCharge / interest {amount > 0 (2 places), date, accountId}: counted in the cleared balance at once, posted by complete; the account must be in the company, active and not the reconciled account (400 RECONCILE_CHARGE_ACCOUNT_INVALID {kind, reason}). includeLaterLines: the worksheet also holds uncleared lines dated after the statement date. precheck: bank_feed ticks a line when an accepted bank-file row names it (or, for rows from before line links, its entry and the reconciled account), the entry is not voided and the bank posted it on or before the statement date. 409 RECONCILIATION_IN_PROGRESS {reconciliationId} when the account already has one in progress (also for two starts at once). 409 RECONCILE_STATEMENT_DATE_ORDER {latestReconciliationId, latestStatementDate} when the statement date is on or before the latest completed reconciliation's (reconcile-hardening-v1); the beginning balance is that reconciliation's ending balance (latest statement date, then latest finish). Response 201 {reconciliation}: the summary view (no lines) plus statementId. The reconciliation: its stored columns (beginningBalance, statementEndingBalance as decimal strings in the account's books sign, a card or other liability negative when owed; serviceChargeAmount/Date/AccountId/TxnId, interestAmount/Date/AccountId/TxnId, includeLaterLines) plus clearedBalanceExact and differenceExact (decimal strings, 4 places; clearedBalance and difference are the same figures as JSON numbers, kept for older clients), clearedDeposits and clearedPayments {count, total} (ticked lines with amount > 0, and the rest; totals in books sign; pending charges included), pending {serviceCharge, interest} ({amount, date, accountId} not yet posted, else null; they count in the cleared balance: cleared = beginningBalance + interest - serviceCharge + the ticked line amounts), beginningBalanceDrift {reconciliationId, expected, actual, difference} or null (the prior completed reconciliation's stored ending balance against its beginning balance plus the lines it cleared that are still posted), postingLocked (a pending charge is dated on or before the closing date: complete needs closingPassword), statement, continuityWarning (numbers). The full view adds lines[]: journal_line_id, is_cleared, txn_date, txn_type, txn_number, check_number, contact_name, debit, credit, amount (debit - credit, string), afterStatementDate, fromBankFeed (an accepted bank-file row stands behind the line), source, sourceId, likely_duplicate, duplicate_of. view=summary leaves lines out.",
         "operationId": "post_api_v1_banking_reconciliations",
+        "parameters": [
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -18274,10 +18297,107 @@
         "tags": [
           "banking"
         ],
+        "x-idempotency": true,
         "x-lan": "workstation",
         "x-mcp": "create",
         "x-mcp-step": "ledger",
         "x-stale": "create"
+      }
+    },
+    "/api/v1/banking/reconciliations/preview": {
+      "get": {
+        "description": "What POST /reconciliations would put on the worksheet (same beginning balance, statement-date order and liability flip), and the cleared balance and difference if the cleared journal lines were ticked, with the pending charges. Writes nothing. Amounts are exact strings (4 places). An AI connection proposes start, ticks and finish with these ids (Q-A11j). 404 for an account of another file or hidden from the viewer; 409 RECONCILE_STATEMENT_DATE_ORDER.",
+        "operationId": "get_api_v1_banking_reconciliations_preview",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "accountId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "statementDate",
+            "required": true,
+            "schema": {
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "statementEndingBalance",
+            "required": true,
+            "schema": {
+              "description": "As printed (a liability's positive = owed), text.",
+              "pattern": "^-?\\d{1,15}(\\.\\d{1,2})?$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "includeLaterLines",
+            "required": false,
+            "schema": {
+              "enum": [
+                "true",
+                "false"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cleared",
+            "required": false,
+            "schema": {
+              "description": "Comma-separated journal line ids to count as cleared.",
+              "maxLength": 400000,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "serviceChargeAmount",
+            "required": false,
+            "schema": {
+              "pattern": "^\\d{1,15}(\\.\\d{1,2})?$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "interestAmount",
+            "required": false,
+            "schema": {
+              "pattern": "^\\d{1,15}(\\.\\d{1,2})?$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Preview a reconciliation start, read-only (mcp-step-ledger-v1)",
+        "tags": [
+          "banking"
+        ],
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/banking/reconciliations/{id}": {
@@ -18534,6 +18654,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -18553,6 +18683,7 @@
         "tags": [
           "banking"
         ],
+        "x-idempotency": true,
         "x-lan": "workstation",
         "x-mcp": "edit",
         "x-mcp-step": "ledger",
@@ -20316,6 +20447,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -20631,6 +20772,7 @@
         "tags": [
           "bill-captures"
         ],
+        "x-idempotency": true,
         "x-lan": "workstation",
         "x-mcp": "create",
         "x-mcp-step": "ledger",
@@ -60194,6 +60336,18 @@
       },
       "post": {
         "operationId": "post_api_v1_practice_conditional_rules",
+        "parameters": [
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -60733,6 +60887,7 @@
         "tags": [
           "practice"
         ],
+        "x-idempotency": true,
         "x-lan": "workstation",
         "x-mcp": "create",
         "x-mcp-step": "ledger",
@@ -67849,6 +68004,18 @@
       "post": {
         "description": "price-levels-v1: response 201 {priceLevel: {id, name, percent (signed, 4 places: \"-7.5000\" = 7.5 % down), isActive, companyId, createdAt, updatedAt, itemPrices: [{itemId, unitPrice}]}}. A name already used (case-insensitive) is 409 PRICE_LEVEL_NAME_IN_USE; an item listed twice, of another company, or a discount / subtotal item is 400 VALIDATION_ERROR. A level price is round2(item price x (1 + percent / 100)), half away from zero; a fixed item price wins (stored rounded to the cent). One level per client (contacts.priceLevelId); an inactive level prices nothing and can't be given to a client. Discount and subtotal items take no level price. Golden cases: packages/shared/fixtures/invoice-golden.json pricingCases.",
         "operationId": "post_api_v1_price_levels",
+        "parameters": [
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -67915,6 +68082,7 @@
         "tags": [
           "price-levels"
         ],
+        "x-idempotency": true,
         "x-lan": "workstation",
         "x-mcp": "create",
         "x-mcp-step": "ledger",

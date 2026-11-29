@@ -18,6 +18,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Express } from 'express';
 import jwt from 'jsonwebtoken';
+import { mcpAutoBind } from './mcp.test-support.js';
 
 const TOKEN = 'agentprin_' + 'a'.repeat(40);
 let dataDir = '';
@@ -44,6 +45,8 @@ async function call(method: string, p: string, body?: unknown, auth: { jwt?: str
   if (auth.key) headers['x-api-key'] = auth.key;
   else if (auth.jwt) headers['authorization'] = `Bearer ${auth.jwt}`;
   if (body !== undefined) headers['content-type'] = 'application/json';
+  // U-300 B (mcp-step-ledger-v1): an agent write needs an applying action; each gets a one-step one.
+  Object.assign(headers, await mcpAutoBind(dbm.db, auth.key, method, p, body === undefined ? undefined : JSON.stringify(body)));
   const r = await fetch(`http://127.0.0.1:${port}${p}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const ct = r.headers.get('content-type') ?? '';
   return { status: r.status, json: ct.includes('application/json') ? (await r.json()) as Record<string, any> : {} };
