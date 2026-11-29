@@ -1990,7 +1990,7 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    */
   'integrity-v1',
   /**
-   * U-297 (ClientLedger A11; migration 0291_agent_principal, additive + rollback). Agent principals: users.user_type
+   * U-297 (ClientLedger A11; migration 0292_agent_principal, additive + rollback). Agent principals: users.user_type
    * 'agent' is an AI connection. POST /api/v1/mcp-connections {name, role: owner|accountant|bookkeeper|readonly,
    * templateId? (bookkeeper only)} -> 201 {connection: {id, name, role, templateId, isActive, keyPrefix, lastUsedAt,
    * createdAt}, apiKey} mints the agent user and its API key in one transaction (key shown once); GET -> {connections};

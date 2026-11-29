@@ -2,7 +2,7 @@
 -- Licensed under the PolyForm Internal Use License 1.0.0.
 -- See LICENSE and NOTICE.md for terms.
 --
--- Rollback for 0291 (U-297, agent principals). The code that mints agent
+-- Rollback for 0292 (U-297, agent principals). The code that mints agent
 -- users must be rolled back with it. Fails closed: every agent user is turned
 -- off first (its API keys and company access too) and kept as an inactive
 -- 'staff' row, so no agent key keeps working under the older engine and the
