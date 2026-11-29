@@ -1394,3 +1394,73 @@ export async function cancel(tenantId: string, reconciliationId: string, userId?
       { status: recon.status, accountId: recon.accountId, statementDate: recon.statementDate }, null, userId, tx);
   });
 }
+
+// ── Read-only start preview (U-300, mcp-step-ledger-v1) ─────────────
+
+export interface ReconciliationPreviewInput {
+  accountId: string;
+  statementDate: string;
+  /** As printed (a liability's positive = owed), like start(). */
+  statementEndingBalance: string;
+  includeLaterLines?: boolean;
+  /** Journal line ids to count as cleared (others on the worksheet stay uncleared). */
+  cleared?: readonly string[];
+  serviceChargeAmount?: string | null;
+  interestAmount?: string | null;
+}
+
+/**
+ * What start() would put on the worksheet, and the cleared balance and
+ * difference if `cleared` were ticked, without writing anything: an AI
+ * connection proposes start -> ticks -> complete with bodies fixed in
+ * advance (Q-A11j), and a person reviews the same figures. Same rules as
+ * start(): beginning balance from the latest completed reconciliation, the
+ * statement date after it (409 RECONCILE_STATEMENT_DATE_ORDER), the
+ * liability balance flipped. Exact strings (4 places).
+ */
+export async function preview(tenantId: string, input: ReconciliationPreviewInput) {
+  const acct = await db.query.accounts.findFirst({ where: and(eq(accounts.tenantId, tenantId), eq(accounts.id, input.accountId)) });
+  if (!acct) throw AppError.notFound('Account not found');
+  const lastRecon = await latestCompletedOf(db, tenantId, input.accountId);
+  assertStatementDateAfter(lastRecon, input.statementDate);
+  const inProgress = await db.query.reconciliations.findFirst({
+    where: and(eq(reconciliations.tenantId, tenantId), eq(reconciliations.accountId, input.accountId), eq(reconciliations.status, 'in_progress')),
+  });
+  const charge = (amount: string | null | undefined) => (amount ? { amount, date: input.statementDate, accountId: input.accountId } : null);
+  const pseudo = {
+    id: '00000000-0000-0000-0000-000000000000',
+    accountId: input.accountId,
+    statementDate: input.statementDate,
+    includeLaterLines: input.includeLaterLines === true,
+    beginningBalance: lastRecon?.statementEndingBalance ?? '0',
+    statementEndingBalance: glOrientedStatementBalance(input.statementEndingBalance, acct.accountType)!,
+    ...chargeColumnsFor('serviceCharge', charge(input.serviceChargeAmount)),
+    ...chargeColumnsFor('interest', charge(input.interestAmount)),
+  } as unknown as ReconRow;
+  const ids = await eligibleNewLineIds(db, tenantId, pseudo);
+  const cleared = new Set((input.cleared ?? []).map((x) => x.toLowerCase()));
+  const rows = ids.length === 0 ? [] : ((await db.execute(sql`
+    SELECT jl.id, jl.debit, jl.credit, jl.transaction_id, t.txn_date, t.txn_type
+    FROM journal_lines jl JOIN transactions t ON t.id = jl.transaction_id
+    WHERE jl.tenant_id = ${tenantId} AND jl.id = ANY(${uuidArray(ids)}::uuid[])
+    ORDER BY t.txn_date, t.created_at, jl.id`)).rows as Array<{ id: string; debit: string; credit: string; transaction_id: string; txn_date: string | Date; txn_type: string }>)
+    .map((r) => ({ ...r, is_cleared: cleared.has(r.id) }));
+  const totals = clearedTotals(pseudo, rows);
+  return {
+    accountId: input.accountId,
+    statementDate: input.statementDate,
+    beginningBalanceExact: new Decimal(pseudo.beginningBalance).toFixed(4),
+    statementEndingBalanceExact: new Decimal(pseudo.statementEndingBalance).toFixed(4),
+    inProgressReconciliationId: inProgress?.id ?? null,
+    lines: rows.map((r) => ({
+      journalLineId: r.id,
+      transactionId: r.transaction_id,
+      txnDate: isoDay(r.txn_date),
+      txnType: r.txn_type,
+      amountExact: new Decimal(r.debit).minus(r.credit).toFixed(4),
+      isCleared: r.is_cleared,
+    })),
+    clearedBalanceExact: totals.cleared.toFixed(4),
+    differenceExact: totals.difference.toFixed(4),
+  };
+}

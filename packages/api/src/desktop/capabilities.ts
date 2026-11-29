@@ -2054,4 +2054,20 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * (entity mcp_action) in its transaction.
    */
   'mcp-store-v1',
+  /**
+   * U-300 B (ClientLedger A11, S13, B3; no migration: mcp_action_steps is 0293). Every agent request whose rule class is not
+   * read must carry X-CL-Action naming an applying row of its own connection (none: 403 MCP_NO_ACTION) and Idempotency-Key
+   * <action uuid as 32 hex>_<step>; the step must be the next one and match its method, template, concrete path ({step:N} =
+   * the first entity id step N recorded; query compared without _company) and body SHA-256 (raw bytes from a verify hook on
+   * both JSON parsers; multipart: the uploaded file; other content types 415 MCP_UNSUPPORTED_MEDIA), else 409
+   * MCP_ACTION_MISMATCH {reason not_found|state|step|path|body|key|method}; a step already done is 409 MCP_STEP_DONE {step,
+   * entityIds}. The step is written to mcp_action_steps in the posting transaction (claimIdempotency, recordIdempotentEntity
+   * and any audit row written on a transaction), with every entity id; the last step commits the row to done. Steps that
+   * never post (ticks, inactivate, email) are recorded after their 2xx. Reconciliation start and finish, attachment link,
+   * bill-capture enter, bank rule create and price level create take Idempotency-Key. A person's save with X-CL-Supersedes
+   * flips their claimed row to superseded in the posting transaction (409 MCP_SUPERSEDE_LOST, save rolled back, when it is no
+   * longer theirs); agents may not send it. GET /banking/reconciliations/preview (read; agents too): the worksheet a start
+   * would make and the cleared balance / difference for a set of ticks, exact strings.
+   */
+  'mcp-step-ledger-v1',
 ];

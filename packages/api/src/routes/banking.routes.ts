@@ -18,6 +18,7 @@ import {
   can,
 } from '@kis-books/shared';
 import { AppError } from '../utils/errors.js';
+import { isHiddenAccount } from '../services/visibility.js';
 import { authenticate } from '../middleware/auth.js';
 import { requirePermission, requireResource, resolvePermissionsForRequest } from '../middleware/permission.js';
 import { companyContext } from '../middleware/company.js';
@@ -1406,6 +1407,34 @@ bankingRouter.delete('/reconciliations/:id/signoffs/:role', async (req, res) => 
     req.tenantId, req.params['id']!, parsed.data.role, { userId: req.userId, isSuperAdmin: !!req.isSuperAdmin },
   );
   res.json({ signoffs });
+});
+
+const reconciliationPreviewQuery = z.object({
+  accountId: z.string().uuid(),
+  statementDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  statementEndingBalance: z.string().regex(/^-?\d{1,15}(\.\d{1,2})?$/).describe('As printed (a liability\'s positive = owed), text.'),
+  includeLaterLines: z.enum(['true', 'false']).optional(),
+  cleared: z.string().max(400_000).optional().describe('Comma-separated journal line ids to count as cleared.'),
+  serviceChargeAmount: z.string().regex(/^\d{1,15}(\.\d{1,2})?$/).optional(),
+  interestAmount: z.string().regex(/^\d{1,15}(\.\d{1,2})?$/).optional(),
+}).strict();
+
+bankingRouter.get('/reconciliations/preview', describe({
+  summary: 'Preview a reconciliation start, read-only (mcp-step-ledger-v1)',
+  description: 'What POST /reconciliations would put on the worksheet (same beginning balance, statement-date order and liability '
+    + 'flip), and the cleared balance and difference if the cleared journal lines were ticked, with the pending charges. Writes '
+    + 'nothing. Amounts are exact strings (4 places). An AI connection proposes start, ticks and finish with these ids (Q-A11j). '
+    + '404 for an account of another file or hidden from the viewer; 409 RECONCILE_STATEMENT_DATE_ORDER.',
+  query: reconciliationPreviewQuery,
+}), async (req, res) => {
+  const q = reconciliationPreviewQuery.parse(req.query);
+  if (await isHiddenAccount(q.accountId)) throw AppError.notFound('Account not found');
+  res.json({ preview: await reconciliationService.preview(req.tenantId, {
+    accountId: q.accountId, statementDate: q.statementDate, statementEndingBalance: q.statementEndingBalance,
+    includeLaterLines: q.includeLaterLines === 'true',
+    cleared: q.cleared ? q.cleared.split(',').filter((s) => /^[0-9a-f-]{36}$/i.test(s)) : [],
+    serviceChargeAmount: q.serviceChargeAmount ?? null, interestAmount: q.interestAmount ?? null,
+  }) });
 });
 
 bankingRouter.get('/reconciliations/:id', describe({
