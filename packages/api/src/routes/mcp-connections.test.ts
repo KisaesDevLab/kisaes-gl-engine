@@ -297,6 +297,12 @@ describe('agent principals (U-297)', () => {
     expect((await q('SELECT 1 FROM sessions WHERE user_id = $1', [admin.id])).length).toBe(0);
   });
 
+  it("the engine's own /mcp server refuses an agent key (REST only)", async () => {
+    const { resolveMcpAuth } = await import('../mcp/auth.js');
+    await expect(resolveMcpAuth(admin.key, { oauthEnabled: false, resource: 'http://127.0.0.1/mcp' }))
+      .rejects.toThrow(/AI connection/);
+  });
+
   it('removing the connection ends its key at once', async () => {
     const del = await call('DELETE', `/api/v1/mcp-connections/${admin.id}`);
     expect(del.status, JSON.stringify(del.json)).toBe(200);
