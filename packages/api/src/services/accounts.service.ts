@@ -194,6 +194,12 @@ export async function update(tenantId: string, id: string, input: UpdateAccountI
       .where(and(eq(accounts.tenantId, tenantId), eq(accounts.id, id), staleCondition(accounts.updatedAt, expectedStamp)))
       .returning();
     if (rows.length > 0 && parentChanged) await rotateFeedEpochInTx(tx, tenantId);
+    if (rows[0]) {
+      // U-300: the edit, its audit row and the MCP step commit together.
+      await claimIdempotency(tx);
+      await recordIdempotentEntity(tx, 'account', id);
+      await auditLog(tenantId, 'update', 'account', id, existing, rows[0], userId, tx);
+    }
     return rows;
   });
 
@@ -202,7 +208,6 @@ export async function update(tenantId: string, id: string, input: UpdateAccountI
     throw AppError.internal('Failed to update account');
   }
 
-  await auditLog(tenantId, 'update', 'account', id, existing, updated, userId);
   return updated;
 }
 

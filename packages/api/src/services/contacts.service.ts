@@ -212,18 +212,25 @@ export async function update(tenantId: string, id: string, input: UpdateContactI
     updatedAt: new Date(),
   };
 
-  const [updated] = await db
-    .update(contacts)
-    .set(normalized)
-    .where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, id), staleCondition(contacts.updatedAt, expectedStamp)))
-    .returning();
+  // U-300: one transaction, so an Idempotency-Key and the MCP step ledger record the edit with its audit row.
+  const [updated] = await db.transaction(async (tx) => {
+    const rows = await tx
+      .update(contacts)
+      .set(normalized)
+      .where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, id), staleCondition(contacts.updatedAt, expectedStamp)))
+      .returning();
+    if (rows[0]) {
+      await claimIdempotency(tx);
+      await recordIdempotentEntity(tx, 'contact', id);
+      await auditLog(tenantId, 'update', 'contact', id, existing, rows[0], userId, tx);
+    }
+    return rows;
+  });
 
   if (!updated && expectedStamp !== undefined) throw staleConflict(null, 'This contact');
   if (!updated) {
     throw AppError.internal('Failed to update contact');
   }
-
-  await auditLog(tenantId, 'update', 'contact', id, existing, updated, userId);
   return updated;
 }
 

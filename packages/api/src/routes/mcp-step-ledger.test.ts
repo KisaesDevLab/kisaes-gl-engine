@@ -268,8 +268,10 @@ describe('mcp-step-ledger-v1', () => {
       const id = await seed([{ method: 'POST', path: '/api/v1/transactions', body }]);
       const n0 = (await q<{ n: number }>('SELECT count(*)::int AS n FROM transactions WHERE tenant_id = $1', [tenantId]))[0]!.n;
       const rs = await Promise.all([send(ag, 'POST', '/api/v1/transactions', body, hdr(id, 0)), send(ag, 'POST', '/api/v1/transactions', body, hdr(id, 0))]);
-      expect(rs.filter((r) => r.status === 201).length, JSON.stringify(rs.map((r) => r.json))).toBe(1);
-      expect(rs.every((r) => r.status === 201 || r.status === 409)).toBe(true);
+      // One posts; the other is refused (409 in progress / step done) or replays the same posting.
+      expect(rs.every((r) => r.status === 201 || r.status === 409), JSON.stringify(rs.map((r) => r.status))).toBe(true);
+      const ids = new Set(rs.filter((r) => r.status === 201).map((r) => r.json['transaction'].id as string));
+      expect(ids.size).toBe(1);
       expect((await q<{ n: number }>('SELECT count(*)::int AS n FROM transactions WHERE tenant_id = $1', [tenantId]))[0]!.n).toBe(n0 + 1);
       expect((await stepRows(id)).length).toBe(1);
       expect((await actionRow(id)).status).toBe('done');
