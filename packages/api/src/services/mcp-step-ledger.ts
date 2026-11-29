@@ -61,6 +61,8 @@ export interface McpStepCtx {
   template: string;
   /** The database transaction that recorded the step (re-entrant per tx). */
   recordedTx?: Tx;
+  /** The first record, while it runs (re-entrant calls wait for it). */
+  recording?: Promise<void>;
   /** Set once the step row committed or was recorded after the response. */
   recorded?: boolean;
 }
@@ -95,8 +97,8 @@ const isTest = () => process.env['NODE_ENV'] === 'test';
 
 // ── Errors ───────────────────────────────────────────────────────────
 
-export function mismatch(reason: 'not_found' | 'state' | 'step' | 'path' | 'body' | 'key' | 'method'): AppError {
-  return AppError.conflict('This request does not match the approved change.', 'MCP_ACTION_MISMATCH', { reason });
+export function mismatch(reason: 'not_found' | 'state' | 'step' | 'path' | 'body' | 'key' | 'method', extra: Record<string, unknown> = {}): AppError {
+  return AppError.conflict('This request does not match the approved change.', 'MCP_ACTION_MISMATCH', { reason, ...extra });
 }
 function noAction(): AppError {
   return AppError.forbidden('An AI connection changes the books only through an approved change.', 'MCP_NO_ACTION');
@@ -178,7 +180,7 @@ export async function bindAgentWrite(req: Request, route: McpAgentRoute): Promis
       WHERE action_id = ${actionId} AND step = ${step}`);
     throw AppError.conflict('This step of the change is already done.', 'MCP_STEP_DONE', { step, entityIds: done.rows[0]?.entity_ids ?? [] });
   }
-  if (row.status !== 'applying') throw mismatch('state');
+  if (row.status !== 'applying') throw mismatch('state', { status: row.status });
   if (step !== row.next_step) throw mismatch('step');
   if (s.method !== req.method.toUpperCase()) throw mismatch('method');
   if (s.template !== route.pattern) throw mismatch('path');
@@ -235,7 +237,7 @@ async function writeStep(tx: Tx, s: McpStepCtx, entity: { type: string; id: stri
   const r = await tx.execute<{ status: string; next_step: number }>(sql`SELECT status, next_step FROM mcp_actions
     WHERE id = ${s.actionId} AND tenant_id = ${s.tenantId} FOR UPDATE`);
   const row = r.rows[0];
-  if (!row || row.status !== 'applying') throw mismatch('state');
+  if (!row || row.status !== 'applying') throw mismatch('state', { status: row?.status ?? null, at: 'commit' });
   if (row.next_step !== s.step) throw mismatch('step');
   await tx.execute(sql`INSERT INTO mcp_action_steps (action_id, tenant_id, step, entity_type, entity_ids)
     VALUES (${s.actionId}, ${s.tenantId}, ${s.step}, ${entity?.type ?? null},
@@ -258,6 +260,12 @@ export async function recordActionStep(tx: Tx, entity: { type: string; id: strin
   await applySupersede(tx);
   const s = stepCtx();
   if (!s) return;
+  // Calls on one transaction can interleave (a service awaiting several writes at once): the first one
+  // writes the step; the others wait for it, then add their entity id.
+  // A call with no entity (an audit row, a claim) has nothing to add while the step is being written;
+  // this also covers the audit rows writeStep itself writes.
+  if (s.recording && !entity) return;
+  if (s.recording) await s.recording.catch(() => undefined);
   if (s.recordedTx) {
     // Again on the recording transaction (or a later one of the same request): add the entity id.
     if (entity) {
@@ -268,8 +276,16 @@ export async function recordActionStep(tx: Tx, entity: { type: string; id: strin
     }
     return;
   }
-  await writeStep(tx, s, entity);
   s.recordedTx = tx;
+  s.recording = writeStep(tx, s, entity);
+  try {
+    await s.recording;
+  } catch (err) {
+    delete s.recordedTx;
+    throw err;
+  } finally {
+    delete s.recording;
+  }
 }
 
 /** Forgets the step `tx` recorded after that transaction rolled back (transactionWithRetry), like releaseRolledBackClaim. */
