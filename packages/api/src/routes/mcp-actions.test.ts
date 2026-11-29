@@ -167,7 +167,7 @@ describe('settings and the switches gate', () => {
       review: { create: true, edit: true, deleteVoid: true, sendPrint: true }, deleteVoidAvailable: false });
     const off = await call('GET', '/api/v1/accounts', undefined, as(a));
     expect([off.status, code(off), details(off)['reason']]).toEqual([403, 'MCP_OFF', 'switched_off']);
-    expect(code(await call('GET', '/api/v1/mcp-settings', undefined, as(a)))).toBe('MCP_OFF');
+    expect(code(await call('GET', '/api/v1/mcp-settings', undefined, as(a)))).toBe('MCP_OFF_LIMITS');
     const on = await setSettings({ enabled: true });
     expect(BigInt(on.json['settings'].generation)).toBeGreaterThan(BigInt(s0.json['settings'].generation));
     expect(on.json['settings']).toMatchObject({ enabled: true, read: true, create: false });

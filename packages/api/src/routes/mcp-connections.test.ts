@@ -101,6 +101,9 @@ beforeAll(async () => {
   users.push(viewer!.id);
   await q(`INSERT INTO user_tenant_access (user_id, tenant_id, role) VALUES ($1, $2, 'readonly')`, [viewer!.id, tenantId]);
   viewerJwt = jwt.sign({ userId: viewer!.id, tenantId, role: 'readonly', isSuperAdmin: false }, jwtSecret, { expiresIn: '30m' });
+  // U-300 (mcp-store-v1): MCP starts off; these tests run with every switch on and no review.
+  const mcpOn = await call('PUT', '/api/v1/mcp-settings', { enabled: true, read: true, create: true, edit: true, sendPrint: true, review: { create: false, edit: false, deleteVoid: false, sendPrint: false } });
+  expect(mcpOn.status, JSON.stringify(mcpOn.json)).toBe(200);
 }, 300_000);
 
 afterAll(async () => {
