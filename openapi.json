@@ -48988,6 +48988,3024 @@
         "x-lan": "workstation"
       }
     },
+    "/api/v1/mcp-actions": {
+      "get": {
+        "description": "Session: every row of the company; an agent: its own rows. Tabs (Q-A11c): waiting (waiting, claimed, accepted, applying), attention (failed, interrupted, undo_partial), done (done, undoing, undone), rejected (rejected, refused, superseded). 200 per page, newest first. Rows touching an account hidden from the viewer have hidden true and no summary or steps.",
+        "operationId": "get_api_v1_mcp_actions",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "tab",
+            "required": false,
+            "schema": {
+              "enum": [
+                "waiting",
+                "attention",
+                "done",
+                "rejected",
+                "all"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "connectionId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "actions": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "acceptedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "acceptedBy": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "before": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "claimedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "claimedBy": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "classes": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "connectionId": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "createdAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "hidden": {
+                            "description": "S7: the row touches an account hidden from the viewer; summary, steps, payload and before are null.",
+                            "type": "boolean"
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "nextStep": {
+                            "type": "integer"
+                          },
+                          "payload": {
+                            "description": "Engine-built JSON text {summary, steps:[{method, path, body, file}], before}; the Waiting detail renders only this.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "payloadSha256": {
+                            "description": "SHA-256 hex of payload (UTF-8); Accept sends it back.",
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "refusedReason": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "status": {
+                            "enum": [
+                              "refused",
+                              "waiting",
+                              "claimed",
+                              "accepted",
+                              "applying",
+                              "done",
+                              "failed",
+                              "interrupted",
+                              "rejected",
+                              "superseded",
+                              "undoing",
+                              "undone",
+                              "undo_partial"
+                            ],
+                            "type": "string"
+                          },
+                          "steps": {
+                            "anyOf": [
+                              {
+                                "items": {
+                                  "additionalProperties": true,
+                                  "properties": {
+                                    "body": {
+                                      "description": "The exact body text to send; only on one row reads.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "bodySha256": {
+                                      "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                      "type": "string"
+                                    },
+                                    "cls": {
+                                      "enum": [
+                                        "read",
+                                        "create",
+                                        "edit",
+                                        "deleteVoid",
+                                        "sendPrint"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "contentType": {
+                                      "enum": [
+                                        "json",
+                                        "multipart",
+                                        "none"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "fileName": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "method": {
+                                      "type": "string"
+                                    },
+                                    "path": {
+                                      "description": "Concrete path; a segment {step:N} is the first entity id step N recorded.",
+                                      "type": "string"
+                                    },
+                                    "stepKind": {
+                                      "enum": [
+                                        "ledger",
+                                        "setIdem",
+                                        "none"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "template": {
+                                      "description": "The MCP_AGENT_RULES row it matched.",
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "method",
+                                    "path",
+                                    "template",
+                                    "cls",
+                                    "stepKind",
+                                    "contentType",
+                                    "bodySha256",
+                                    "fileName"
+                                  ],
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "stepsDone": {
+                            "items": {
+                              "additionalProperties": true,
+                              "properties": {
+                                "entityIds": {
+                                  "items": {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  "type": "array"
+                                },
+                                "entityType": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "step": {
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "step",
+                                "entityType",
+                                "entityIds"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          "summary": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "updatedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "connectionId",
+                          "status",
+                          "classes",
+                          "summary",
+                          "steps",
+                          "payloadSha256",
+                          "reason",
+                          "refusedReason",
+                          "nextStep",
+                          "stepsDone",
+                          "claimedBy",
+                          "claimedAt",
+                          "acceptedBy",
+                          "acceptedAt",
+                          "createdAt",
+                          "updatedAt",
+                          "hidden"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "page": {
+                      "type": "integer"
+                    },
+                    "total": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "actions",
+                    "page",
+                    "total"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "AI connection Activity (mcp-store-v1)",
+        "tags": [
+          "mcp-actions"
+        ],
+        "x-lan": "host",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
+      },
+      "post": {
+        "description": "The engine stores the steps and an engine-built payload, and picks the status: refused (a step class is switched off, refusedReason switched_off; Delete/Void before txn-reinstate-v1, not_available), waiting (a step class has review on) or accepted. Each step must match an allow-listed write route. 400 MCP_BAD_STEP {step, reason}; 413 MCP_PAYLOAD_TOO_LARGE over 256 KB; 429 MCP_TOO_MANY_WAITING at 200 waiting rows of the connection.",
+        "operationId": "post_api_v1_mcp_actions",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "before": {
+                    "anyOf": [
+                      {
+                        "maxLength": 200000,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "For an edit: the record as the agent read it (shown as a diff)."
+                  },
+                  "steps": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "body": {
+                          "description": "The exact JSON text the bridge will send (amounts as strings).",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "file": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "name": {
+                                  "anyOf": [
+                                    {
+                                      "maxLength": 255,
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "sha256": {
+                                  "pattern": "^[0-9a-f]{64}$",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "sha256"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "A multipart step: the SHA-256 of the file it will upload."
+                        },
+                        "method": {
+                          "enum": [
+                            "POST",
+                            "PUT",
+                            "PATCH",
+                            "DELETE"
+                          ],
+                          "type": "string"
+                        },
+                        "path": {
+                          "maxLength": 2000,
+                          "minLength": 8,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "method",
+                        "path"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 50,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "summary": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "summary",
+                  "steps"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "action": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "acceptedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "acceptedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "before": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "classes": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "connectionId": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "createdAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "hidden": {
+                          "description": "S7: the row touches an account hidden from the viewer; summary, steps, payload and before are null.",
+                          "type": "boolean"
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "nextStep": {
+                          "type": "integer"
+                        },
+                        "payload": {
+                          "description": "Engine-built JSON text {summary, steps:[{method, path, body, file}], before}; the Waiting detail renders only this.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "payloadSha256": {
+                          "description": "SHA-256 hex of payload (UTF-8); Accept sends it back.",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "refusedReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "enum": [
+                            "refused",
+                            "waiting",
+                            "claimed",
+                            "accepted",
+                            "applying",
+                            "done",
+                            "failed",
+                            "interrupted",
+                            "rejected",
+                            "superseded",
+                            "undoing",
+                            "undone",
+                            "undo_partial"
+                          ],
+                          "type": "string"
+                        },
+                        "steps": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "additionalProperties": true,
+                                "properties": {
+                                  "body": {
+                                    "description": "The exact body text to send; only on one row reads.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "bodySha256": {
+                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "type": "string"
+                                  },
+                                  "cls": {
+                                    "enum": [
+                                      "read",
+                                      "create",
+                                      "edit",
+                                      "deleteVoid",
+                                      "sendPrint"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "contentType": {
+                                    "enum": [
+                                      "json",
+                                      "multipart",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "method": {
+                                    "type": "string"
+                                  },
+                                  "path": {
+                                    "description": "Concrete path; a segment {step:N} is the first entity id step N recorded.",
+                                    "type": "string"
+                                  },
+                                  "stepKind": {
+                                    "enum": [
+                                      "ledger",
+                                      "setIdem",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "template": {
+                                    "description": "The MCP_AGENT_RULES row it matched.",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "method",
+                                  "path",
+                                  "template",
+                                  "cls",
+                                  "stepKind",
+                                  "contentType",
+                                  "bodySha256",
+                                  "fileName"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "stepsDone": {
+                          "items": {
+                            "additionalProperties": true,
+                            "properties": {
+                              "entityIds": {
+                                "items": {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "entityType": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "step": {
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "step",
+                              "entityType",
+                              "entityIds"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "summary": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "updatedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "connectionId",
+                        "status",
+                        "classes",
+                        "summary",
+                        "steps",
+                        "payloadSha256",
+                        "reason",
+                        "refusedReason",
+                        "nextStep",
+                        "stepsDone",
+                        "claimedBy",
+                        "claimedAt",
+                        "acceptedBy",
+                        "acceptedAt",
+                        "createdAt",
+                        "updatedAt",
+                        "hidden"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Propose a change (agent; mcp-store-v1)",
+        "tags": [
+          "mcp-actions"
+        ],
+        "x-lan": "host",
+        "x-mcp": "read",
+        "x-mcp-step": "none",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/mcp-actions/after-restore": {
+      "post": {
+        "description": "Session only, team_management. accepted | applying -> interrupted (a person re-accepts; never automatic); every connection of the company needs Confirm again (POST /mcp-connections/{id}/confirm re-mints its key). Raises generation.",
+        "operationId": "post_api_v1_mcp_actions_after_restore",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "connectionsToConfirm": {
+                      "type": "integer"
+                    },
+                    "generation": {
+                      "type": "string"
+                    },
+                    "interrupted": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "interrupted",
+                    "connectionsToConfirm",
+                    "generation"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "After a restore: interrupt in-flight changes; connections confirm again (mcp-store-v1)",
+        "tags": [
+          "mcp-actions"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/mcp-actions/{id}": {
+      "get": {
+        "operationId": "get_api_v1_mcp_actions_by_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "action": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "acceptedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "acceptedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "before": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "classes": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "connectionId": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "createdAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "hidden": {
+                          "description": "S7: the row touches an account hidden from the viewer; summary, steps, payload and before are null.",
+                          "type": "boolean"
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "nextStep": {
+                          "type": "integer"
+                        },
+                        "payload": {
+                          "description": "Engine-built JSON text {summary, steps:[{method, path, body, file}], before}; the Waiting detail renders only this.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "payloadSha256": {
+                          "description": "SHA-256 hex of payload (UTF-8); Accept sends it back.",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "refusedReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "enum": [
+                            "refused",
+                            "waiting",
+                            "claimed",
+                            "accepted",
+                            "applying",
+                            "done",
+                            "failed",
+                            "interrupted",
+                            "rejected",
+                            "superseded",
+                            "undoing",
+                            "undone",
+                            "undo_partial"
+                          ],
+                          "type": "string"
+                        },
+                        "steps": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "additionalProperties": true,
+                                "properties": {
+                                  "body": {
+                                    "description": "The exact body text to send; only on one row reads.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "bodySha256": {
+                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "type": "string"
+                                  },
+                                  "cls": {
+                                    "enum": [
+                                      "read",
+                                      "create",
+                                      "edit",
+                                      "deleteVoid",
+                                      "sendPrint"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "contentType": {
+                                    "enum": [
+                                      "json",
+                                      "multipart",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "method": {
+                                    "type": "string"
+                                  },
+                                  "path": {
+                                    "description": "Concrete path; a segment {step:N} is the first entity id step N recorded.",
+                                    "type": "string"
+                                  },
+                                  "stepKind": {
+                                    "enum": [
+                                      "ledger",
+                                      "setIdem",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "template": {
+                                    "description": "The MCP_AGENT_RULES row it matched.",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "method",
+                                  "path",
+                                  "template",
+                                  "cls",
+                                  "stepKind",
+                                  "contentType",
+                                  "bodySha256",
+                                  "fileName"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "stepsDone": {
+                          "items": {
+                            "additionalProperties": true,
+                            "properties": {
+                              "entityIds": {
+                                "items": {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "entityType": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "step": {
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "step",
+                              "entityType",
+                              "entityIds"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "summary": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "updatedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "connectionId",
+                        "status",
+                        "classes",
+                        "summary",
+                        "steps",
+                        "payloadSha256",
+                        "reason",
+                        "refusedReason",
+                        "nextStep",
+                        "stepsDone",
+                        "claimedBy",
+                        "claimedAt",
+                        "acceptedBy",
+                        "acceptedAt",
+                        "createdAt",
+                        "updatedAt",
+                        "hidden"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "One proposed change with its payload (mcp-store-v1)",
+        "tags": [
+          "mcp-actions"
+        ],
+        "x-lan": "host",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
+      }
+    },
+    "/api/v1/mcp-actions/{id}/accept": {
+      "post": {
+        "description": "Needs the payloadSha256 shown (409 MCP_PAYLOAD_CHANGED otherwise). Re-reads the switches FOR SHARE (409 MCP_SETTINGS_CHANGED {class, reason}); the person must pass every target route's permissions (403 MCP_ACCEPT_PERMISSION) and see every account it names (403 SENSITIVE_ACCOUNT). 409 MCP_CLAIMED while open in a form.",
+        "operationId": "post_api_v1_mcp_actions_by_id_accept",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "payloadSha256": {
+                    "pattern": "^[0-9a-fA-F]{64}$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "payloadSha256"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "action": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "acceptedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "acceptedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "before": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "classes": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "connectionId": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "createdAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "hidden": {
+                          "description": "S7: the row touches an account hidden from the viewer; summary, steps, payload and before are null.",
+                          "type": "boolean"
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "nextStep": {
+                          "type": "integer"
+                        },
+                        "payload": {
+                          "description": "Engine-built JSON text {summary, steps:[{method, path, body, file}], before}; the Waiting detail renders only this.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "payloadSha256": {
+                          "description": "SHA-256 hex of payload (UTF-8); Accept sends it back.",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "refusedReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "enum": [
+                            "refused",
+                            "waiting",
+                            "claimed",
+                            "accepted",
+                            "applying",
+                            "done",
+                            "failed",
+                            "interrupted",
+                            "rejected",
+                            "superseded",
+                            "undoing",
+                            "undone",
+                            "undo_partial"
+                          ],
+                          "type": "string"
+                        },
+                        "steps": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "additionalProperties": true,
+                                "properties": {
+                                  "body": {
+                                    "description": "The exact body text to send; only on one row reads.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "bodySha256": {
+                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "type": "string"
+                                  },
+                                  "cls": {
+                                    "enum": [
+                                      "read",
+                                      "create",
+                                      "edit",
+                                      "deleteVoid",
+                                      "sendPrint"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "contentType": {
+                                    "enum": [
+                                      "json",
+                                      "multipart",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "method": {
+                                    "type": "string"
+                                  },
+                                  "path": {
+                                    "description": "Concrete path; a segment {step:N} is the first entity id step N recorded.",
+                                    "type": "string"
+                                  },
+                                  "stepKind": {
+                                    "enum": [
+                                      "ledger",
+                                      "setIdem",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "template": {
+                                    "description": "The MCP_AGENT_RULES row it matched.",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "method",
+                                  "path",
+                                  "template",
+                                  "cls",
+                                  "stepKind",
+                                  "contentType",
+                                  "bodySha256",
+                                  "fileName"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "stepsDone": {
+                          "items": {
+                            "additionalProperties": true,
+                            "properties": {
+                              "entityIds": {
+                                "items": {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "entityType": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "step": {
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "step",
+                              "entityType",
+                              "entityIds"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "summary": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "updatedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "connectionId",
+                        "status",
+                        "classes",
+                        "summary",
+                        "steps",
+                        "payloadSha256",
+                        "reason",
+                        "refusedReason",
+                        "nextStep",
+                        "stepsDone",
+                        "claimedBy",
+                        "claimedAt",
+                        "acceptedBy",
+                        "acceptedAt",
+                        "createdAt",
+                        "updatedAt",
+                        "hidden"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Accept a change: waiting | interrupted -> accepted (mcp-store-v1)",
+        "tags": [
+          "mcp-actions"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/mcp-actions/{id}/apply": {
+      "post": {
+        "description": "Re-reads the switches FOR SHARE (409 MCP_SETTINGS_CHANGED). Then send each step with X-CL-Action (mcp-step-ledger-v1).",
+        "operationId": "post_api_v1_mcp_actions_by_id_apply",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "action": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "acceptedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "acceptedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "before": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "classes": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "connectionId": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "createdAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "hidden": {
+                          "description": "S7: the row touches an account hidden from the viewer; summary, steps, payload and before are null.",
+                          "type": "boolean"
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "nextStep": {
+                          "type": "integer"
+                        },
+                        "payload": {
+                          "description": "Engine-built JSON text {summary, steps:[{method, path, body, file}], before}; the Waiting detail renders only this.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "payloadSha256": {
+                          "description": "SHA-256 hex of payload (UTF-8); Accept sends it back.",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "refusedReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "enum": [
+                            "refused",
+                            "waiting",
+                            "claimed",
+                            "accepted",
+                            "applying",
+                            "done",
+                            "failed",
+                            "interrupted",
+                            "rejected",
+                            "superseded",
+                            "undoing",
+                            "undone",
+                            "undo_partial"
+                          ],
+                          "type": "string"
+                        },
+                        "steps": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "additionalProperties": true,
+                                "properties": {
+                                  "body": {
+                                    "description": "The exact body text to send; only on one row reads.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "bodySha256": {
+                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "type": "string"
+                                  },
+                                  "cls": {
+                                    "enum": [
+                                      "read",
+                                      "create",
+                                      "edit",
+                                      "deleteVoid",
+                                      "sendPrint"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "contentType": {
+                                    "enum": [
+                                      "json",
+                                      "multipart",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "method": {
+                                    "type": "string"
+                                  },
+                                  "path": {
+                                    "description": "Concrete path; a segment {step:N} is the first entity id step N recorded.",
+                                    "type": "string"
+                                  },
+                                  "stepKind": {
+                                    "enum": [
+                                      "ledger",
+                                      "setIdem",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "template": {
+                                    "description": "The MCP_AGENT_RULES row it matched.",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "method",
+                                  "path",
+                                  "template",
+                                  "cls",
+                                  "stepKind",
+                                  "contentType",
+                                  "bodySha256",
+                                  "fileName"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "stepsDone": {
+                          "items": {
+                            "additionalProperties": true,
+                            "properties": {
+                              "entityIds": {
+                                "items": {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "entityType": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "step": {
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "step",
+                              "entityType",
+                              "entityIds"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "summary": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "updatedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "connectionId",
+                        "status",
+                        "classes",
+                        "summary",
+                        "steps",
+                        "payloadSha256",
+                        "reason",
+                        "refusedReason",
+                        "nextStep",
+                        "stepsDone",
+                        "claimedBy",
+                        "claimedAt",
+                        "acceptedBy",
+                        "acceptedAt",
+                        "createdAt",
+                        "updatedAt",
+                        "hidden"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Start applying an accepted change: accepted -> applying (agent; mcp-store-v1)",
+        "tags": [
+          "mcp-actions"
+        ],
+        "x-lan": "host",
+        "x-mcp": "read",
+        "x-mcp-step": "none",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/mcp-actions/{id}/claim": {
+      "post": {
+        "description": "Compare-and-set; again by the same person keeps the claim alive. Released by /release or after 30 minutes idle. 409 MCP_CLAIMED {claimedBy} (someone else), MCP_ACTION_STATE {status}; 403 SENSITIVE_ACCOUNT, MCP_ACCEPT_PERMISSION.",
+        "operationId": "post_api_v1_mcp_actions_by_id_claim",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "action": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "acceptedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "acceptedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "before": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "classes": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "connectionId": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "createdAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "hidden": {
+                          "description": "S7: the row touches an account hidden from the viewer; summary, steps, payload and before are null.",
+                          "type": "boolean"
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "nextStep": {
+                          "type": "integer"
+                        },
+                        "payload": {
+                          "description": "Engine-built JSON text {summary, steps:[{method, path, body, file}], before}; the Waiting detail renders only this.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "payloadSha256": {
+                          "description": "SHA-256 hex of payload (UTF-8); Accept sends it back.",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "refusedReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "enum": [
+                            "refused",
+                            "waiting",
+                            "claimed",
+                            "accepted",
+                            "applying",
+                            "done",
+                            "failed",
+                            "interrupted",
+                            "rejected",
+                            "superseded",
+                            "undoing",
+                            "undone",
+                            "undo_partial"
+                          ],
+                          "type": "string"
+                        },
+                        "steps": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "additionalProperties": true,
+                                "properties": {
+                                  "body": {
+                                    "description": "The exact body text to send; only on one row reads.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "bodySha256": {
+                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "type": "string"
+                                  },
+                                  "cls": {
+                                    "enum": [
+                                      "read",
+                                      "create",
+                                      "edit",
+                                      "deleteVoid",
+                                      "sendPrint"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "contentType": {
+                                    "enum": [
+                                      "json",
+                                      "multipart",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "method": {
+                                    "type": "string"
+                                  },
+                                  "path": {
+                                    "description": "Concrete path; a segment {step:N} is the first entity id step N recorded.",
+                                    "type": "string"
+                                  },
+                                  "stepKind": {
+                                    "enum": [
+                                      "ledger",
+                                      "setIdem",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "template": {
+                                    "description": "The MCP_AGENT_RULES row it matched.",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "method",
+                                  "path",
+                                  "template",
+                                  "cls",
+                                  "stepKind",
+                                  "contentType",
+                                  "bodySha256",
+                                  "fileName"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "stepsDone": {
+                          "items": {
+                            "additionalProperties": true,
+                            "properties": {
+                              "entityIds": {
+                                "items": {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "entityType": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "step": {
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "step",
+                              "entityType",
+                              "entityIds"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "summary": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "updatedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "connectionId",
+                        "status",
+                        "classes",
+                        "summary",
+                        "steps",
+                        "payloadSha256",
+                        "reason",
+                        "refusedReason",
+                        "nextStep",
+                        "stepsDone",
+                        "claimedBy",
+                        "claimedAt",
+                        "acceptedBy",
+                        "acceptedAt",
+                        "createdAt",
+                        "updatedAt",
+                        "hidden"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Open a waiting change in a form: waiting -> claimed (mcp-store-v1)",
+        "tags": [
+          "mcp-actions"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/mcp-actions/{id}/fail": {
+      "post": {
+        "description": "applying -> waiting with the reason when no step committed (Q-A11e), else failed (the bridge compensates, plan §5).",
+        "operationId": "post_api_v1_mcp_actions_by_id_fail",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "reason": {
+                    "maxLength": 500,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "reason"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "action": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "acceptedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "acceptedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "before": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "classes": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "connectionId": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "createdAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "hidden": {
+                          "description": "S7: the row touches an account hidden from the viewer; summary, steps, payload and before are null.",
+                          "type": "boolean"
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "nextStep": {
+                          "type": "integer"
+                        },
+                        "payload": {
+                          "description": "Engine-built JSON text {summary, steps:[{method, path, body, file}], before}; the Waiting detail renders only this.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "payloadSha256": {
+                          "description": "SHA-256 hex of payload (UTF-8); Accept sends it back.",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "refusedReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "enum": [
+                            "refused",
+                            "waiting",
+                            "claimed",
+                            "accepted",
+                            "applying",
+                            "done",
+                            "failed",
+                            "interrupted",
+                            "rejected",
+                            "superseded",
+                            "undoing",
+                            "undone",
+                            "undo_partial"
+                          ],
+                          "type": "string"
+                        },
+                        "steps": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "additionalProperties": true,
+                                "properties": {
+                                  "body": {
+                                    "description": "The exact body text to send; only on one row reads.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "bodySha256": {
+                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "type": "string"
+                                  },
+                                  "cls": {
+                                    "enum": [
+                                      "read",
+                                      "create",
+                                      "edit",
+                                      "deleteVoid",
+                                      "sendPrint"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "contentType": {
+                                    "enum": [
+                                      "json",
+                                      "multipart",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "method": {
+                                    "type": "string"
+                                  },
+                                  "path": {
+                                    "description": "Concrete path; a segment {step:N} is the first entity id step N recorded.",
+                                    "type": "string"
+                                  },
+                                  "stepKind": {
+                                    "enum": [
+                                      "ledger",
+                                      "setIdem",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "template": {
+                                    "description": "The MCP_AGENT_RULES row it matched.",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "method",
+                                  "path",
+                                  "template",
+                                  "cls",
+                                  "stepKind",
+                                  "contentType",
+                                  "bodySha256",
+                                  "fileName"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "stepsDone": {
+                          "items": {
+                            "additionalProperties": true,
+                            "properties": {
+                              "entityIds": {
+                                "items": {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "entityType": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "step": {
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "step",
+                              "entityType",
+                              "entityIds"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "summary": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "updatedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "connectionId",
+                        "status",
+                        "classes",
+                        "summary",
+                        "steps",
+                        "payloadSha256",
+                        "reason",
+                        "refusedReason",
+                        "nextStep",
+                        "stepsDone",
+                        "claimedBy",
+                        "claimedAt",
+                        "acceptedBy",
+                        "acceptedAt",
+                        "createdAt",
+                        "updatedAt",
+                        "hidden"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Report that applying failed (agent; mcp-store-v1)",
+        "tags": [
+          "mcp-actions"
+        ],
+        "x-lan": "host",
+        "x-mcp": "read",
+        "x-mcp-step": "none",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/mcp-actions/{id}/reject": {
+      "post": {
+        "operationId": "post_api_v1_mcp_actions_by_id_reject",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "reason": {
+                    "anyOf": [
+                      {
+                        "maxLength": 500,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "action": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "acceptedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "acceptedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "before": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "classes": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "connectionId": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "createdAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "hidden": {
+                          "description": "S7: the row touches an account hidden from the viewer; summary, steps, payload and before are null.",
+                          "type": "boolean"
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "nextStep": {
+                          "type": "integer"
+                        },
+                        "payload": {
+                          "description": "Engine-built JSON text {summary, steps:[{method, path, body, file}], before}; the Waiting detail renders only this.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "payloadSha256": {
+                          "description": "SHA-256 hex of payload (UTF-8); Accept sends it back.",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "refusedReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "enum": [
+                            "refused",
+                            "waiting",
+                            "claimed",
+                            "accepted",
+                            "applying",
+                            "done",
+                            "failed",
+                            "interrupted",
+                            "rejected",
+                            "superseded",
+                            "undoing",
+                            "undone",
+                            "undo_partial"
+                          ],
+                          "type": "string"
+                        },
+                        "steps": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "additionalProperties": true,
+                                "properties": {
+                                  "body": {
+                                    "description": "The exact body text to send; only on one row reads.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "bodySha256": {
+                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "type": "string"
+                                  },
+                                  "cls": {
+                                    "enum": [
+                                      "read",
+                                      "create",
+                                      "edit",
+                                      "deleteVoid",
+                                      "sendPrint"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "contentType": {
+                                    "enum": [
+                                      "json",
+                                      "multipart",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "method": {
+                                    "type": "string"
+                                  },
+                                  "path": {
+                                    "description": "Concrete path; a segment {step:N} is the first entity id step N recorded.",
+                                    "type": "string"
+                                  },
+                                  "stepKind": {
+                                    "enum": [
+                                      "ledger",
+                                      "setIdem",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "template": {
+                                    "description": "The MCP_AGENT_RULES row it matched.",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "method",
+                                  "path",
+                                  "template",
+                                  "cls",
+                                  "stepKind",
+                                  "contentType",
+                                  "bodySha256",
+                                  "fileName"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "stepsDone": {
+                          "items": {
+                            "additionalProperties": true,
+                            "properties": {
+                              "entityIds": {
+                                "items": {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "entityType": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "step": {
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "step",
+                              "entityType",
+                              "entityIds"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "summary": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "updatedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "connectionId",
+                        "status",
+                        "classes",
+                        "summary",
+                        "steps",
+                        "payloadSha256",
+                        "reason",
+                        "refusedReason",
+                        "nextStep",
+                        "stepsDone",
+                        "claimedBy",
+                        "claimedAt",
+                        "acceptedBy",
+                        "acceptedAt",
+                        "createdAt",
+                        "updatedAt",
+                        "hidden"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Reject a change: waiting | interrupted | accepted -> rejected (mcp-store-v1)",
+        "tags": [
+          "mcp-actions"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/mcp-actions/{id}/release": {
+      "post": {
+        "operationId": "post_api_v1_mcp_actions_by_id_release",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "action": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "acceptedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "acceptedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "before": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "classes": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "connectionId": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "createdAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "hidden": {
+                          "description": "S7: the row touches an account hidden from the viewer; summary, steps, payload and before are null.",
+                          "type": "boolean"
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "nextStep": {
+                          "type": "integer"
+                        },
+                        "payload": {
+                          "description": "Engine-built JSON text {summary, steps:[{method, path, body, file}], before}; the Waiting detail renders only this.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "payloadSha256": {
+                          "description": "SHA-256 hex of payload (UTF-8); Accept sends it back.",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "refusedReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "enum": [
+                            "refused",
+                            "waiting",
+                            "claimed",
+                            "accepted",
+                            "applying",
+                            "done",
+                            "failed",
+                            "interrupted",
+                            "rejected",
+                            "superseded",
+                            "undoing",
+                            "undone",
+                            "undo_partial"
+                          ],
+                          "type": "string"
+                        },
+                        "steps": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "additionalProperties": true,
+                                "properties": {
+                                  "body": {
+                                    "description": "The exact body text to send; only on one row reads.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "bodySha256": {
+                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "type": "string"
+                                  },
+                                  "cls": {
+                                    "enum": [
+                                      "read",
+                                      "create",
+                                      "edit",
+                                      "deleteVoid",
+                                      "sendPrint"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "contentType": {
+                                    "enum": [
+                                      "json",
+                                      "multipart",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "method": {
+                                    "type": "string"
+                                  },
+                                  "path": {
+                                    "description": "Concrete path; a segment {step:N} is the first entity id step N recorded.",
+                                    "type": "string"
+                                  },
+                                  "stepKind": {
+                                    "enum": [
+                                      "ledger",
+                                      "setIdem",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "template": {
+                                    "description": "The MCP_AGENT_RULES row it matched.",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "method",
+                                  "path",
+                                  "template",
+                                  "cls",
+                                  "stepKind",
+                                  "contentType",
+                                  "bodySha256",
+                                  "fileName"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "stepsDone": {
+                          "items": {
+                            "additionalProperties": true,
+                            "properties": {
+                              "entityIds": {
+                                "items": {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "entityType": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "step": {
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "step",
+                              "entityType",
+                              "entityIds"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "summary": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "updatedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "connectionId",
+                        "status",
+                        "classes",
+                        "summary",
+                        "steps",
+                        "payloadSha256",
+                        "reason",
+                        "refusedReason",
+                        "nextStep",
+                        "stepsDone",
+                        "claimedBy",
+                        "claimedAt",
+                        "acceptedBy",
+                        "acceptedAt",
+                        "createdAt",
+                        "updatedAt",
+                        "hidden"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Close the form without saving: claimed -> waiting (mcp-store-v1)",
+        "tags": [
+          "mcp-actions"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
     "/api/v1/mcp-connections": {
       "get": {
         "operationId": "get_api_v1_mcp_connections",
@@ -49043,6 +52061,14 @@
                           "name": {
                             "type": "string"
                           },
+                          "needsConfirm": {
+                            "description": "mcp-store-v1: after a restore (or for a connection made before U-300) it gets 403 MCP_OFF unconfirmed until POST /mcp-connections/{id}/confirm.",
+                            "type": "boolean"
+                          },
+                          "revoking": {
+                            "description": "mcp-store-v1: removed while a change was applying; its key turns off when that change ends.",
+                            "type": "boolean"
+                          },
                           "role": {
                             "type": "string"
                           },
@@ -49067,7 +52093,9 @@
                           "isActive",
                           "keyPrefix",
                           "lastUsedAt",
-                          "createdAt"
+                          "createdAt",
+                          "needsConfirm",
+                          "revoking"
                         ],
                         "type": "object"
                       },
@@ -49201,6 +52229,14 @@
                         "name": {
                           "type": "string"
                         },
+                        "needsConfirm": {
+                          "description": "mcp-store-v1: after a restore (or for a connection made before U-300) it gets 403 MCP_OFF unconfirmed until POST /mcp-connections/{id}/confirm.",
+                          "type": "boolean"
+                        },
+                        "revoking": {
+                          "description": "mcp-store-v1: removed while a change was applying; its key turns off when that change ends.",
+                          "type": "boolean"
+                        },
                         "role": {
                           "type": "string"
                         },
@@ -49225,7 +52261,9 @@
                         "isActive",
                         "keyPrefix",
                         "lastUsedAt",
-                        "createdAt"
+                        "createdAt",
+                        "needsConfirm",
+                        "revoking"
                       ],
                       "type": "object"
                     }
@@ -49262,6 +52300,7 @@
     },
     "/api/v1/mcp-connections/{id}": {
       "delete": {
+        "description": "mcp-store-v1: its waiting, claimed, accepted and interrupted changes become rejected. A change still applying finishes or fails first (pendingApplying > 0): until then the key may only finish it; then it turns off.",
         "operationId": "delete_api_v1_mcp_connections_by_id",
         "parameters": [
           {
@@ -49281,13 +52320,17 @@
                 "schema": {
                   "additionalProperties": true,
                   "properties": {
+                    "pendingApplying": {
+                      "type": "integer"
+                    },
                     "revoked": {
                       "const": true,
                       "type": "boolean"
                     }
                   },
                   "required": [
-                    "revoked"
+                    "revoked",
+                    "pendingApplying"
                   ],
                   "type": "object"
                 }
@@ -49310,6 +52353,406 @@
         "summary": "Remove an AI connection: its key stops working at once (agent-principal-v1)",
         "tags": [
           "mcp-connections"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/mcp-connections/{id}/confirm": {
+      "post": {
+        "description": "Session only, team_management. Every older key of the connection turns off; apiKey is returned once. 404 for a removed connection; 409 MCP_CONNECTION_UNBOUND for one made before connections were bound to a company.",
+        "operationId": "post_api_v1_mcp_connections_by_id_confirm",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "apiKey": {
+                      "type": "string"
+                    },
+                    "connection": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "companyId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "agent-allow-list-v1: the one company the connection works in (the X-Company-Id of the Admin who made it); null for one made before, which gets 403 MCP_OFF until made again."
+                        },
+                        "createdAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "id": {
+                          "description": "The connection id: the agent user id (audit origin mcp:<id>).",
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "isActive": {
+                          "type": "boolean"
+                        },
+                        "keyPrefix": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "lastUsedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "needsConfirm": {
+                          "description": "mcp-store-v1: after a restore (or for a connection made before U-300) it gets 403 MCP_OFF unconfirmed until POST /mcp-connections/{id}/confirm.",
+                          "type": "boolean"
+                        },
+                        "revoking": {
+                          "description": "mcp-store-v1: removed while a change was applying; its key turns off when that change ends.",
+                          "type": "boolean"
+                        },
+                        "role": {
+                          "type": "string"
+                        },
+                        "templateId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "name",
+                        "companyId",
+                        "role",
+                        "templateId",
+                        "isActive",
+                        "keyPrefix",
+                        "lastUsedAt",
+                        "createdAt",
+                        "needsConfirm",
+                        "revoking"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "connection",
+                    "apiKey"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Confirm an AI connection again after a restore: a new key (mcp-store-v1)",
+        "tags": [
+          "mcp-connections"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/mcp-settings": {
+      "get": {
+        "description": "Session only. No row yet: enabled false with the Q-328 starting values (Read on, writes off, review on).",
+        "operationId": "get_api_v1_mcp_settings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "settings": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "create": {
+                          "type": "boolean"
+                        },
+                        "deleteVoid": {
+                          "type": "boolean"
+                        },
+                        "deleteVoidAvailable": {
+                          "description": "false until the engine reports txn-reinstate-v1; deleteVoid cannot be turned on before.",
+                          "type": "boolean"
+                        },
+                        "edit": {
+                          "type": "boolean"
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "generation": {
+                          "description": "bigint as text; rises on every settings or connection change and on after-restore (restore detection). \"0\" before the first.",
+                          "type": "string"
+                        },
+                        "read": {
+                          "type": "boolean"
+                        },
+                        "review": {
+                          "additionalProperties": true,
+                          "properties": {
+                            "create": {
+                              "type": "boolean"
+                            },
+                            "deleteVoid": {
+                              "type": "boolean"
+                            },
+                            "edit": {
+                              "type": "boolean"
+                            },
+                            "sendPrint": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "create",
+                            "edit",
+                            "deleteVoid",
+                            "sendPrint"
+                          ],
+                          "type": "object"
+                        },
+                        "sendPrint": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "enabled",
+                        "read",
+                        "create",
+                        "edit",
+                        "deleteVoid",
+                        "sendPrint",
+                        "review",
+                        "generation",
+                        "deleteVoidAvailable"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "settings"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "The company's AI connection switches (mcp-store-v1)",
+        "tags": [
+          "mcp-actions"
+        ],
+        "x-lan": "host"
+      },
+      "put": {
+        "description": "Session only, team_management. Fields left out keep their value. Raises generation. 409 MCP_NOT_AVAILABLE when deleteVoid is turned on before txn-reinstate-v1.",
+        "operationId": "put_api_v1_mcp_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "create": {
+                    "type": "boolean"
+                  },
+                  "deleteVoid": {
+                    "type": "boolean"
+                  },
+                  "edit": {
+                    "type": "boolean"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "read": {
+                    "type": "boolean"
+                  },
+                  "review": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "create": {
+                        "type": "boolean"
+                      },
+                      "deleteVoid": {
+                        "type": "boolean"
+                      },
+                      "edit": {
+                        "type": "boolean"
+                      },
+                      "sendPrint": {
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "sendPrint": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "settings": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "create": {
+                          "type": "boolean"
+                        },
+                        "deleteVoid": {
+                          "type": "boolean"
+                        },
+                        "deleteVoidAvailable": {
+                          "description": "false until the engine reports txn-reinstate-v1; deleteVoid cannot be turned on before.",
+                          "type": "boolean"
+                        },
+                        "edit": {
+                          "type": "boolean"
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "generation": {
+                          "description": "bigint as text; rises on every settings or connection change and on after-restore (restore detection). \"0\" before the first.",
+                          "type": "string"
+                        },
+                        "read": {
+                          "type": "boolean"
+                        },
+                        "review": {
+                          "additionalProperties": true,
+                          "properties": {
+                            "create": {
+                              "type": "boolean"
+                            },
+                            "deleteVoid": {
+                              "type": "boolean"
+                            },
+                            "edit": {
+                              "type": "boolean"
+                            },
+                            "sendPrint": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "create",
+                            "edit",
+                            "deleteVoid",
+                            "sendPrint"
+                          ],
+                          "type": "object"
+                        },
+                        "sendPrint": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "enabled",
+                        "read",
+                        "create",
+                        "edit",
+                        "deleteVoid",
+                        "sendPrint",
+                        "review",
+                        "generation",
+                        "deleteVoidAvailable"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "settings"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Change the AI connection switches (mcp-store-v1)",
+        "tags": [
+          "mcp-actions"
         ],
         "x-lan": "host",
         "x-stale": "n-a"
