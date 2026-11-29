@@ -23,6 +23,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Request, Response, NextFunction } from 'express';
 import { AppError } from '../utils/errors.js';
+import type { McpStepCtx, SupersedeCtx } from './mcp-step-ledger.js';
 
 export type PrincipalKind = 'human' | 'agent';
 
@@ -33,6 +34,10 @@ export interface PrincipalContext {
   origin: string | null;
   /** The agent action this request belongs to, once validated (U-300). */
   actionId: string | null;
+  /** U-300 (mcp-step-ledger-v1): the bound step of an agent write; recorded in the posting transaction. */
+  step?: McpStepCtx | null;
+  /** U-300: a person's save that supersedes their claimed change (kind 'human'). */
+  supersede?: SupersedeCtx | null;
 }
 
 declare global {
@@ -80,10 +85,27 @@ export function isAgentPrincipal(req?: { principalKind?: PrincipalKind }): boole
   return req?.principalKind === 'agent' || storage.getStore()?.kind === 'agent';
 }
 
-/** Runs the rest of the request in the agent's store; a no-op for everyone else. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Runs the rest of the request in the agent's store. A person's request runs
+ * with no store, except one carrying `X-CL-Supersedes` (U-300), which runs in
+ * a 'human' store holding it for the posting transaction.
+ */
 export function runAsPrincipal(req: Request, next: () => void): void {
   if (req.principalKind !== 'agent') {
-    next();
+    const header = req.headers['x-cl-supersedes'];
+    if (header === undefined || !req.userId) {
+      next();
+      return;
+    }
+    if (typeof header !== 'string' || !UUID_RE.test(header)) throw AppError.badRequest('X-CL-Supersedes must be a change id', 'VALIDATION_ERROR');
+    // The same object across a request's authenticate calls, so the save flips the row once.
+    if (!req.mcpSupersede) {
+      req.mcpSupersede = { actionId: header.toLowerCase(), tenantId: req.tenantId, userId: req.userId };
+      supersedeWatcher?.(req, req.mcpSupersede);
+    }
+    runWithPrincipal({ kind: 'human', userId: req.userId, origin: null, actionId: null, step: null, supersede: req.mcpSupersede }, next);
     return;
   }
   runWithPrincipal({
@@ -91,7 +113,14 @@ export function runAsPrincipal(req: Request, next: () => void): void {
     userId: req.userId,
     origin: req.principalOrigin ?? agentOrigin(req.userId),
     actionId: req.principalActionId ?? null,
+    step: req.mcpStep ?? null,
   }, next);
+}
+
+let supersedeWatcher: ((req: Request, c: SupersedeCtx) => void) | null = null;
+/** mcp-step-ledger.ts registers its response hook here (no import cycle). */
+export function setSupersedeWatcher(fn: (req: Request, c: SupersedeCtx) => void): void {
+  supersedeWatcher = fn;
 }
 
 /**
@@ -103,7 +132,10 @@ export function setPrincipalActionId(req: Request, actionId: string): void {
   if (req.principalKind !== 'agent') throw new Error('setPrincipalActionId: not an agent request');
   req.principalActionId = actionId;
   const s = storage.getStore();
-  if (s && s.kind === 'agent' && s.userId === req.userId) s.actionId = actionId;
+  if (s && s.kind === 'agent' && s.userId === req.userId) {
+    s.actionId = actionId;
+    if (req.mcpStep) s.step = req.mcpStep;
+  }
 }
 
 /** Audit columns for the current principal: both null for a human. */

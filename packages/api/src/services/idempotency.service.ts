@@ -33,6 +33,7 @@ import { AppError } from '../utils/errors.js';
 import { log } from '../utils/logger.js';
 import { isSecretKey } from '../utils/secret-keys.js';
 import { getIdemContext, type IdemCtx, type IdemRouteBug } from './idempotency-context.js';
+import { recordActionStep } from './mcp-step-ledger.js';
 
 export const IDEMPOTENCY_TTL_HOURS = 24;
 /** Stored response bodies larger than this (serialized) are not kept; a replay reads the record instead. */
@@ -149,6 +150,9 @@ function routeBug(ctx: IdemCtx, code: IdemRouteBug): never {
  * several transactions in one database transaction).
  */
 export async function claimIdempotency(tx: Tx): Promise<void> {
+  // U-300 (mcp-step-ledger-v1): an agent write's step (and a person's X-CL-Supersedes) is
+  // recorded on the posting transaction whatever the Idempotency-Key context says.
+  await recordActionStep(tx, null);
   const ctx = getIdemContext();
   if (!ctx || ctx.closed) return;
   if (ctx.failed) throw routeBugError(ctx.failed);
@@ -206,6 +210,8 @@ export async function claimIdempotency(tx: Tx): Promise<void> {
  * `tx` (first record wins). A no-op without a claim on `tx`.
  */
 export async function recordIdempotentEntity(tx: Tx, type: string, id: string): Promise<void> {
+  // U-300: every entity of the step, not only the first.
+  await recordActionStep(tx, { type, id });
   const ctx = getIdemContext();
   if (!ctx || ctx.closed || ctx.claimTx !== tx || !ctx.rowId || ctx.entity) return;
   ctx.entity = { type, id };

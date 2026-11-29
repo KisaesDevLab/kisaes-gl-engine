@@ -223,7 +223,7 @@ export async function deactivateAgent(tx: Tx, agentUserId: string, revokedBy: st
 }
 
 /** After a row left `applying`: finishes a pending revoke once none of the connection's rows is applying. */
-async function finishPendingRevoke(tx: Tx, tenantId: string, connectionId: string): Promise<void> {
+export async function finishPendingRevoke(tx: Tx, tenantId: string, connectionId: string): Promise<void> {
   const conn = await loadConnection(tx, tenantId, connectionId, 'update');
   if (!conn?.revoking) return;
   const r = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM mcp_actions

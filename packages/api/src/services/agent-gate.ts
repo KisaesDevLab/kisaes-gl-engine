@@ -88,9 +88,13 @@ function isActivityRoute(route: McpAgentRoute): boolean {
   return route.pattern.includes(' /api/v1/mcp-actions');
 }
 
-/** What a connection being removed may still do: read its rows, report a failure (and, U-300 PR B, finish its applying rows). */
+/**
+ * What a connection being removed may still do: read its rows, report a
+ * failure, and send the steps of a change already applying (the binding
+ * checks the row is applying).
+ */
 function allowedWhileRevoking(route: McpAgentRoute): boolean {
-  return route.pattern.startsWith('GET /api/v1/mcp-actions') || route.pattern === 'POST /api/v1/mcp-actions/{id}/fail';
+  return route.pattern.startsWith('GET /api/v1/mcp-actions') || route.pattern === 'POST /api/v1/mcp-actions/{id}/fail' || route.cls !== 'read';
 }
 
 /**
@@ -159,4 +163,9 @@ export async function runAgentGate(req: Request, companyId: string): Promise<voi
   bindAgentCompany(req, companyId);
   const refusal = await mcpSwitchesRefusal(req, route);
   if (refusal) throw refusal;
+  // U-300 (mcp-step-ledger-v1, S13): every write names an applying action and matches its next step.
+  if (route.cls !== 'read') {
+    const { bindAgentWrite } = await import('./mcp-step-ledger.js');
+    await bindAgentWrite(req, route);
+  }
 }
