@@ -629,7 +629,7 @@ Cythia Martin","","Monett","MO","65708",,,"",False,False,True,Net 15,5920,""
     const tb = (sourceSystem: string, file: { originalname: string; buffer: Buffer }, options: Record<string, unknown> = {}) =>
       importsService.createSession({ tenantId, companyId, userId, file, kind: 'trial_balance', sourceSystem: sourceSystem as never, options });
 
-    it('QBO xlsx: number cells are their raw values (4 places posted exactly), binary noise is refused', async () => {
+    it('QBO xlsx: number cells are their raw values (posted exactly), sub-cent and binary noise are refused', async () => {
       await db.insert(accounts).values([
         { tenantId, companyId, name: 'Cash', accountType: 'asset' },
         { tenantId, companyId, name: 'Equity', accountType: 'equity' },
@@ -639,13 +639,16 @@ Cythia Martin","","Monett","MO","65708",,,"",False,False,True,Net 15,5920,""
       ]);
       // 123456789012.34 shows as 1.23457E+11 in a General-format cell; the raw value is exact.
       const grid = (cash: unknown) => [['Trial Balance'], ['As of December 31, 2025'], [], [null, 'Debit', 'Credit'],
-        ['Cash', cash, null], ['Loan', null, 1000.0078], ['Equity', null, '234.56'],
+        ['Cash', cash, null], ['Loan', null, 1000.07], ['Equity', null, '234.56'],
         ['Building', 123456789012.34, null], ['Mortgage', null, '123,456,789,012.34']];
-      const ok = await tb('quickbooks_online', await xlsxFromGrid('tb.xlsx', 'Trial Balance', grid(1234.5678)));
+      const ok = await tb('quickbooks_online', await xlsxFromGrid('tb.xlsx', 'Trial Balance', grid(1234.63)));
       expect(ok.validationErrors).toEqual([]);
-      expect(ok.preview).toMatchObject({ totalDebit: '123456790246.9078', totalCredit: '123456790246.9078' });
+      expect(ok.preview).toMatchObject({ totalDebit: '123456790246.9700', totalCredit: '123456790246.9700' });
       await importsService.commitSession(tenantId, companyId, userId, ok.session.id);
-      expect(await lineAmounts()).toEqual(expect.arrayContaining(['1234.5678/0.0000', '0.0000/1000.0078', '123456789012.3400/0.0000']));
+      expect(await lineAmounts()).toEqual(expect.arrayContaining(['1234.6300/0.0000', '0.0000/1000.0700', '123456789012.3400/0.0000']));
+      // Whole cents (U-303): a 4-place cell is a row problem before commit.
+      const sub = await tb('quickbooks_online', await xlsxFromGrid('tb3.xlsx', 'Trial Balance', grid(1234.6345)));
+      expect(sub.validationErrors).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'IMPORT_AMOUNT_CENTS' })]));
 
       const noisy = await tb('quickbooks_online', await xlsxFromGrid('tb2.xlsx', 'Trial Balance', grid(0.1 + 0.2)));
       expect(noisy.validationErrors).toEqual(expect.arrayContaining([
@@ -708,8 +711,8 @@ Cythia Martin","","Monett","MO","65708",,,"",False,False,True,Net 15,5920,""
       const file = await xlsxFromGrid('journal-u260.xlsx', 'Journal', [
         ['Journal'], [],
         [null, 'Date', 'Transaction Type', 'Num', 'Name', 'Memo/Description', 'Account', 'Debit', 'Credit'],
-        [null, '01/02/2025', 'Deposit', null, null, 'Sale 1', 'Car Wash Checking', 1234.5678, null],
-        [null, null, null, null, null, 'Sale 1', 'Operating Revenue', null, '1,234.5678'],
+        [null, '01/02/2025', 'Deposit', null, null, 'Sale 1', 'Car Wash Checking', 1234.56, null],
+        [null, null, null, null, null, 'Sale 1', 'Operating Revenue', null, '1,234.56'],
         [null, null, null, null, null, null, null, noise, noise],
         [],
         [null, '01/03/2025', 'Deposit', null, null, 'Sale 2', 'Car Wash Checking', noise, null],
@@ -722,7 +725,7 @@ Cythia Martin","","Monett","MO","65708",,,"",False,False,True,Net 15,5920,""
       expect(out.validationErrors.map((e) => [e.field, e.code])).toEqual([
         ['Debit', 'IMPORT_AMOUNT_INVALID'], ['Credit', 'IMPORT_AMOUNT_INVALID'],
       ]);
-      expect(JSON.stringify(out.preview)).toContain('1234.5678');
+      expect(JSON.stringify(out.preview)).toContain('1234.56');
     });
 
     it('QB Desktop: "(1,234.00)" and "$" amounts parse exactly (they were a 500)', async () => {

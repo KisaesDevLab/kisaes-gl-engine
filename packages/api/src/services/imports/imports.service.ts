@@ -9,6 +9,7 @@
 // debits-equal-credits / scope checks / lock-date enforcement.
 
 import * as crypto from 'crypto';
+import { hasSubCent } from '@kis-books/shared';
 import { and, eq, desc, isNull, or, like, inArray, ne, sql, asc } from 'drizzle-orm';
 import { db, type DbOrTx, type Tx } from '../../db/index.js';
 import {
@@ -1074,6 +1075,10 @@ async function validateTrialBalance(
   for (const r of rows) {
     if (r.debit) totalDebit = totalDebit.plus(r.debit);
     if (r.credit) totalCredit = totalCredit.plus(r.credit);
+    // Whole cents (U-303): refused here, as a row problem, not at commit.
+    if (hasSubCent(r.debit) || hasSubCent(r.credit)) {
+      errors.push({ rowNumber: r.rowNumber, code: 'IMPORT_AMOUNT_CENTS', message: `Row ${r.rowNumber}: an amount has at most 2 decimal places (whole cents).` });
+    }
     const found =
       (r.accountNumber && byNum.get(r.accountNumber)) ||
       (r.accountName && byName.get(r.accountName.toLowerCase())) ||
@@ -1174,6 +1179,9 @@ async function validateGl(
       }
       totalDebit = totalDebit.plus(line.debit || '0');
       totalCredit = totalCredit.plus(line.credit || '0');
+      if (hasSubCent(line.debit) || hasSubCent(line.credit)) {
+        errors.push({ rowNumber: e.rowNumber, code: 'IMPORT_AMOUNT_CENTS', message: `Journal entry at row ${e.rowNumber}: an amount has at most 2 decimal places (whole cents).` });
+      }
     }
     // U-260: exactly, as the ledger posts it (assertBalanced); a 0.0001
     // difference passed here before and then failed mid-commit.
