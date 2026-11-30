@@ -3,6 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import { z } from 'zod';
+import { currencyAmountIssue } from '../utils/currency-amount.js';
 
 export const dailySalesSectionEnum = z.enum([
   'sales', 'tax', 'tips', 'discount', 'payment', 'payout', 'other',
@@ -12,7 +13,8 @@ export const dailySalesSideEnum = z.enum(['debit', 'credit']);
 // Amounts are decimal strings only (U-57): a JSON number is refused with
 // 400 so a float never reaches the ledger. Optionally signed, at most four
 // places (the scale of every money column).
-const money = z.string().trim().regex(/^-?\d{1,15}(\.\d{1,4})?$/, 'Amount must be a decimal string with at most 4 decimal places');
+const money = z.string().trim().regex(/^-?\d{1,15}(\.\d{1,4})?$/, 'Amount must be a decimal string with at most 4 decimal places')
+  .superRefine(currencyAmountIssue); // whole cents (U-303)
 
 // ── Templates ──────────────────────────────────────────────────
 export const createDailySalesTemplateSchema = z.object({

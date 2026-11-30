@@ -3,6 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import { z } from 'zod';
+import { currencyAmountIssue } from '../utils/currency-amount.js';
 import { csvEnumSet, sortBySchema, sortDirSchema } from './list-view.js';
 import { BILL_PAYMENT_METHODS } from '../constants/payment-methods.js';
 import { PAYMENT_TERM_CODES } from '../constants/payment-terms.js';
@@ -43,7 +44,7 @@ const lineItemFields = {
 const billLineSchema = z.object({
   accountId: z.string().uuid(),
   description: z.string().optional(),
-  amount: z.string().min(1),
+  amount: z.string().min(1).superRefine(currencyAmountIssue),
   ...lineItemFields,
   // Billable to the line's customer (U-50 semantics); requires contactId.
   isBillable: z.boolean().optional(),
@@ -87,7 +88,7 @@ export const updateBillSchema = createBillSchema.extend({
 const vendorCreditLineSchema = z.object({
   accountId: z.string().uuid(),
   description: z.string().optional(),
-  amount: z.string().min(1),
+  amount: z.string().min(1).superRefine(currencyAmountIssue),
   ...lineItemFields,
   // A vendor credit line is never billable (U-85): the billable-cost flow
   // invoices costs, and a credit reduces one. false or absent only.
@@ -118,7 +119,7 @@ const billPaymentBillSchema = z.object({
   billId: z.string().uuid(),
   // The bill's coverage by this payment INCLUDING the credits applied to it
   // (cash = amount - credits). May be 0 only when discountAmount is > 0.
-  amount: z.string().min(1),
+  amount: z.string().min(1).superRefine(currencyAmountIssue),
   // Early-payment discount taken on the bill (U-101, bill-discounts-v1):
   // a decimal string >= 0 with at most 2 places, on top of amount
   // (amount + discountAmount <= balance due). Default 0.
@@ -128,7 +129,7 @@ const billPaymentBillSchema = z.object({
 const billPaymentCreditSchema = z.object({
   creditId: z.string().uuid(),
   billId: z.string().uuid(),
-  amount: z.string().min(1),
+  amount: z.string().min(1).superRefine(currencyAmountIssue),
 });
 
 export const payBillsSchema = z.object({

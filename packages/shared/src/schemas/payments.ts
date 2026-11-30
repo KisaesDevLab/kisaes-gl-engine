@@ -3,6 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import { z } from 'zod';
+import { currencyAmountIssue } from '../utils/currency-amount.js';
 
 import { PAYMENT_METHODS } from '../constants/payment-methods.js';
 
@@ -148,11 +149,11 @@ export const createBankDepositSchema = z.object({
   memo: z.string().optional(),
   lines: z.array(z.object({
     sourceTransactionId: z.string().uuid(),
-    amount: z.string().min(1),
+    amount: z.string().min(1).superRefine(currencyAmountIssue),
   })).min(1),
   otherFunds: z.array(z.object({
     accountId: z.string().uuid(),
     description: z.string().optional(),
-    amount: z.string().min(1),
+    amount: z.string().min(1).superRefine(currencyAmountIssue),
   })).optional(),
 });

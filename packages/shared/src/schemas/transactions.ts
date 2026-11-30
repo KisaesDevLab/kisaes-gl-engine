@@ -3,6 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import { z } from 'zod';
+import { currencyAmountIssue } from '../utils/currency-amount.js';
 import { csvEnumSet, csvUuidSet } from './list-view.js';
 import { PAYMENT_METHODS } from '../constants/payment-methods.js';
 import type { TxnType } from '../types/transactions.js';
@@ -32,14 +33,14 @@ export const docTaxRateSchema = z.union([z.string(), z.number()]).transform((v) 
 
 const journalLineInputSchema = z.object({
   accountId: z.string().uuid(),
-  debit: z.string().default('0'),
-  credit: z.string().default('0'),
+  debit: z.string().superRefine(currencyAmountIssue).default('0'),
+  credit: z.string().superRefine(currencyAmountIssue).default('0'),
   description: z.string().optional(),
   quantity: z.string().optional(),
   unitPrice: z.string().optional(),
   isTaxable: z.boolean().default(false),
   taxRate: docTaxRateSchema.default('0'),
-  taxAmount: z.string().default('0'),
+  taxAmount: z.string().superRefine(currencyAmountIssue).default('0'),
   // ADR 0XX — optional per-line tag. Null means explicitly untagged;
   // undefined (omitted) means the caller is not sending a tag value.
   tagId: z.string().uuid().nullable().optional(),
@@ -89,10 +90,10 @@ export const createExpenseSchema = z.object({
   contactId: z.string().uuid().optional(),
   payFromAccountId: z.string().uuid(),
   expenseAccountId: z.string().uuid().optional(),
-  amount: z.string().optional(),
+  amount: z.string().superRefine(currencyAmountIssue).optional(),
   lines: z.array(z.object({
     expenseAccountId: z.string().uuid(),
-    amount: z.string().min(1),
+    amount: z.string().min(1).superRefine(currencyAmountIssue),
     description: z.string().optional(),
     // ADR 0XX: per-line tag.
     tagId: z.string().uuid().nullable().optional(),
@@ -118,13 +119,13 @@ export const createTransferSchema = z.object({
   txnDate: z.string().min(1),
   fromAccountId: z.string().uuid(),
   toAccountId: z.string().uuid(),
-  amount: z.string().min(1),
+  amount: z.string().min(1).superRefine(currencyAmountIssue),
   memo: z.string().optional(),
 });
 
 const depositLineSchema = z.object({
   accountId: z.string().uuid(),
-  amount: z.string().min(1),
+  amount: z.string().min(1).superRefine(currencyAmountIssue),
   description: z.string().optional(),
   tagId: z.string().uuid().nullable().optional(),
   // Per-line payee ("Received From"). Null means explicitly none; undefined
@@ -143,7 +144,7 @@ const depositLineSchema = z.object({
 // The bank gets the line total less this amount; the account is debited.
 export const depositCashBackSchema = z.object({
   accountId: z.string().uuid(),
-  amount: z.string().min(1),
+  amount: z.string().min(1).superRefine(currencyAmountIssue),
   memo: z.string().max(1000).optional(),
 });
 
@@ -362,7 +363,7 @@ export const emailInvoiceSchema = invoiceEmailMessageSchema.extend({
 });
 
 export const recordPaymentSchema = z.object({
-  amount: z.string().min(1),
+  amount: z.string().min(1).superRefine(currencyAmountIssue),
   txnDate: z.string().min(1),
   depositToAccountId: z.string().uuid(),
   memo: z.string().optional(),
@@ -396,7 +397,7 @@ export const createCustomerRefundSchema = z.object({
   txnDate: z.string().min(1),
   contactId: z.string().uuid(),
   refundFromAccountId: z.string().uuid(),
-  amount: z.string().min(1),
+  amount: z.string().min(1).superRefine(currencyAmountIssue),
   memo: z.string().optional(),
   // U-133: the customer payment whose unapplied credit this refunds; the
   // refund must be within its remaining credit (409 CREDIT_NOT_AVAILABLE).

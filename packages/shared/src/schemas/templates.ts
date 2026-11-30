@@ -13,9 +13,11 @@
 // schemas run (400 TEMPLATE_FIELD_NOT_ALLOWED / TEMPLATE_DEPOSIT_GROUPING).
 
 import { z } from 'zod';
+import { currencyAmountIssue } from '../utils/currency-amount.js';
 
 export const TEMPLATE_MONEY_RE = /^-?\d{1,15}(\.\d{1,4})?$/;
-const money = z.string().regex(TEMPLATE_MONEY_RE, 'a decimal string with at most 4 decimal places');
+// Whole cents (U-303): a template's amounts post when it runs.
+const money = z.string().regex(TEMPLATE_MONEY_RE, 'a decimal string with at most 4 decimal places').superRefine(currencyAmountIssue);
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
 const uuid = z.string().uuid();
 const MAX_LINES = 500;
