@@ -2008,4 +2008,14 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * refuses them.
    */
   'agent-principal-v1',
+  /**
+   * U-298 (ClientLedger A11, S1; no migration). An agent principal (agent-principal-v1) never changes a closed period: in
+   * checkLockDate it gets 423 TB_PERIOD_LOCKED (details {lockDate, canOverride: false, closingPasswordRequired: false,
+   * agent: true}) for any date on or before the closing date, before the AJE exemption, the closing-date password and the
+   * staff override, so a correct or wrong closingPassword and overrideConfirmed are all 423 (never 403), and no
+   * closing_date_override or failed-password audit row is written. An agent's closingPassword / overrideConfirmed never
+   * enter the lock context. A reconciliation whose statement date (old or new) is on or before the closing date is 423 for
+   * an agent on start, ticks (PUT lines), refresh, header edit, complete and cancel. People are unchanged.
+   */
+  'agent-no-override-v1',
 ];

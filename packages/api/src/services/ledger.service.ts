@@ -10,6 +10,7 @@ import { db, type DbOrTx, type Tx } from '../db/index.js';
 import { transactionWithRetry } from '../db/transaction.js';
 import { transactions, journalLines, accounts, companies, contacts, reconciliations, reconciliationLines, bankFeedItems, transactionTags, items, tags } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
+import { isAgentPrincipal } from './principal-context.js';
 import { auditLog } from '../middleware/audit.js';
 import { env } from '../config/env.js';
 import { deriveHeaderTags } from './tags/derive-header-tags.js';
@@ -408,6 +409,41 @@ export async function auditLockOverride(
 }
 
 /**
+ * U-298 (agent-no-override-v1): the 423 an AI connection gets for any date on
+ * or before the closing date. Same code as every closed-period refusal (bulk
+ * routes report it per item); `details.agent` tells the bridge that no
+ * password or confirmation can open it.
+ */
+export function agentPeriodLocked(lockDate: string): AppError {
+  return AppError.locked(
+    `This period is closed (closing date ${lockDate}). An AI connection can't change it; a person with the closing-date password can.`,
+    'TB_PERIOD_LOCKED',
+    { lockDate, canOverride: false, closingPasswordRequired: false, agent: true },
+  );
+}
+
+/**
+ * U-298: refuses an AI connection (423, agentPeriodLocked) when `date` is on
+ * or before the closing date of `companyId` (or, without one, the latest of
+ * the tenant, as checkLockDate). A no-op for everyone else, so human
+ * behaviour is unchanged. For acts that post nothing themselves but belong
+ * to a closed period (a reconciliation's statement date).
+ */
+export async function refuseAgentInClosedPeriod(
+  executor: DbOrTx,
+  tenantId: string,
+  date: string,
+  companyId?: string | null,
+): Promise<void> {
+  if (!isAgentPrincipal()) return;
+  const result = companyId
+    ? await executor.execute(sql`SELECT lock_date::text AS lock_date FROM companies WHERE tenant_id = ${tenantId} AND id = ${companyId}`)
+    : await executor.execute(sql`SELECT MAX(lock_date)::text AS lock_date FROM companies WHERE tenant_id = ${tenantId}`);
+  const lockDate = (result.rows as Array<{ lock_date: string | null }>)[0]?.lock_date;
+  if (lockDate && String(date).slice(0, 10) <= lockDate) throw agentPeriodLocked(lockDate);
+}
+
+/**
  * Closed-period check. Returns undefined when the date is open. A permitted
  * override is audited here, unless `opts.deferAudit` is set: then it is
  * returned and the caller audits it once it knows the transaction id
@@ -439,6 +475,11 @@ export async function checkLockDate(
   const row = (result.rows as any[])[0];
   const lockDate = row?.lock_date;
   if (!lockDate || txnDate > lockDate) return undefined;
+  // U-298 (agent-no-override-v1, Q-332 / S1): an AI connection never changes
+  // a closed period: 423 before the AJE exemption, the closing-date password
+  // and the staff override, whatever the request or the caller's ctx carries.
+  // Nothing is audited as an override or a failed password.
+  if (isAgentPrincipal()) throw agentPeriodLocked(lockDate);
   const passwordSet = row?.password_set === true;
   // AJEs (TB5) are exempt from the closing date unless the company has a
   // closing-date password (U-15): then the closed period is locked for
