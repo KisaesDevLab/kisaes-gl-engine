@@ -24,13 +24,30 @@ export const AGENT_REDACTED_FIELDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * A11 last gaps: names a document reading may give a bank number. Masked only
+ * when the value is a string or number (elsewhere `bankAccount` can be an
+ * account record object, which stays).
+ */
+export const AGENT_REDACTED_SCALAR_FIELDS: ReadonlySet<string> = new Set(['bankAccount', 'bank_account', 'iban']);
+
+/**
  * Bank account numbers nested under these keys (check printing settings use a
  * plain `accountNumber`, which elsewhere is a chart-of-accounts number).
  */
 const BANK_PARENTS: ReadonlySet<string> = new Set(['checkSettings', 'check_settings']);
 
-/** Free text read from a document (bill capture `extraction.rawText`, OCR text): null for an agent. */
-export const AGENT_DROPPED_TEXT: ReadonlySet<string> = new Set(['rawText', 'raw_text', 'ocrText', 'ocr_text']);
+/**
+ * Free text read from a document (bill capture `extraction.rawText`, OCR text,
+ * a document draft reading's whole-page text): null for an agent, whether a
+ * string or a list (per page). A11 last gaps added the full-text names a
+ * document draft's free-form `fields` / `lines` / `checks` may carry; the
+ * structured fields (vendor, date, totals, line descriptions) are kept.
+ */
+export const AGENT_DROPPED_TEXT: ReadonlySet<string> = new Set([
+  'rawText', 'raw_text', 'ocrText', 'ocr_text',
+  'fullText', 'full_text', 'pageText', 'page_text', 'pagesText', 'pages_text', 'extractedText', 'extracted_text',
+  'plainText', 'plain_text', 'documentText', 'document_text', 'textLayer', 'text_layer',
+]);
 
 export function last4(v: unknown): string | null {
   if (typeof v !== 'string' && typeof v !== 'number') return null;
@@ -53,11 +70,12 @@ export function redactForAgent(value: unknown, parent: string | null = null, dep
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(src)) {
     const bank = parent !== null && BANK_PARENTS.has(parent) && (k === 'accountNumber' || k === 'account_number');
-    if (AGENT_REDACTED_FIELDS.has(k) || bank) {
+    const scalarBank = AGENT_REDACTED_SCALAR_FIELDS.has(k) && (typeof v === 'string' || typeof v === 'number');
+    if (AGENT_REDACTED_FIELDS.has(k) || bank || scalarBank) {
       out[suffix(k)] = last4(v);
       continue;
     }
-    if (AGENT_DROPPED_TEXT.has(k) && typeof v === 'string') {
+    if (AGENT_DROPPED_TEXT.has(k) && (typeof v === 'string' || Array.isArray(v))) {
       // Security review 2 (item 8): full OCR text of a document can hold a tax ID or bank number in any form.
       out[k] = null;
       continue;

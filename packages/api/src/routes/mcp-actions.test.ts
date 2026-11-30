@@ -450,3 +450,56 @@ describe('A11 last gaps: a contact email change always waits for a person', () =
     await q(`UPDATE mcp_actions SET status = 'rejected' WHERE connection_id = $1 AND status = 'waiting'`, [a.id]);
   });
 });
+
+describe('A11 last gaps: document reads an agent may make carry no OCR text, tax ID or bank number', () => {
+  it('every document read route in MCP_AGENT_RULES, with an agent key', async () => {
+    const a = await mintAgent('Doc reader');
+    await setSettings({ ...ALL_ON });
+    const { MCP_AGENT_RULES } = await import('../desktop/route-classes.js');
+    const DOC_READS = ['GET /api/v1/document-drafts', 'GET /api/v1/document-drafts/{id}', 'GET /api/v1/document-drafts/{id}/duplicates',
+      'GET /api/v1/bill-captures', 'GET /api/v1/bill-captures/{id}', 'GET /api/v1/attachments', 'GET /api/v1/attachments/{id}',
+      'GET /api/v1/attachments/library', 'GET /api/v1/attachments/unlinked'];
+    const listed = MCP_AGENT_RULES.map((r) => r[0]).filter((p) => /^GET \/api\/v1\/(document-drafts|bill-captures|attachments)/.test(p));
+    expect([...listed].sort()).toEqual([...DOC_READS].sort());
+
+    await q(`INSERT INTO tenant_feature_flags (tenant_id, flag_key, enabled) VALUES ($1, 'AP_BILL_CAPTURE_V1', TRUE)
+      ON CONFLICT (tenant_id, flag_key) DO UPDATE SET enabled = TRUE`, [tenantId]);
+    const SECRET = 'SECRETOCR page text';
+    const TAX = '98-7654321';
+    const BANK = '000123456789';
+    const sha64 = () => crypto.randomBytes(32).toString('hex');
+    const [att] = await q<{ id: string }>(`INSERT INTO attachments (tenant_id, company_id, file_name, file_path, attachable_type, attachable_id)
+      VALUES ($1, $2, 'bill.pdf', '/x/bill.pdf', 'draft', $3) RETURNING id`, [tenantId, companyId, crypto.randomUUID()]);
+    const fields = { vendor: { value: 'Canary Plumbing' }, total: { value: '1480.00' }, date: { value: '2026-11-03' },
+      rawText: SECRET, fullText: SECRET, pageText: [SECRET], taxId: TAX, vendorBank: { iban: BANK, routingNumber: '021000021' } };
+    const lines = [{ description: 'Pipe fitting', amount: '1480.00', ocrText: SECRET }];
+    const [draft] = await q<{ id: string }>(`INSERT INTO document_drafts (tenant_id, company_id, attachment_id, content_sha256, kind, status, fields, lines, doc_total, doc_date)
+      VALUES ($1, $2, $3, $4, 'bill', 'ready', $5::jsonb, $6::jsonb, '1480.0000', '2026-11-03') RETURNING id`,
+      [tenantId, companyId, att!.id, sha64(), JSON.stringify(fields), JSON.stringify(lines)]);
+    const [cap] = await q<{ id: string }>(`INSERT INTO bill_captures (tenant_id, company_id, attachment_id, source, uploaded_by_user_id, status, content_sha256, file_name, extraction)
+      VALUES ($1, $2, $3, 'staff', $6, 'ready', $4, 'bill.pdf', $5::jsonb) RETURNING id`,
+      [tenantId, companyId, att!.id, sha64(), JSON.stringify({ vendorName: 'Canary Plumbing', total: '1480.00', rawText: SECRET, taxId: TAX, bankAccountNumber: BANK }), ownerId]);
+
+    const ids: Record<string, string> = { 'document-drafts': draft!.id, 'bill-captures': cap!.id, attachments: att!.id };
+    for (const route of DOC_READS) {
+      const p = route.slice(4).replace('{id}', ids[route.split('/')[3]!]!);
+      const r = await call('GET', p, undefined, as(a));
+      const text = JSON.stringify(r.json);
+      expect(r.status, `${route}: ${text.slice(0, 300)}`).toBe(200);
+      expect(text, route).not.toContain('SECRETOCR');
+      expect(text, route).not.toContain('7654321');
+      expect(text, route).not.toContain('123456789');
+      expect(text, route).not.toContain('021000021');
+    }
+    // The structured reading the assistant needs stays.
+    const one = await call('GET', `/api/v1/document-drafts/${draft!.id}`, undefined, as(a));
+    expect(one.json['draft'].fields).toMatchObject({ vendor: { value: 'Canary Plumbing' }, total: { value: '1480.00' }, date: { value: '2026-11-03' },
+      rawText: null, fullText: null, pageText: null, taxIdLast4: '4321', vendorBank: { ibanLast4: '6789', routingNumberLast4: '0021' } });
+    expect(one.json['draft'].lines).toEqual([{ description: 'Pipe fitting', amount: '1480.00', ocrText: null }]);
+    const capView = await call('GET', `/api/v1/bill-captures/${cap!.id}`, undefined, as(a));
+    expect(JSON.stringify(capView.json)).toContain('Canary Plumbing');
+    // A person still sees the reading as stored.
+    const human = await call('GET', `/api/v1/document-drafts/${draft!.id}`);
+    expect(human.json['draft'].fields.fullText).toBe(SECRET);
+  });
+});
