@@ -320,7 +320,13 @@ function watchResponse(req: Request, res: Response | undefined): void {
       log.error({ component: 'mcp', event: 'step_unrecorded', route: s.template });
       if (isTest()) __mcpStepDiagnostics.unrecorded.push(s.template);
     }
-    void db.transaction((tx) => writeStep(tx, s, null)).then(() => { s.recorded = true; }).catch((err: unknown) => {
+    // recordedTx first: the last step's own audit row (written on this tx) re-enters recordActionStep, which must
+    // see the step as being recorded here and not write it a second time.
+    void db.transaction(async (tx) => {
+      s.recordedTx = tx;
+      await writeStep(tx, s, null);
+    }).then(() => { s.recorded = true; }).catch((err: unknown) => {
+      delete s.recordedTx;
       log.warn({ component: 'mcp', event: 'step_record_failed', route: s.template, error: err instanceof Error ? err.name : 'unknown' });
     });
   });
