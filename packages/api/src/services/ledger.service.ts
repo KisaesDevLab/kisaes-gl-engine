@@ -6,7 +6,7 @@ import { eq, and, or, sql, lte, count, inArray, notInArray, isNull } from 'drizz
 import DecimalLib from 'decimal.js';
 const Decimal = DecimalLib.default || DecimalLib;
 import type { JournalLineInput, TxnType, TxnStatus, PaymentMethod, BulkUpdateTransactionsInput, BulkUpdateTransactionsResult } from '@kis-books/shared';
-import { AMOUNT_SUBCENT, AMOUNT_SUBCENT_MESSAGE, hasSubCent } from '@kis-books/shared';
+import { AMOUNT_SUBCENT, AMOUNT_SUBCENT_MESSAGE, CURRENCY_DECIMALS, hasSubCent } from '@kis-books/shared';
 import { db, type DbOrTx, type Tx } from '../db/index.js';
 import { transactionWithRetry } from '../db/transaction.js';
 import { transactions, journalLines, accounts, companies, contacts, reconciliations, reconciliationLines, bankFeedItems, transactionTags, items, tags } from '../db/schema/index.js';
@@ -683,15 +683,28 @@ export function assertWholeCents(
   lines: ReadonlyArray<{ debit?: string | null; credit?: string | null }>,
   header: Readonly<Record<string, string | null | undefined>> = {},
 ): void {
-  const refuse = (field: string): never => {
-    throw AppError.badRequest(`${field}: ${AMOUNT_SUBCENT_MESSAGE}`, AMOUNT_SUBCENT, { field });
-  };
   lines.forEach((line, i) => {
-    if (hasSubCent(line.debit)) refuse(`lines.${i}.debit`);
-    if (hasSubCent(line.credit)) refuse(`lines.${i}.credit`);
+    assertWholeCentAmount(line.debit, `lines.${i}.debit`);
+    assertWholeCentAmount(line.credit, `lines.${i}.credit`);
   });
-  for (const [field, value] of Object.entries(header)) {
-    if (hasSubCent(value)) refuse(field);
+  for (const [field, value] of Object.entries(header)) assertWholeCentAmount(value, field);
+}
+
+/**
+ * One amount of the whole-cent rule (U-303), judged by its exact decimal
+ * value (so "5e-3" is caught as well as "0.005"; "10.5000" passes). A value
+ * that is not a number is left to the caller's own parse.
+ */
+export function assertWholeCentAmount(value: unknown, field: string): void {
+  if (value === null || value === undefined || value === '') return;
+  let places: number;
+  try {
+    places = (value instanceof Decimal ? value : new Decimal(String(value).trim())).decimalPlaces();
+  } catch {
+    return;
+  }
+  if (hasSubCent(value) || places > CURRENCY_DECIMALS) {
+    throw AppError.badRequest(`${field}: ${AMOUNT_SUBCENT_MESSAGE}`, AMOUNT_SUBCENT, { field });
   }
 }
 

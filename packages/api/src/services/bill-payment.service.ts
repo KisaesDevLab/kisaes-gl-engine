@@ -20,7 +20,7 @@ import {
 import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
 import * as billService from './bill.service.js';
-import { checkLockDate, auditLockOverride, assertAccountsInScope, assertNotStale, assertBalanced, assertWholeCents, inOtherCompany, round4, completedReconciliationOfTransaction, reconciledTransactionError } from './ledger.service.js';
+import { checkLockDate, auditLockOverride, assertAccountsInScope, assertNotStale, assertBalanced, assertWholeCents, assertWholeCentAmount, inOtherCompany, round4, completedReconciliationOfTransaction, reconciledTransactionError } from './ledger.service.js';
 import { claimIdempotency, recordIdempotentEntity } from './idempotency.service.js';
 import { lockCheckCounter, assertCheckNumberRangeFree, advanceCheckCounterPast, allocateNextCheckNumber } from './check.service.js';
 import { assertBillDiscountAccount, companyBillDiscountAccountId } from './bill-discount-account.js';
@@ -252,6 +252,13 @@ export async function payBills(
     // All monetary math runs through Decimal.js so cumulative rounding
     // across many selected bills can't drift the AP debit off the bank
     // credit by a fraction of a cent.
+    // Whole cents (U-303): each amount applied is stored on its application
+    // row and moves the bill's balance, so each is checked, not only the sums.
+    input.bills.forEach((b, i) => {
+      assertWholeCentAmount(b.amount, `bills.${i}.amount`);
+      assertWholeCentAmount(b.discountAmount, `bills.${i}.discountAmount`);
+    });
+    (input.credits ?? []).forEach((c, i) => assertWholeCentAmount(c.amount, `credits.${i}.amount`));
     const groups = new Map<string, VendorPaymentGroup>();
     for (const billLine of input.bills) {
       const bill = lockedBills.find((b) => b.id === billLine.billId);

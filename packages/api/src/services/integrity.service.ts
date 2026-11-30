@@ -271,12 +271,14 @@ async function control(ex: DbOrTx, s: Scope, kind: 'ar' | 'ap', asOf: string): P
  * in `detail`. Tables: journal_lines (debit, credit, tax_amount),
  * transactions (the document amounts), payment_applications,
  * bill_payment_applications, vendor_credit_applications (keyed by the
- * payment transaction).
+ * payment transaction). Posted entries only (as UNBALANCED_TRANSACTION): a
+ * voided or deleted legacy entry is no longer reported, nor is a voided or
+ * reversed customer payment application.
  */
-const SUBCENT_SOURCES: ReadonlyArray<{ table: string; txnColumn: string; columns: readonly string[] }> = [
+const SUBCENT_SOURCES: ReadonlyArray<{ table: string; txnColumn: string; columns: readonly string[]; live?: string }> = [
   { table: 'journal_lines', txnColumn: 'transaction_id', columns: ['debit', 'credit', 'tax_amount'] },
   { table: 'transactions', txnColumn: 'id', columns: ['subtotal', 'tax_amount', 'total', 'amount_paid', 'balance_due', 'credits_applied'] },
-  { table: 'payment_applications', txnColumn: 'payment_id', columns: ['amount'] },
+  { table: 'payment_applications', txnColumn: 'payment_id', columns: ['amount'], live: 'x.voided_at IS NULL AND x.reversed_by_txn_id IS NULL' },
   { table: 'bill_payment_applications', txnColumn: 'payment_id', columns: ['amount', 'discount_amount'] },
   { table: 'vendor_credit_applications', txnColumn: 'payment_id', columns: ['amount'] },
 ];
@@ -290,7 +292,7 @@ async function subCent(ex: DbOrTx, s: Scope): Promise<Found> {
     return sql`
       SELECT ${src.table}::text AS tbl, x.${sql.raw(src.txnColumn)} AS txn_id,
         array_remove(ARRAY[${sql.join(cols, sql`, `)}]::text[], NULL) AS cols
-      FROM ${sql.raw(src.table)} x WHERE x.tenant_id = ${s.tenantId} AND (${any})`;
+      FROM ${sql.raw(src.table)} x WHERE x.tenant_id = ${s.tenantId} AND (${any})${src.live ? sql.raw(` AND ${src.live}`) : sql``}`;
   });
   const r = await ex.execute(sql`
     WITH hits AS (${sql.join(parts, sql` UNION ALL `)}),
@@ -301,7 +303,7 @@ async function subCent(ex: DbOrTx, s: Scope): Promise<Found> {
     )
     SELECT g.tbl, g.cols, t.id, t.txn_type, t.txn_number, to_char(t.txn_date, 'YYYY-MM-DD') AS d, count(*) OVER () AS n
     FROM grouped g JOIN transactions t ON t.id = g.txn_id AND t.tenant_id = ${s.tenantId}
-    WHERE (t.company_id = ${s.companyId} OR t.company_id IS NULL)
+    WHERE (t.company_id = ${s.companyId} OR t.company_id IS NULL) AND t.status = 'posted'
     ORDER BY t.txn_date, t.id, g.tbl LIMIT ${LIMIT}`);
   const rows = r.rows as Array<{ tbl: string; cols: string[]; id: string; txn_type: string; txn_number: string | null; d: string; n: string }>;
   return {

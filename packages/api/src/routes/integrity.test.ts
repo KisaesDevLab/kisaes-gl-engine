@@ -154,6 +154,7 @@ describe('Verify Data (U-12)', () => {
     expect(clean.checks.map((c) => c.code)).toEqual([
       'UNBALANCED_TRANSACTION', 'ACCOUNT_BALANCE_DRIFT', 'DRAFT_AFFECTS_BOOKS',
       'LINE_ACCOUNT_SCOPE', 'AR_CONTROL_DIFFERENCE', 'AP_CONTROL_DIFFERENCE', 'INVENTORY_VALUE_DIFFERENCE',
+      'SUBCENT_AMOUNT',
     ]);
     expect(found(clean, 'INVENTORY_VALUE_DIFFERENCE').status).toBe('skipped');
     expect(found(clean, 'AR_CONTROL_DIFFERENCE').status).toBe('ok');
