@@ -329,7 +329,7 @@ export const STALE_RULES: ReadonlyArray<readonly [string, StaleClass]> = [
   // Transactions (journal entries, expenses, transfers, deposits, cash sales).
   ['POST /api/v1/transactions', C], ['POST /api/v1/transactions/bulk-update', B],
   ['WRITE /api/v1/transactions/*', U], ['POST /api/v1/transactions/*/duplicate', C],
-  ['POST /api/v1/transactions/*/void', U],
+  ['POST /api/v1/transactions/*/void', U], ['POST /api/v1/transactions/*/reinstate', U],
   // Vendor credits and learned vendor layouts.
   ['POST /api/v1/vendor-credits', C], ['PUT /api/v1/vendor-credits/*', U], ['POST /api/v1/vendor-credits/*/void', U],
   ['WRITE /api/v1/vendor-layout-templates/**', U],
