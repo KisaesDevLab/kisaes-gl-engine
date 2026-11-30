@@ -62,7 +62,9 @@ formsRouter.get('/email-queue', describe({
   description: 'Each item: the message (to, cc, bcc, subject, body), the form it sends (transactionId, txnNumber, txnType, txnStatus, contactName), '
     + 'who queued it and when. No PDF is stored; the client makes it at send time (Q-P20q). kind says which route sends it: transaction '
     + '(an invoice) POST /invoices/:id/email, credit_memo POST /credit-memos/:id/email, sales_receipt (txnType cash_sale) POST '
-    + '/sales-receipts/:id/email (sales-doc-email-v1), customer_statement POST /customer-statements/:id/email, each with outboxId.',
+    + '/sales-receipts/:id/email (sales-doc-email-v1), customer_statement POST /customer-statements/:id/email, each with outboxId. '
+    + 'queuedByAi {connectionId, actionId}: an AI connection queued the message (null when a person did); an AI connection may queue only '
+    + 'addresses on the customer\'s record, with no Cc or Bcc (400 MCP_EMAIL_RECIPIENTS {reason cc_bcc|not_on_record|no_contact}).',
   response: z.object({ data: z.array(outboxItemDoc) }),
 }), async (req, res) => {
   res.json({ data: await invoiceEmail.listEmailQueue(req.tenantId, req.companyId) });

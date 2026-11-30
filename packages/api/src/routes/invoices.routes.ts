@@ -269,6 +269,8 @@ export const outboxItemDoc = z.object({
   body: z.string(),
   userId: z.string().uuid().nullable(),
   createdAt: z.string(),
+  // A11 security review 2 (SF1): the AI connection (and its change) that queued the message; null when a person did.
+  queuedByAi: z.object({ connectionId: z.string().uuid(), actionId: z.string().uuid().nullable() }).nullable(),
 });
 
 invoicesRouter.post('/:id/email-later', idempotent({
