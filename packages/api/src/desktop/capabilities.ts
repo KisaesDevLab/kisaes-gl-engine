@@ -1549,7 +1549,11 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * U-250, U-242, U-243, U-246 (ClientLedger P30; no migration). Payroll import money is exact: every money cell is
    * parsed with decimal.js (`$`, commas, spaces, `(x)`, trailing `-`, bare `-` = 0); more than 2 places is row error
    * AMOUNT_PRECISION, anything else non-numeric AMOUNT_INVALID (validation messages carry {field, code, rowNumber}, no
-   * cell text; Mode B generate-je answers 422 PAYROLL_AMOUNT_INVALID {rows[{rowNumber, code}]}). Mapped money is stored
+   * cell text; Mode B generate-je answers 422 PAYROLL_AMOUNT_INVALID {rows[{rowNumber, code}]}). Since U-303 (A11) the
+   * same holds for a stored JSON-number amount (rows mapped before U-250) and for the check-register / Mode B companion
+   * checks file: a check amount that is not whole cents is a validation message {field:'amount', code, rowNumber}, the
+   * session is 'failed', and POST check-register/post answers 422 IMPORT_AMOUNT_CENTS {rows[{rowNumber, field, code}]};
+   * a preview line is never rounded (422 IMPORT_AMOUNT_CENTS {lineType}). Trailing zeros ("10.5000") are whole cents. Mapped money is stored
    * as decimal strings ("1234.50"). Sums are exact; previews gain `difference` (totalDebits − totalCredits, "0.00" when
    * balanced) and `isBalanced` is exact equality. The < $0.10 plug is gone: POST /post refuses 422 PAYROLL_UNBALANCED
    * {date, totalDebits, totalCredits, difference} and 422 PAYROLL_UNMAPPED {lineTypes[]} before anything posts.
@@ -2041,7 +2045,14 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * with the Q-328 starting values. The agent gate adds 403 MCP_OFF reasons switched_off ({class} for a class switch) and
    * unconfirmed. POST /mcp-actions (agent): {summary, steps:[{method, path, body?|file?}], before?} -> 201 {action}; the engine
    * picks refused (refusedReason switched_off | not_available), waiting (review on) or accepted; 256 KB, 50 steps, 200 waiting
-   * per connection (429 MCP_TOO_MANY_WAITING). action.payload is engine-built text and payloadSha256 its SHA-256; each step
+   * per connection (429 MCP_TOO_MANY_WAITING). A11 last gaps: a step that creates a contact with a non-blank `email` or
+   * changes a contact's `email` (POST /contacts, PUT /contacts/{id}; case and spaces ignored) always waits, whatever the review
+   * switches say; an agent-queued email to an address an AI connection last changed without a person's accept (and no later
+   * person save of the contact) is 400 MCP_EMAIL_RECIPIENTS reason address_set_by_ai. The engine-built `before` of a bill,
+   * vendor credit, invoice or credit memo edit holds its form lines only (no A/P, A/R, sales tax or derived costing lines),
+   * each with `amount` (its debit or credit), money as decimal strings of at least 2 places, quantities without trailing
+   * zeros. Agent reads also null whole-page text keys (fullText, pageText, extractedText, ...) and mask scalar bankAccount
+   * and iban as <field>Last4. action.payload is engine-built text and payloadSha256 its SHA-256; each step
    * keeps its route template, class, stepKind and bodySha256. GET /mcp-actions (tabs waiting | attention | done | rejected,
    * 200 per page) and GET /mcp-actions/{id}: a person sees the company, an agent its own rows; rows touching an account hidden
    * from the viewer are hidden:true with no summary or steps. Session only: claim (waiting -> claimed, refresh; 30 min idle

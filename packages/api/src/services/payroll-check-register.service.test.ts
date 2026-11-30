@@ -219,3 +219,31 @@ describe('payroll JE post tags', () => {
     expect(grossOf({ net_pay: 700, gross_pay: 900 }).toFixed(2)).toBe('900.00');
   });
 });
+
+describe('U-303 check amounts are whole cents (A11 last gaps)', () => {
+  it('a 3-decimal amount blocks the import with its row; trailing zeros pass; nothing posts', async () => {
+    const [s] = await db.insert(payrollImportSessions).values({
+      tenantId, companyId, importMode: 'check_register', originalFilename: 'Checks2.csv',
+      filePath: '/tmp/Checks2.csv', fileHash: 'hash2-' + tenantId, status: 'uploaded', rowCount: 2,
+    }).returning();
+    const csv = [
+      'Check Number,Date,Payee Name,Cash Account,Account,Amount,Memo',
+      '100,07/10/2026,Payee One,11090,10000,10.5000,',
+      '101,07/10/2026,Payee Two,11090,10000,(20.125),',
+      ',,,,,Total: see above,',
+    ].join('\n');
+    const stored = await svc.storeCheckRegisterFile(tenantId, s!.id, Buffer.from(csv), 'Checks2.csv');
+    expect(stored.stored).toBe(1);
+    const [session] = await db.select().from(payrollImportSessions).where(eq(payrollImportSessions.id, s!.id));
+    expect(session!.status).toBe('failed');
+    const { dispatchValidation } = await import('./payroll-validation.service.js');
+    const summary = await dispatchValidation(tenantId, s!.id);
+    expect(summary.errorRows).toBe(1);
+    expect(summary.messages).toEqual([expect.objectContaining({ rowNumber: 2, field: 'amount', code: 'AMOUNT_PRECISION', severity: 'error' })]);
+    expect(summary.messages[0]!.message).not.toContain('20.125');
+    await expect(svc.postCheckRegister(tenantId, s!.id, { cashSource: 'file', offsetSource: 'file' }, USER_ID, companyId))
+      .rejects.toMatchObject({ statusCode: 422, code: 'IMPORT_AMOUNT_CENTS' });
+    const res = await db.execute(sql`SELECT count(*)::int AS c FROM transactions WHERE tenant_id = ${tenantId}`);
+    expect((res.rows[0] as { c: number }).c).toBe(0);
+  });
+});

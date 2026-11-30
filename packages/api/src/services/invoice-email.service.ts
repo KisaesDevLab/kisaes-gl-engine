@@ -28,7 +28,7 @@
  * is used.
  */
 
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { db, type Tx } from '../db/index.js';
 import { contacts, formEmailQueue, transactions, customerStatements, customerStatementEmailQueue } from '../db/schema/index.js';
 import { INVOICE_EMAIL_PDF_MAX_BYTES } from '@kis-books/shared';
@@ -221,6 +221,37 @@ export async function assertAgentRecipients(
     .where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, contactId))).limit(1);
   const known = contactAddresses(c?.email);
   if (input.to.length === 0 || input.to.some((a) => !known.has(a.trim().toLowerCase()))) throw refuse('not_on_record');
+  if (await emailSetByAiUnreviewed(tx, tenantId, contactId)) throw refuse('address_set_by_ai');
+}
+
+/**
+ * A11 last gaps: true when the contact's email address was last changed by
+ * an AI connection and no person has since accepted that change or saved
+ * the contact. Read from the audit trail: the newest contact row whose
+ * `email` differs between before and after (a create counts when it set
+ * one). Changed by an agent (origin set) and its action not accepted by a
+ * person (mcp_actions.accepted_by NULL, i.e. applied with review off), with
+ * no later person-written (origin NULL) audit row for the contact. A row
+ * whose JSON was stored as a string scalar is unwrapped first.
+ */
+export async function emailSetByAiUnreviewed(tx: Tx, tenantId: string, contactId: string): Promise<boolean> {
+  const r = await tx.execute<{ id: number; origin: string | null; accepted: boolean }>(sql`
+    WITH a AS (
+      SELECT id, origin, action_id,
+        CASE WHEN jsonb_typeof(before_data) = 'string' THEN (before_data #>> '{}')::jsonb ELSE before_data END AS b,
+        CASE WHEN jsonb_typeof(after_data) = 'string' THEN (after_data #>> '{}')::jsonb ELSE after_data END AS f
+      FROM audit_log
+      WHERE tenant_id = ${tenantId} AND entity_type = 'contact' AND entity_id = ${contactId})
+    SELECT a.id, a.origin, (m.accepted_by IS NOT NULL) AS accepted
+    FROM a LEFT JOIN mcp_actions m ON m.id = a.action_id AND m.tenant_id = ${tenantId}
+    WHERE jsonb_typeof(a.f) = 'object' AND a.f ? 'email'
+      AND (a.b IS NULL OR jsonb_typeof(a.b) <> 'object' OR (a.b ->> 'email') IS DISTINCT FROM (a.f ->> 'email'))
+    ORDER BY a.id DESC LIMIT 1`);
+  const last = r.rows[0];
+  if (!last || last.origin === null || last.accepted) return false;
+  const later = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM audit_log
+    WHERE tenant_id = ${tenantId} AND entity_type = 'contact' AND entity_id = ${contactId} AND id > ${last.id} AND origin IS NULL`);
+  return (later.rows[0]?.n ?? 0) === 0;
 }
 
 function outboxGone(): AppError {

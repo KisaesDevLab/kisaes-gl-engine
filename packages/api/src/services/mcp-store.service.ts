@@ -696,13 +696,59 @@ async function tableNamed(name: string): Promise<PgTable | null> {
  */
 export interface BeforeReader {
   table: string;
-  lines?: { table: string; fk: string; keys: readonly string[]; order?: string; pluck?: string; skipIf?: string };
+  lines?: { table: string; fk: string; keys: readonly string[]; order?: string; pluck?: string; skipIf?: string; documentLines?: boolean };
 }
 
 const TXN_READER: BeforeReader = {
   table: 'transactions',
   lines: { table: 'journal_lines', fk: 'transactionId', keys: ['lines'], order: 'lineOrder', skipIf: 'isVoidReversal' },
 };
+
+/**
+ * A11 last gaps: a bill, vendor credit, invoice or credit memo is edited by
+ * its form lines, not its ledger lines. Its `before` lines leave out the
+ * engine's own A/P, A/R and sales tax lines (account systemTag, as
+ * GET /invoices/{id} tells them apart) and derived costing lines, and give
+ * each line an `amount` (the line's debit or credit), with money as decimal
+ * strings of at least 2 places and quantities without trailing zeros, so the
+ * review diff lines up with the edit body field by field.
+ */
+const DOC_READER: BeforeReader = {
+  table: 'transactions',
+  lines: { ...TXN_READER.lines!, documentLines: true },
+};
+
+const CONTROL_TAGS: ReadonlySet<string> = new Set(['accounts_payable', 'accounts_receivable', 'sales_tax_payable']);
+const LINE_MONEY = new Set(['amount', 'debit', 'credit', 'unitPrice', 'taxAmount']);
+const LINE_QUANTITY = new Set(['quantity', 'baseQuantity']);
+
+function decimalText(v: unknown, money: boolean): unknown {
+  if (typeof v !== 'string' || !/^-?\d+(\.\d+)?$/.test(v)) return v;
+  const [whole, frac = ''] = v.split('.') as [string, string?];
+  const trimmed = frac.replace(/0+$/, '');
+  if (money) return `${whole}.${trimmed.padEnd(2, '0')}`;
+  return trimmed ? `${whole}.${trimmed}` : whole;
+}
+
+/** The form lines of a document's journal lines (DOC_READER). */
+async function documentLinesOf(tx: Tx, tenantId: string, rows: Array<Record<string, unknown>>): Promise<Array<Record<string, unknown>>> {
+  const ids = [...new Set(rows.map((r) => r['accountId']).filter((x): x is string => typeof x === 'string'))];
+  const tags = ids.length === 0 ? [] : (await tx.execute<{ id: string; system_tag: string | null }>(sql`SELECT id, system_tag FROM accounts
+    WHERE tenant_id = ${tenantId} AND id IN (${sql.join(ids.map((x) => sql`${x}::uuid`), sql`, `)})`)).rows;
+  const tagOf = new Map(tags.map((t) => [t.id, t.system_tag]));
+  const { isDerivedRole } = await import('./inventory-costing.service.js');
+  return rows
+    .filter((r) => !CONTROL_TAGS.has(String(tagOf.get(String(r['accountId'])) ?? '')) && !isDerivedRole(r['lineRole'] as string | null))
+    .map((r) => {
+      const debit = String(r['debit'] ?? '0');
+      const out: Record<string, unknown> = { ...r, amount: /^0*(\.0*)?$/.test(debit) ? r['credit'] : r['debit'] };
+      for (const k of Object.keys(out)) {
+        if (LINE_MONEY.has(k)) out[k] = decimalText(out[k], true);
+        else if (LINE_QUANTITY.has(k)) out[k] = decimalText(out[k], false);
+      }
+      return out;
+    });
+}
 
 /** Path prefix (after /api/v1/) -> reader; the longest prefix wins. Every edit / Delete-Void agent rule must match one (guard test). */
 const BEFORE_READERS: ReadonlyArray<readonly [string, BeforeReader]> = [
@@ -713,8 +759,9 @@ const BEFORE_READERS: ReadonlyArray<readonly [string, BeforeReader]> = [
   ['unit-sets/', { table: 'unit_sets', lines: { table: 'unit_set_units', fk: 'unitSetId', keys: ['units', 'lines'] } }],
   ['tags/transactions/', { table: 'transactions', lines: { table: 'transaction_tags', fk: 'transactionId', keys: ['tagIds'], pluck: 'tagId' } }],
   ['tags/', { table: 'tags' }],
-  ...['transactions/', 'checks/', 'bills/', 'bill-payments/', 'vendor-credits/', 'invoices/', 'payments/', 'credit-memos/',
+  ...['transactions/', 'checks/', 'bill-payments/', 'payments/',
     'sales-receipts/', 'inventory/adjustments/'].map((p) => [p, TXN_READER] as const),
+  ...['bills/', 'vendor-credits/', 'invoices/', 'credit-memos/'].map((p) => [p, DOC_READER] as const),
   ['sales-tax/agencies/', { table: 'sales_tax_agencies' }],
   ['sales-tax/codes/', { table: 'sales_tax_codes' }],
   ['sales-tax/items/', { table: 'sales_tax_items' }],
@@ -792,7 +839,8 @@ async function readBefore(tx: Tx, tenantId: string, companyId: string, reader: B
   if (l && key) {
     const rows = await scopedRows(tx, l.table, (c) => (c[l.fk] ? eq(c[l.fk]!, id) : undefined), tenantId, companyId, l.order);
     if (rows) {
-      const live = l.skipIf ? rows.filter((r) => r[l.skipIf!] !== true) : rows;
+      const kept = l.skipIf ? rows.filter((r) => r[l.skipIf!] !== true) : rows;
+      const live = l.documentLines ? await documentLinesOf(tx, tenantId, kept) : kept;
       if (l.pluck) out[key] = live.map((r) => r[l.pluck!] ?? null);
       else {
         const used = new Set<string>();
@@ -808,6 +856,40 @@ async function readBefore(tx: Tx, tenantId: string, companyId: string, reader: B
     }
   }
   return JSON.stringify(out);
+}
+
+/**
+ * Contact routes an agent may write and the email address fields their body
+ * can carry (shared createContactSchema / updateContactSchema: `email` only;
+ * contacts have no billing or secondary address field, and no agent-reachable
+ * document route sets a per-document recipient).
+ */
+export const CONTACT_EMAIL_ROUTES: Readonly<Record<string, readonly string[]>> = {
+  'POST /api/v1/contacts': ['email'],
+  'PUT /api/v1/contacts/{id}': ['email'],
+};
+
+/** True when a step creates a contact with an email address or changes a contact's address. */
+export async function setsContactEmail(tx: Tx, tenantId: string, steps: readonly StoredStep[]): Promise<boolean> {
+  for (const s of steps) {
+    // The template is the agent rule's pattern, method included.
+    const fields = CONTACT_EMAIL_ROUTES[s.template];
+    if (!fields || !s.body) continue;
+    let body: Record<string, unknown>;
+    try { body = JSON.parse(s.body) as Record<string, unknown>; } catch { continue; }
+    const norm = (v: unknown) => (typeof v === 'string' ? v.trim().toLowerCase() : v == null ? '' : String(v));
+    for (const f of fields) {
+      if (!Object.prototype.hasOwnProperty.call(body, f)) continue;
+      const next = norm(body[f]);
+      if (s.method === 'POST') { if (next !== '') return true; continue; }
+      const id = s.path.split('?')[0]!.split('/').filter((x) => x.length > 0).pop() ?? '';
+      // A step-ref id ({stepN}) names a contact made earlier in this change.
+      if (!UUID_RE.test(id)) return true;
+      const r = await tx.execute<{ email: string | null }>(sql`SELECT email FROM contacts WHERE tenant_id = ${tenantId} AND id = ${id}`);
+      if (norm(r.rows[0]?.email ?? null) !== next) return true;
+    }
+  }
+  return false;
 }
 
 export async function propose(req: Request, input: ProposeInput): Promise<ActionView> {
@@ -836,7 +918,11 @@ export async function propose(req: Request, input: ProposeInput): Promise<Action
       status = 'refused';
       refusedReason = 'not_reversible';
     } else {
-      status = built.classes.some((c) => reviewOn(settings, c)) ? 'waiting' : 'accepted';
+      // A11 last gaps: a change to a contact's email address always waits for
+      // a person, whatever the review switches say (an address an agent set
+      // could then receive mail the agent queues).
+      status = built.classes.some((c) => reviewOn(settings, c)) || await setsContactEmail(tx, tenantId, built.steps)
+        ? 'waiting' : 'accepted';
     }
     if (status === 'waiting') {
       const n = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM mcp_actions

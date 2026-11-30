@@ -423,3 +423,129 @@ describe('apply, fail, restore, revoke', () => {
     expect([code(after), details(after)['reason']]).toEqual(['MCP_OFF', 'revoked']);
   });
 });
+
+describe('A11 last gaps: a contact email change always waits for a person', () => {
+  it('with Create and Edit review off: an email on create or a changed email on edit waits; other changes are accepted', async () => {
+    const a = await mintAgent('Email agent');
+    await setSettings({ ...ALL_ON, review: { create: false, edit: false, sendPrint: false } });
+    const made = await call('POST', '/api/v1/contacts', { contactType: 'customer', displayName: `Cust ${crypto.randomUUID().slice(0, 6)}`, email: 'ap@cust.example' });
+    expect(made.status, JSON.stringify(made.json)).toBe(201);
+    const cid = String(made.json['contact']?.id ?? made.json['id']);
+    const status = async (steps: unknown[]) => {
+      const r = await propose(a, steps, 'Contact change');
+      expect(r.status, JSON.stringify(r.json)).toBe(201);
+      return r.json['action'].status as string;
+    };
+    const put = (body: Record<string, unknown>) => ({ method: 'PUT', path: `/api/v1/contacts/${cid}`, body: JSON.stringify(body) });
+    expect(await status([contactStep()])).toBe('accepted');
+    expect(await status([{ method: 'POST', path: '/api/v1/contacts', body: JSON.stringify({ contactType: 'customer', displayName: 'With mail', email: 'x@evil.example' }) }])).toBe('waiting');
+    expect(await status([{ method: 'POST', path: '/api/v1/contacts', body: JSON.stringify({ contactType: 'customer', displayName: 'Blank mail', email: '' }) }])).toBe('accepted');
+    expect(await status([put({ phone: '555-0100' })])).toBe('accepted');
+    expect(await status([put({ email: 'AP@cust.example ' })])).toBe('accepted');
+    expect(await status([put({ email: 'x@evil.example' })])).toBe('waiting');
+    expect(await status([put({ email: null })])).toBe('waiting');
+    // an edit of a contact made earlier in the same change
+    expect(await status([contactStep(), { method: 'PUT', path: '/api/v1/contacts/{step:0}', body: JSON.stringify({ email: 'y@evil.example' }) }])).toBe('waiting');
+    // reject what waits so later tests start clean
+    await q(`UPDATE mcp_actions SET status = 'rejected' WHERE connection_id = $1 AND status = 'waiting'`, [a.id]);
+  });
+});
+
+describe('A11 last gaps: document reads an agent may make carry no OCR text, tax ID or bank number', () => {
+  it('every document read route in MCP_AGENT_RULES, with an agent key', async () => {
+    const a = await mintAgent('Doc reader');
+    await setSettings({ ...ALL_ON });
+    const { MCP_AGENT_RULES } = await import('../desktop/route-classes.js');
+    const DOC_READS = ['GET /api/v1/document-drafts', 'GET /api/v1/document-drafts/{id}', 'GET /api/v1/document-drafts/{id}/duplicates',
+      'GET /api/v1/bill-captures', 'GET /api/v1/bill-captures/{id}', 'GET /api/v1/attachments', 'GET /api/v1/attachments/{id}',
+      'GET /api/v1/attachments/library', 'GET /api/v1/attachments/unlinked'];
+    const listed = MCP_AGENT_RULES.map((r) => r[0]).filter((p) => /^GET \/api\/v1\/(document-drafts|bill-captures|attachments)/.test(p));
+    expect([...listed].sort()).toEqual([...DOC_READS].sort());
+
+    await q(`INSERT INTO tenant_feature_flags (tenant_id, flag_key, enabled) VALUES ($1, 'AP_BILL_CAPTURE_V1', TRUE)
+      ON CONFLICT (tenant_id, flag_key) DO UPDATE SET enabled = TRUE`, [tenantId]);
+    const SECRET = 'SECRETOCR page text';
+    const TAX = '98-7654321';
+    const BANK = '000123456789';
+    const sha64 = () => crypto.randomBytes(32).toString('hex');
+    const [att] = await q<{ id: string }>(`INSERT INTO attachments (tenant_id, company_id, file_name, file_path, attachable_type, attachable_id)
+      VALUES ($1, $2, 'bill.pdf', '/x/bill.pdf', 'draft', $3) RETURNING id`, [tenantId, companyId, crypto.randomUUID()]);
+    const fields = { vendor: { value: 'Canary Plumbing' }, total: { value: '1480.00' }, date: { value: '2026-11-03' },
+      rawText: SECRET, fullText: SECRET, pageText: [SECRET], taxId: TAX, vendorBank: { iban: BANK, routingNumber: '021000021' },
+      iban: { value: BANK, confidence: 90 }, bankAccount: { value: BANK }, ein: { value: TAX } };
+    const lines = [{ description: 'Pipe fitting', amount: '1480.00', ocrText: SECRET }];
+    const [draft] = await q<{ id: string }>(`INSERT INTO document_drafts (tenant_id, company_id, attachment_id, content_sha256, kind, status, fields, lines, doc_total, doc_date)
+      VALUES ($1, $2, $3, $4, 'bill', 'ready', $5::jsonb, $6::jsonb, '1480.0000', '2026-11-03') RETURNING id`,
+      [tenantId, companyId, att!.id, sha64(), JSON.stringify(fields), JSON.stringify(lines)]);
+    const [cap] = await q<{ id: string }>(`INSERT INTO bill_captures (tenant_id, company_id, attachment_id, source, uploaded_by_user_id, status, content_sha256, file_name, extraction)
+      VALUES ($1, $2, $3, 'staff', $6, 'ready', $4, 'bill.pdf', $5::jsonb) RETURNING id`,
+      [tenantId, companyId, att!.id, sha64(), JSON.stringify({ vendorName: 'Canary Plumbing', total: '1480.00', rawText: SECRET, taxId: TAX, bankAccountNumber: BANK }), ownerId]);
+
+    const ids: Record<string, string> = { 'document-drafts': draft!.id, 'bill-captures': cap!.id, attachments: att!.id };
+    for (const route of DOC_READS) {
+      const p = route.slice(4).replace('{id}', ids[route.split('/')[3]!]!);
+      const r = await call('GET', p, undefined, as(a));
+      const text = JSON.stringify(r.json);
+      expect(r.status, `${route}: ${text.slice(0, 300)}`).toBe(200);
+      expect(text, route).not.toContain('SECRETOCR');
+      expect(text, route).not.toContain('7654321');
+      expect(text, route).not.toContain('123456789');
+      expect(text, route).not.toContain('021000021');
+    }
+    // The structured reading the assistant needs stays.
+    const one = await call('GET', `/api/v1/document-drafts/${draft!.id}`, undefined, as(a));
+    expect(one.json['draft'].fields).toMatchObject({ vendor: { value: 'Canary Plumbing' }, total: { value: '1480.00' }, date: { value: '2026-11-03' },
+      rawText: null, fullText: null, pageText: null, taxIdLast4: '4321', vendorBank: { ibanLast4: '6789', routingNumberLast4: '0021' },
+      ibanLast4: { value: '6789', confidence: 90 }, bankAccountLast4: { value: '6789' }, einLast4: { value: '4321' } });
+    expect(one.json['draft'].lines).toEqual([{ description: 'Pipe fitting', amount: '1480.00', ocrText: null }]);
+    const capView = await call('GET', `/api/v1/bill-captures/${cap!.id}`, undefined, as(a));
+    expect(JSON.stringify(capView.json)).toContain('Canary Plumbing');
+    // A person still sees the reading as stored.
+    const human = await call('GET', `/api/v1/document-drafts/${draft!.id}`);
+    expect(human.json['draft'].fields.fullText).toBe(SECRET);
+  });
+});
+
+describe('A11 last gaps: the engine-built before of a bill or invoice edit holds the document lines only', () => {
+  it('bill line amount edit and invoice quantity edit: before lines match the edit body, no A/P, A/R or tax lines', async () => {
+    const a = await mintAgent('Doc editor');
+    await setSettings({ ...ALL_ON });
+    const acct = async (type: string) => (await q<{ id: string }>(`SELECT id FROM accounts WHERE tenant_id = $1 AND account_type = $2 AND is_active
+      ORDER BY account_number NULLS LAST LIMIT 1`, [tenantId, type]))[0]!.id;
+    const expense = await acct('expense');
+    const income = await acct('revenue').catch(async () => acct('income'));
+    const mk = async (contactType: string) => {
+      const r = await call('POST', '/api/v1/contacts', { contactType, displayName: `${contactType} ${crypto.randomUUID().slice(0, 6)}` });
+      expect(r.status, JSON.stringify(r.json)).toBe(201);
+      return String(r.json['contact']?.id ?? r.json['id']);
+    };
+    const vendor = await mk('vendor');
+    const customer = await mk('customer');
+    const bill = await call('POST', '/api/v1/bills', { contactId: vendor, txnDate: '2026-11-02', dueDate: '2026-12-02',
+      lines: [{ accountId: expense, amount: '100.00', description: 'Parts' }, { accountId: expense, amount: '25.50', description: 'Freight' }] });
+    expect(bill.status, JSON.stringify(bill.json)).toBe(201);
+    const billId = String((bill.json['bill'] ?? bill.json['transaction'] ?? bill.json)['id']);
+    const inv = await call('POST', '/api/v1/invoices', { contactId: customer, txnDate: '2026-11-02', dueDate: '2026-12-02',
+      lines: [{ accountId: income, description: 'Consulting', quantity: '2', unitPrice: '50.00' }, { accountId: income, description: 'Setup', quantity: '1', unitPrice: '10.00' }] });
+    expect(inv.status, JSON.stringify(inv.json)).toBe(201);
+    const invId = String((inv.json['invoice'] ?? inv.json['transaction'] ?? inv.json)['id']);
+
+    const beforeOf = async (steps: unknown[]) => {
+      const r = await propose(a, steps, 'Edit a document');
+      expect(r.status, JSON.stringify(r.json)).toBe(201);
+      const row = (await q<{ before_text: string | null }>('SELECT before_text FROM mcp_actions WHERE id = $1', [r.json['action'].id]))[0]!;
+      await q(`UPDATE mcp_actions SET status = 'rejected' WHERE id = $1`, [r.json['action'].id]);
+      return JSON.parse(row.before_text ?? 'null') as Record<string, any>;
+    };
+    const billBody = { contactId: vendor, txnDate: '2026-11-02', dueDate: '2026-12-02',
+      lines: [{ accountId: expense, amount: '120.00', description: 'Parts' }, { accountId: expense, amount: '25.50', description: 'Freight' }] };
+    const b = await beforeOf([{ method: 'PUT', path: `/api/v1/bills/${billId}`, body: JSON.stringify(billBody) }]);
+    expect(b['lines']).toEqual([{ accountId: expense, amount: '100.00', description: 'Parts' }, { accountId: expense, amount: '25.50', description: 'Freight' }]);
+    expect(b['contactId']).toBe(vendor);
+
+    const invBody = { contactId: customer, txnDate: '2026-11-02', dueDate: '2026-12-02',
+      lines: [{ accountId: income, description: 'Consulting', quantity: '3', unitPrice: '50.00' }, { accountId: income, description: 'Setup', quantity: '1', unitPrice: '10.00' }] };
+    const i = await beforeOf([{ method: 'PUT', path: `/api/v1/invoices/${invId}`, body: JSON.stringify(invBody) }]);
+    expect(i['lines']).toEqual([{ accountId: income, description: 'Consulting', quantity: '2', unitPrice: '50.00' }, { accountId: income, description: 'Setup', quantity: '1', unitPrice: '10.00' }]);
+  });
+});
