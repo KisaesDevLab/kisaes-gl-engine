@@ -458,7 +458,8 @@ function linesSql(ctx: Ctx, s: RbSectionNode, from: string | null, to: string): 
     with: sql``,
     from: sql`FROM journal_lines jl JOIN transactions t ON t.id = jl.transaction_id AND t.tenant_id = ${tenantId}
       JOIN accounts a ON a.id = jl.account_id AND a.tenant_id = ${tenantId}`,
-    where: sql`jl.tenant_id = ${tenantId} AND t.status = 'posted' AND t.basis <> 'cash'
+    // U-302: a reinstated entry (U-301) shows once; its flagged lines net to zero by account.
+    where: sql`jl.tenant_id = ${tenantId} AND t.status = 'posted' AND t.basis <> 'cash' AND jl.is_void_reversal = false
       AND t.company_id = ${companyId} AND ${adjustingCond(adj, 't.is_adjusting')}
       ${from ? sql`AND t.txn_date >= ${from}` : sql``} AND t.txn_date <= ${to}
       AND ${sourceCond(s, false, k)} AND ${filterSql(ctx, s, k, false)}${andVisible(ctx.hidden, sql`a.id`)}`,

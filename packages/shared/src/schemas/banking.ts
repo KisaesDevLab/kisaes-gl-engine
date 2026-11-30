@@ -207,6 +207,8 @@ export const updateReconciliationLinesSchema = z.object({
   lines: z.array(z.object({
     journalLineId: z.string().uuid(),
     isCleared: z.boolean(),
+    // U-302 (mcp-undo-v1): the entry's updatedAt as read (preview or worksheet); a mismatch is 409 STALE. Omitted: no check.
+    expectedUpdatedAt: z.string().datetime({ offset: true }).optional(),
   })).max(10000),
 });
 

@@ -2951,6 +2951,8 @@ export async function buildCheckRegister(
     sql`jl.tenant_id = ${tenantId}`,
     sql`jl.account_id = ${accountId}`,
     sql`t.status = 'posted'`,
+    // U-302: a reinstated entry (U-301) shows once; its flagged lines net to zero.
+    sql`jl.is_void_reversal = false`,
     companyFilter(companyId),
   ];
   if (dateRange?.startDate) conditions.push(sql`t.txn_date >= ${dateRange.startDate}`);
@@ -3259,6 +3261,8 @@ export async function buildGeneralLedger(
     LEFT JOIN tags tag ON tag.id = jl.tag_id AND tag.tenant_id = ${tenantId}
     WHERE jl.tenant_id = ${tenantId}
       AND t.status = 'posted'
+      -- U-302: a reinstated entry (U-301) shows once; its flagged lines net to zero by account, so no balance changes.
+      AND jl.is_void_reversal = false
       AND t.basis <> 'cash'  -- basis: exclude cash-only entries from the accrual ledger
       AND t.txn_date >= ${startDate}
       AND t.txn_date <= ${endDate}

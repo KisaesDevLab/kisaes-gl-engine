@@ -13212,6 +13212,55 @@
         "x-stale": "n-a"
       }
     },
+    "/api/v1/attachments/{id}/unlink": {
+      "post": {
+        "description": "Response {unlinked: true, parentUpdatedAt} (the stamp of the record it was on, null when none). Repeating it is harmless. Audited in the same transaction. 404 for an attachment this company may not see.",
+        "operationId": "post_api_v1_attachments_by_id_unlink",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Detach an attachment from its record; the file stays in the library (mcp-undo-v1)",
+        "tags": [
+          "attachments"
+        ],
+        "x-idempotency": true,
+        "x-lan": "workstation",
+        "x-mcp": "deleteVoid",
+        "x-mcp-step": "ledger",
+        "x-stale": "n-a"
+      }
+    },
     "/api/v1/audit-log": {
       "get": {
         "description": "Response {data[], total}, newest first. Rows {id, tenant_id, user_id, userName (display name, else email; null for system rows), action, entity_type, entity_id, before_data, after_data, ip_address, user_agent, created_at, origin (agent-principal-v1: \"mcp:<connection id>\" for a change an AI connection made, else null), action_id (its agent action, else null)}. Filters: entity_type, action, start_date, end_date, search, and (audit-filters-v1) user_id, entity_id and company (\"current\" or a company id: rows of that company plus rows that belong to no company). A malformed id is 400 VALIDATION_ERROR; a company the caller cannot open is 403.",
@@ -19226,6 +19275,8 @@
           "banking"
         ],
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "setIdem",
         "x-stale": "state-guarded"
       }
     },
@@ -107418,7 +107469,9 @@
         "tags": [
           "transactions"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/transactions/report-plan": {

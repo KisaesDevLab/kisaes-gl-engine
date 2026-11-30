@@ -14,6 +14,7 @@ import { claimAndRecord } from './idempotency.service.js';
 import { invalidateForReopen } from './reconciliation-signoff.service.js';
 import { postTransaction, checkLockDate, refuseAgentInClosedPeriod } from './ledger.service.js';
 import { isAgentPrincipal } from './principal-context.js';
+import { assertNotStale } from '../utils/record-stamps.js';
 
 type ReconRow = typeof reconciliations.$inferSelect;
 
@@ -923,14 +924,38 @@ export async function updateLines(
 }
 
 /** updateLines without the read-back (the route picks the view). */
+/**
+ * U-302: ticks that carry the entry's stamp (expectedUpdatedAt, from GET /reconciliations/preview or the worksheet) are
+ * checked against it with the entries locked; 409 STALE {updatedAt, journalLineId} on a mismatch and nothing changes.
+ * Ticks without a stamp are not checked (people's ticks, as before).
+ */
+async function assertTickStamps(tx: Tx, tenantId: string, updates: ReadonlyArray<{ journalLineId: string; expectedUpdatedAt?: string }>): Promise<void> {
+  const stamped = updates.filter((u) => u.expectedUpdatedAt !== undefined);
+  if (stamped.length === 0) return;
+  const rows = (await tx.execute(sql`SELECT jl.id, t.updated_at FROM journal_lines jl JOIN transactions t ON t.id = jl.transaction_id
+    WHERE jl.tenant_id = ${tenantId} AND jl.id = ANY(${uuidArray(stamped.map((u) => u.journalLineId))}::uuid[])
+    ORDER BY t.id FOR UPDATE OF t`)).rows as Array<{ id: string; updated_at: string | Date | null }>;
+  const byLine = new Map(rows.map((r) => [r.id, r.updated_at ? new Date(r.updated_at) : null]));
+  for (const u of stamped) {
+    if (!byLine.has(u.journalLineId)) continue;
+    try {
+      assertNotStale({ updatedAt: byLine.get(u.journalLineId) ?? null }, u.expectedUpdatedAt, 'This entry');
+    } catch (err) {
+      if (err instanceof AppError && err.details) (err.details as Record<string, unknown>)['journalLineId'] = u.journalLineId;
+      throw err;
+    }
+  }
+}
+
 export async function applyLineUpdates(
   tenantId: string,
   reconciliationId: string,
-  lineUpdates: Array<{ journalLineId: string; isCleared: boolean }>,
+  lineUpdates: Array<{ journalLineId: string; isCleared: boolean; expectedUpdatedAt?: string }>,
 ): Promise<void> {
   await db.transaction(async (tx) => {
     const recon = await lockInProgress(tx, tenantId, reconciliationId);
     await refuseAgentClosedRecon(tx, tenantId, recon.accountId, recon.statementDate);
+    await assertTickStamps(tx, tenantId, lineUpdates);
 
     const wanted = new Map<string, boolean>();
     for (const u of lineUpdates) wanted.set(u.journalLineId, u.isCleared);
@@ -1442,10 +1467,10 @@ export async function preview(tenantId: string, input: ReconciliationPreviewInpu
   const ids = await eligibleNewLineIds(db, tenantId, pseudo);
   const cleared = new Set((input.cleared ?? []).map((x) => x.toLowerCase()));
   const rows = ids.length === 0 ? [] : ((await db.execute(sql`
-    SELECT jl.id, jl.debit, jl.credit, jl.transaction_id, t.txn_date, t.txn_type
+    SELECT jl.id, jl.debit, jl.credit, jl.transaction_id, t.txn_date, t.txn_type, t.updated_at
     FROM journal_lines jl JOIN transactions t ON t.id = jl.transaction_id
     WHERE jl.tenant_id = ${tenantId} AND jl.id = ANY(${uuidArray(ids)}::uuid[])
-    ORDER BY t.txn_date, t.created_at, jl.id`)).rows as Array<{ id: string; debit: string; credit: string; transaction_id: string; txn_date: string | Date; txn_type: string }>)
+    ORDER BY t.txn_date, t.created_at, jl.id`)).rows as Array<{ id: string; debit: string; credit: string; transaction_id: string; txn_date: string | Date; txn_type: string; updated_at: string | Date | null }>)
     .map((r) => ({ ...r, is_cleared: cleared.has(r.id) }));
   const totals = clearedTotals(pseudo, rows);
   return {
@@ -1461,6 +1486,8 @@ export async function preview(tenantId: string, input: ReconciliationPreviewInpu
       txnType: r.txn_type,
       amountExact: new Decimal(r.debit).minus(r.credit).toFixed(4),
       isCleared: r.is_cleared,
+      // U-302: the entry's stamp; a tick may send it back as expectedUpdatedAt (409 STALE when the entry changed since).
+      updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : null,
     })),
     clearedBalanceExact: totals.cleared.toFixed(4),
     differenceExact: totals.difference.toFixed(4),

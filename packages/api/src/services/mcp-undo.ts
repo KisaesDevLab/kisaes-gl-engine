@@ -28,7 +28,7 @@
  *     progress).
  *
  * A step that sent an email cannot be undone (MCP_UNDO_EMAIL); a step with
- * no reversal route (an attachment link) is listed as cannot-undo too
+ * no reversal route (a statement match: untick it in the worksheet) is listed as cannot-undo too
  * (MCP_UNDO_NO_ROUTE). Both are left out of "every entity reversed" and
  * listed in `undo.cannotUndo`.
  */
@@ -84,7 +84,7 @@ function mismatch(reason: string, extra: Record<string, unknown> = {}): AppError
 
 export type Family =
   | 'void' | 'feedUndo' | 'reconCancel' | 'reconUndo' | 'inactivate' | 'listDelete' | 'attachDelete'
-  | 'queueDelete' | 'ruleDelete' | 'draftDiscard' | 'reinstate' | 'reactivate' | 'edit';
+  | 'detach' | 'queueDelete' | 'ruleDelete' | 'draftDiscard' | 'reinstate' | 'reactivate' | 'edit';
 
 interface RouteDef { pattern: string; family: Family; agent: boolean; target: 'path' | 'undoGroupId' }
 
@@ -107,6 +107,7 @@ export const REVERSAL_ROUTES: readonly RouteDef[] = [
   ...SALES_TAX_LISTS.map((l): RouteDef => ({ pattern: `POST ${A}/sales-tax/${l}/{id}/deactivate`, family: 'inactivate', agent: true, target: 'path' })),
   ...['tags', 'price-levels', 'unit-sets'].map((b): RouteDef => ({ pattern: `DELETE ${A}/${b}/{id}`, family: 'listDelete', agent: false, target: 'path' })),
   { pattern: `DELETE ${A}/attachments/{id}`, family: 'attachDelete', agent: true, target: 'path' },
+  { pattern: `POST ${A}/attachments/{id}/unlink`, family: 'detach', agent: true, target: 'path' },
   { pattern: `DELETE ${A}/forms/email-queue/{id}`, family: 'queueDelete', agent: true, target: 'path' },
   { pattern: `DELETE ${A}/practice/conditional-rules/{id}`, family: 'ruleDelete', agent: false, target: 'path' },
   { pattern: `POST ${A}/document-drafts/{id}/discard`, family: 'draftDiscard', agent: false, target: 'path' },
@@ -141,6 +142,7 @@ export function routeReverses(route: RouteDef, step: StepLike): boolean {
     case 'reconCancel': case 'reconUndo': return RECON_TPLS.has(t);
     case 'inactivate': case 'listDelete': return t === `POST ${baseOf(route.pattern)}`;
     case 'attachDelete': return t === `POST ${A}/attachments`;
+    case 'detach': return t === `POST ${A}/attachments/{id}/link`;
     case 'queueDelete': return t.endsWith('/email-later');
     case 'ruleDelete': return t === `POST ${A}/practice/conditional-rules`;
     case 'draftDiscard': return t === `POST ${A}/document-drafts`;

@@ -775,3 +775,34 @@ export async function linkAttachment(
     return row;
   });
 }
+
+/**
+ * U-302 (mcp-undo-v1): detach an attachment from its record; the file stays in
+ * the library (unlinked). Returns the record it was on (null: it was not on
+ * one). Idempotent; audited in the same transaction.
+ */
+export async function unlinkAttachment(
+  tenantId: string, attachmentId: string, userId: string, companyId?: string | null,
+): Promise<{ attachableType: string | null; attachableId: string | null }> {
+  if (!UUID_RE.test(attachmentId)) throw AppError.notFound('Attachment not found');
+  return db.transaction(async (tx) => {
+    const [row] = await tx.select().from(attachments)
+      .where(withScope(and(eq(attachments.tenantId, tenantId), eq(attachments.id, attachmentId)), companyId))
+      .for('update');
+    if (!row) throw AppError.notFound('Attachment not found');
+    // Already in the library (a draft key): nothing to detach.
+    if (row.attachableType === 'draft' || row.attachableType === 'receipt') {
+      await claimAndRecord(tx, 'attachment', row.id);
+      return { attachableType: null, attachableId: null };
+    }
+    // The library holds unfiled files under a draft key of their own (listUnlinked).
+    const draftKey = crypto.randomUUID();
+    await tx.update(attachments)
+      .set({ attachableType: 'draft', attachableId: draftKey })
+      .where(and(eq(attachments.tenantId, tenantId), eq(attachments.id, row.id)));
+    await claimAndRecord(tx, 'attachment', row.id);
+    await auditLog(tenantId, 'update', 'attachment', row.id,
+      { attachableType: row.attachableType, attachableId: row.attachableId }, { attachableType: 'draft', attachableId: draftKey, detached: true }, userId, tx);
+    return { attachableType: row.attachableType, attachableId: row.attachableId };
+  });
+}

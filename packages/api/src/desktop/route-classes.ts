@@ -594,6 +594,8 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   ['GET /api/v1/transactions', RD, 'none'], ['GET /api/v1/transactions/{id}', RD, 'none'],
   ['GET /api/v1/transactions/{id}/activity', RD, 'none'], ['GET /api/v1/transactions/{id}/related', RD, 'none'],
   ['GET /api/v1/journal-entries/next-number', RD, 'none'],
+  // U-302: which types a Delete/Void can be put back (the engine also refuses the others at propose).
+  ['GET /api/v1/transactions/reinstate-support', RD, 'none'],
   ['POST /api/v1/transactions', CR, 'ledger'], ['PUT /api/v1/transactions/{id}', ED, 'ledger'],
   ['POST /api/v1/transactions/{id}/void', DV, 'ledger'], ['DELETE /api/v1/transactions/{id}', DV, 'ledger'],
   // Checks.
@@ -681,6 +683,9 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   ['GET /api/v1/attachments/{id}/download', RD, 'none'], ['GET /api/v1/attachments/library', RD, 'none'],
   ['GET /api/v1/attachments/unlinked', RD, 'none'],
   ['POST /api/v1/attachments', CR, 'ledger'], ['POST /api/v1/attachments/{id}/link', CR, 'ledger'],
+  // U-302: detach (the file stays in the library) is Delete/Void; statement match is a tick (Edit, set semantics).
+  ['POST /api/v1/attachments/{id}/unlink', DV, 'ledger'],
+  ['POST /api/v1/banking/statement-lines/{id}/confirm', ED, 'setIdem'],
   // Customer statements: preview and email.
   ['GET /api/v1/customer-statements', RD, 'none'], ['GET /api/v1/customer-statements/{id}', RD, 'none'],
   ['POST /api/v1/customer-statement-runs', CR, 'ledger'],
@@ -723,6 +728,7 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
  */
 export const MCP_EDIT_UNSTAMPED: Readonly<Record<string, string>> = {
   'PUT /api/v1/banking/reconciliations/{id}/lines': 'ticks are set-semantics under the worksheet lock; U-300 sends the stamps GET /reconciliations/preview reports',
+  'POST /api/v1/banking/statement-lines/{id}/confirm': 'statement match ticks the worksheet line under the worksheet lock (as the ticks); undone by unticking it (U-302)',
   'POST /api/v1/banking/reconciliations/{id}/complete': 'finish is state-guarded (in progress, difference exactly 0); the worksheet ticks carry the stamps',
 };
 
@@ -831,7 +837,6 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   'GET /api/v1/transactions/*/pdf': 'printing runs on the desktop', 'GET /api/v1/transactions/*/report.pdf': 'printing runs on the desktop',
   'POST /api/v1/transactions/*/duplicate': 'not an MCP tool',
   'POST /api/v1/transactions/*/reinstate': 'a person reinstates (U-301, Q-331)',
-  'GET /api/v1/transactions/reinstate-support': 'read by the desktop, not an MCP tool (U-301)',
   'POST /api/v1/checks/envelopes': 'printing runs on the desktop', 'POST /api/v1/checks/render': 'printing runs on the desktop',
   'POST /api/v1/checks/test-print': 'printing runs on the desktop', 'POST /api/v1/checks/print': 'printing runs on the desktop',
   'POST /api/v1/checks/reprint/*': 'printing runs on the desktop', 'POST /api/v1/checks/requeue': 'printing runs on the desktop',
@@ -864,7 +869,11 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   'POST /api/v1/banking/reconciliations/*/auto-clear-statement': 'bank file import (Q-A11f)',
   'POST /api/v1/banking/reconciliations/*/match-statement': 'bank file import (Q-A11f)',
   '* /api/v1/banking/reconciliations/*/signoffs': 'sign-offs are a person', '* /api/v1/banking/reconciliations/*/signoffs/*': 'sign-offs are a person',
-  'WRITE /api/v1/banking/statement-lines/**': 'bank file import (Q-A11f)',
+  // U-302: statement match (confirm) is an agent rule; the other statement-line writes stay refused.
+  'POST /api/v1/banking/statement-lines/*/create-transaction': 'bank file import (Q-A11f)',
+  'POST /api/v1/banking/statement-lines/*/reject': 'bank file import (Q-A11f)',
+  'POST /api/v1/banking/statement-lines/*/exclude': 'bank file import (Q-A11f)',
+  'POST /api/v1/banking/statement-lines/*/unexclude': 'bank file import (Q-A11f)',
   'WRITE /api/v1/banking/statements/**': 'bank file import (Q-A11f)', 'GET /api/v1/banking/statements/suggest-account': 'bank file import (Q-A11f)',
   'POST /api/v1/document-drafts/*/attach': 'use POST /attachments/{id}/link', 'POST /api/v1/document-drafts/*/discard': 'not an MCP tool',
   'POST /api/v1/bill-captures': 'bill capture uploads run on the desktop host', 'POST /api/v1/bill-captures/*/discard': 'not an MCP tool',
