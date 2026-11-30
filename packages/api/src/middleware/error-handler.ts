@@ -5,6 +5,7 @@
 import type { Request, Response, NextFunction } from 'express';
 import { ZodError } from 'zod';
 import multer from 'multer';
+import { AMOUNT_SUBCENT } from '@kis-books/shared';
 import { AppError } from '../utils/errors.js';
 import { isDesktop } from '../desktop/profile.js';
 import { errorSummaryForLog } from '../utils/log-safe.js';
@@ -85,6 +86,17 @@ export function errorHandler(
     const message = first
       ? (fieldPath ? `${fieldPath}: ${first.message}` : first.message)
       : 'Validation error';
+    // Whole cents (U-303): a posted amount with a non-zero third or fourth
+    // decimal is 400 AMOUNT_SUBCENT naming the field, the same code and shape
+    // as the posting choke point (ledger.service assertWholeCents).
+    const subCent = err.errors.find((i) => i.code === 'custom' && (i as { params?: { code?: string } }).params?.code === AMOUNT_SUBCENT);
+    if (subCent) {
+      const field = subCent.path.join('.');
+      res.status(400).json({
+        error: { message: field ? `${field}: ${subCent.message}` : subCent.message, code: AMOUNT_SUBCENT, details: { field, issues: err.errors } },
+      });
+      return;
+    }
     res.status(400).json({
       error: {
         message,
