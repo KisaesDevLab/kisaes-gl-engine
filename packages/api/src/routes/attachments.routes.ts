@@ -327,6 +327,20 @@ attachmentsRouter.post('/:id/link', idempotent({ successStatus: 200 }), async (r
   res.json({ linked: true, parentUpdatedAt: await parentStamp(db, req.tenantId, attachableType, attachableId) });
 });
 
+// U-302 (mcp-undo-v1): detach from the record; the file stays in the library.
+attachmentsRouter.post('/:id/unlink', idempotent({ successStatus: 200 }), describe({
+  summary: 'Detach an attachment from its record; the file stays in the library (mcp-undo-v1)',
+  description: 'Response {unlinked: true, parentUpdatedAt} (the stamp of the record it was on, null when none). Repeating it is harmless. '
+    + 'Audited in the same transaction. 404 for an attachment this company may not see.',
+  params: z.object({ id: z.string().uuid() }),
+}), async (req, res) => {
+  const was = await attachmentService.unlinkAttachment(req.tenantId, req.params['id']!, req.userId, req.companyId);
+  res.json({
+    unlinked: true,
+    parentUpdatedAt: was.attachableId && was.attachableType ? await parentStamp(db, req.tenantId, was.attachableType, was.attachableId) : null,
+  });
+});
+
 // Enriched library endpoint — joins attachments with transactions + contacts.
 // Paginated per CLAUDE.md rule #16: returns { data, total, limit, offset }.
 attachmentsRouter.get('/library', async (req, res) => {

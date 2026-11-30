@@ -299,6 +299,8 @@ export interface ActionView {
   createdAt: string | null;
   updatedAt: string | null;
   hidden: boolean;
+  /** U-302 (mcp-undo-v1): per-entity reversal state; null outside done / failed / undo states. */
+  undo?: import('./mcp-undo.js').UndoView | null;
 }
 
 async function stepsDoneOf(exec: DbOrTx, ids: string[]): Promise<Map<string, ActionView['stepsDone']>> {
@@ -395,7 +397,7 @@ async function hiddenRefs(req: Request, tenantId: string, ids: readonly string[]
   return out;
 }
 
-async function assertViewerSeesAll(req: Request, row: Pick<ActionRow, 'tenant_id' | 'ref_ids'>): Promise<void> {
+export async function assertViewerSeesAll(req: Request, row: Pick<ActionRow, 'tenant_id' | 'ref_ids'>): Promise<void> {
   if ((await hiddenRefs(req, row.tenant_id, row.ref_ids)).size > 0) throw sensitiveAccountError();
 }
 
@@ -453,7 +455,7 @@ export async function routeGuards(method: string, path: string): Promise<RouteGu
 }
 
 /** The person passes every target route's permission guards (Q-A11d); 403 MCP_ACCEPT_PERMISSION otherwise. */
-async function assertTargetPermissions(req: Request, steps: readonly StoredStep[]): Promise<void> {
+export async function assertTargetPermissions(req: Request, steps: readonly StoredStep[]): Promise<void> {
   const perms = await resolvePermissionsForRequest(req);
   for (const [i, s] of steps.entries()) {
     const guards = await routeGuards(s.method, s.path.replace(/\{step:\d+\}/g, '00000000-0000-4000-8000-000000000000'));
@@ -566,6 +568,39 @@ function uuidArraySql(ids: readonly string[]) {
   return ids.length === 0 ? sql`'{}'::uuid[]` : sql`ARRAY[${sql.join(ids.map((id) => sql`${id}`), sql`, `)}]::uuid[]`;
 }
 
+/** Delete/Void templates whose whole family is one transaction type (their path id is not a transactions row). */
+const DELETE_VOID_FAMILY_TYPES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\/inventory\/adjustments\//, 'inventory_adjustment'],
+  [/\/daily-sales\/entries\//, 'daily_sales'],
+];
+
+/**
+ * U-302: a Delete/Void step (a `ledger` deleteVoid rule; list inactivations
+ * are set-semantics and stay allowed) whose target transaction is of a type
+ * reinstate does not support (GET /transactions/reinstate-support). A target
+ * made earlier in the same change ({step:N}) has no type yet and is allowed.
+ */
+async function hasNotReversibleStep(tx: Tx, tenantId: string, steps: readonly StoredStep[]): Promise<boolean> {
+  const dv = steps.filter((s) => s.cls === 'deleteVoid' && s.stepKind === 'ledger');
+  if (dv.length === 0) return false;
+  const { REINSTATE_SUPPORT } = await import('./txn-reinstate.service.js');
+  const unsupported = (t: string | undefined) => {
+    const e = t ? (REINSTATE_SUPPORT as Record<string, { supported: boolean }>)[t] : undefined;
+    return e !== undefined && !e.supported;
+  };
+  const ids: string[] = [];
+  for (const s of dv) {
+    const fam = DELETE_VOID_FAMILY_TYPES.find(([re]) => re.test(s.template));
+    if (fam) { if (unsupported(fam[1])) return true; continue; }
+    const id = s.path.split('?')[0]!.split('/').find((seg) => UUID_RE.test(seg));
+    if (id) ids.push(id.toLowerCase());
+  }
+  if (ids.length === 0) return false;
+  const r = await tx.execute<{ txn_type: string }>(sql`SELECT txn_type FROM transactions
+    WHERE tenant_id = ${tenantId} AND id = ANY(${uuidArraySql(ids)})`);
+  return r.rows.some((x) => unsupported(x.txn_type));
+}
+
 export async function propose(req: Request, input: ProposeInput): Promise<ActionView> {
   const tenantId = req.tenantId;
   const companyId = req.agentCompanyId ?? req.companyId;
@@ -586,6 +621,10 @@ export async function propose(req: Request, input: ProposeInput): Promise<Action
     } else if (built.classes.some((c) => !classOn(settings, c))) {
       status = 'refused';
       refusedReason = 'switched_off';
+    } else if (await hasNotReversibleStep(tx, tenantId, built.steps)) {
+      // U-302: the engine enforces the reinstate list too (a Delete/Void it could not put back).
+      status = 'refused';
+      refusedReason = 'not_reversible';
     } else {
       status = built.classes.some((c) => reviewOn(settings, c)) ? 'waiting' : 'accepted';
     }
@@ -629,7 +668,7 @@ export async function listActions(req: Request, opts: { tab?: string; page?: num
   const hidden = await hiddenRefs(req, tenantId, [...new Set(rows.flatMap((r) => r.ref_ids))]);
   const done = await stepsDoneOf(db, rows.map((r) => r.id));
   return {
-    actions: rows.map((r) => viewOf(r, done.get(r.id) ?? [], { full: false, hidden: r.ref_ids.some((id) => hidden.has(id)) })),
+    actions: await withUndo(db, rows, rows.map((r) => viewOf(r, done.get(r.id) ?? [], { full: false, hidden: r.ref_ids.some((id) => hidden.has(id)) }))),
     page,
     total,
   };
@@ -645,13 +684,20 @@ export async function getAction(req: Request, id: string, agent: boolean): Promi
   if (!row) throw AppError.notFound('Change not found');
   const hidden = (await hiddenRefs(req, req.tenantId, row.ref_ids)).size > 0;
   const done = await stepsDoneOf(db, [row.id]);
-  return viewOf(row, done.get(row.id) ?? [], { full: true, hidden });
+  return (await withUndo(db, [row], [viewOf(row, done.get(row.id) ?? [], { full: true, hidden })]))[0]!;
 }
 
-async function reread(tx: Tx, req: Request, id: string): Promise<ActionView> {
+export async function reread(tx: Tx, req: Request, id: string): Promise<ActionView> {
   const row = await lockAction(tx, req.tenantId, req.agentCompanyId ?? req.companyId, id);
   const done = await stepsDoneOf(tx, [id]);
-  return viewOf(row, done.get(id) ?? [], { full: true, hidden: false });
+  return (await withUndo(tx, [row], [viewOf(row, done.get(id) ?? [], { full: true, hidden: false })]))[0]!;
+}
+
+/** U-302: adds the `undo` block (rows done, failed or in an undo state; null otherwise). */
+async function withUndo(exec: DbOrTx, rows: readonly ActionRow[], views: ActionView[]): Promise<ActionView[]> {
+  const { undoViewsOf } = await import('./mcp-undo.js');
+  const undo = await undoViewsOf(exec, rows);
+  return views.map((v) => ({ ...v, undo: v.hidden ? null : undo.get(v.id) ?? null }));
 }
 
 // ── Human transitions ────────────────────────────────────────────────
@@ -750,7 +796,20 @@ export async function applyAction(req: Request, id: string): Promise<ActionView>
   });
 }
 
-export async function failAction(req: Request, id: string, reason: string): Promise<ActionView> {
+/** U-302: applying -> interrupted (an email step's outcome is unknown; never resent automatically). A person re-accepts or rejects. */
+export async function interruptAction(req: Request, id: string, reason: string): Promise<ActionView> {
+  return db.transaction(async (tx) => {
+    const row = await lockOwn(tx, req, id);
+    if (row.status !== 'applying') throw actionState(row.status);
+    await transition(tx, req.tenantId, id, 'applying', 'interrupted', req.userId, { reason: 'interrupted' }, sql`, reason = ${reason}`);
+    await finishPendingRevoke(tx, req.tenantId, row.connection_id);
+    return reread(tx, req, id);
+  });
+}
+
+export interface FailResult { action: ActionView; compensated: number[]; notReversed: number[] }
+
+export async function failAction(req: Request, id: string, reason: string): Promise<FailResult> {
   return db.transaction(async (tx) => {
     const row = await lockOwn(tx, req, id);
     if (row.status !== 'applying') throw actionState(row.status);
@@ -759,10 +818,13 @@ export async function failAction(req: Request, id: string, reason: string): Prom
     const conn = await loadConnection(tx, req.tenantId, row.connection_id);
     // Q-A11e: nothing committed -> back to Waiting with the reason (Rejected when the connection is being removed).
     const to: McpStatus = nothingDone ? (conn?.revoking ? 'rejected' : 'waiting') : 'failed';
-    await transition(tx, req.tenantId, id, 'applying', to, req.userId, { reason: 'failed' },
+    // U-302: which done steps the agent compensated (all their entities reversed) and which it did not.
+    const { compensationOf } = await import('./mcp-undo.js');
+    const comp = nothingDone ? { compensated: [], notReversed: [] } : await compensationOf(tx, row);
+    await transition(tx, req.tenantId, id, 'applying', to, req.userId, { reason: 'failed', ...comp },
       sql`, reason = ${reason}, accepted_by = ${nothingDone ? null : row.accepted_by}, accepted_at = ${nothingDone ? null : row.accepted_at}`);
     await finishPendingRevoke(tx, req.tenantId, row.connection_id);
-    return reread(tx, req, id);
+    return { action: await reread(tx, req, id), ...comp };
   });
 }
 

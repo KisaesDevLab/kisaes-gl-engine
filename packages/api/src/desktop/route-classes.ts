@@ -107,9 +107,15 @@ export const LAN_HOST_RULES: readonly string[] = [
   '* /api/v1/api-keys/**',
   // AI connections (U-297): minted, listed and removed on the host only.
   '* /api/v1/mcp-connections/**',
-  // AI connection switches and Activity (U-300): accepted and decided on the host only.
+  // AI connection switches (U-300) and the agent's side of Activity: the agent's /cl-mcp endpoint is served in-process
+  // on the host (never proxied), so propose / apply / fail / interrupt never come from a workstation; nor does
+  // after-restore (the host's restore flow). People on a workstation use Activity (U-302): see the workstation rules.
   '* /api/v1/mcp-settings/**',
-  '* /api/v1/mcp-actions/**',
+  'POST /api/v1/mcp-actions',
+  'POST /api/v1/mcp-actions/after-restore',
+  'POST /api/v1/mcp-actions/*/apply',
+  'POST /api/v1/mcp-actions/*/fail',
+  'POST /api/v1/mcp-actions/*/interrupt',
   // Public API v2 writes (API-key callers; they send no record stamps).
   'WRITE /api/v2/**',
   // Report packs: a firm tool the desktop app does not offer.
@@ -173,6 +179,15 @@ export const LAN_WORKSTATION_RULES: readonly string[] = [
   '* /api/v1/chat/**',
   // Public API v2 reads.
   'GET /api/v2/**',
+  // AI connection Activity for people (U-300, U-302): list, open in a form, decide, undo. The agent routes are host-only above.
+  'GET /api/v1/mcp-actions',
+  'GET /api/v1/mcp-actions/*',
+  'POST /api/v1/mcp-actions/*/claim',
+  'POST /api/v1/mcp-actions/*/release',
+  'POST /api/v1/mcp-actions/*/accept',
+  'POST /api/v1/mcp-actions/*/reject',
+  'POST /api/v1/mcp-actions/*/undo/start',
+  'POST /api/v1/mcp-actions/*/undo/finish',
 ];
 
 // ── x-stale ──────────────────────────────────────────────────────────
@@ -267,6 +282,10 @@ export const STALE_RULES: ReadonlyArray<readonly [string, StaleClass]> = [
   ['POST /api/v1/export/opening-balances', C],
   ['POST /api/v1/finance-charges/assess', C], ['POST /api/v1/finance-charges/preview', N],
   ['DELETE /api/v1/forms/email-queue/*', G], ['POST /api/v1/forms/mark-printed', N],
+  // AI connection Activity (U-300, U-302): every transition is a compare-and-set on the row's state.
+  ['POST /api/v1/mcp-actions/*/claim', G], ['POST /api/v1/mcp-actions/*/release', G],
+  ['POST /api/v1/mcp-actions/*/accept', G], ['POST /api/v1/mcp-actions/*/reject', G],
+  ['POST /api/v1/mcp-actions/*/undo/start', G], ['POST /api/v1/mcp-actions/*/undo/finish', G],
   // Inventory.
   ['POST /api/v1/inventory/adjustments', C], ['WRITE /api/v1/inventory/adjustments/*', U],
   ['POST /api/v1/inventory/adjustments/*/void', U], ['POST /api/v1/inventory/counts', C],
@@ -320,7 +339,7 @@ export const STALE_RULES: ReadonlyArray<readonly [string, StaleClass]> = [
   ['POST /api/v1/tags', C], ['POST /api/v1/tags/bulk-tag', B], ['POST /api/v1/tags/bulk-untag', B],
   ['POST /api/v1/tags/merge', B], ['POST /api/v1/tags/groups', C], ['PUT /api/v1/tags/groups/reorder', N],
   ['WRITE /api/v1/tags/groups/*', U], ['POST /api/v1/tags/saved-filters', C],
-  ['DELETE /api/v1/tags/saved-filters/*', N], ['PUT /api/v1/tags/transactions/*', U],
+  ['DELETE /api/v1/tags/saved-filters/*', N], ['PUT /api/v1/tags/transactions/*', U], ['POST /api/v1/tags/*/deactivate', U], ['POST /api/v1/tags/*/reactivate', U],
   ['POST /api/v1/tags/transactions/*/*', N], ['WRITE /api/v1/tags/*', U],
   // Verify Data (U-12): a check stores a run but changes no record.
   ['POST /api/v1/integrity/checks', N],
@@ -571,10 +590,14 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   ['GET /api/v1/tags/groups/list', RD, 'none'], ['GET /api/v1/tags/usage-summary', RD, 'none'],
   ['POST /api/v1/tags', CR, 'ledger'], ['PUT /api/v1/tags/{id}', ED, 'ledger'],
   ['PUT /api/v1/tags/transactions/{id}', ED, 'ledger'],
+  // U-302: tag inactivate as accounts / contacts / items (the edit refuses isActive from an agent).
+  ['POST /api/v1/tags/{id}/deactivate', DV, 'setIdem'],
   // Transactions: journal entries, transfers, deposits, expenses, card charges, owner money, loan payments.
   ['GET /api/v1/transactions', RD, 'none'], ['GET /api/v1/transactions/{id}', RD, 'none'],
   ['GET /api/v1/transactions/{id}/activity', RD, 'none'], ['GET /api/v1/transactions/{id}/related', RD, 'none'],
   ['GET /api/v1/journal-entries/next-number', RD, 'none'],
+  // U-302: which types a Delete/Void can be put back (the engine also refuses the others at propose).
+  ['GET /api/v1/transactions/reinstate-support', RD, 'none'],
   ['POST /api/v1/transactions', CR, 'ledger'], ['PUT /api/v1/transactions/{id}', ED, 'ledger'],
   ['POST /api/v1/transactions/{id}/void', DV, 'ledger'], ['DELETE /api/v1/transactions/{id}', DV, 'ledger'],
   // Checks.
@@ -585,6 +608,7 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   ['GET /api/v1/bills/terms-dates', RD, 'none'], ['GET /api/v1/bills/vendor-summary', RD, 'none'],
   ['POST /api/v1/bills', CR, 'ledger'], ['PUT /api/v1/bills/{id}', ED, 'ledger'], ['POST /api/v1/bills/{id}/void', DV, 'ledger'],
   ['GET /api/v1/bill-payments', RD, 'none'], ['GET /api/v1/bill-payments/{id}', RD, 'none'],
+  ['GET /api/v1/bill-payments/posting-defaults', RD, 'none'],
   ['POST /api/v1/bill-payments', CR, 'ledger'], ['POST /api/v1/bill-payments/{id}/void', DV, 'ledger'],
   ['GET /api/v1/vendor-credits', RD, 'none'], ['GET /api/v1/vendor-credits/{id}', RD, 'none'],
   ['GET /api/v1/vendor-credits/available/{id}', RD, 'none'],
@@ -662,6 +686,9 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   ['GET /api/v1/attachments/{id}/download', RD, 'none'], ['GET /api/v1/attachments/library', RD, 'none'],
   ['GET /api/v1/attachments/unlinked', RD, 'none'],
   ['POST /api/v1/attachments', CR, 'ledger'], ['POST /api/v1/attachments/{id}/link', CR, 'ledger'],
+  // U-302: detach (the file stays in the library) is Delete/Void; statement match is a tick (Edit, set semantics).
+  ['POST /api/v1/attachments/{id}/unlink', DV, 'ledger'],
+  ['POST /api/v1/banking/statement-lines/{id}/confirm', ED, 'setIdem'],
   // Customer statements: preview and email.
   ['GET /api/v1/customer-statements', RD, 'none'], ['GET /api/v1/customer-statements/{id}', RD, 'none'],
   ['POST /api/v1/customer-statement-runs', CR, 'ledger'],
@@ -693,6 +720,9 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   // they are 'read' (x-stale n-a) and need only MCP on; the gate checks the write's own class at each step.
   ['GET /api/v1/mcp-actions', RD, 'none'], ['GET /api/v1/mcp-actions/{id}', RD, 'none'], ['POST /api/v1/mcp-actions', RD, 'none'],
   ['POST /api/v1/mcp-actions/{id}/apply', RD, 'none'], ['POST /api/v1/mcp-actions/{id}/fail', RD, 'none'],
+  ['POST /api/v1/mcp-actions/{id}/interrupt', RD, 'none'],
+  // U-302: an agent's compensation calls (reversing its own committed step) are not rules here: the gate binds them
+  // first (services/mcp-undo.ts REVERSAL_ROUTES), so they are never proposable and never reachable otherwise.
 ];
 
 /**
@@ -701,6 +731,7 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
  */
 export const MCP_EDIT_UNSTAMPED: Readonly<Record<string, string>> = {
   'PUT /api/v1/banking/reconciliations/{id}/lines': 'ticks are set-semantics under the worksheet lock; U-300 sends the stamps GET /reconciliations/preview reports',
+  'POST /api/v1/banking/statement-lines/{id}/confirm': 'statement match ticks the worksheet line under the worksheet lock (as the ticks); undone by unticking it (U-302)',
   'POST /api/v1/banking/reconciliations/{id}/complete': 'finish is state-guarded (in progress, difference exactly 0); the worksheet ticks carry the stamps',
 };
 
@@ -723,6 +754,7 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   'POST /api/v1/mcp-actions/*/claim': 'a person opens a change in a form (Q-A11d)', 'POST /api/v1/mcp-actions/*/release': 'a person closes the form (Q-A11d)',
   'POST /api/v1/mcp-actions/*/accept': 'only a person accepts (Q-A11d)', 'POST /api/v1/mcp-actions/*/reject': 'only a person rejects (Q-A11d)',
   'POST /api/v1/mcp-actions/after-restore': 'restore (Q-332, Q-A11k)',
+  'POST /api/v1/mcp-actions/*/undo/*': 'only a person undoes a change (Q-331, U-302)',
   '* /api/v1/api-keys/**': 'API keys (Q-332)',
   '* /api/v1/tenant-settings/**': 'company settings (Q-A11f)',
   '* /api/v1/settings/**': 'settings (Q-A11f)',
@@ -800,7 +832,7 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   'POST /api/v1/contacts/merge': 'bulk change', 'GET /api/v1/contacts/export': 'export (Q-A11f)',
   'GET /api/v1/contacts/*/envelope': 'printing runs on the desktop',
   'POST /api/v1/items/import': 'import (Q-A11f)', 'GET /api/v1/items/export': 'export (Q-A11f)',
-  'POST /api/v1/tags/bulk-*': 'bulk change', 'POST /api/v1/tags/merge': 'bulk change',
+  'POST /api/v1/tags/bulk-*': 'bulk change', 'POST /api/v1/tags/*/reactivate': 'a person reactivates (undo, U-302)', 'POST /api/v1/tags/merge': 'bulk change',
   '* /api/v1/tags/groups': 'tag groups are company setup', 'WRITE /api/v1/tags/groups/*': 'tag groups are company setup',
   '* /api/v1/tags/saved-filters/**': "a person's saved filters", 'POST /api/v1/tags/transactions/*/*': 'use PUT /tags/transactions/{id} (stamped)',
   'POST /api/v1/transactions/bulk-update': 'bulk change', 'GET /api/v1/transactions/export': 'export (Q-A11f)',
@@ -808,7 +840,6 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   'GET /api/v1/transactions/*/pdf': 'printing runs on the desktop', 'GET /api/v1/transactions/*/report.pdf': 'printing runs on the desktop',
   'POST /api/v1/transactions/*/duplicate': 'not an MCP tool',
   'POST /api/v1/transactions/*/reinstate': 'a person reinstates (U-301, Q-331)',
-  'GET /api/v1/transactions/reinstate-support': 'read by the desktop, not an MCP tool (U-301)',
   'POST /api/v1/checks/envelopes': 'printing runs on the desktop', 'POST /api/v1/checks/render': 'printing runs on the desktop',
   'POST /api/v1/checks/test-print': 'printing runs on the desktop', 'POST /api/v1/checks/print': 'printing runs on the desktop',
   'POST /api/v1/checks/reprint/*': 'printing runs on the desktop', 'POST /api/v1/checks/requeue': 'printing runs on the desktop',
@@ -841,7 +872,12 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   'POST /api/v1/banking/reconciliations/*/auto-clear-statement': 'bank file import (Q-A11f)',
   'POST /api/v1/banking/reconciliations/*/match-statement': 'bank file import (Q-A11f)',
   '* /api/v1/banking/reconciliations/*/signoffs': 'sign-offs are a person', '* /api/v1/banking/reconciliations/*/signoffs/*': 'sign-offs are a person',
-  'WRITE /api/v1/banking/statement-lines/**': 'bank file import (Q-A11f)',
+  // U-302: statement match (confirm) is an agent rule; the other statement-line writes stay refused.
+  'POST /api/v1/banking/statement-lines/*/create-transaction': 'bank file import (Q-A11f)',
+  'POST /api/v1/banking/statement-lines/*/reject': 'bank file import (Q-A11f)',
+  'POST /api/v1/banking/statement-lines/*/exclude': 'bank file import (Q-A11f)',
+  'POST /api/v1/banking/statement-lines/*/unexclude': 'bank file import (Q-A11f)',
+  'PATCH /api/v1/banking/statement-lines/*/*': 'bank file import corrections (Q-A11f)',
   'WRITE /api/v1/banking/statements/**': 'bank file import (Q-A11f)', 'GET /api/v1/banking/statements/suggest-account': 'bank file import (Q-A11f)',
   'POST /api/v1/document-drafts/*/attach': 'use POST /attachments/{id}/link', 'POST /api/v1/document-drafts/*/discard': 'not an MCP tool',
   'POST /api/v1/bill-captures': 'bill capture uploads run on the desktop host', 'POST /api/v1/bill-captures/*/discard': 'not an MCP tool',

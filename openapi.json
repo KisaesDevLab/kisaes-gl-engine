@@ -13212,6 +13212,55 @@
         "x-stale": "n-a"
       }
     },
+    "/api/v1/attachments/{id}/unlink": {
+      "post": {
+        "description": "Response {unlinked: true, parentUpdatedAt} (the stamp of the record it was on, null when none). Repeating it is harmless. Audited in the same transaction. 404 for an attachment this company may not see.",
+        "operationId": "post_api_v1_attachments_by_id_unlink",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Detach an attachment from its record; the file stays in the library (mcp-undo-v1)",
+        "tags": [
+          "attachments"
+        ],
+        "x-idempotency": true,
+        "x-lan": "workstation",
+        "x-mcp": "deleteVoid",
+        "x-mcp-step": "ledger",
+        "x-stale": "n-a"
+      }
+    },
     "/api/v1/audit-log": {
       "get": {
         "description": "Response {data[], total}, newest first. Rows {id, tenant_id, user_id, userName (display name, else email; null for system rows), action, entity_type, entity_id, before_data, after_data, ip_address, user_agent, created_at, origin (agent-principal-v1: \"mcp:<connection id>\" for a change an AI connection made, else null), action_id (its agent action, else null)}. Filters: entity_type, action, start_date, end_date, search, and (audit-filters-v1) user_id, entity_id and company (\"current\" or a company id: rows of that company plus rows that belong to no company). A malformed id is 400 VALIDATION_ERROR; a company the caller cannot open is 403.",
@@ -18737,6 +18786,10 @@
                     "items": {
                       "additionalProperties": true,
                       "properties": {
+                        "expectedUpdatedAt": {
+                          "format": "date-time",
+                          "type": "string"
+                        },
                         "isCleared": {
                           "type": "boolean"
                         },
@@ -19226,6 +19279,8 @@
           "banking"
         ],
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "setIdem",
         "x-stale": "state-guarded"
       }
     },
@@ -21036,6 +21091,83 @@
         "x-mcp": "create",
         "x-mcp-step": "ledger",
         "x-stale": "create"
+      }
+    },
+    "/api/v1/bill-payments/posting-defaults": {
+      "get": {
+        "description": "Response {billDiscountAccountId, writeOffAccountId, salesDiscountAccountId}: account ids or null (not set). Pay Bills uses billDiscountAccountId when a payment takes an early-payment discount and names no account; Receive Payment uses writeOffAccountId and salesDiscountAccountId the same way. Nothing else of the company settings.",
+        "operationId": "get_api_v1_bill_payments_posting_defaults",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "billDiscountAccountId": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "salesDiscountAccountId": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "writeOffAccountId": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "billDiscountAccountId",
+                    "writeOffAccountId",
+                    "salesDiscountAccountId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "The default accounts Pay Bills and Receive Payment post to (mcp-undo-v1)",
+        "tags": [
+          "bill-payments"
+        ],
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/bill-payments/{id}": {
@@ -49470,6 +49602,90 @@
                               "null"
                             ]
                           },
+                          "undo": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": true,
+                                "properties": {
+                                  "cannotUndo": {
+                                    "items": {
+                                      "additionalProperties": true,
+                                      "properties": {
+                                        "code": {
+                                          "enum": [
+                                            "MCP_UNDO_EMAIL",
+                                            "MCP_UNDO_NO_ROUTE"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        "step": {
+                                          "type": "integer"
+                                        }
+                                      },
+                                      "required": [
+                                        "step",
+                                        "code"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "type": "array"
+                                  },
+                                  "entities": {
+                                    "items": {
+                                      "additionalProperties": true,
+                                      "properties": {
+                                        "entityId": {
+                                          "format": "uuid",
+                                          "type": "string"
+                                        },
+                                        "kind": {
+                                          "anyOf": [
+                                            {
+                                              "enum": [
+                                                "compensation",
+                                                "undo"
+                                              ],
+                                              "type": "string"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "reversed": {
+                                          "type": "boolean"
+                                        },
+                                        "step": {
+                                          "type": "integer"
+                                        }
+                                      },
+                                      "required": [
+                                        "step",
+                                        "entityId",
+                                        "reversed",
+                                        "kind"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "type": "array"
+                                  },
+                                  "state": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "state",
+                                  "entities",
+                                  "cannotUndo"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "mcp-undo-v1: rows done, failed (kind compensation) or undoing / undone / undo_partial (kind undo); null otherwise."
+                          },
                           "updatedAt": {
                             "type": [
                               "string",
@@ -49535,7 +49751,7 @@
         "tags": [
           "mcp-actions"
         ],
-        "x-lan": "host",
+        "x-lan": "workstation",
         "x-mcp": "read",
         "x-mcp-step": "none"
       },
@@ -49877,6 +50093,90 @@
                             "string",
                             "null"
                           ]
+                        },
+                        "undo": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "properties": {
+                                "cannotUndo": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "code": {
+                                        "enum": [
+                                          "MCP_UNDO_EMAIL",
+                                          "MCP_UNDO_NO_ROUTE"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "code"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "entities": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "entityId": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "kind": {
+                                        "anyOf": [
+                                          {
+                                            "enum": [
+                                              "compensation",
+                                              "undo"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reversed": {
+                                        "type": "boolean"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "entityId",
+                                      "reversed",
+                                      "kind"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "state": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "state",
+                                "entities",
+                                "cannotUndo"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-undo-v1: rows done, failed (kind compensation) or undoing / undone / undo_partial (kind undo); null otherwise."
                         },
                         "updatedAt": {
                           "type": [
@@ -50239,6 +50539,90 @@
                             "null"
                           ]
                         },
+                        "undo": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "properties": {
+                                "cannotUndo": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "code": {
+                                        "enum": [
+                                          "MCP_UNDO_EMAIL",
+                                          "MCP_UNDO_NO_ROUTE"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "code"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "entities": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "entityId": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "kind": {
+                                        "anyOf": [
+                                          {
+                                            "enum": [
+                                              "compensation",
+                                              "undo"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reversed": {
+                                        "type": "boolean"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "entityId",
+                                      "reversed",
+                                      "kind"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "state": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "state",
+                                "entities",
+                                "cannotUndo"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-undo-v1: rows done, failed (kind compensation) or undoing / undone / undo_partial (kind undo); null otherwise."
+                        },
                         "updatedAt": {
                           "type": [
                             "string",
@@ -50294,7 +50678,7 @@
         "tags": [
           "mcp-actions"
         ],
-        "x-lan": "host",
+        "x-lan": "workstation",
         "x-mcp": "read",
         "x-mcp-step": "none"
       }
@@ -50568,6 +50952,90 @@
                             "null"
                           ]
                         },
+                        "undo": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "properties": {
+                                "cannotUndo": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "code": {
+                                        "enum": [
+                                          "MCP_UNDO_EMAIL",
+                                          "MCP_UNDO_NO_ROUTE"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "code"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "entities": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "entityId": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "kind": {
+                                        "anyOf": [
+                                          {
+                                            "enum": [
+                                              "compensation",
+                                              "undo"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reversed": {
+                                        "type": "boolean"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "entityId",
+                                      "reversed",
+                                      "kind"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "state": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "state",
+                                "entities",
+                                "cannotUndo"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-undo-v1: rows done, failed (kind compensation) or undoing / undone / undo_partial (kind undo); null otherwise."
+                        },
                         "updatedAt": {
                           "type": [
                             "string",
@@ -50623,8 +51091,8 @@
         "tags": [
           "mcp-actions"
         ],
-        "x-lan": "host",
-        "x-stale": "n-a"
+        "x-lan": "workstation",
+        "x-stale": "state-guarded"
       }
     },
     "/api/v1/mcp-actions/{id}/apply": {
@@ -50875,6 +51343,90 @@
                             "string",
                             "null"
                           ]
+                        },
+                        "undo": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "properties": {
+                                "cannotUndo": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "code": {
+                                        "enum": [
+                                          "MCP_UNDO_EMAIL",
+                                          "MCP_UNDO_NO_ROUTE"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "code"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "entities": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "entityId": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "kind": {
+                                        "anyOf": [
+                                          {
+                                            "enum": [
+                                              "compensation",
+                                              "undo"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reversed": {
+                                        "type": "boolean"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "entityId",
+                                      "reversed",
+                                      "kind"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "state": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "state",
+                                "entities",
+                                "cannotUndo"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-undo-v1: rows done, failed (kind compensation) or undoing / undone / undo_partial (kind undo); null otherwise."
                         },
                         "updatedAt": {
                           "type": [
@@ -51186,6 +51738,90 @@
                             "null"
                           ]
                         },
+                        "undo": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "properties": {
+                                "cannotUndo": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "code": {
+                                        "enum": [
+                                          "MCP_UNDO_EMAIL",
+                                          "MCP_UNDO_NO_ROUTE"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "code"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "entities": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "entityId": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "kind": {
+                                        "anyOf": [
+                                          {
+                                            "enum": [
+                                              "compensation",
+                                              "undo"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reversed": {
+                                        "type": "boolean"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "entityId",
+                                      "reversed",
+                                      "kind"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "state": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "state",
+                                "entities",
+                                "cannotUndo"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-undo-v1: rows done, failed (kind compensation) or undoing / undone / undo_partial (kind undo); null otherwise."
+                        },
                         "updatedAt": {
                           "type": [
                             "string",
@@ -51241,13 +51877,13 @@
         "tags": [
           "mcp-actions"
         ],
-        "x-lan": "host",
-        "x-stale": "n-a"
+        "x-lan": "workstation",
+        "x-stale": "state-guarded"
       }
     },
     "/api/v1/mcp-actions/{id}/fail": {
       "post": {
-        "description": "applying -> waiting with the reason when no step committed (Q-A11e), else failed (the bridge compensates, plan §5).",
+        "description": "applying -> waiting with the reason when no step committed (Q-A11e), else failed. Before failing, the agent reverses its own committed steps (compensation, mcp-undo-v1: the reversal route with X-CL-Action and Idempotency-Key <id hex>_c<step>_<n>). compensated: steps whose every entity was reversed; notReversed: the other committed steps (a person undoes them).",
         "operationId": "post_api_v1_mcp_actions_by_id_fail",
         "parameters": [
           {
@@ -51515,6 +52151,519 @@
                             "null"
                           ]
                         },
+                        "undo": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "properties": {
+                                "cannotUndo": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "code": {
+                                        "enum": [
+                                          "MCP_UNDO_EMAIL",
+                                          "MCP_UNDO_NO_ROUTE"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "code"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "entities": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "entityId": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "kind": {
+                                        "anyOf": [
+                                          {
+                                            "enum": [
+                                              "compensation",
+                                              "undo"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reversed": {
+                                        "type": "boolean"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "entityId",
+                                      "reversed",
+                                      "kind"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "state": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "state",
+                                "entities",
+                                "cannotUndo"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-undo-v1: rows done, failed (kind compensation) or undoing / undone / undo_partial (kind undo); null otherwise."
+                        },
+                        "updatedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "connectionId",
+                        "status",
+                        "classes",
+                        "summary",
+                        "steps",
+                        "payloadSha256",
+                        "reason",
+                        "refusedReason",
+                        "nextStep",
+                        "stepsDone",
+                        "claimedBy",
+                        "claimedAt",
+                        "acceptedBy",
+                        "acceptedAt",
+                        "createdAt",
+                        "updatedAt",
+                        "hidden"
+                      ],
+                      "type": "object"
+                    },
+                    "compensated": {
+                      "items": {
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    },
+                    "notReversed": {
+                      "items": {
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "action",
+                    "compensated",
+                    "notReversed"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Report that applying failed (agent; mcp-store-v1, mcp-undo-v1)",
+        "tags": [
+          "mcp-actions"
+        ],
+        "x-lan": "host",
+        "x-mcp": "read",
+        "x-mcp-step": "none",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/mcp-actions/{id}/interrupt": {
+      "post": {
+        "description": "For a step whose outcome the agent does not know (an email that may have been sent); never resent automatically. A person re-accepts (applying continues at nextStep) or rejects, as after a restore. 409 MCP_ACTION_STATE {status}.",
+        "operationId": "post_api_v1_mcp_actions_by_id_interrupt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "reason": {
+                    "maxLength": 500,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "reason"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "action": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "acceptedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "acceptedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "before": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "classes": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "connectionId": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "createdAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "hidden": {
+                          "description": "S7: the row touches an account hidden from the viewer; summary, steps, payload and before are null.",
+                          "type": "boolean"
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "nextStep": {
+                          "type": "integer"
+                        },
+                        "payload": {
+                          "description": "Engine-built JSON text {summary, steps:[{method, path, body, file}], before}; the Waiting detail renders only this.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "payloadSha256": {
+                          "description": "SHA-256 hex of payload (UTF-8); Accept sends it back.",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "refusedReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "enum": [
+                            "refused",
+                            "waiting",
+                            "claimed",
+                            "accepted",
+                            "applying",
+                            "done",
+                            "failed",
+                            "interrupted",
+                            "rejected",
+                            "superseded",
+                            "undoing",
+                            "undone",
+                            "undo_partial"
+                          ],
+                          "type": "string"
+                        },
+                        "steps": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "additionalProperties": true,
+                                "properties": {
+                                  "body": {
+                                    "description": "The exact body text to send; only on one row reads.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "bodySha256": {
+                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "type": "string"
+                                  },
+                                  "cls": {
+                                    "enum": [
+                                      "read",
+                                      "create",
+                                      "edit",
+                                      "deleteVoid",
+                                      "sendPrint"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "contentType": {
+                                    "enum": [
+                                      "json",
+                                      "multipart",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "method": {
+                                    "type": "string"
+                                  },
+                                  "path": {
+                                    "description": "Concrete path; a segment {step:N} is the first entity id step N recorded.",
+                                    "type": "string"
+                                  },
+                                  "stepKind": {
+                                    "enum": [
+                                      "ledger",
+                                      "setIdem",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "template": {
+                                    "description": "The MCP_AGENT_RULES row it matched.",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "method",
+                                  "path",
+                                  "template",
+                                  "cls",
+                                  "stepKind",
+                                  "contentType",
+                                  "bodySha256",
+                                  "fileName"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "stepsDone": {
+                          "items": {
+                            "additionalProperties": true,
+                            "properties": {
+                              "entityIds": {
+                                "items": {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "entityType": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "step": {
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "step",
+                              "entityType",
+                              "entityIds"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "summary": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "undo": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "properties": {
+                                "cannotUndo": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "code": {
+                                        "enum": [
+                                          "MCP_UNDO_EMAIL",
+                                          "MCP_UNDO_NO_ROUTE"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "code"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "entities": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "entityId": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "kind": {
+                                        "anyOf": [
+                                          {
+                                            "enum": [
+                                              "compensation",
+                                              "undo"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reversed": {
+                                        "type": "boolean"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "entityId",
+                                      "reversed",
+                                      "kind"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "state": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "state",
+                                "entities",
+                                "cannotUndo"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-undo-v1: rows done, failed (kind compensation) or undoing / undone / undo_partial (kind undo); null otherwise."
+                        },
                         "updatedAt": {
                           "type": [
                             "string",
@@ -51566,7 +52715,7 @@
             "ApiKeyAuth": []
           }
         ],
-        "summary": "Report that applying failed (agent; mcp-store-v1)",
+        "summary": "Stop applying with an unknown outcome: applying -> interrupted (agent; mcp-undo-v1)",
         "tags": [
           "mcp-actions"
         ],
@@ -51848,6 +52997,90 @@
                             "null"
                           ]
                         },
+                        "undo": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "properties": {
+                                "cannotUndo": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "code": {
+                                        "enum": [
+                                          "MCP_UNDO_EMAIL",
+                                          "MCP_UNDO_NO_ROUTE"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "code"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "entities": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "entityId": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "kind": {
+                                        "anyOf": [
+                                          {
+                                            "enum": [
+                                              "compensation",
+                                              "undo"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reversed": {
+                                        "type": "boolean"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "entityId",
+                                      "reversed",
+                                      "kind"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "state": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "state",
+                                "entities",
+                                "cannotUndo"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-undo-v1: rows done, failed (kind compensation) or undoing / undone / undo_partial (kind undo); null otherwise."
+                        },
                         "updatedAt": {
                           "type": [
                             "string",
@@ -51903,8 +53136,8 @@
         "tags": [
           "mcp-actions"
         ],
-        "x-lan": "host",
-        "x-stale": "n-a"
+        "x-lan": "workstation",
+        "x-stale": "state-guarded"
       }
     },
     "/api/v1/mcp-actions/{id}/release": {
@@ -52155,6 +53388,90 @@
                             "null"
                           ]
                         },
+                        "undo": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "properties": {
+                                "cannotUndo": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "code": {
+                                        "enum": [
+                                          "MCP_UNDO_EMAIL",
+                                          "MCP_UNDO_NO_ROUTE"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "code"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "entities": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "entityId": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "kind": {
+                                        "anyOf": [
+                                          {
+                                            "enum": [
+                                              "compensation",
+                                              "undo"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reversed": {
+                                        "type": "boolean"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "entityId",
+                                      "reversed",
+                                      "kind"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "state": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "state",
+                                "entities",
+                                "cannotUndo"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-undo-v1: rows done, failed (kind compensation) or undoing / undone / undo_partial (kind undo); null otherwise."
+                        },
                         "updatedAt": {
                           "type": [
                             "string",
@@ -52210,8 +53527,792 @@
         "tags": [
           "mcp-actions"
         ],
-        "x-lan": "host",
-        "x-stale": "n-a"
+        "x-lan": "workstation",
+        "x-stale": "state-guarded"
+      }
+    },
+    "/api/v1/mcp-actions/{id}/undo/finish": {
+      "post": {
+        "description": "undone when every entity that can be undone was reversed (cannotUndo steps, a sent email MCP_UNDO_EMAIL or a step with no reversal route MCP_UNDO_NO_ROUTE, are left out and listed), else undo_partial: /undo/start again continues from the progress.",
+        "operationId": "post_api_v1_mcp_actions_by_id_undo_finish",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "action": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "acceptedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "acceptedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "before": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "classes": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "connectionId": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "createdAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "hidden": {
+                          "description": "S7: the row touches an account hidden from the viewer; summary, steps, payload and before are null.",
+                          "type": "boolean"
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "nextStep": {
+                          "type": "integer"
+                        },
+                        "payload": {
+                          "description": "Engine-built JSON text {summary, steps:[{method, path, body, file}], before}; the Waiting detail renders only this.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "payloadSha256": {
+                          "description": "SHA-256 hex of payload (UTF-8); Accept sends it back.",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "refusedReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "enum": [
+                            "refused",
+                            "waiting",
+                            "claimed",
+                            "accepted",
+                            "applying",
+                            "done",
+                            "failed",
+                            "interrupted",
+                            "rejected",
+                            "superseded",
+                            "undoing",
+                            "undone",
+                            "undo_partial"
+                          ],
+                          "type": "string"
+                        },
+                        "steps": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "additionalProperties": true,
+                                "properties": {
+                                  "body": {
+                                    "description": "The exact body text to send; only on one row reads.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "bodySha256": {
+                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "type": "string"
+                                  },
+                                  "cls": {
+                                    "enum": [
+                                      "read",
+                                      "create",
+                                      "edit",
+                                      "deleteVoid",
+                                      "sendPrint"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "contentType": {
+                                    "enum": [
+                                      "json",
+                                      "multipart",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "method": {
+                                    "type": "string"
+                                  },
+                                  "path": {
+                                    "description": "Concrete path; a segment {step:N} is the first entity id step N recorded.",
+                                    "type": "string"
+                                  },
+                                  "stepKind": {
+                                    "enum": [
+                                      "ledger",
+                                      "setIdem",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "template": {
+                                    "description": "The MCP_AGENT_RULES row it matched.",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "method",
+                                  "path",
+                                  "template",
+                                  "cls",
+                                  "stepKind",
+                                  "contentType",
+                                  "bodySha256",
+                                  "fileName"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "stepsDone": {
+                          "items": {
+                            "additionalProperties": true,
+                            "properties": {
+                              "entityIds": {
+                                "items": {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "entityType": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "step": {
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "step",
+                              "entityType",
+                              "entityIds"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "summary": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "undo": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "properties": {
+                                "cannotUndo": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "code": {
+                                        "enum": [
+                                          "MCP_UNDO_EMAIL",
+                                          "MCP_UNDO_NO_ROUTE"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "code"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "entities": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "entityId": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "kind": {
+                                        "anyOf": [
+                                          {
+                                            "enum": [
+                                              "compensation",
+                                              "undo"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reversed": {
+                                        "type": "boolean"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "entityId",
+                                      "reversed",
+                                      "kind"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "state": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "state",
+                                "entities",
+                                "cannotUndo"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-undo-v1: rows done, failed (kind compensation) or undoing / undone / undo_partial (kind undo); null otherwise."
+                        },
+                        "updatedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "connectionId",
+                        "status",
+                        "classes",
+                        "summary",
+                        "steps",
+                        "payloadSha256",
+                        "reason",
+                        "refusedReason",
+                        "nextStep",
+                        "stepsDone",
+                        "claimedBy",
+                        "claimedAt",
+                        "acceptedBy",
+                        "acceptedAt",
+                        "createdAt",
+                        "updatedAt",
+                        "hidden"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Finish undoing: undoing -> undone | undo_partial (session; mcp-undo-v1)",
+        "tags": [
+          "mcp-actions"
+        ],
+        "x-lan": "workstation",
+        "x-stale": "state-guarded"
+      }
+    },
+    "/api/v1/mcp-actions/{id}/undo/start": {
+      "post": {
+        "description": "Returns the row with stepsDone (entity ids) and undo {state, entities:[{step, entityId, reversed, kind}], cannotUndo:[{step, code}]}. Then send each reversal in this session with X-CL-Action: <id> (each route keeps its own permission and closing-date checks); finish with /undo/finish. A change with a reconciliation: only an Admin (403 RECONCILE_ADMIN_REQUIRED) and only the newest reconciliation of its account (409 RECONCILIATION_NOT_LATEST). 403 SENSITIVE_ACCOUNT, MCP_ACCEPT_PERMISSION; 409 MCP_ACTION_STATE.",
+        "operationId": "post_api_v1_mcp_actions_by_id_undo_start",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "action": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "acceptedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "acceptedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "before": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "classes": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "connectionId": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "createdAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "hidden": {
+                          "description": "S7: the row touches an account hidden from the viewer; summary, steps, payload and before are null.",
+                          "type": "boolean"
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "nextStep": {
+                          "type": "integer"
+                        },
+                        "payload": {
+                          "description": "Engine-built JSON text {summary, steps:[{method, path, body, file}], before}; the Waiting detail renders only this.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "payloadSha256": {
+                          "description": "SHA-256 hex of payload (UTF-8); Accept sends it back.",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "refusedReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "enum": [
+                            "refused",
+                            "waiting",
+                            "claimed",
+                            "accepted",
+                            "applying",
+                            "done",
+                            "failed",
+                            "interrupted",
+                            "rejected",
+                            "superseded",
+                            "undoing",
+                            "undone",
+                            "undo_partial"
+                          ],
+                          "type": "string"
+                        },
+                        "steps": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "additionalProperties": true,
+                                "properties": {
+                                  "body": {
+                                    "description": "The exact body text to send; only on one row reads.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "bodySha256": {
+                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "type": "string"
+                                  },
+                                  "cls": {
+                                    "enum": [
+                                      "read",
+                                      "create",
+                                      "edit",
+                                      "deleteVoid",
+                                      "sendPrint"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "contentType": {
+                                    "enum": [
+                                      "json",
+                                      "multipart",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "method": {
+                                    "type": "string"
+                                  },
+                                  "path": {
+                                    "description": "Concrete path; a segment {step:N} is the first entity id step N recorded.",
+                                    "type": "string"
+                                  },
+                                  "stepKind": {
+                                    "enum": [
+                                      "ledger",
+                                      "setIdem",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "template": {
+                                    "description": "The MCP_AGENT_RULES row it matched.",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "method",
+                                  "path",
+                                  "template",
+                                  "cls",
+                                  "stepKind",
+                                  "contentType",
+                                  "bodySha256",
+                                  "fileName"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "stepsDone": {
+                          "items": {
+                            "additionalProperties": true,
+                            "properties": {
+                              "entityIds": {
+                                "items": {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "entityType": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "step": {
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "step",
+                              "entityType",
+                              "entityIds"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "summary": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "undo": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "properties": {
+                                "cannotUndo": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "code": {
+                                        "enum": [
+                                          "MCP_UNDO_EMAIL",
+                                          "MCP_UNDO_NO_ROUTE"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "code"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "entities": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "entityId": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "kind": {
+                                        "anyOf": [
+                                          {
+                                            "enum": [
+                                              "compensation",
+                                              "undo"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reversed": {
+                                        "type": "boolean"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "entityId",
+                                      "reversed",
+                                      "kind"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "state": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "state",
+                                "entities",
+                                "cannotUndo"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-undo-v1: rows done, failed (kind compensation) or undoing / undone / undo_partial (kind undo); null otherwise."
+                        },
+                        "updatedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "connectionId",
+                        "status",
+                        "classes",
+                        "summary",
+                        "steps",
+                        "payloadSha256",
+                        "reason",
+                        "refusedReason",
+                        "nextStep",
+                        "stepsDone",
+                        "claimedBy",
+                        "claimedAt",
+                        "acceptedBy",
+                        "acceptedAt",
+                        "createdAt",
+                        "updatedAt",
+                        "hidden"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "action"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Start undoing a done change: done | undo_partial -> undoing (session; mcp-undo-v1)",
+        "tags": [
+          "mcp-actions"
+        ],
+        "x-lan": "workstation",
+        "x-stale": "state-guarded"
       }
     },
     "/api/v1/mcp-connections": {
@@ -83420,6 +85521,356 @@
         "x-stamp": "expectedUpdatedAt"
       }
     },
+    "/api/v1/tags/{id}/deactivate": {
+      "post": {
+        "description": "Body {expectedUpdatedAt?} (409 STALE on a mismatch). Response {tag}. Usage is kept; the tag is hidden from pickers while inactive.",
+        "operationId": "post_api_v1_tags_by_id_deactivate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "tag": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "color": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "companyId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "createdAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "description": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "groupId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "isActive": {
+                          "type": [
+                            "boolean",
+                            "null"
+                          ]
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "sortOrder": {
+                          "anyOf": [
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "tagNumber": {
+                          "description": "optional, unique per tenant when set (tag-number-v1)",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "tenantId": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "updatedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "usageCount": {
+                          "anyOf": [
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "tenantId",
+                        "companyId",
+                        "groupId",
+                        "name",
+                        "tagNumber",
+                        "color",
+                        "description",
+                        "isActive",
+                        "usageCount",
+                        "sortOrder",
+                        "createdAt",
+                        "updatedAt"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "tag"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Inactivate a tag (mcp-undo-v1)",
+        "tags": [
+          "tags"
+        ],
+        "x-idempotency": true,
+        "x-lan": "workstation",
+        "x-mcp": "deleteVoid",
+        "x-mcp-step": "setIdem",
+        "x-stale": "stale(updatedAt)",
+        "x-stamp": "expectedUpdatedAt"
+      }
+    },
+    "/api/v1/tags/{id}/reactivate": {
+      "post": {
+        "description": "Body {expectedUpdatedAt?} (409 STALE on a mismatch). Response {tag}. Usage is kept; the tag is hidden from pickers while inactive.",
+        "operationId": "post_api_v1_tags_by_id_reactivate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "tag": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "color": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "companyId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "createdAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "description": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "groupId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "isActive": {
+                          "type": [
+                            "boolean",
+                            "null"
+                          ]
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "sortOrder": {
+                          "anyOf": [
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "tagNumber": {
+                          "description": "optional, unique per tenant when set (tag-number-v1)",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "tenantId": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "updatedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "usageCount": {
+                          "anyOf": [
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "tenantId",
+                        "companyId",
+                        "groupId",
+                        "name",
+                        "tagNumber",
+                        "color",
+                        "description",
+                        "isActive",
+                        "usageCount",
+                        "sortOrder",
+                        "createdAt",
+                        "updatedAt"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "tag"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Reactivate a tag (mcp-undo-v1)",
+        "tags": [
+          "tags"
+        ],
+        "x-idempotency": true,
+        "x-lan": "workstation",
+        "x-stale": "stale(updatedAt)",
+        "x-stamp": "expectedUpdatedAt"
+      }
+    },
     "/api/v1/tags/{id}/usage": {
       "get": {
         "operationId": "get_api_v1_tags_by_id_usage",
@@ -105449,7 +107900,9 @@
         "tags": [
           "transactions"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/transactions/report-plan": {

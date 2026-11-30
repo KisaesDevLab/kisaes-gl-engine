@@ -24,6 +24,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Request, Response, NextFunction } from 'express';
 import { AppError } from '../utils/errors.js';
 import type { McpStepCtx, SupersedeCtx } from './mcp-step-ledger.js';
+import type { ReversalCtx } from './mcp-undo.js';
 
 export type PrincipalKind = 'human' | 'agent';
 
@@ -38,6 +39,8 @@ export interface PrincipalContext {
   step?: McpStepCtx | null;
   /** U-300: a person's save that supersedes their claimed change (kind 'human'). */
   supersede?: SupersedeCtx | null;
+  /** U-302 (mcp-undo-v1): an agent's compensation or a person's undo of an action; recorded in the posting transaction. */
+  reversal?: ReversalCtx | null;
 }
 
 declare global {
@@ -95,6 +98,11 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export function runAsPrincipal(req: Request, next: () => void): void {
   if (req.principalKind !== 'agent') {
     const header = req.headers['x-cl-supersedes'];
+    // U-302: a person's undo of an action (checked by bindHumanReversal in authenticate).
+    if (req.mcpReversal && req.userId && header === undefined) {
+      runWithPrincipal({ kind: 'human', userId: req.userId, origin: null, actionId: req.mcpReversal.actionId, step: null, supersede: null, reversal: req.mcpReversal }, next);
+      return;
+    }
     if (header === undefined || !req.userId) {
       next();
       return;
@@ -114,6 +122,7 @@ export function runAsPrincipal(req: Request, next: () => void): void {
     origin: req.principalOrigin ?? agentOrigin(req.userId),
     actionId: req.principalActionId ?? null,
     step: req.mcpStep ?? null,
+    reversal: req.mcpReversal ?? null,
   }, next);
 }
 
@@ -135,12 +144,15 @@ export function setPrincipalActionId(req: Request, actionId: string): void {
   if (s && s.kind === 'agent' && s.userId === req.userId) {
     s.actionId = actionId;
     if (req.mcpStep) s.step = req.mcpStep;
+    if (req.mcpReversal) s.reversal = req.mcpReversal;
   }
 }
 
 /** Audit columns for the current principal: both null for a human. */
 export function auditPrincipalColumns(): { origin: string | null; actionId: string | null } {
   const s = storage.getStore();
+  // U-302: a person's undo carries the action id (no origin: a person made it).
+  if (s && s.kind === 'human' && s.reversal) return { origin: null, actionId: s.reversal.actionId };
   if (!s || s.kind !== 'agent') return { origin: null, actionId: null };
   return { origin: s.origin, actionId: s.actionId };
 }
