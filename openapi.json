@@ -49636,6 +49636,11 @@
                                 "items": {
                                   "additionalProperties": true,
                                   "properties": {
+                                    "beforeUnavailable": {
+                                      "const": true,
+                                      "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                      "type": "boolean"
+                                    },
                                     "body": {
                                       "description": "The exact body text to send; only on one row reads.",
                                       "type": [
@@ -50170,6 +50175,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -50637,6 +50647,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -51072,6 +51087,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -51486,6 +51506,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -51902,6 +51927,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -52337,6 +52367,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -52788,6 +52823,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -53227,6 +53267,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -53640,6 +53685,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -54078,6 +54128,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -54506,6 +54561,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -54920,6 +54980,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [

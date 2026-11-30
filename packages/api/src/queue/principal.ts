@@ -29,7 +29,8 @@ export interface CarriedPrincipal {
 /** What a job carries of the current principal; undefined outside an agent (or superseding) request. */
 export function carriedPrincipal(): CarriedPrincipal | undefined {
   const p = capturePrincipal();
-  if (!p) return undefined;
+  // Only an agent's jobs carry it (a person's supersede / undo request keeps the job data unchanged).
+  if (!p || p.kind !== 'agent') return undefined;
   return { kind: p.kind, userId: p.userId, origin: p.origin, actionId: p.actionId };
 }
 

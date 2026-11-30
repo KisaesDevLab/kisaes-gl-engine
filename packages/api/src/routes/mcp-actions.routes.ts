@@ -84,6 +84,7 @@ const stepView = z.object({
   contentType: z.enum(['json', 'multipart', 'none']),
   bodySha256: z.string().describe('SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {"v":1,"fields":[[name,value]...sorted],"file":"<fileSha256>"} JSON text).'),
   fileSha256: z.string().nullable().optional().describe('Multipart (E2/S2): SHA-256 of the file bytes.'),
+  beforeUnavailable: z.literal(true).optional().describe('Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says "Old values not available".'),
   fileFields: z.record(z.string()).nullable().optional().describe('Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId).'),
   body: z.string().nullable().optional().describe('The exact body text to send; only on one row reads.'),
   fileName: z.string().nullable(),
