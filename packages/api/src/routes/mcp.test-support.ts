@@ -14,7 +14,7 @@ import type { db as Db } from '../db/index.js';
 import { buildSteps, payloadOf } from '../services/mcp-store.service.js';
 import { mcpAgentRuleOf } from '../desktop/route-classes.js';
 
-export interface SeedStep { method: string; path: string; body?: string | null; file?: { sha256: string; name?: string | null } | null }
+export interface SeedStep { method: string; path: string; body?: string | null; file?: { sha256: string; name?: string | null; fields?: Record<string, string> | null } | null }
 
 /** Inserts an applying action of `connectionId` with `steps`; returns its id. */
 export async function seedApplying(

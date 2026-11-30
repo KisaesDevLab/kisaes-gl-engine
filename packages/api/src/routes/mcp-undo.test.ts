@@ -527,6 +527,42 @@ describe('A11 security S3: the engine builds before', () => {
   });
 });
 
+describe('A11 review E2 / security S2: an upload is bound to the record it goes on', () => {
+  it('same file, different record: 409 MCP_ACTION_MISMATCH body; the proposed record: 201; the step shows the target', async () => {
+    const mk = async (n: string) => (await send({}, 'POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `${n} ${stamp}` })).json['contact'].id as string;
+    const a = await mk('Up A');
+    const b = await mk('Up B');
+    const bytes = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n', 'utf8');
+    const fileSha = crypto.createHash('sha256').update(bytes).digest('hex');
+    const fields = { attachableType: 'contact', attachableId: a };
+    const steps = [{ method: 'POST', path: '/api/v1/attachments', file: { sha256: fileSha, name: 'w9.pdf', fields } }];
+    const { buildSteps } = await import('../services/mcp-store.service.js');
+    const built = buildSteps({ summary: 'Attach', steps }).steps[0]!;
+    expect(built.fileFields).toEqual(fields);
+    expect(built.fileSha256).toBe(fileSha);
+    expect(buildSteps({ summary: 'Attach', steps }).refIds).toContain(a);
+    const id = await seed(steps as never);
+    const upload = async (target: string) => {
+      const fd = new FormData();
+      fd.set('attachableType', 'contact');
+      fd.set('attachableId', target);
+      fd.set('file', new Blob([bytes], { type: 'application/pdf' }), 'w9.pdf');
+      const r = await fetch(`http://127.0.0.1:${port}/api/v1/attachments`, {
+        method: 'POST', body: fd, headers: { 'x-cl-token': TOKEN, 'x-company-id': companyId, 'x-api-key': agent.key, ...stepHdr(id, 0) },
+      });
+      return { status: r.status, json: (await r.json()) as Record<string, any> };
+    };
+    const wrong = await upload(b);
+    expect(wrong.status, JSON.stringify(wrong.json)).toBe(409);
+    expect(code(wrong)).toBe('MCP_ACTION_MISMATCH');
+    expect(details(wrong)['reason']).toBe('body');
+    const right = await upload(a);
+    expect(right.status, JSON.stringify(right.json)).toBe(201);
+    const view = await send({}, 'GET', `/api/v1/mcp-actions/${id}`, undefined);
+    expect(view.json['action'].steps[0].fileFields).toEqual(fields);
+  });
+});
+
 describe('U-302 reinstated entries in line listings (item 6)', () => {
   it('void then reinstate a journal entry: the general ledger detail shows it once and its totals are unchanged', async () => {
     const { buildGeneralLedger } = await import('../services/report.service.js');

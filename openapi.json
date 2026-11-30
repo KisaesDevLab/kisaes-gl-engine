@@ -49501,7 +49501,7 @@
                                       ]
                                     },
                                     "bodySha256": {
-                                      "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                      "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                       "type": "string"
                                     },
                                     "cls": {
@@ -49522,7 +49522,28 @@
                                       ],
                                       "type": "string"
                                     },
+                                    "fileFields": {
+                                      "anyOf": [
+                                        {
+                                          "additionalProperties": {
+                                            "type": "string"
+                                          },
+                                          "type": "object"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                    },
                                     "fileName": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "fileSha256": {
+                                      "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                       "type": [
                                         "string",
                                         "null"
@@ -49793,6 +49814,24 @@
                             {
                               "additionalProperties": false,
                               "properties": {
+                                "fields": {
+                                  "anyOf": [
+                                    {
+                                      "additionalProperties": {
+                                        "maxLength": 2000,
+                                        "type": "string"
+                                      },
+                                      "propertyNames": {
+                                        "maxLength": 100
+                                      },
+                                      "type": "object"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "E2/S2: every non-file form field the upload sends (attachableType, attachableId, ...), bound with the file: the request must carry exactly these, or 409 MCP_ACTION_MISMATCH reason body."
+                                },
                                 "name": {
                                   "anyOf": [
                                     {
@@ -49805,6 +49844,7 @@
                                   ]
                                 },
                                 "sha256": {
+                                  "description": "SHA-256 of the file bytes",
                                   "pattern": "^[0-9a-f]{64}$",
                                   "type": "string"
                                 }
@@ -49994,7 +50034,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -50015,7 +50055,28 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"
@@ -50440,7 +50501,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -50461,7 +50522,28 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"
@@ -50854,7 +50936,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -50875,7 +50957,28 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"
@@ -51247,7 +51350,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -51268,7 +51371,28 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"
@@ -51642,7 +51766,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -51663,7 +51787,28 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"
@@ -52056,7 +52201,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -52077,7 +52222,28 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"
@@ -52486,7 +52652,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -52507,7 +52673,28 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"
@@ -52904,7 +53091,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -52925,7 +53112,28 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"
@@ -53296,7 +53504,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -53317,7 +53525,28 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"
@@ -53689,7 +53918,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -53710,7 +53939,28 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"
@@ -54082,7 +54332,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -54103,7 +54353,28 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"

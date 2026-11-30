@@ -296,6 +296,9 @@ export interface StoredStep {
   bodySha256: string;
   body: string | null;
   fileName: string | null;
+  /** Upload steps (E2/S2): the file bytes' SHA-256 and the non-file form fields; bodySha256 = multipartSha(fileFields, fileSha256). */
+  fileSha256?: string | null;
+  fileFields?: Record<string, string> | null;
 }
 
 type ActionRow = {
@@ -505,7 +508,20 @@ export interface ProposeStepInput {
   method: string;
   path: string;
   body?: string | null;
-  file?: { sha256: string; name?: string | null } | null;
+  file?: { sha256: string; name?: string | null; fields?: Record<string, string> | null } | null;
+}
+
+/**
+ * A11 review E2 / security S2: what an upload step binds. The SHA-256 of the
+ * canonical text `{"v":1,"fields":[[name,value],...] (sorted by name),"file":"<file sha256>"}`
+ * (JSON.stringify, UTF-8): every non-file form field (attachableType,
+ * attachableId, ...) together with the file bytes' hash. A step stored before
+ * this (no fileSha256) can never match, so it is refused rather than applied
+ * to a record chosen at apply time.
+ */
+export function multipartSha(fields: Readonly<Record<string, string>>, fileSha256: string): string {
+  const sorted = Object.keys(fields).sort().map((k) => [k, fields[k]]);
+  return sha256Hex(Buffer.from(JSON.stringify({ v: 1, fields: sorted, file: fileSha256 }), 'utf8'));
 }
 
 export interface ProposeInput {
@@ -564,11 +580,17 @@ export function buildSteps(input: ProposeInput): { steps: StoredStep[]; classes:
     let bodySha256 = EMPTY_SHA256;
     let body: string | null = null;
     let fileName: string | null = null;
+    let fileSha256: string | null = null;
+    let fileFields: Record<string, string> | null = null;
     if (s.file) {
       if (s.body != null) throw badStep(i, 'body_and_file');
       if (!SHA_RE.test(s.file.sha256)) throw badStep(i, 'file_sha');
       contentType = 'multipart';
-      bodySha256 = s.file.sha256;
+      fileSha256 = s.file.sha256.toLowerCase();
+      fileFields = { ...(s.file.fields ?? {}) };
+      // The record the file lands on is part of what is accepted (and of the visibility check).
+      collectIds(fileFields, all, accounts);
+      bodySha256 = multipartSha(fileFields, fileSha256);
       fileName = s.file.name ?? null;
     } else if (s.body != null && s.body.length > 0) {
       let parsed: unknown;
@@ -578,7 +600,10 @@ export function buildSteps(input: ProposeInput): { steps: StoredStep[]; classes:
       body = s.body;
       bodySha256 = sha256Hex(Buffer.from(s.body, 'utf8'));
     }
-    return { method, path: s.path, template: rule.pattern, cls: rule.cls, stepKind: rule.stepKind, contentType, bodySha256, body, fileName };
+    return {
+      method, path: s.path, template: rule.pattern, cls: rule.cls, stepKind: rule.stepKind, contentType, bodySha256, body, fileName,
+      ...(contentType === 'multipart' ? { fileSha256, fileFields } : {}),
+    };
   });
   const classes = [...new Set(steps.map((s) => s.cls))];
   return { steps, classes, refIds: [...all], accountIds: [...accounts] };
@@ -588,7 +613,11 @@ export function buildSteps(input: ProposeInput): { steps: StoredStep[]; classes:
 export function payloadOf(summary: string, steps: readonly StoredStep[], before: string | null): { text: string; sha: string } {
   const text = JSON.stringify({
     summary,
-    steps: steps.map((s) => ({ method: s.method, path: s.path, body: s.body, file: s.contentType === 'multipart' ? { sha256: s.bodySha256, name: s.fileName } : null })),
+    steps: steps.map((s) => ({
+      method: s.method, path: s.path, body: s.body,
+      file: s.contentType !== 'multipart' ? null
+        : s.fileSha256 ? { sha256: s.fileSha256, name: s.fileName, fields: s.fileFields ?? {} } : { sha256: s.bodySha256, name: s.fileName },
+    })),
     before,
   });
   return { text, sha: sha256Hex(Buffer.from(text, 'utf8')) };

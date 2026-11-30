@@ -44,7 +44,7 @@ import { AppError } from '../utils/errors.js';
 import { log } from '../utils/logger.js';
 import type { McpAgentRoute, McpStepKind } from '../desktop/route-classes.js';
 import { currentPrincipal, setPrincipalActionId, setSupersedeWatcher } from './principal-context.js';
-import { EMPTY_SHA256, finishPendingRevoke, type StoredStep } from './mcp-store.service.js';
+import { EMPTY_SHA256, finishPendingRevoke, multipartSha, type StoredStep } from './mcp-store.service.js';
 import { recordReversalOnTx, releaseRolledBackReversal } from './mcp-undo.js';
 
 export const X_CL_ACTION = 'x-cl-action';
@@ -224,7 +224,11 @@ export async function bindAgentWrite(req: Request, route: McpAgentRoute): Promis
 export function assertAgentFileStep(req: Request, file: Buffer | undefined): void {
   if (!req.mcpStep || req.mcpExpectedFileSha256 === undefined) return;
   const sha = crypto.createHash('sha256').update(file ?? Buffer.alloc(0)).digest('hex');
-  if (sha !== req.mcpExpectedFileSha256) throw mismatch('body');
+  // E2/S2: the form fields (where the file goes) are bound with the bytes.
+  const fields: Record<string, string> = {};
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  for (const [k, v] of Object.entries(body)) fields[k] = typeof v === 'string' ? v : JSON.stringify(v);
+  if (multipartSha(fields, sha) !== req.mcpExpectedFileSha256) throw mismatch('body');
 }
 
 // ── Recording ────────────────────────────────────────────────────────
