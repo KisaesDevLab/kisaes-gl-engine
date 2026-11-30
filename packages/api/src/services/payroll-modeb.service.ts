@@ -238,8 +238,8 @@ export async function parseAndStoreChecks(
       headers.forEach((h, j) => { raw[h] = row[j] || ''; });
 
       const parsedAmount = parsePayrollMoney(raw['Amount'] || raw['amount'] || '0');
-      if (!parsedAmount.ok) amountErrors.push({ rowNumber: i + 1, field: 'amount', code: parsedAmount.code });
       const amount = parsedAmount.ok ? parsedAmount.value : null;
+      const amountError = parsedAmount.ok ? null : parsedAmount.code;
       const payeeName = (raw['Payee Name'] || raw['payee_name'] || '').trim();
       const memo = (raw['Memo'] || raw['memo'] || '').trim();
       const checkNumber = (raw['Check Number'] || raw['check_number'] || '').trim();
@@ -259,9 +259,16 @@ export async function parseAndStoreChecks(
         cashAccountCode: cashAccountCode || null,
         offsetAccountCode: offsetAccountCode || null,
         posted: false,
+        amountError,
       };
     })
-    .filter(r => r.payeeName && r.checkDate);
+    // A row without a payee or date (a total or note line) is not a check;
+    // only a check's amount can be an error.
+    .filter(r => r.payeeName && r.checkDate)
+    .map(({ amountError, ...r }) => {
+      if (amountError) amountErrors.push({ rowNumber: r.rowNumber, field: 'amount', code: amountError });
+      return r;
+    });
   // $0 rows are voided checks — nothing to post. A row whose amount did not
   // parse is not stored; its error blocks the session (checkAmountErrors).
   const valid = checkRows.filter(r => r.amount !== null);

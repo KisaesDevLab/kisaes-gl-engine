@@ -230,6 +230,7 @@ describe('U-303 check amounts are whole cents (A11 last gaps)', () => {
       'Check Number,Date,Payee Name,Cash Account,Account,Amount,Memo',
       '100,07/10/2026,Payee One,11090,10000,10.5000,',
       '101,07/10/2026,Payee Two,11090,10000,(20.125),',
+      ',,,,,Total: see above,',
     ].join('\n');
     const stored = await svc.storeCheckRegisterFile(tenantId, s!.id, Buffer.from(csv), 'Checks2.csv');
     expect(stored.stored).toBe(1);

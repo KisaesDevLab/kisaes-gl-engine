@@ -70,7 +70,16 @@ export function redactForAgent(value: unknown, parent: string | null = null, dep
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(src)) {
     const bank = parent !== null && BANK_PARENTS.has(parent) && (k === 'accountNumber' || k === 'account_number');
-    const scalarBank = AGENT_REDACTED_SCALAR_FIELDS.has(k) && (typeof v === 'string' || typeof v === 'number');
+    const scalar = (x: unknown) => typeof x === 'string' || typeof x === 'number';
+    const scalarBank = AGENT_REDACTED_SCALAR_FIELDS.has(k) && scalar(v);
+    // A document reading wraps a field as {value, ...}: mask the value, keep the rest.
+    const wrapped = (AGENT_REDACTED_FIELDS.has(k) || AGENT_REDACTED_SCALAR_FIELDS.has(k)) && v !== null && typeof v === 'object'
+      && !Array.isArray(v) && scalar((v as Record<string, unknown>)['value']);
+    if (wrapped) {
+      const { value, ...rest } = v as Record<string, unknown>;
+      out[suffix(k)] = { ...(redactForAgent(rest, k, depth + 1) as Record<string, unknown>), value: last4(value) };
+      continue;
+    }
     if (AGENT_REDACTED_FIELDS.has(k) || bank || scalarBank) {
       out[suffix(k)] = last4(v);
       continue;

@@ -471,7 +471,8 @@ describe('A11 last gaps: document reads an agent may make carry no OCR text, tax
     const [att] = await q<{ id: string }>(`INSERT INTO attachments (tenant_id, company_id, file_name, file_path, attachable_type, attachable_id)
       VALUES ($1, $2, 'bill.pdf', '/x/bill.pdf', 'draft', $3) RETURNING id`, [tenantId, companyId, crypto.randomUUID()]);
     const fields = { vendor: { value: 'Canary Plumbing' }, total: { value: '1480.00' }, date: { value: '2026-11-03' },
-      rawText: SECRET, fullText: SECRET, pageText: [SECRET], taxId: TAX, vendorBank: { iban: BANK, routingNumber: '021000021' } };
+      rawText: SECRET, fullText: SECRET, pageText: [SECRET], taxId: TAX, vendorBank: { iban: BANK, routingNumber: '021000021' },
+      iban: { value: BANK, confidence: 90 }, bankAccount: { value: BANK }, ein: { value: TAX } };
     const lines = [{ description: 'Pipe fitting', amount: '1480.00', ocrText: SECRET }];
     const [draft] = await q<{ id: string }>(`INSERT INTO document_drafts (tenant_id, company_id, attachment_id, content_sha256, kind, status, fields, lines, doc_total, doc_date)
       VALUES ($1, $2, $3, $4, 'bill', 'ready', $5::jsonb, $6::jsonb, '1480.0000', '2026-11-03') RETURNING id`,
@@ -494,7 +495,8 @@ describe('A11 last gaps: document reads an agent may make carry no OCR text, tax
     // The structured reading the assistant needs stays.
     const one = await call('GET', `/api/v1/document-drafts/${draft!.id}`, undefined, as(a));
     expect(one.json['draft'].fields).toMatchObject({ vendor: { value: 'Canary Plumbing' }, total: { value: '1480.00' }, date: { value: '2026-11-03' },
-      rawText: null, fullText: null, pageText: null, taxIdLast4: '4321', vendorBank: { ibanLast4: '6789', routingNumberLast4: '0021' } });
+      rawText: null, fullText: null, pageText: null, taxIdLast4: '4321', vendorBank: { ibanLast4: '6789', routingNumberLast4: '0021' },
+      ibanLast4: { value: '6789', confidence: 90 }, bankAccountLast4: { value: '6789' }, einLast4: { value: '4321' } });
     expect(one.json['draft'].lines).toEqual([{ description: 'Pipe fitting', amount: '1480.00', ocrText: null }]);
     const capView = await call('GET', `/api/v1/bill-captures/${cap!.id}`, undefined, as(a));
     expect(JSON.stringify(capView.json)).toContain('Canary Plumbing');
