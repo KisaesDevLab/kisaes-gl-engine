@@ -18,6 +18,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Express } from 'express';
 import jwt from 'jsonwebtoken';
+import { mcpAutoBind } from './mcp.test-support.js';
 
 const TOKEN = 'agentprin_' + 'a'.repeat(40);
 let dataDir = '';
@@ -44,6 +45,8 @@ async function call(method: string, p: string, body?: unknown, auth: { jwt?: str
   if (auth.key) headers['x-api-key'] = auth.key;
   else if (auth.jwt) headers['authorization'] = `Bearer ${auth.jwt}`;
   if (body !== undefined) headers['content-type'] = 'application/json';
+  // U-300 B (mcp-step-ledger-v1): an agent write needs an applying action; each gets a one-step one.
+  Object.assign(headers, await mcpAutoBind(dbm.db, auth.key, method, p, body === undefined ? undefined : JSON.stringify(body)));
   const r = await fetch(`http://127.0.0.1:${port}${p}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const ct = r.headers.get('content-type') ?? '';
   return { status: r.status, json: ct.includes('application/json') ? (await r.json()) as Record<string, any> : {} };
@@ -202,11 +205,12 @@ describe('agent principals (U-297)', () => {
       `SELECT entity_id, user_id, origin, action_id FROM audit_log WHERE tenant_id = $1 AND entity_type = 'contact' AND entity_id IN ($2, $3)`,
       [tenantId, made.json['contact'].id, human.json['contact'].id]);
     expect(rows).toEqual(expect.arrayContaining([
-      { entity_id: made.json['contact'].id, user_id: admin.id, origin: `mcp:${admin.id}`, action_id: null },
+      // mcp-step-ledger-v1: an agent write names its action, and its audit rows carry it.
+      { entity_id: made.json['contact'].id, user_id: admin.id, origin: `mcp:${admin.id}`, action_id: expect.stringMatching(/^[0-9a-f-]{36}$/) },
       { entity_id: human.json['contact'].id, user_id: ownerId, origin: null, action_id: null },
     ]));
     const audit = await call('GET', `/api/v1/audit-log?entity_id=${made.json['contact'].id}`);
-    expect(audit.json['data'][0]).toMatchObject({ origin: `mcp:${admin.id}`, action_id: null });
+    expect(audit.json['data'][0]).toMatchObject({ origin: `mcp:${admin.id}`, action_id: expect.stringMatching(/^[0-9a-f-]{36}$/) });
   });
 
   it('an owner-role agent never passes the Q-332 powers', async () => {

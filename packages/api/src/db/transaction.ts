@@ -32,6 +32,7 @@
 import { db, type Tx } from './index.js';
 import { log } from '../utils/logger.js';
 import { idempotencyFailed, releaseRolledBackClaim } from '../services/idempotency-context.js';
+import { releaseRolledBackStep } from '../services/mcp-step-ledger.js';
 import { inventoryWarningsMark, rollbackInventoryWarnings } from '../services/inventory-warnings-context.js';
 import { expectedStampsMark, rearmExpectedStamps } from '../services/stale-context.js';
 
@@ -82,7 +83,10 @@ export async function transactionWithRetry<T>(
       });
     } catch (err) {
       if (attempt >= attempts || !isTransactionRetryable(err) || idempotencyFailed()) throw err;
-      if (attemptTx) releaseRolledBackClaim(attemptTx);
+      if (attemptTx) {
+        releaseRolledBackClaim(attemptTx);
+        releaseRolledBackStep(attemptTx);
+      }
       rollbackInventoryWarnings(mark);
       rearmExpectedStamps(stamps);
       log.warn({

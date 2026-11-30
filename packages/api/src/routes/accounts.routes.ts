@@ -124,7 +124,10 @@ accountsRouter.get('/:id', async (req, res) => {
   res.json({ account });
 });
 
-accountsRouter.put('/:id', expectStamp('accounts'), validate(updateAccountSchema), describe({
+accountsRouter.put('/:id', idempotent({
+  successStatus: 200,
+  replay: async (req) => ({ account: await accountsService.getById(req.tenantId, req.params['id']!) }),
+}), expectStamp('accounts'), validate(updateAccountSchema), describe({
   summary: 'Edit an account',
   description: `Response {account}. ${INVENTORY_ACCOUNT_NOTE}`,
 }), async (req, res) => {

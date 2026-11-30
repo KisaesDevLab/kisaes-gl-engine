@@ -197,6 +197,7 @@ export async function updateUnitSet(tenantId: string, id: string, input: UpdateU
       ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
       updatedAt: new Date(),
     }).where(and(eq(unitSets.tenantId, tenantId), eq(unitSets.id, id))).returning();
+    await recordIdempotentEntity(tx, 'unit_set', id);
     const rec = await setRecord(tx, tenantId, updated!);
     await auditLog(tenantId, 'update', 'unit_set', id,
       { name: before.name, units: before.units.map((u) => ({ id: u.id, factor: u.factor })) },

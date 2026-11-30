@@ -1033,6 +1033,8 @@ async function updatePrintedMemoInTx(
     throw AppError.badRequest('This check printed while you were editing it. Reprint the batch to return it to the queue before editing its memo.');
   }
 
+  // U-300: the memo, its Idempotency-Key and the MCP step commit together.
+  await claimAndRecord(tx, 'transaction', checkId);
   await auditLog(tenantId, 'update', 'check', checkId,
     { printedMemo: txn.printedMemo }, { printedMemo: next }, userId, tx);
 

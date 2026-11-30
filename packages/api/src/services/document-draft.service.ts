@@ -362,6 +362,8 @@ export async function update(
     if (input.docDate !== undefined) set['docDate'] = input.docDate;
     set['updatedAt'] = NEXT_UPDATED_AT(sql`${documentDrafts.updatedAt}`);
     const [after] = await tx.update(documentDrafts).set(set as Partial<typeof documentDrafts.$inferInsert>).where(eq(documentDrafts.id, before.id)).returning();
+    // U-300: the reading, its Idempotency-Key and the MCP step commit together.
+    await claimAndRecord(tx, 'document_draft', before.id);
     await auditLog(tenantId, 'update', 'document_draft', before.id, auditImage(before), auditImage(after!), userId, tx);
     return toDto(after!);
   });

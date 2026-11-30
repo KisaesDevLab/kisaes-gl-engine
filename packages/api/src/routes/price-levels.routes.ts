@@ -13,6 +13,7 @@ import { validate } from '../middleware/validate.js';
 import { describe } from '../middleware/describe.js';
 import { AppError } from '../utils/errors.js';
 import * as priceLevelsService from '../services/price-levels.service.js';
+import { idempotent } from '../middleware/idempotent.js';
 
 // Price levels (U-40, price-levels-v1). They price items, so they share the
 // items permission.
@@ -37,7 +38,7 @@ priceLevelsRouter.get('/', describe({
   res.json(await priceLevelsService.list(req.tenantId, parsed.data, req.companyId));
 });
 
-priceLevelsRouter.post('/', validate(createPriceLevelSchema), describe({
+priceLevelsRouter.post('/', idempotent({ successStatus: 201 }), validate(createPriceLevelSchema), describe({
   summary: 'Create a price level',
   description: `price-levels-v1: response 201 {priceLevel: ${levelShape}}. A name already used (case-insensitive) is 409 PRICE_LEVEL_NAME_IN_USE; an item `
     + `listed twice, of another company, or a discount / subtotal item is 400 VALIDATION_ERROR. ${rules}`,
@@ -55,7 +56,10 @@ priceLevelsRouter.get('/:id', describe({
   res.json({ priceLevel: await priceLevelsService.getById(req.tenantId, req.params['id']!, req.companyId) });
 });
 
-priceLevelsRouter.put('/:id', expectStamp('price_levels', 'id', { precheck: true }), validate(updatePriceLevelSchema), describe({
+priceLevelsRouter.put('/:id', idempotent({
+  successStatus: 200,
+  replay: async (req) => ({ priceLevel: await priceLevelsService.getById(req.tenantId, req.params['id']!, req.companyId) }),
+}), expectStamp('price_levels', 'id', { precheck: true }), validate(updatePriceLevelSchema), describe({
   summary: 'Edit a price level',
   description: `price-levels-v1: omitted fields keep their values; itemPrices sent replaces the whole list. Response {priceLevel}. Errors as create; 404 for another company's. ${rules}`,
   body: updatePriceLevelSchema,

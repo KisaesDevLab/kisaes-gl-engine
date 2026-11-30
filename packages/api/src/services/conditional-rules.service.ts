@@ -13,6 +13,8 @@ import type {
   UpdateConditionalRuleInput,
 } from '@kis-books/shared';
 import { db } from '../db/index.js';
+import { claimAndRecord } from './idempotency.service.js';
+import { auditLog } from '../middleware/audit.js';
 import { conditionalRules, conditionalRuleAudit } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import { takeExpectedStamp, staleCondition, staleConflictOf } from './stale-context.js';
@@ -250,7 +252,12 @@ export async function create(
   createdBy?: string,
 ): Promise<ConditionalRule> {
   const insertValues = buildInsertForScope(tenantId, input, ctx, createdBy);
-  const [row] = await db.insert(conditionalRules).values(insertValues).returning();
+  // U-300: one transaction, so an Idempotency-Key and the MCP step ledger record the rule with it.
+  const row = await db.transaction(async (tx) => {
+    const [r] = await tx.insert(conditionalRules).values(insertValues).returning();
+    if (r) await claimAndRecord(tx, 'conditional_rule', r.id);
+    return r;
+  });
   return mapRow(row!);
 }
 
@@ -324,7 +331,7 @@ export async function update(
   tenantId: string,
   id: string,
   input: UpdateConditionalRuleInput,
-  opts: { firmId?: string | null } = {},
+  opts: { firmId?: string | null; userId?: string } = {},
 ): Promise<ConditionalRule> {
   // Re-fetch the rule with scope-aware visibility so we don't
   // silently update a rule the caller can't see (e.g., a
@@ -342,11 +349,24 @@ export async function update(
 
   // The route's stamp (U-291), compared in the UPDATE itself (race fix).
   const expected = takeExpectedStamp('conditional_rules', id);
-  const [row] = await db
-    .update(conditionalRules)
-    .set(set)
-    .where(and(eq(conditionalRules.id, before.id), staleCondition(conditionalRules.updatedAt, expected)))
-    .returning();
+  // U-300: one transaction, so an Idempotency-Key, the audit row and the MCP step ledger record the edit with it.
+  const row = await db.transaction(async (tx) => {
+    const [r] = await tx
+      .update(conditionalRules)
+      .set(set)
+      .where(and(eq(conditionalRules.id, before.id), staleCondition(conditionalRules.updatedAt, expected)))
+      .returning();
+    if (r) {
+      await claimAndRecord(tx, 'conditional_rule', r.id);
+      await auditLog(
+        tenantId, 'update', 'conditional_rule', r.id,
+        { name: before.name, priority: before.priority, active: before.active },
+        { name: r.name, priority: r.priority, active: r.active },
+        opts.userId, tx,
+      );
+    }
+    return r;
+  });
   if (!row && expected !== undefined) throw await staleConflictOf('conditional_rules', before.id, 'This rule');
   if (!row) throw AppError.notFound('Conditional rule not found');
   return mapRow(row);

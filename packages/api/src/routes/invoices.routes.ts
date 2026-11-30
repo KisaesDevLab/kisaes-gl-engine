@@ -28,6 +28,7 @@ import { auditLog } from '../middleware/audit.js';
 import { AppError } from '../utils/errors.js';
 import { INVENTORY_PREVIEW_NOTE, INVENTORY_ROUTE_NOTE } from '../services/inventory-costing.service.js';
 import { inventoryWarningsContext } from '../services/inventory-warnings-context.js';
+import { mcpRawBodyVerify } from '../services/mcp-step-ledger.js';
 
 export const invoicesRouter = Router();
 invoicesRouter.use(authenticate);
@@ -183,7 +184,8 @@ invoicesRouter.post('/:id/sent', keyedInvoiceById(200), validate(recordDocumentS
 // 13.4 MB encoded), over the app's 10 MB JSON limit: app.ts mounts
 // invoiceEmailJson for this route ahead of the global parser.
 export const INVOICE_EMAIL_JSON_LIMIT = '15mb';
-const invoiceEmailJsonParser = express.json({ limit: INVOICE_EMAIL_JSON_LIMIT });
+// U-300: the MCP body hash on this parser too (mcp-step-ledger-v1).
+const invoiceEmailJsonParser = express.json({ limit: INVOICE_EMAIL_JSON_LIMIT, verify: mcpRawBodyVerify });
 // U-140: a customer statement email carries its PDF the same way; U-144
 // credit memos and sales receipts too.
 // U-207: a report file (POST /reports/email) too.

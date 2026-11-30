@@ -18,6 +18,7 @@ import { db, type DbOrTx, type Tx } from '../db/index.js';
 import { priceLevels, priceLevelItems, items, contacts } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
+import { claimAndRecord } from './idempotency.service.js';
 import { roundLevelItemPrice, type PricingLevel } from '../utils/invoice-compute.js';
 import * as ledger from './ledger.service.js';
 import { checkExpectedStamp } from './stale-context.js';
@@ -113,6 +114,7 @@ export async function create(tenantId: string, input: CreatePriceLevelInput, use
       tenantId, companyId: companyId ?? null, name: input.name, percent: input.percent ?? '0',
     }).returning();
     if (!row) throw AppError.internal('Failed to create price level');
+    await claimAndRecord(tx, 'price_level', row.id);
     await writeItemPrices(tx, tenantId, row.id, prices);
     await auditLog(tenantId, 'create', 'price_level', row.id, null, { ...row, itemPrices: prices }, userId, tx);
     return row.id;
@@ -140,6 +142,8 @@ export async function update(
       updatedAt: new Date(),
     }).where(and(eq(priceLevels.tenantId, tenantId), eq(priceLevels.id, id))).returning();
     if (prices) await writeItemPrices(tx, tenantId, id, prices);
+    // U-300: the edit, its Idempotency-Key and the MCP step commit together.
+    await claimAndRecord(tx, 'price_level', id);
     await auditLog(tenantId, 'update', 'price_level', id, before, { ...row, itemPrices: prices ?? before.itemPrices }, userId, tx);
   });
   return getById(tenantId, id, companyId);

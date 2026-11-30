@@ -10,6 +10,7 @@ import { eq, and, or, isNull, count, inArray, desc, sql, type SQL } from 'drizzl
 import { db, type DbOrTx, type Tx } from '../db/index.js';
 import { attachments, systemSettings } from '../db/schema/index.js';
 import { auditLog } from '../middleware/audit.js';
+import { claimAndRecord } from './idempotency.service.js';
 import { env } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
 import { tenantStorageKey } from './storage/storage-keys.js';
@@ -251,6 +252,8 @@ export async function upload(
     ? await db.transaction(async (tx) => {
       const rows = await insertRow(tx);
       const a = rows[0];
+      // U-300: the MCP step ledger (and an Idempotency-Key) record the new file here.
+      if (a) await claimAndRecord(tx, 'attachment', a.id);
       await auditLog(tenantId, 'create', 'attachment', a?.id ?? null, null,
         { attachableType, attachableId, fileName: a?.fileName, mimeType: a?.mimeType, fileSize: a?.fileSize }, audit.userId, tx);
       const hook = testHook('afterUploadAudit');
@@ -767,6 +770,8 @@ export async function linkAttachment(
     await tx.update(attachments)
       .set({ attachableType: newType, attachableId: newId, sourceDraftKey: null, ...fillCompany(companyId) })
       .where(and(eq(attachments.tenantId, tenantId), eq(attachments.id, row.id)));
+    // U-300: idempotent link; the MCP step ledger records it in this transaction.
+    await claimAndRecord(tx, 'attachment', row.id);
     return row;
   });
 }

@@ -647,7 +647,7 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   ['GET /api/v1/banking/reconciliations', RD, 'none'], ['GET /api/v1/banking/reconciliations/{id}', RD, 'none'],
   ['GET /api/v1/banking/reconciliations/{id}/proof', RD, 'none'],
   ['GET /api/v1/banking/reconciliations/{id}/statement-matches', RD, 'none'],
-  ['GET /api/v1/banking/statements', RD, 'none'],
+  ['GET /api/v1/banking/statements', RD, 'none'], ['GET /api/v1/banking/reconciliations/preview', RD, 'none'],
   ['POST /api/v1/banking/reconciliations', CR, 'ledger'],
   ['PUT /api/v1/banking/reconciliations/{id}/lines', ED, 'setIdem'],
   ['POST /api/v1/banking/reconciliations/{id}/complete', ED, 'ledger'],

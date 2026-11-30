@@ -35,6 +35,7 @@ import * as featureFlagsService from '../services/feature-flags.service.js';
 import * as tenantFirmAssignmentService from '../services/tenant-firm-assignment.service.js';
 import * as firmUsersService from '../services/firm-users.service.js';
 import * as tiersService from '../services/conditional-rule-tiers.service.js';
+import { idempotent } from '../middleware/idempotent.js';
 
 export const conditionalRulesRouter = Router();
 
@@ -465,7 +466,7 @@ conditionalRulesRouter.post('/import', async (req, res) => {
   res.status(201).json(report);
 });
 
-conditionalRulesRouter.post('/', validate(createConditionalRuleSchema), async (req, res) => {
+conditionalRulesRouter.post('/', idempotent({ successStatus: 201 }), validate(createConditionalRuleSchema), async (req, res) => {
   const ctx = await resolveFirmContext(req);
   // Default scope is 'tenant_user' — preserves the Phase-1 wire
   // contract for clients that pre-date scope. Server-side gate
@@ -495,7 +496,28 @@ conditionalRulesRouter.post('/', validate(createConditionalRuleSchema), async (r
   res.status(201).json(rule);
 });
 
-conditionalRulesRouter.put('/:id', expectStamp('conditional_rules', 'id', { precheck: true }), validate(updateConditionalRuleSchema), async (req, res) => {
+// Authoring-scope check of an edit, as middleware ahead of idempotent() so a
+// replay is checked too (the handler checks again).
+async function requireRuleEditScope(req: Request, _res: unknown, next: () => void) {
+  const ctx = await resolveFirmContext(req);
+  // A rule the caller can't see is left to validation and the handler (400 before 404, as before).
+  const before = await crudService.getById(req.tenantId, req.params['id']!, { firmId: ctx.firmId }).catch((err: unknown) => {
+    if (err instanceof AppError && err.statusCode === 404) return null;
+    throw err;
+  });
+  if (before) assertCanAuthorScope(before.scope, ctx);
+  next();
+}
+
+// Idempotency-Key (U-300): the edit and its audit row commit in one
+// transaction with the key.
+conditionalRulesRouter.put('/:id', requireRuleEditScope, idempotent({
+  successStatus: 200,
+  replay: async (req) => {
+    const ctx = await resolveFirmContext(req);
+    return crudService.getById(req.tenantId, req.params['id']!, { firmId: ctx.firmId });
+  },
+}), expectStamp('conditional_rules', 'id', { precheck: true }), validate(updateConditionalRuleSchema), async (req, res) => {
   const ctx = await resolveFirmContext(req);
   const before = await crudService.getById(req.tenantId, req.params['id']!, {
     firmId: ctx.firmId,
@@ -503,18 +525,10 @@ conditionalRulesRouter.put('/:id', expectStamp('conditional_rules', 'id', { prec
   // Authoring-scope check: editing a tenant_firm or global_firm
   // rule requires the appropriate firm role.
   assertCanAuthorScope(before.scope, ctx);
+  // The audit row is written by the service, in the edit's transaction.
   const after = await crudService.update(req.tenantId, req.params['id']!, req.body, {
-    firmId: ctx.firmId,
+    firmId: ctx.firmId, userId: req.userId,
   });
-  await auditLog(
-    req.tenantId,
-    'update',
-    'conditional_rule',
-    after.id,
-    { name: before.name, priority: before.priority, active: before.active },
-    { name: after.name, priority: after.priority, active: after.active },
-    req.userId,
-  );
   res.json(after);
 });
 

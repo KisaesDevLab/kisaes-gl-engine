@@ -118,7 +118,10 @@ tagsRouter.get('/:id/usage', async (req, res) => {
   res.json({ tag, usage });
 });
 
-tagsRouter.put('/:id', expectStamp('tags'), describe({
+tagsRouter.put('/:id', idempotent({
+  successStatus: 200,
+  replay: async (req) => ({ tag: await tagsService.getById(req.tenantId, req.params['id']!) }),
+}), expectStamp('tags'), describe({
   summary: 'Update a tag',
   description: `tagNumber omitted keeps the stored number; "" or null clears it. ${tagNumberConflict}`,
   response: tagEnvelope,
@@ -189,7 +192,10 @@ tagsRouter.post('/transactions/:id/remove', expectStamp('transactions'), validat
   res.json({ message: 'Tags removed', updatedAt: await parentStamp(db, req.tenantId, 'transaction', req.params['id']!) });
 });
 
-tagsRouter.put('/transactions/:id', expectStamp('transactions'), validate(transactionTagsSchema), async (req, res) => {
+tagsRouter.put('/transactions/:id', idempotent({
+  successStatus: 200,
+  replay: async (req) => ({ message: 'Tags replaced', updatedAt: await parentStamp(db, req.tenantId, 'transaction', req.params['id']!) }),
+}), expectStamp('transactions'), validate(transactionTagsSchema), async (req, res) => {
   await tagsService.replaceTags(req.tenantId, req.params['id']!, req.body.tagIds);
   // The entry's new stamp (U-291): the open form saves on it.
   res.json({ message: 'Tags replaced', updatedAt: await parentStamp(db, req.tenantId, 'transaction', req.params['id']!) });

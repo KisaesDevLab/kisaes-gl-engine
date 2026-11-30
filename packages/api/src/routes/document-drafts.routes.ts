@@ -23,7 +23,7 @@ import { idempotent } from '../middleware/idempotent.js';
 import { closingPasswordLimiter } from '../middleware/closing-password-limiter.js';
 import { lockContextMiddleware } from '../services/lock-context.js';
 import {
-  requireAnyDocumentResource, requireCreateKindPermission, requireConvertKindPermission, canChangeKind,
+  requireAnyDocumentResource, requireCreateKindPermission, requireConvertKindPermission, requireUpdateKindPermission, canChangeKind,
   requireAttachPermission, canChangeResource, canAttachToType,
 } from '../middleware/document-draft-permission.js';
 import * as draftService from '../services/document-draft.service.js';
@@ -87,7 +87,10 @@ documentDraftsRouter.get('/:id/duplicates', describe({
   res.json(await draftService.duplicates(req.tenantId, req.companyId, req.params['id']!));
 });
 
-documentDraftsRouter.put('/:id', validate(updateDocumentDraftSchema), describe({
+documentDraftsRouter.put('/:id', requireUpdateKindPermission, idempotent({
+  successStatus: 200,
+  replay: async (req) => ({ draft: await draftService.get(req.tenantId, req.companyId, req.params['id']!) }),
+}), validate(updateDocumentDraftSchema), describe({
   summary: 'Store a reading on a document draft',
   description: 'Response 200 `{draft}`. `status` ready (a reading) or failed (`failureReason`). Omitted fields keep their value. ' +
     '`expectedUpdatedAt` is required: the draft\'s updatedAt as last read; a mismatch is 409 STALE (`details.updatedAt`). A converted or ' +

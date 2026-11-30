@@ -120,6 +120,27 @@ export const IDEMPOTENCY_CUSTOMER_STATEMENTS_V1_ROUTES = [
   'post /api/v1/customer-statements/{id}/email-later',
 ].sort();
 
+/** U-300 B (mcp-step-ledger-v1): writes an AI connection may bind that lacked a key. */
+export const IDEMPOTENCY_MCP_STEP_LEDGER_V1_ROUTES = [
+  'patch /api/v1/checks/{id}/memo',
+  'post /api/v1/attachments/{id}/link',
+  'post /api/v1/banking/reconciliations',
+  'post /api/v1/banking/reconciliations/{id}/complete',
+  'post /api/v1/bill-captures/{id}/enter',
+  'post /api/v1/practice/conditional-rules',
+  'post /api/v1/price-levels',
+  'put /api/v1/accounts/{id}',
+  'put /api/v1/contacts/{id}',
+  'put /api/v1/daily-sales/entries/{id}',
+  'put /api/v1/document-drafts/{id}',
+  'put /api/v1/items/{id}',
+  'put /api/v1/practice/conditional-rules/{id}',
+  'put /api/v1/price-levels/{id}',
+  'put /api/v1/tags/transactions/{id}',
+  'put /api/v1/tags/{id}',
+  'put /api/v1/unit-sets/{id}',
+];
+
 /** Keyed by sales-doc-email-v1, with idempotency-v1's contract (U-144). */
 export const IDEMPOTENCY_SALES_DOC_EMAIL_V1_ROUTES = [
   'post /api/v1/credit-memos/{id}/email',
@@ -238,7 +259,7 @@ const ALL_KEYED_ROUTES = [
   ...IDEMPOTENCY_V1_ROUTES, ...IDEMPOTENCY_AP_V1_ROUTES, ...IDEMPOTENCY_DOCS_V1_ROUTES, ...IDEMPOTENCY_DOCS_ATTACH_V1_ROUTES,
   ...IDEMPOTENCY_PAY_BILLS_V1_ROUTES, ...IDEMPOTENCY_CHECK_PRINT_V1_ROUTES, ...IDEMPOTENCY_INVOICE_V1_ROUTES,
   ...IDEMPOTENCY_INVOICE_EMAIL_V1_ROUTES, ...IDEMPOTENCY_RECEIVE_PAYMENT_V1_ROUTES, ...IDEMPOTENCY_CREDIT_MEMO_V1_ROUTES, ...IDEMPOTENCY_CUSTOMER_STATEMENTS_V1_ROUTES,
-  ...IDEMPOTENCY_FINANCE_CHARGES_V1_ROUTES, ...IDEMPOTENCY_SALES_DOC_EMAIL_V1_ROUTES,
+  ...IDEMPOTENCY_FINANCE_CHARGES_V1_ROUTES, ...IDEMPOTENCY_SALES_DOC_EMAIL_V1_ROUTES, ...IDEMPOTENCY_MCP_STEP_LEDGER_V1_ROUTES,
 ].sort();
 
 let paths: Paths;

@@ -58,6 +58,26 @@ export async function requireCreateKindPermission(req: Request, _res: Response, 
   next();
 }
 
+/**
+ * PUT /document-drafts/:id (U-300): full access to the draft's current
+ * kind and, when the body changes it, to the new kind, checked ahead of
+ * idempotent() so a replay is checked too (the service checks again on the
+ * locked row). A missing draft is left to the service (404).
+ */
+export async function requireUpdateKindPermission(req: Request, _res: Response, next: NextFunction) {
+  const id = req.params['id'] ?? '';
+  if (UUID_RE.test(id) && req.companyId) {
+    const r = await db.execute(sql`SELECT kind FROM document_drafts
+      WHERE tenant_id = ${req.tenantId} AND company_id = ${req.companyId} AND id = ${id} LIMIT 1`);
+    const kind = (r.rows[0] as { kind: DocumentDraftKind } | undefined)?.kind;
+    if (kind && !(await canChangeKind(req, kind))) throw denied();
+  }
+  const next_ = (req.body as { kind?: unknown } | undefined)?.kind;
+  if (typeof next_ === 'string' && (DOCUMENT_DRAFT_KINDS as readonly string[]).includes(next_)
+    && !(await canChangeKind(req, next_ as DocumentDraftKind))) throw denied();
+  next();
+}
+
 /** Whether the request may change a transaction of permission resource `resource`. */
 export async function canChangeResource(req: Request, resource: ResourceKey): Promise<boolean> {
   return can(await resolvePermissionsForRequest(req), resource, 'update');

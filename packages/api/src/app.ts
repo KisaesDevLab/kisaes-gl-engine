@@ -73,6 +73,7 @@ import { adminRouter } from './routes/admin.routes.js';
 import { apiKeysRouter } from './routes/api-keys.routes.js';
 import { mcpConnectionsRouter } from './routes/mcp-connections.routes.js';
 import { mcpActionsRouter, mcpSettingsRouter } from './routes/mcp-actions.routes.js';
+import { mcpRawBodyVerify } from './services/mcp-step-ledger.js';
 import { tenantSettingsRouter } from './routes/tenant-settings.routes.js';
 import { tailscaleRouter } from './routes/tailscale.routes.js';
 import { authenticate, requireSuperAdmin } from './middleware/auth.js';
@@ -327,7 +328,8 @@ import { invoiceEmailJson } from './routes/invoices.routes.js';
 // (undocumented) operation by the OpenAPI generator, and a mount path would
 // be a new route family for the desktop gate's classification.
 app.use(invoiceEmailJson);
-app.use(express.json({ limit: '10mb' }));
+// U-300 (mcp-step-ledger-v1): requests naming an MCP action keep the SHA-256 of the raw body.
+app.use(express.json({ limit: '10mb', verify: mcpRawBodyVerify }));
 // Desktop LAN mode only (U-292): stale-checked writes must carry their stamp (428 STALE_REQUIRED).
 import { staleRequired, stampLocations } from './middleware/stale-required.js';
 // Desktop: a stale-checked route's stamp, in the body or the query, is put in both, so the

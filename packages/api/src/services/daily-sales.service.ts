@@ -516,8 +516,11 @@ export async function updateDraft(tenantId: string, id: string, input: UpdateDai
     await tx.update(dailySalesEntries).set(updates)
       .where(and(eq(dailySalesEntries.tenantId, tenantId), eq(dailySalesEntries.id, id)));
     if (input.values !== undefined) await saveValues(tenantId, id, input.values, tx);
+    // U-300: the edit, its audit row, an Idempotency-Key and the MCP step commit together.
+    await claimIdempotency(tx);
+    await recordIdempotentEntity(tx, 'daily_sales_entry', id);
+    await auditLog(tenantId, 'update', 'daily_sales_entry', id, entry, updates, userId, tx);
   });
-  await auditLog(tenantId, 'update', 'daily_sales_entry', id, entry, updates, userId);
   return getEntry(tenantId, id);
 }
 
