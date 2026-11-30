@@ -164,7 +164,7 @@ describe('settings and the switches gate', () => {
     const a = await mintAgent('Claude');
     const s0 = await call('GET', '/api/v1/mcp-settings');
     expect(s0.json['settings']).toMatchObject({ enabled: false, read: true, create: false, edit: false, deleteVoid: false, sendPrint: false,
-      review: { create: true, edit: true, deleteVoid: true, sendPrint: true }, deleteVoidAvailable: false });
+      review: { create: true, edit: true, deleteVoid: true, sendPrint: true }, deleteVoidAvailable: true });
     const off = await call('GET', '/api/v1/accounts', undefined, as(a));
     expect([off.status, code(off), details(off)['reason']]).toEqual([403, 'MCP_OFF', 'switched_off']);
     expect(code(await call('GET', '/api/v1/mcp-settings', undefined, as(a)))).toBe('MCP_OFF_LIMITS');
@@ -175,9 +175,11 @@ describe('settings and the switches gate', () => {
     // A write class switched off: 403 with the class.
     const w = await call('POST', '/api/v1/contacts', { contactType: 'vendor', displayName: 'x' }, as(a));
     expect([w.status, code(w), details(w)['reason'], details(w)['class']]).toEqual([403, 'MCP_OFF', 'switched_off', 'create']);
-    // Agents never reach settings; Delete/Void cannot be turned on before txn-reinstate-v1.
+    // Agents never reach settings; with txn-reinstate-v1 (U-301) Delete/Void can be turned on.
     expect(code(await call('PUT', '/api/v1/mcp-settings', { create: true }, as(a)))).toBe('MCP_OFF_LIMITS');
-    expect(code(await call('PUT', '/api/v1/mcp-settings', { deleteVoid: true }))).toBe('MCP_NOT_AVAILABLE');
+    const dv = await call('PUT', '/api/v1/mcp-settings', { deleteVoid: true });
+    expect([dv.status, dv.json['settings']?.deleteVoid]).toEqual([200, true]);
+    await setSettings({ deleteVoid: false });
     expect((await call('PUT', '/api/v1/mcp-settings', { create: true }, { jwt: readonlyJwt })).status).toBe(403);
   });
 });
@@ -200,10 +202,13 @@ describe('propose: class x switch x review -> status', () => {
     expect(r.json['action'].payloadSha256).toBe(sha(r.json['action'].payload));
   });
 
-  it('Delete/Void is refused while txn-reinstate-v1 is absent, switches or not', async () => {
-    await setSettings(ALL_ON);
-    const r = await propose(agents[0]!, [{ method: 'POST', path: `/api/v1/bills/${crypto.randomUUID()}/void`, body: '{}' }]);
-    expect(r.json['action']).toMatchObject({ status: 'refused', refusedReason: 'not_available', classes: ['deleteVoid'] });
+  it('Delete/Void follows its switch once txn-reinstate-v1 is present (U-301)', async () => {
+    await setSettings({ ...ALL_ON, deleteVoid: false });
+    const step = { method: 'POST', path: `/api/v1/bills/${crypto.randomUUID()}/void`, body: '{}' };
+    expect((await propose(agents[0]!, [step])).json['action']).toMatchObject({ status: 'refused', refusedReason: 'switched_off', classes: ['deleteVoid'] });
+    await setSettings({ ...ALL_ON, deleteVoid: true, review: { ...ALL_ON.review, deleteVoid: true } });
+    expect((await propose(agents[0]!, [step])).json['action']).toMatchObject({ status: 'waiting', classes: ['deleteVoid'] });
+    await setSettings({ deleteVoid: false });
   });
 
   it('mixed classes need every switch; any review on means waiting', async () => {

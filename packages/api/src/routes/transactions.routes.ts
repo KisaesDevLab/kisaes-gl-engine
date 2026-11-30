@@ -11,14 +11,17 @@ import {
   createCustomerRefundSchema, voidTransactionSchema, deleteTransactionSchema, transactionFiltersSchema,
   bulkUpdateTransactionsSchema, transactionRangeReportSchema, can,
 } from '@kis-books/shared';
-import { authenticate } from '../middleware/auth.js';
+import { authenticate, requireSessionAuth } from '../middleware/auth.js';
+import { sql } from 'drizzle-orm';
+import { db } from '../db/index.js';
+import * as reinstate from '../services/txn-reinstate.service.js';
 import { requireResource, resolvePermissionsForRequest } from '../middleware/permission.js';
 import { expensiveOpLimiter } from '../middleware/expensive-op-limiter.js';
 import { companyContext } from '../middleware/company.js';
 import { validate } from '../middleware/validate.js';
 import { describe } from '../middleware/describe.js';
 import { idempotent } from '../middleware/idempotent.js';
-import { apDocumentPermission } from '../middleware/ap-document-permission.js';
+import { apDocumentPermission, apDocumentResource } from '../middleware/ap-document-permission.js';
 import * as ledger from '../services/ledger.service.js';
 import * as pdfService from '../services/pdf.service.js';
 import * as emailService from '../services/email.service.js';
@@ -359,6 +362,17 @@ transactionsRouter.get('/:id/report.pdf', expensiveOpLimiter, async (req, res) =
   res.send(report.buffer);
 });
 
+// U-301 (txn-reinstate-v1): which transactions can never be reinstated, and
+// the refusals that depend on the transaction. Static path, before '/:id'.
+transactionsRouter.get('/reinstate-support', describe({
+  summary: 'What reinstate refuses (txn-reinstate-v1)',
+  description: 'Response {unsupportedTypes: [{txnType, reason}], conditions: [{code, reason, text}]}: the transaction types POST '
+    + '/transactions/{id}/reinstate always refuses (409 REINSTATE_UNSUPPORTED {reason: type}), and the refusals that depend on the '
+    + 'transaction (code and details.reason). A type not listed can be reinstated unless a condition applies.',
+}), (_req, res) => {
+  res.json(reinstate.reinstateSupport());
+});
+
 transactionsRouter.get('/:id', async (req, res) => {
   const txn = await transactionReport.getTransactionDetail(req.tenantId, req.params['id']!, req.companyId);
   res.json({ transaction: txn });
@@ -395,6 +409,52 @@ transactionsRouter.post('/:id/void', voidAjeGuard, apDocumentPermission('update'
   const txn = await ledger.getTransaction(req.tenantId, req.params['id']!, req.companyId);
   res.json({ transaction: txn });
 });
+
+// Reinstate (U-301, txn-reinstate-v1): a person puts a voided or deleted
+// transaction back. The permissions of the void (a void transaction) or of
+// the delete (a deleted one) run ahead of idempotent(), so a replay is
+// checked too; AI connections never reach it (MCP_AGENT_REFUSED) and an API
+// key is refused (SESSION_AUTH_REQUIRED).
+async function reinstatePermission(req: Request, _res: Response, next: NextFunction) {
+  const id = req.params['id'] ?? '';
+  if (z.string().uuid().safeParse(id).success) {
+    const [row] = (await db.execute(sql`SELECT txn_type, status FROM transactions WHERE tenant_id = ${req.tenantId} AND id = ${id}`)).rows as Array<{ txn_type: string; status: string }>;
+    const resource = apDocumentResource(row?.txn_type);
+    if (resource && !can(await resolvePermissionsForRequest(req), resource, row!.status === 'deleted' ? 'delete' : 'update')) {
+      throw AppError.forbidden('You do not have permission for this feature', 'PERMISSION_DENIED');
+    }
+  }
+  next();
+}
+
+const reinstateBodySchema = z.object({
+  reason: z.string().max(500).optional().describe('why it is put back; kept in the audit row'),
+  expectedUpdatedAt: z.string().datetime({ offset: true }).optional()
+    .describe('the transaction\'s updatedAt as last read (U-291); a mismatch is 409 STALE'),
+});
+
+transactionsRouter.post('/:id/reinstate', requireSessionAuth, voidAjeGuard, reinstatePermission, keyedById, expectStamp('transactions'),
+  validate(reinstateBodySchema), describe({
+    summary: 'Reinstate a voided or deleted transaction (txn-reinstate-v1)',
+    description: 'Puts the transaction back exactly as it stood before its void or delete: status posted, its lines and balances, '
+      + 'and what the void released (deposit links, bill payment applications, billable lines, a queued check, bank lines '
+      + 'flagged Entry voided), or refuses with nothing changed: 409 REINSTATE_UNSUPPORTED {reason: type|inventory|'
+      + 'finance_charge|sales_tax|deleted_void|no_record}, REINSTATE_LINKED {reason: applications|deposit|billed_costs|'
+      + 'auto_reversal|drafts}, REINSTATE_TAX_PAID, REINSTATE_NUMBER_TAKEN {checkNumber|txnNumber, transactionId}, '
+      + 'REINSTATE_CONFLICT {reason: changed|not_removed}. GET /transactions/reinstate-support lists the types always refused. '
+      + 'Closing date as for void (423 TB_PERIOD_LOCKED, closingPassword). Session only. Response {transaction}.',
+    body: reinstateBodySchema.extend({
+      closingPassword: z.string().optional().describe('closing-date password (closing-password-v1); never stored or echoed'),
+    }),
+    params: z.object({ id: z.string().uuid() }),
+  }), async (req, res) => {
+    const parsed = z.string().uuid().safeParse(req.params['id']);
+    if (!parsed.success) throw AppError.notFound('Transaction not found');
+    await reinstate.reinstateTransaction(req.tenantId, parsed.data, {
+      companyId: req.companyId, userId: req.userId, reason: req.body.reason, expectedUpdatedAt: req.body.expectedUpdatedAt,
+    });
+    res.json({ transaction: await ledger.getTransaction(req.tenantId, parsed.data, req.companyId) });
+  });
 
 // Soft delete (P12 R7, capability txn-delete-v1). Body optional:
 // { reason?, closingPassword?, expectedUpdatedAt? } — the password is taken

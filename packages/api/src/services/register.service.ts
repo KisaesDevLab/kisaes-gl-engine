@@ -264,6 +264,8 @@ async function buildRegister(tenantId: string, accountId: string, filters: Regis
         -- they carry no balance (posted only) so leaving them out of the
         -- window changes no running balance.
         AND t.status <> 'deleted'
+        -- A reinstated entry (U-301) shows once: its flagged lines net to zero.
+        AND NOT (jl.is_void_reversal AND t.status = 'posted')
     )
   `;
 
@@ -355,6 +357,7 @@ async function buildRegister(tenantId: string, accountId: string, filters: Regis
       WHERE ojl.transaction_id = l.transaction_id
         AND ojl.tenant_id = ${tenantId}
         AND ojl.account_id <> ${accountId}
+        AND NOT (ojl.is_void_reversal AND l.status = 'posted')
     ) cat ON true
     WHERE ${whereClause}
     ORDER BY ${orderClause}
@@ -369,6 +372,7 @@ async function buildRegister(tenantId: string, accountId: string, filters: Regis
       SELECT transaction_id, COUNT(*) as cnt
       FROM journal_lines
       WHERE transaction_id IN (${sql.join(txnIds.map(id => sql`${id}`), sql`,`)})
+        AND NOT (is_void_reversal AND EXISTS (SELECT 1 FROM transactions st WHERE st.id = transaction_id AND st.status = 'posted'))
       GROUP BY transaction_id
       HAVING COUNT(*) > 2
     `);
@@ -516,6 +520,7 @@ export async function getRegisterSummary(
     FROM journal_lines jl
     JOIN transactions t ON t.id = jl.transaction_id
     WHERE jl.tenant_id = ${tenantId} AND jl.account_id = ${accountId} AND t.status = 'posted'
+      AND jl.is_void_reversal = false
       AND jl.id NOT IN (
         SELECT rl.journal_line_id FROM reconciliation_lines rl
         JOIN reconciliations r ON r.id = rl.reconciliation_id
@@ -546,7 +551,7 @@ export async function getRegisterSummary(
     SELECT COUNT(*) as cnt FROM journal_lines jl
     JOIN transactions t ON t.id = jl.transaction_id
     WHERE jl.tenant_id = ${tenantId} AND jl.account_id = ${accountId}
-      AND t.status = 'posted' AND t.txn_date >= ${monthStart}
+      AND t.status = 'posted' AND t.txn_date >= ${monthStart} AND jl.is_void_reversal = false
   `);
 
   return {

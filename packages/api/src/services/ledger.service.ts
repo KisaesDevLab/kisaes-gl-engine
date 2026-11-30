@@ -1122,16 +1122,19 @@ export async function voidTransactionInTx(tx: Tx, tenantId: string, txnId: strin
     // don't affect any report — but SUM(debit−credit) over ALL lines
     // now nets to zero per voided transaction, and the transaction
     // detail view shows exactly what the void did.
-    if (originalLines.length > 0) {
+    // Only the entry's own lines are reversed: on a reinstated entry (U-301)
+    // the flagged lines already net to zero, account by account.
+    const ownLines = originalLines.filter((line) => !line.isVoidReversal);
+    if (ownLines.length > 0) {
       const maxOrder = originalLines.reduce((m, l) => Math.max(m, l.lineOrder ?? 0), 0);
-      const reversingLines = originalLines.map((line) => ({
+      const reversingLines = ownLines.map((line) => ({
         accountId: line.accountId,
         debit: line.credit,
         credit: line.debit,
         description: `Void: ${line.description || ''}`.trim(),
       }));
 
-      await tx.insert(journalLines).values(originalLines.map((line, i) => ({
+      await tx.insert(journalLines).values(ownLines.map((line, i) => ({
         tenantId,
         companyId: line.companyId,
         transactionId: txnId,
@@ -2061,7 +2064,8 @@ export async function applyAccountDeltas(executor: DbOrTx, tenantId: string, del
   await updateAccountBalances(executor, tenantId, [...deltas].map(([accountId, v]) => ({ accountId, debit: v.toFixed(4), credit: '0' })));
 }
 
-async function updateAccountBalances(
+/** Applies lines to accounts.balance (exported for reinstate, U-301). */
+export async function updateAccountBalances(
   executor: DbOrTx,
   tenantId: string,
   lines: Array<{ accountId: string; debit?: string; credit?: string }>,

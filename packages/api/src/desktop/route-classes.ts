@@ -329,7 +329,7 @@ export const STALE_RULES: ReadonlyArray<readonly [string, StaleClass]> = [
   // Transactions (journal entries, expenses, transfers, deposits, cash sales).
   ['POST /api/v1/transactions', C], ['POST /api/v1/transactions/bulk-update', B],
   ['WRITE /api/v1/transactions/*', U], ['POST /api/v1/transactions/*/duplicate', C],
-  ['POST /api/v1/transactions/*/void', U],
+  ['POST /api/v1/transactions/*/void', U], ['POST /api/v1/transactions/*/reinstate', U],
   // Vendor credits and learned vendor layouts.
   ['POST /api/v1/vendor-credits', C], ['PUT /api/v1/vendor-credits/*', U], ['POST /api/v1/vendor-credits/*/void', U],
   ['WRITE /api/v1/vendor-layout-templates/**', U],
@@ -807,6 +807,8 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   'GET /api/v1/transactions/report-plan': 'printing runs on the desktop', 'GET /api/v1/transactions/report.pdf': 'printing runs on the desktop',
   'GET /api/v1/transactions/*/pdf': 'printing runs on the desktop', 'GET /api/v1/transactions/*/report.pdf': 'printing runs on the desktop',
   'POST /api/v1/transactions/*/duplicate': 'not an MCP tool',
+  'POST /api/v1/transactions/*/reinstate': 'a person reinstates (U-301, Q-331)',
+  'GET /api/v1/transactions/reinstate-support': 'read by the desktop, not an MCP tool (U-301)',
   'POST /api/v1/checks/envelopes': 'printing runs on the desktop', 'POST /api/v1/checks/render': 'printing runs on the desktop',
   'POST /api/v1/checks/test-print': 'printing runs on the desktop', 'POST /api/v1/checks/print': 'printing runs on the desktop',
   'POST /api/v1/checks/reprint/*': 'printing runs on the desktop', 'POST /api/v1/checks/requeue': 'printing runs on the desktop',
