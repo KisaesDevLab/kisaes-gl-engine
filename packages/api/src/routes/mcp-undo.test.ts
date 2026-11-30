@@ -638,6 +638,26 @@ describe('U-302 reinstated entries in line listings (item 6)', () => {
   });
 });
 
+describe('A11 review E1: reinstate leaves gross activity reports as they were', () => {
+  it('void then reinstate: account activity summary and trial balance gross columns equal the pre-void reports', async () => {
+    const { buildAccountActivitySummary, buildTrialBalance } = await import('../services/report.service.js');
+    const created = await send({}, 'POST', '/api/v1/transactions', { txnType: 'journal_entry', txnDate: '2026-10-15',
+      lines: [{ accountId: expenseId, debit: '31.40', credit: '0' }, { accountId: bankId, debit: '0', credit: '31.40' }] });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    const je = created.json['transaction'].id as string;
+    const reports = async () => JSON.stringify([
+      await buildAccountActivitySummary(tenantId, '2026-10-01', '2026-10-31', companyId),
+      await buildAccountActivitySummary(tenantId, '2026-11-01', '2026-11-30', companyId),
+      await buildTrialBalance(tenantId, '2026-01-01', '2026-12-31', companyId),
+    ]);
+    const before = await reports();
+    expect((await send({}, 'POST', `/api/v1/transactions/${je}/void`, { reason: 'Test' })).status).toBe(200);
+    const re = await send({}, 'POST', `/api/v1/transactions/${je}/reinstate`, { reason: 'Back' }, { 'idempotency-key': crypto.randomUUID() });
+    expect(re.status, JSON.stringify(re.json)).toBe(200);
+    expect(await reports()).toBe(before);
+  });
+});
+
 describe('U-302 coordinator additions', () => {
   it('posting defaults are agent-readable (ids only); tags inactivate through /deactivate, never the edit', async () => {
     const pd = await send({ key: agent.key }, 'GET', '/api/v1/bill-payments/posting-defaults', undefined);
