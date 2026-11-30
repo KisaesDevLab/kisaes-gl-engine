@@ -26,6 +26,9 @@
  *   AP_CONTROL_DIFFERENCE       full   warning  report  open A/P items vs the A/P control accounts
  *   INVENTORY_VALUE_DIFFERENCE  full   warning  report  stock valuation vs the inventory asset accounts
  *                                                       (skipped while inventory is off)
+ *   SUBCENT_AMOUNT              full   warning  report  a stored amount with a fraction of a cent (U-303),
+ *                                                       written before postings had to be whole cents;
+ *                                                       found, never rewritten
  */
 
 import { sql, type SQL } from 'drizzle-orm';
@@ -40,11 +43,13 @@ import { ZERO_COMPANY_UUID } from './ledger-version.service.js';
 export type IntegrityLevel = 'quick' | 'full';
 export type FindingCode =
   | 'UNBALANCED_TRANSACTION' | 'ACCOUNT_BALANCE_DRIFT' | 'DRAFT_AFFECTS_BOOKS'
-  | 'LINE_ACCOUNT_SCOPE' | 'AR_CONTROL_DIFFERENCE' | 'AP_CONTROL_DIFFERENCE' | 'INVENTORY_VALUE_DIFFERENCE';
+  | 'LINE_ACCOUNT_SCOPE' | 'AR_CONTROL_DIFFERENCE' | 'AP_CONTROL_DIFFERENCE' | 'INVENTORY_VALUE_DIFFERENCE'
+  | 'SUBCENT_AMOUNT';
 
 export const QUICK_CHECKS: readonly FindingCode[] = ['UNBALANCED_TRANSACTION', 'ACCOUNT_BALANCE_DRIFT', 'DRAFT_AFFECTS_BOOKS'];
 export const FULL_CHECKS: readonly FindingCode[] = [
   ...QUICK_CHECKS, 'LINE_ACCOUNT_SCOPE', 'AR_CONTROL_DIFFERENCE', 'AP_CONTROL_DIFFERENCE', 'INVENTORY_VALUE_DIFFERENCE',
+  'SUBCENT_AMOUNT',
 ];
 /** Findings listed per run; checks[].found stays exact beyond it. */
 export const MAX_FINDINGS = 500;
@@ -79,6 +84,8 @@ export interface Finding {
   severity: 'error' | 'warning';
   subject: { type: 'account' | 'transaction' | 'document_draft' | 'item'; id: string; label: string };
   amounts?: { expectedExact: string; actualExact: string; differenceExact: string };
+  /** SUBCENT_AMOUNT (U-303): the table, its columns with a sub-cent amount, and what to do. */
+  detail?: { table: string; columns: string[]; description: string };
   fix: 'recompute_account_balance' | null;
 }
 
@@ -255,6 +262,63 @@ async function control(ex: DbOrTx, s: Scope, kind: 'ar' | 'ap', asOf: string): P
   };
 }
 
+/**
+ * Stored amounts with a fraction of a cent (U-303, whole-cent-postings-v1).
+ * Postings refuse them since U-303; rows written before it are reported
+ * here, found and not fixed (the amounts are never rewritten: correct the
+ * document, or void it and enter it again). One finding per table and
+ * transaction; the table and the columns that carry a sub-cent amount are
+ * in `detail`. Tables: journal_lines (debit, credit, tax_amount),
+ * transactions (the document amounts), payment_applications,
+ * bill_payment_applications, vendor_credit_applications (keyed by the
+ * payment transaction).
+ */
+const SUBCENT_SOURCES: ReadonlyArray<{ table: string; txnColumn: string; columns: readonly string[] }> = [
+  { table: 'journal_lines', txnColumn: 'transaction_id', columns: ['debit', 'credit', 'tax_amount'] },
+  { table: 'transactions', txnColumn: 'id', columns: ['subtotal', 'tax_amount', 'total', 'amount_paid', 'balance_due', 'credits_applied'] },
+  { table: 'payment_applications', txnColumn: 'payment_id', columns: ['amount'] },
+  { table: 'bill_payment_applications', txnColumn: 'payment_id', columns: ['amount', 'discount_amount'] },
+  { table: 'vendor_credit_applications', txnColumn: 'payment_id', columns: ['amount'] },
+];
+
+async function subCent(ex: DbOrTx, s: Scope): Promise<Found> {
+  // Each source: the transaction ids whose rows carry a sub-cent amount, with the columns that do.
+  // Identifiers come from the constant list above, never from a request.
+  const parts = SUBCENT_SOURCES.map((src) => {
+    const cols = src.columns.map((c) => sql.raw(`CASE WHEN (COALESCE(x.${c}, 0) * 100) % 1 <> 0 THEN '${c}' END`));
+    const any = sql.raw(src.columns.map((c) => `(COALESCE(x.${c}, 0) * 100) % 1 <> 0`).join(' OR '));
+    return sql`
+      SELECT ${src.table}::text AS tbl, x.${sql.raw(src.txnColumn)} AS txn_id,
+        array_remove(ARRAY[${sql.join(cols, sql`, `)}]::text[], NULL) AS cols
+      FROM ${sql.raw(src.table)} x WHERE x.tenant_id = ${s.tenantId} AND (${any})`;
+  });
+  const r = await ex.execute(sql`
+    WITH hits AS (${sql.join(parts, sql` UNION ALL `)}),
+    grouped AS (
+      SELECT h.tbl, h.txn_id, ARRAY(SELECT DISTINCT c FROM hits h2, unnest(h2.cols) c
+        WHERE h2.tbl = h.tbl AND h2.txn_id = h.txn_id ORDER BY c) AS cols
+      FROM hits h GROUP BY h.tbl, h.txn_id
+    )
+    SELECT g.tbl, g.cols, t.id, t.txn_type, t.txn_number, to_char(t.txn_date, 'YYYY-MM-DD') AS d, count(*) OVER () AS n
+    FROM grouped g JOIN transactions t ON t.id = g.txn_id AND t.tenant_id = ${s.tenantId}
+    WHERE (t.company_id = ${s.companyId} OR t.company_id IS NULL)
+    ORDER BY t.txn_date, t.id, g.tbl LIMIT ${LIMIT}`);
+  const rows = r.rows as Array<{ tbl: string; cols: string[]; id: string; txn_type: string; txn_number: string | null; d: string; n: string }>;
+  return {
+    total: total(rows),
+    findings: rows.map((x) => ({
+      id: `SUBCENT_AMOUNT:${x.tbl}:${x.id}`, code: 'SUBCENT_AMOUNT', severity: 'warning',
+      subject: { type: 'transaction', id: x.id, label: txnLabel(x) },
+      detail: {
+        table: x.tbl, columns: x.cols,
+        description: 'An amount on this entry has a fraction of a cent. It was saved before amounts had to be whole cents; '
+          + 'nothing was changed. Correct the amount, or void the entry and enter it again.',
+      },
+      fix: null,
+    })),
+  };
+}
+
 const ZERO = /^-?0+(\.0+)?$/;
 
 async function inventoryValue(ex: DbOrTx, s: Scope, asOf: string): Promise<Found | 'skipped'> {
@@ -326,6 +390,7 @@ export async function runChecks(s: Scope, level: IntegrityLevel, userId: string 
           case 'AR_CONTROL_DIFFERENCE': f = await control(ex, s, 'ar', asOf); break;
           case 'AP_CONTROL_DIFFERENCE': f = await control(ex, s, 'ap', asOf); break;
           case 'INVENTORY_VALUE_DIFFERENCE': f = await inventoryValue(ex, s, asOf); break;
+          case 'SUBCENT_AMOUNT': f = await subCent(ex, s); break;
         }
         if (f === 'skipped') {
           checks.push({ code, status: 'skipped', found: 0 });
