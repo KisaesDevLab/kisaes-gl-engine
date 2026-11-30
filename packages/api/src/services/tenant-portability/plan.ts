@@ -250,6 +250,7 @@ export const EXCLUDED_TENANT_ARCHIVE_TABLES: Record<string, ExcludedTable> = {
   mcp_connections: { category: 'job-bookkeeping', scope: 'tenant', reason: 'AI connection state (0293, U-300); the agent users and keys are install-local and never restored either' },
   mcp_actions: { category: 'job-bookkeeping', scope: 'tenant', reason: 'AI connection Activity (0293, U-300); the audit rows of every applied change travel, the proposals do not' },
   mcp_action_steps: { category: 'job-bookkeeping', scope: 'tenant', reason: 'AI connection step ledger (0293, U-300), children of mcp_actions' },
+  mcp_action_reversals: { category: 'job-bookkeeping', scope: 'tenant', reason: 'AI connection compensation and undo progress (0294, U-302), children of mcp_actions' },
   bank_feed_accept_group_items: { category: 'job-bookkeeping', scope: 'tenant', reason: 'bank feed Undo records (0268, U-169): prior_state holds ids an archive import does not remap, so a restored company starts with none' },
   // derived ──────────────────────────────────────────────────────────
   gl_version_stamps: { category: 'derived', scope: 'tenant', reason: 'rebuilt by the 0144 triggers on insert; archived rows would violate uniq_gl_version_stamps' },

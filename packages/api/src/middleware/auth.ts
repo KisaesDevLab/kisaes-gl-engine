@@ -84,6 +84,9 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
       // Resolve the hidden set now, on the pool, so no service ever needs a
       // second pool connection for it while holding a transaction open.
       .then(() => hiddenAccountIdsFor(req))
+      // U-302 (mcp-undo-v1): a person's X-CL-Action only undoes an `undoing` change (409 MCP_ACTION_MISMATCH otherwise).
+      .then(() => (req.headers['x-cl-action'] !== undefined && req.principalKind !== 'agent'
+        ? import('../services/mcp-undo.js').then((m) => m.bindHumanReversal(req)) : undefined))
       // An agent principal (U-297) also runs in its own store (audit origin).
       .then(() => runAsViewer(req, () => runAsPrincipal(req, () => next())), next);
   });

@@ -94,7 +94,8 @@ function isActivityRoute(route: McpAgentRoute): boolean {
  * checks the row is applying).
  */
 function allowedWhileRevoking(route: McpAgentRoute): boolean {
-  return route.pattern.startsWith('GET /api/v1/mcp-actions') || route.pattern === 'POST /api/v1/mcp-actions/{id}/fail' || route.cls !== 'read';
+  return route.pattern.startsWith('GET /api/v1/mcp-actions') || route.pattern === 'POST /api/v1/mcp-actions/{id}/fail'
+    || route.pattern === 'POST /api/v1/mcp-actions/{id}/interrupt' || route.cls !== 'read';
 }
 
 /**
@@ -157,8 +158,23 @@ export function assertAgentRoute(req: Request): McpAgentRoute {
   return route;
 }
 
+/** The pseudo-rule of a compensation call: needs MCP on (like the Activity routes), allowed while revoking. */
+const COMPENSATION_ROUTE: McpAgentRoute = { pattern: 'POST /api/v1/mcp-actions/{id}/fail', cls: 'read', stepKind: 'none' };
+
 /** Steps 2, 3 and the U-300 hook, for a live agent credential bound to `companyId`. */
 export async function runAgentGate(req: Request, companyId: string): Promise<void> {
+  // U-302 (mcp-undo-v1): the agent reversing its own committed step of an applying change (compensation). Only the
+  // reversal routes of mcp-undo.ts, only for an entity that row's own steps recorded; the route allow-list and the
+  // class switch (Delete/Void) are bypassed for that call only. MCP must be on; a connection being removed may still compensate.
+  const { isCompensationRequest, bindAgentCompensation } = await import('./mcp-undo.js');
+  if (isCompensationRequest(req)) {
+    bindAgentCompany(req, companyId);
+    const refusal = await mcpSwitchesRefusal(req, COMPENSATION_ROUTE);
+    if (refusal) throw refusal;
+    req.agentRoute = COMPENSATION_ROUTE;
+    await bindAgentCompensation(req);
+    return;
+  }
   const route = assertAgentRoute(req);
   bindAgentCompany(req, companyId);
   const refusal = await mcpSwitchesRefusal(req, route);

@@ -2083,4 +2083,16 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * be switched on (deleteVoidAvailable true) and Delete/Void proposals are no longer refused not_available.
    */
   'txn-reinstate-v1',
+  /**
+   * U-302 (ClientLedger A11, plan §5; migration 0294 mcp_action_reversals). A Delete/Void proposal whose target is of a type
+   * reinstate does not support is refused (refusedReason not_reversible). POST /mcp-actions/{id}/interrupt (agent): applying ->
+   * interrupted. Compensation: the agent reverses its own committed step of an applying row (X-CL-Action, Idempotency-Key
+   * <id hex>_c<step>_<n>; void / delete, feed undo of its accept group, cancel of its reconciliation, inactivate of its list
+   * entry, delete of its uploaded attachment, removal of its queued email), bypassing the Delete/Void switch for that call;
+   * /fail answers {action, compensated, notReversed}. Undo by a person: POST /undo/start (done | undo_partial -> undoing), the
+   * reversals in the person's session with X-CL-Action, POST /undo/finish (undone | undo_partial); a sent email cannot be
+   * undone (MCP_UNDO_EMAIL). Activity rows carry undo {state, entities, cannotUndo}. Reinstated entries show once in the GL
+   * detail, account ledger, journal and transaction reports. On a LAN, people reach Activity from a workstation.
+   */
+  'mcp-undo-v1',
 ];

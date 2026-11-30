@@ -2059,6 +2059,13 @@
       "when": 1795856606000,
       "tag": "0293_mcp_store",
       "breakpoints": true
+    },
+    {
+      "idx": 294,
+      "version": "7",
+      "when": 1795956606000,
+      "tag": "0294_mcp_undo",
+      "breakpoints": true
     }
   ]
 }

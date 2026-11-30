@@ -107,9 +107,15 @@ export const LAN_HOST_RULES: readonly string[] = [
   '* /api/v1/api-keys/**',
   // AI connections (U-297): minted, listed and removed on the host only.
   '* /api/v1/mcp-connections/**',
-  // AI connection switches and Activity (U-300): accepted and decided on the host only.
+  // AI connection switches (U-300) and the agent's side of Activity: the agent's /cl-mcp endpoint is served in-process
+  // on the host (never proxied), so propose / apply / fail / interrupt never come from a workstation; nor does
+  // after-restore (the host's restore flow). People on a workstation use Activity (U-302): see the workstation rules.
   '* /api/v1/mcp-settings/**',
-  '* /api/v1/mcp-actions/**',
+  'POST /api/v1/mcp-actions',
+  'POST /api/v1/mcp-actions/after-restore',
+  'POST /api/v1/mcp-actions/*/apply',
+  'POST /api/v1/mcp-actions/*/fail',
+  'POST /api/v1/mcp-actions/*/interrupt',
   // Public API v2 writes (API-key callers; they send no record stamps).
   'WRITE /api/v2/**',
   // Report packs: a firm tool the desktop app does not offer.
@@ -173,6 +179,15 @@ export const LAN_WORKSTATION_RULES: readonly string[] = [
   '* /api/v1/chat/**',
   // Public API v2 reads.
   'GET /api/v2/**',
+  // AI connection Activity for people (U-300, U-302): list, open in a form, decide, undo. The agent routes are host-only above.
+  'GET /api/v1/mcp-actions',
+  'GET /api/v1/mcp-actions/*',
+  'POST /api/v1/mcp-actions/*/claim',
+  'POST /api/v1/mcp-actions/*/release',
+  'POST /api/v1/mcp-actions/*/accept',
+  'POST /api/v1/mcp-actions/*/reject',
+  'POST /api/v1/mcp-actions/*/undo/start',
+  'POST /api/v1/mcp-actions/*/undo/finish',
 ];
 
 // ── x-stale ──────────────────────────────────────────────────────────
@@ -267,6 +282,10 @@ export const STALE_RULES: ReadonlyArray<readonly [string, StaleClass]> = [
   ['POST /api/v1/export/opening-balances', C],
   ['POST /api/v1/finance-charges/assess', C], ['POST /api/v1/finance-charges/preview', N],
   ['DELETE /api/v1/forms/email-queue/*', G], ['POST /api/v1/forms/mark-printed', N],
+  // AI connection Activity (U-300, U-302): every transition is a compare-and-set on the row's state.
+  ['POST /api/v1/mcp-actions/*/claim', G], ['POST /api/v1/mcp-actions/*/release', G],
+  ['POST /api/v1/mcp-actions/*/accept', G], ['POST /api/v1/mcp-actions/*/reject', G],
+  ['POST /api/v1/mcp-actions/*/undo/start', G], ['POST /api/v1/mcp-actions/*/undo/finish', G],
   // Inventory.
   ['POST /api/v1/inventory/adjustments', C], ['WRITE /api/v1/inventory/adjustments/*', U],
   ['POST /api/v1/inventory/adjustments/*/void', U], ['POST /api/v1/inventory/counts', C],
@@ -693,6 +712,9 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   // they are 'read' (x-stale n-a) and need only MCP on; the gate checks the write's own class at each step.
   ['GET /api/v1/mcp-actions', RD, 'none'], ['GET /api/v1/mcp-actions/{id}', RD, 'none'], ['POST /api/v1/mcp-actions', RD, 'none'],
   ['POST /api/v1/mcp-actions/{id}/apply', RD, 'none'], ['POST /api/v1/mcp-actions/{id}/fail', RD, 'none'],
+  ['POST /api/v1/mcp-actions/{id}/interrupt', RD, 'none'],
+  // U-302: an agent's compensation calls (reversing its own committed step) are not rules here: the gate binds them
+  // first (services/mcp-undo.ts REVERSAL_ROUTES), so they are never proposable and never reachable otherwise.
 ];
 
 /**
@@ -723,6 +745,7 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   'POST /api/v1/mcp-actions/*/claim': 'a person opens a change in a form (Q-A11d)', 'POST /api/v1/mcp-actions/*/release': 'a person closes the form (Q-A11d)',
   'POST /api/v1/mcp-actions/*/accept': 'only a person accepts (Q-A11d)', 'POST /api/v1/mcp-actions/*/reject': 'only a person rejects (Q-A11d)',
   'POST /api/v1/mcp-actions/after-restore': 'restore (Q-332, Q-A11k)',
+  'POST /api/v1/mcp-actions/*/undo/*': 'only a person undoes a change (Q-331, U-302)',
   '* /api/v1/api-keys/**': 'API keys (Q-332)',
   '* /api/v1/tenant-settings/**': 'company settings (Q-A11f)',
   '* /api/v1/settings/**': 'settings (Q-A11f)',

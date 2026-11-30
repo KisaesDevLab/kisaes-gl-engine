@@ -12,6 +12,9 @@
  *     /{id}/claim|release  POST           a person opens it in a form / closes the form (session)
  *     /{id}/accept|reject  POST           a person decides (session)
  *     /{id}/apply|fail     POST           the agent starts applying / reports a failure (agent, own row)
+ *     /{id}/interrupt      POST           applying -> interrupted, outcome unknown (agent, own row; mcp-undo-v1)
+ *     /{id}/undo/start     POST           done | undo_partial -> undoing (session; mcp-undo-v1)
+ *     /{id}/undo/finish    POST           undoing -> undone | undo_partial (session; mcp-undo-v1)
  *     /after-restore       POST           accepted | applying -> interrupted; connections confirm again (session, team_management)
  *
  * Session routes refuse every API key (403 SESSION_AUTH_REQUIRED) and agents
@@ -96,6 +99,11 @@ const actionView = z.object({
   acceptedBy: z.string().uuid().nullable(), acceptedAt: z.string().nullable(),
   createdAt: z.string().nullable(), updatedAt: z.string().nullable(),
   hidden: z.boolean().describe('S7: the row touches an account hidden from the viewer; summary, steps, payload and before are null.'),
+  undo: z.object({
+    state: z.string(),
+    entities: z.array(z.object({ step: z.number().int(), entityId: z.string().uuid(), reversed: z.boolean(), kind: z.enum(['compensation', 'undo']).nullable() })),
+    cannotUndo: z.array(z.object({ step: z.number().int(), code: z.enum(['MCP_UNDO_EMAIL', 'MCP_UNDO_NO_ROUTE']) })),
+  }).nullable().optional().describe('mcp-undo-v1: rows done, failed (kind compensation) or undoing / undone / undo_partial (kind undo); null otherwise.'),
 });
 const actionResponse = z.object({ action: actionView });
 
@@ -257,12 +265,53 @@ mcpActionsRouter.post('/:id/apply', agentOnly, describe({
 
 const failSchema = z.object({ reason: z.string().trim().min(1).max(500) }).strict();
 mcpActionsRouter.post('/:id/fail', agentOnly, validate(failSchema), describe({
-  summary: 'Report that applying failed (agent; mcp-store-v1)',
-  description: 'applying -> waiting with the reason when no step committed (Q-A11e), else failed (the bridge compensates, plan §5).',
+  summary: 'Report that applying failed (agent; mcp-store-v1, mcp-undo-v1)',
+  description: 'applying -> waiting with the reason when no step committed (Q-A11e), else failed. Before failing, the agent reverses its '
+    + 'own committed steps (compensation, mcp-undo-v1: the reversal route with X-CL-Action and Idempotency-Key <id hex>_c<step>_<n>). '
+    + 'compensated: steps whose every entity was reversed; notReversed: the other committed steps (a person undoes them).',
   tags: ['mcp-actions'],
   params: idParams,
   body: failSchema,
+  response: z.object({ action: actionView, compensated: z.array(z.number().int()), notReversed: z.array(z.number().int()) }),
+}), async (req, res) => {
+  res.json(await store.failAction(req, idOf(req), (req.body as z.infer<typeof failSchema>).reason));
+});
+
+const interruptSchema = z.object({ reason: z.string().trim().min(1).max(500) }).strict();
+mcpActionsRouter.post('/:id/interrupt', agentOnly, validate(interruptSchema), describe({
+  summary: 'Stop applying with an unknown outcome: applying -> interrupted (agent; mcp-undo-v1)',
+  description: 'For a step whose outcome the agent does not know (an email that may have been sent); never resent automatically. '
+    + 'A person re-accepts (applying continues at nextStep) or rejects, as after a restore. 409 MCP_ACTION_STATE {status}.',
+  tags: ['mcp-actions'],
+  params: idParams,
+  body: interruptSchema,
   response: actionResponse,
 }), async (req, res) => {
-  res.json({ action: await store.failAction(req, idOf(req), (req.body as z.infer<typeof failSchema>).reason) });
+  res.json({ action: await store.interruptAction(req, idOf(req), (req.body as z.infer<typeof interruptSchema>).reason) });
+});
+
+mcpActionsRouter.post('/:id/undo/start', ...human, describe({
+  summary: 'Start undoing a done change: done | undo_partial -> undoing (session; mcp-undo-v1)',
+  description: 'Returns the row with stepsDone (entity ids) and undo {state, entities:[{step, entityId, reversed, kind}], cannotUndo:[{step, code}]}. '
+    + 'Then send each reversal in this session with X-CL-Action: <id> (each route keeps its own permission and closing-date checks); '
+    + 'finish with /undo/finish. A change with a reconciliation: only an Admin (403 RECONCILE_ADMIN_REQUIRED) and only the newest '
+    + 'reconciliation of its account (409 RECONCILIATION_NOT_LATEST). 403 SENSITIVE_ACCOUNT, MCP_ACCEPT_PERMISSION; 409 MCP_ACTION_STATE.',
+  tags: ['mcp-actions'],
+  params: idParams,
+  response: actionResponse,
+}), async (req, res) => {
+  const { undoStart } = await import('../services/mcp-undo.js');
+  res.json(await undoStart(req, idOf(req)));
+});
+
+mcpActionsRouter.post('/:id/undo/finish', ...human, describe({
+  summary: 'Finish undoing: undoing -> undone | undo_partial (session; mcp-undo-v1)',
+  description: 'undone when every entity that can be undone was reversed (cannotUndo steps, a sent email MCP_UNDO_EMAIL or a step with no '
+    + 'reversal route MCP_UNDO_NO_ROUTE, are left out and listed), else undo_partial: /undo/start again continues from the progress.',
+  tags: ['mcp-actions'],
+  params: idParams,
+  response: actionResponse,
+}), async (req, res) => {
+  const { undoFinish } = await import('../services/mcp-undo.js');
+  res.json(await undoFinish(req, idOf(req)));
 });

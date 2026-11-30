@@ -45,6 +45,7 @@ import { log } from '../utils/logger.js';
 import type { McpAgentRoute, McpStepKind } from '../desktop/route-classes.js';
 import { currentPrincipal, setPrincipalActionId, setSupersedeWatcher } from './principal-context.js';
 import { EMPTY_SHA256, finishPendingRevoke, type StoredStep } from './mcp-store.service.js';
+import { recordReversalOnTx, releaseRolledBackReversal } from './mcp-undo.js';
 
 export const X_CL_ACTION = 'x-cl-action';
 export const X_CL_SUPERSEDES = 'x-cl-supersedes';
@@ -258,6 +259,8 @@ async function writeStep(tx: Tx, s: McpStepCtx, entity: { type: string; id: stri
  */
 export async function recordActionStep(tx: Tx, entity: { type: string; id: string } | null): Promise<void> {
   await applySupersede(tx);
+  // U-302: a compensation or undo reversal records its progress on the same transaction.
+  await recordReversalOnTx(tx);
   const s = stepCtx();
   if (!s) return;
   // Calls on one transaction can interleave (a service awaiting several writes at once): the first one
@@ -296,6 +299,7 @@ export function releaseRolledBackStep(tx: Tx): void {
     delete p.step.recorded;
   }
   if (p?.supersede && p.supersede.appliedTx === tx) delete p.supersede.appliedTx;
+  releaseRolledBackReversal(tx);
 }
 
 /** Marks the recording transaction committed (called by the response hook on 2xx). */
