@@ -71,6 +71,23 @@ billPaymentsRouter.post('/', closingPasswordLimiter, lockContextMiddleware, idem
   res.status(201).json(result);
 });
 
+// U-302 (mcp-undo-v1): the company's posting defaults Pay Bills and Receive Payment use, ids only (agent-readable;
+// every other company setting stays refused to agents). Static path, before '/:id'.
+billPaymentsRouter.get('/posting-defaults', describe({
+  summary: 'The default accounts Pay Bills and Receive Payment post to (mcp-undo-v1)',
+  description: 'Response {billDiscountAccountId, writeOffAccountId, salesDiscountAccountId}: account ids or null (not set). '
+    + 'Pay Bills uses billDiscountAccountId when a payment takes an early-payment discount and names no account; Receive Payment '
+    + 'uses writeOffAccountId and salesDiscountAccountId the same way. Nothing else of the company settings.',
+  response: z.object({ billDiscountAccountId: z.string().uuid().nullable(), writeOffAccountId: z.string().uuid().nullable(), salesDiscountAccountId: z.string().uuid().nullable() }),
+}), async (req, res) => {
+  const { db } = await import('../db/index.js');
+  const { sql } = await import('drizzle-orm');
+  const r = await db.execute<{ b: string | null; w: string | null; s: string | null }>(sql`SELECT bill_discount_account_id::text AS b,
+    write_off_account_id::text AS w, sales_discount_account_id::text AS s FROM companies WHERE id = ${req.companyId} AND tenant_id = ${req.tenantId}`);
+  const row = r.rows[0];
+  res.json({ billDiscountAccountId: row?.b ?? null, writeOffAccountId: row?.w ?? null, salesDiscountAccountId: row?.s ?? null });
+});
+
 billPaymentsRouter.get('/:id', describe({
   summary: 'Get a bill payment',
   description: 'Response {payment} with billApplications (amount = cash, discountAmount) and creditApplications. ' +

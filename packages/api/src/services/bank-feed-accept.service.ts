@@ -840,6 +840,10 @@ export async function undoFeedAccepts(
     undone.sort((a, b) => a.id.localeCompare(b.id));
     failures.sort((a, b) => a.id.localeCompare(b.id));
     reopenedDrafts.sort();
+    // U-302 (mcp-undo-v1): an MCP compensation or undo of an accept group records its progress here, in this
+    // transaction, only when every row was undone.
+    const { recordResultReversal } = await import('./mcp-undo.js');
+    await recordResultReversal(tx, { undone, failures });
     return { undone, failures, reopenedDrafts };
   });
 

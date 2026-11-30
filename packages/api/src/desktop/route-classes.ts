@@ -339,7 +339,7 @@ export const STALE_RULES: ReadonlyArray<readonly [string, StaleClass]> = [
   ['POST /api/v1/tags', C], ['POST /api/v1/tags/bulk-tag', B], ['POST /api/v1/tags/bulk-untag', B],
   ['POST /api/v1/tags/merge', B], ['POST /api/v1/tags/groups', C], ['PUT /api/v1/tags/groups/reorder', N],
   ['WRITE /api/v1/tags/groups/*', U], ['POST /api/v1/tags/saved-filters', C],
-  ['DELETE /api/v1/tags/saved-filters/*', N], ['PUT /api/v1/tags/transactions/*', U],
+  ['DELETE /api/v1/tags/saved-filters/*', N], ['PUT /api/v1/tags/transactions/*', U], ['POST /api/v1/tags/*/deactivate', U], ['POST /api/v1/tags/*/reactivate', U],
   ['POST /api/v1/tags/transactions/*/*', N], ['WRITE /api/v1/tags/*', U],
   // Verify Data (U-12): a check stores a run but changes no record.
   ['POST /api/v1/integrity/checks', N],
@@ -590,6 +590,8 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   ['GET /api/v1/tags/groups/list', RD, 'none'], ['GET /api/v1/tags/usage-summary', RD, 'none'],
   ['POST /api/v1/tags', CR, 'ledger'], ['PUT /api/v1/tags/{id}', ED, 'ledger'],
   ['PUT /api/v1/tags/transactions/{id}', ED, 'ledger'],
+  // U-302: tag inactivate as accounts / contacts / items (the edit refuses isActive from an agent).
+  ['POST /api/v1/tags/{id}/deactivate', DV, 'setIdem'],
   // Transactions: journal entries, transfers, deposits, expenses, card charges, owner money, loan payments.
   ['GET /api/v1/transactions', RD, 'none'], ['GET /api/v1/transactions/{id}', RD, 'none'],
   ['GET /api/v1/transactions/{id}/activity', RD, 'none'], ['GET /api/v1/transactions/{id}/related', RD, 'none'],
@@ -606,6 +608,7 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   ['GET /api/v1/bills/terms-dates', RD, 'none'], ['GET /api/v1/bills/vendor-summary', RD, 'none'],
   ['POST /api/v1/bills', CR, 'ledger'], ['PUT /api/v1/bills/{id}', ED, 'ledger'], ['POST /api/v1/bills/{id}/void', DV, 'ledger'],
   ['GET /api/v1/bill-payments', RD, 'none'], ['GET /api/v1/bill-payments/{id}', RD, 'none'],
+  ['GET /api/v1/bill-payments/posting-defaults', RD, 'none'],
   ['POST /api/v1/bill-payments', CR, 'ledger'], ['POST /api/v1/bill-payments/{id}/void', DV, 'ledger'],
   ['GET /api/v1/vendor-credits', RD, 'none'], ['GET /api/v1/vendor-credits/{id}', RD, 'none'],
   ['GET /api/v1/vendor-credits/available/{id}', RD, 'none'],
@@ -829,7 +832,7 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   'POST /api/v1/contacts/merge': 'bulk change', 'GET /api/v1/contacts/export': 'export (Q-A11f)',
   'GET /api/v1/contacts/*/envelope': 'printing runs on the desktop',
   'POST /api/v1/items/import': 'import (Q-A11f)', 'GET /api/v1/items/export': 'export (Q-A11f)',
-  'POST /api/v1/tags/bulk-*': 'bulk change', 'POST /api/v1/tags/merge': 'bulk change',
+  'POST /api/v1/tags/bulk-*': 'bulk change', 'POST /api/v1/tags/*/reactivate': 'a person reactivates (undo, U-302)', 'POST /api/v1/tags/merge': 'bulk change',
   '* /api/v1/tags/groups': 'tag groups are company setup', 'WRITE /api/v1/tags/groups/*': 'tag groups are company setup',
   '* /api/v1/tags/saved-filters/**': "a person's saved filters", 'POST /api/v1/tags/transactions/*/*': 'use PUT /tags/transactions/{id} (stamped)',
   'POST /api/v1/transactions/bulk-update': 'bulk change', 'GET /api/v1/transactions/export': 'export (Q-A11f)',

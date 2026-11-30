@@ -105,6 +105,8 @@ export const REVERSAL_ROUTES: readonly RouteDef[] = [
   { pattern: `POST ${A}/banking/reconciliations/{id}/undo`, family: 'reconUndo', agent: false, target: 'path' },
   ...['accounts', 'contacts', 'items'].map((b): RouteDef => ({ pattern: `DELETE ${A}/${b}/{id}`, family: 'inactivate', agent: true, target: 'path' })),
   ...SALES_TAX_LISTS.map((l): RouteDef => ({ pattern: `POST ${A}/sales-tax/${l}/{id}/deactivate`, family: 'inactivate', agent: true, target: 'path' })),
+  { pattern: `POST ${A}/tags/{id}/deactivate`, family: 'inactivate', agent: true, target: 'path' },
+  { pattern: `POST ${A}/tags/{id}/reactivate`, family: 'reactivate', agent: false, target: 'path' },
   ...['tags', 'price-levels', 'unit-sets'].map((b): RouteDef => ({ pattern: `DELETE ${A}/${b}/{id}`, family: 'listDelete', agent: false, target: 'path' })),
   { pattern: `DELETE ${A}/attachments/{id}`, family: 'attachDelete', agent: true, target: 'path' },
   { pattern: `POST ${A}/attachments/{id}/unlink`, family: 'detach', agent: true, target: 'path' },
@@ -350,16 +352,10 @@ function bindReversal(req: Request, ctx: ReversalCtx): void {
   req.mcpReversal = ctx;
   const res = req.res as Response | undefined;
   if (!res) return;
-  if (ctx.resultCheck) {
-    const json = res.json.bind(res);
-    res.json = ((body: unknown) => {
-      ctx.resultOk = res.statusCode >= 200 && res.statusCode < 300 && ctx.resultCheck!(body);
-      return json(body);
-    }) as Response['json'];
-  }
   res.on('finish', () => {
     if (res.statusCode < 200 || res.statusCode >= 300) return;
-    if (ctx.resultCheck ? !ctx.resultOk : ctx.recordedTx !== undefined) { ctx.recorded = ctx.recordedTx !== undefined; return; }
+    // A result-checked reversal (feed undo) records only in its own transaction (recordResultReversal).
+    if (ctx.resultCheck || ctx.recordedTx !== undefined) { ctx.recorded = ctx.recordedTx !== undefined; return; }
     void db.transaction(async (tx) => {
       ctx.recordedTx = tx;
       await writeReversal(tx, ctx);
@@ -391,6 +387,24 @@ async function writeReversal(tx: Tx, c: ReversalCtx): Promise<void> {
 export async function recordReversalOnTx(tx: Tx): Promise<void> {
   const c = currentPrincipal()?.reversal;
   if (!c || c.resultCheck || c.recordedTx) return;
+  c.recordedTx = tx;
+  try {
+    await writeReversal(tx, c);
+  } catch (err) {
+    delete c.recordedTx;
+    throw err;
+  }
+}
+
+/**
+ * For a reversal whose success shows only in its result (feed undo answers
+ * 200 with failures): the service calls this on its own transaction with the
+ * result before it commits; the progress is recorded when `body` passes the
+ * check (every row undone).
+ */
+export async function recordResultReversal(tx: Tx, body: unknown): Promise<void> {
+  const c = currentPrincipal()?.reversal;
+  if (!c || !c.resultCheck || c.recordedTx || !c.resultCheck(body)) return;
   c.recordedTx = tx;
   try {
     await writeReversal(tx, c);

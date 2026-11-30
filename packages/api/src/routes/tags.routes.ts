@@ -6,6 +6,7 @@ import { parentStamp } from '../utils/record-stamps.js';
 import { db } from '../db/index.js';
 import { expectStamp, expectItemStamps } from '../services/stale-context.js';
 import { Router } from 'express';
+import { AppError } from '../utils/errors.js';
 import { z } from 'zod';
 import { createTagSchema, updateTagSchema, mergeTagsSchema, createTagGroupSchema, updateTagGroupSchema, transactionTagsSchema, bulkTagSchema, createSavedFilterSchema } from '@kis-books/shared';
 import { authenticate } from '../middleware/auth.js';
@@ -16,6 +17,7 @@ import { describe } from '../middleware/describe.js';
 import { closingPasswordLimiter } from '../middleware/closing-password-limiter.js';
 import { lockContextMiddleware } from '../services/lock-context.js';
 import * as tagsService from '../services/tags.service.js';
+import { isAgentPrincipal } from '../services/principal-context.js';
 
 export const tagsRouter = Router();
 tagsRouter.use(authenticate);
@@ -126,9 +128,28 @@ tagsRouter.put('/:id', idempotent({
   description: `tagNumber omitted keeps the stored number; "" or null clears it. ${tagNumberConflict}`,
   response: tagEnvelope,
 }), validate(updateTagSchema), async (req, res) => {
+  // U-302: an AI connection inactivates with /deactivate (Delete/Void), never through the edit.
+  if (isAgentPrincipal(req) && (req.body as { isActive?: unknown }).isActive !== undefined) {
+    throw new AppError(403, 'An AI connection inactivates a tag with its Inactivate tool.', 'MCP_OFF_LIMITS', { reason: 'route' });
+  }
   const tag = await tagsService.update(req.tenantId, req.params['id']!, req.body, req.userId);
   res.json({ tag });
 });
+
+// U-302 (mcp-undo-v1): inactivate / reactivate a tag, as accounts, contacts and items (set semantics; repeating is harmless).
+for (const [path, isActive] of [['/:id/deactivate', false], ['/:id/reactivate', true]] as const) {
+  tagsRouter.post(path, idempotent({
+    successStatus: 200,
+    replay: async (req) => ({ tag: await tagsService.getById(req.tenantId, req.params['id']!) }),
+  }), expectStamp('tags'), describe({
+    summary: isActive ? 'Reactivate a tag (mcp-undo-v1)' : 'Inactivate a tag (mcp-undo-v1)',
+    description: 'Body {expectedUpdatedAt?} (409 STALE on a mismatch). Response {tag}. Usage is kept; the tag is hidden from pickers while inactive.',
+    response: tagEnvelope,
+  }), async (req, res) => {
+    const tag = await tagsService.update(req.tenantId, req.params['id']!, { isActive }, req.userId);
+    res.json({ tag });
+  });
+}
 
 tagsRouter.delete('/:id', expectStamp('tags'), async (req, res) => {
   await tagsService.remove(req.tenantId, req.params['id']!, req.userId);

@@ -21093,6 +21093,83 @@
         "x-stale": "create"
       }
     },
+    "/api/v1/bill-payments/posting-defaults": {
+      "get": {
+        "description": "Response {billDiscountAccountId, writeOffAccountId, salesDiscountAccountId}: account ids or null (not set). Pay Bills uses billDiscountAccountId when a payment takes an early-payment discount and names no account; Receive Payment uses writeOffAccountId and salesDiscountAccountId the same way. Nothing else of the company settings.",
+        "operationId": "get_api_v1_bill_payments_posting_defaults",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "billDiscountAccountId": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "salesDiscountAccountId": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "writeOffAccountId": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "billDiscountAccountId",
+                    "writeOffAccountId",
+                    "salesDiscountAccountId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "The default accounts Pay Bills and Receive Payment post to (mcp-undo-v1)",
+        "tags": [
+          "bill-payments"
+        ],
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
+      }
+    },
     "/api/v1/bill-payments/{id}": {
       "get": {
         "description": "Response {payment} with billApplications (amount = cash, discountAmount) and creditApplications. Each bill application carries `bill` and each credit application `credit` (the vendor credit): {txnNumber, vendorInvoiceNumber, txnDate, total (decimal string)} or null (U-108, check-reprint-audit-v1). A payment of another company is 404 (U-104).",
@@ -85440,6 +85517,356 @@
         "x-lan": "workstation",
         "x-mcp": "edit",
         "x-mcp-step": "ledger",
+        "x-stale": "stale(updatedAt)",
+        "x-stamp": "expectedUpdatedAt"
+      }
+    },
+    "/api/v1/tags/{id}/deactivate": {
+      "post": {
+        "description": "Body {expectedUpdatedAt?} (409 STALE on a mismatch). Response {tag}. Usage is kept; the tag is hidden from pickers while inactive.",
+        "operationId": "post_api_v1_tags_by_id_deactivate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "tag": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "color": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "companyId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "createdAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "description": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "groupId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "isActive": {
+                          "type": [
+                            "boolean",
+                            "null"
+                          ]
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "sortOrder": {
+                          "anyOf": [
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "tagNumber": {
+                          "description": "optional, unique per tenant when set (tag-number-v1)",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "tenantId": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "updatedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "usageCount": {
+                          "anyOf": [
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "tenantId",
+                        "companyId",
+                        "groupId",
+                        "name",
+                        "tagNumber",
+                        "color",
+                        "description",
+                        "isActive",
+                        "usageCount",
+                        "sortOrder",
+                        "createdAt",
+                        "updatedAt"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "tag"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Inactivate a tag (mcp-undo-v1)",
+        "tags": [
+          "tags"
+        ],
+        "x-idempotency": true,
+        "x-lan": "workstation",
+        "x-mcp": "deleteVoid",
+        "x-mcp-step": "setIdem",
+        "x-stale": "stale(updatedAt)",
+        "x-stamp": "expectedUpdatedAt"
+      }
+    },
+    "/api/v1/tags/{id}/reactivate": {
+      "post": {
+        "description": "Body {expectedUpdatedAt?} (409 STALE on a mismatch). Response {tag}. Usage is kept; the tag is hidden from pickers while inactive.",
+        "operationId": "post_api_v1_tags_by_id_reactivate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "tag": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "color": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "companyId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "createdAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "description": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "groupId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "isActive": {
+                          "type": [
+                            "boolean",
+                            "null"
+                          ]
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "sortOrder": {
+                          "anyOf": [
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "tagNumber": {
+                          "description": "optional, unique per tenant when set (tag-number-v1)",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "tenantId": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "updatedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "usageCount": {
+                          "anyOf": [
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "tenantId",
+                        "companyId",
+                        "groupId",
+                        "name",
+                        "tagNumber",
+                        "color",
+                        "description",
+                        "isActive",
+                        "usageCount",
+                        "sortOrder",
+                        "createdAt",
+                        "updatedAt"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "tag"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Reactivate a tag (mcp-undo-v1)",
+        "tags": [
+          "tags"
+        ],
+        "x-idempotency": true,
+        "x-lan": "workstation",
         "x-stale": "stale(updatedAt)",
         "x-stamp": "expectedUpdatedAt"
       }

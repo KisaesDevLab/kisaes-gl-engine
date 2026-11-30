@@ -389,3 +389,28 @@ describe('U-302 reinstated entries in line listings (item 6)', () => {
     expect(await gl()).toEqual(before);
   });
 });
+
+describe('U-302 coordinator additions', () => {
+  it('posting defaults are agent-readable (ids only); tags inactivate through /deactivate, never the edit', async () => {
+    const pd = await send({ key: agent.key }, 'GET', '/api/v1/bill-payments/posting-defaults', undefined);
+    expect(pd.status, JSON.stringify(pd.json)).toBe(200);
+    expect(Object.keys(pd.json).sort()).toEqual(['billDiscountAccountId', 'salesDiscountAccountId', 'writeOffAccountId']);
+    const t = await send({}, 'POST', '/api/v1/tags', { name: `U302 tag ${stamp}` });
+    expect(t.status, JSON.stringify(t.json)).toBe(201);
+    const tagId = t.json['tag'].id as string;
+    const edit = [{ method: 'PUT', path: `/api/v1/tags/${tagId}`, body: JSON.stringify({ isActive: false }) }];
+    const e = await seed(edit);
+    const viaEdit = await send({ key: agent.key }, 'PUT', `/api/v1/tags/${tagId}`, edit[0]!.body, stepHdr(e, 0));
+    expect(code(viaEdit)).toBe('MCP_OFF_LIMITS');
+    const steps = [{ method: 'POST', path: `/api/v1/tags/${tagId}/deactivate` }];
+    const id = await seed(steps);
+    expect((await (async () => { const { buildSteps } = await import('../services/mcp-store.service.js'); return buildSteps({ summary: 'x', steps }).steps[0]!.cls; })())).toBe('deleteVoid');
+    const d = await send({ key: agent.key }, 'POST', steps[0]!.path, undefined, stepHdr(id, 0));
+    expect(d.status, JSON.stringify(d.json)).toBe(200);
+    expect(d.json['tag'].isActive).toBe(false);
+    const re = await send({ key: agent.key }, 'POST', `/api/v1/tags/${tagId}/reactivate`, undefined, stepHdr(id, 1));
+    expect(re.status).toBe(403);
+    const human = await send({}, 'POST', `/api/v1/tags/${tagId}/reactivate`, undefined);
+    expect(human.json['tag'].isActive).toBe(true);
+  });
+});

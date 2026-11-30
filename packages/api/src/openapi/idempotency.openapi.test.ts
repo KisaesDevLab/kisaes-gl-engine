@@ -126,6 +126,7 @@ export const IDEMPOTENCY_MCP_STEP_LEDGER_V1_ROUTES = [
   'post /api/v1/attachments/{id}/link',
   // U-302 (mcp-undo-v1): detach.
   'post /api/v1/attachments/{id}/unlink',
+  'post /api/v1/tags/{id}/deactivate', 'post /api/v1/tags/{id}/reactivate',
   'post /api/v1/banking/reconciliations',
   'post /api/v1/banking/reconciliations/{id}/complete',
   'post /api/v1/bill-captures/{id}/enter',
