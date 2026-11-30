@@ -8,7 +8,7 @@ import { attachOpenApiMeta } from './describe.js';
 import { AppError } from '../utils/errors.js';
 
 /** Fields middleware takes out of the body itself (stale stamps), never unknown. */
-const MIDDLEWARE_FIELDS = new Set(['expectedUpdatedAt', 'stamps']);
+const MIDDLEWARE_FIELDS = new Set(['expectedUpdatedAt', 'stamps', 'closingPassword']);
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v);

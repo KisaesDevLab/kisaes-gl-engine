@@ -54,6 +54,12 @@ export function redactForAgent(value: unknown, parent: string | null = null, dep
       out[suffix(k)] = last4(v);
       continue;
     }
+    if (k === 'before' && typeof v === 'string') {
+      // The engine-built `before` (S3) is a read of the record made for people (the Waiting diff, an undo); the
+      // agent never gets it, so propose cannot read a record the agent's switches or company would not let it read.
+      out[k] = null;
+      continue;
+    }
     out[k] = JSON_TEXT_FIELDS.has(k) && typeof v === 'string' ? redactJsonText(v, depth) : redactForAgent(v, k, depth + 1);
   }
   return out;

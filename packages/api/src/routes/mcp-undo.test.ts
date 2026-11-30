@@ -516,14 +516,37 @@ describe('A11 security S3: the engine builds before', () => {
     expect(JSON.parse(stored.before_text)).toEqual({ displayName: `Real ${stamp}`, taxId: '98-7654321' });
     expect(JSON.parse(stored.payload).before).toBe(stored.before_text);
     // The agent's own view: masked; a person's view: in full (what the Waiting diff and an undo use).
-    expect(JSON.parse(r.json['action'].before)).toEqual({ displayName: `Real ${stamp}`, taxIdLast4: '4321' });
-    expect(r.json['action'].payload).not.toContain('7654321');
+    // The agent never gets the engine's read of the record (nor inside payload).
+    expect(r.json['action'].before).toBeNull();
+    expect(JSON.parse(r.json['action'].payload).before).toBeNull();
+    expect(JSON.stringify(r.json)).not.toContain(`Real ${stamp}`);
     const human = await send({}, 'GET', `/api/v1/mcp-actions/${id}`, undefined);
     expect(human.json['action'].before).toBe(stored.before_text);
     // A void step's before is the entry's header as read.
     const dep = (await send({}, 'POST', '/api/v1/transactions', JSON.parse(depositBody('9.00')))).json['transaction'].id as string;
     const v = await call('POST', '/api/v1/mcp-actions', { summary: 'Void', steps: [{ method: 'POST', path: `/api/v1/transactions/${dep}/void`, body: JSON.stringify({ reason: 'x' }) }], before: '{"status":"void"}' }, as(agent));
-    expect(JSON.parse(v.json['action'].before)).toMatchObject({ txnType: 'deposit', status: 'posted', txnDate: '2026-08-10' });
+    const vh = await send({}, 'GET', `/api/v1/mcp-actions/${v.json['action'].id}`, undefined);
+    expect(JSON.parse(vh.json['action'].before)).toMatchObject({ txnType: 'deposit', status: 'posted', txnDate: '2026-08-10' });
+  });
+
+  it('round trip: propose an edit (a field null before), apply, undo with the stored before plus the stamp: restored, undone', async () => {
+    const c = await send({}, 'POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `Trip ${stamp}` });
+    const cid = c.json['contact'].id as string;
+    const body = JSON.stringify({ displayName: `Trip2 ${stamp}`, notes: 'Added by the AI' });
+    const p = await call('POST', '/api/v1/mcp-actions', { summary: 'Edit', steps: [{ method: 'PUT', path: `/api/v1/contacts/${cid}`, body }] }, as(agent));
+    expect(p.json['action'].status, JSON.stringify(p.json)).toBe('accepted');
+    const id = p.json['action'].id as string;
+    expect((await send({ key: agent.key }, 'POST', `/api/v1/mcp-actions/${id}/apply`, undefined)).status).toBe(200);
+    expect((await send({ key: agent.key }, 'PUT', `/api/v1/contacts/${cid}`, body, stepHdr(id, 0))).status).toBe(200);
+    expect((await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/start`, undefined)).status).toBe(200);
+    const before = JSON.parse((await send({}, 'GET', `/api/v1/mcp-actions/${id}`, undefined)).json['action'].before as string) as Record<string, unknown>;
+    expect(before).toEqual({ displayName: `Trip ${stamp}`, notes: null });
+    const cur = (await send({}, 'GET', `/api/v1/contacts/${cid}`, undefined)).json['contact'] as Record<string, any>;
+    const u = await send({}, 'PUT', `/api/v1/contacts/${cid}`, { ...before, expectedUpdatedAt: cur['updatedAt'] }, { 'x-cl-action': id });
+    expect(u.status, JSON.stringify(u.json)).toBe(200);
+    const after = (await send({}, 'GET', `/api/v1/contacts/${cid}`, undefined)).json['contact'] as Record<string, any>;
+    expect([after['displayName'], after['notes'] ?? null]).toEqual([`Trip ${stamp}`, null]);
+    expect((await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/finish`, undefined)).json['action'].status).toBe('undone');
   });
 });
 

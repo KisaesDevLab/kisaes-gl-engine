@@ -24,7 +24,7 @@
 
 import crypto from 'node:crypto';
 import type { Request } from 'express';
-import { and, eq, getTableColumns, getTableName, is, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, getTableName, is, isNull, or, sql } from 'drizzle-orm';
 import { PgTable } from 'drizzle-orm/pg-core';
 import { can, type PermissionAction, type ResourceKey } from '@kis-books/shared';
 import { db, type DbOrTx, type Tx } from '../db/index.js';
@@ -681,7 +681,7 @@ async function tableNamed(name: string): Promise<PgTable | null> {
  * few header fields. Null when no step names an existing record. A person's
  * undo of an edit PUTs exactly these fields back (plus expectedUpdatedAt).
  */
-export async function engineBefore(tx: Tx, tenantId: string, steps: readonly StoredStep[]): Promise<string | null> {
+export async function engineBefore(tx: Tx, tenantId: string, companyId: string, steps: readonly StoredStep[]): Promise<string | null> {
   for (const s of steps) {
     if (s.cls !== 'edit' && s.cls !== 'deleteVoid') continue;
     const segs = s.path.split('?')[0]!.split('/').filter(Boolean);
@@ -694,8 +694,11 @@ export async function engineBefore(tx: Tx, tenantId: string, steps: readonly Sto
       const t = await tableNamed(name);
       const cols = t ? getTableColumns(t) : null;
       if (!t || !cols || !('id' in cols) || !('tenantId' in cols)) continue;
+      // The action's company only (a table with company_id); tenant-wide rows (null company) stay readable.
+      const companyCol = cols['companyId'];
       const found = await tx.select().from(t)
-        .where(and(eq(cols['id']!, id), eq(cols['tenantId']!, tenantId))).limit(1);
+        .where(and(eq(cols['id']!, id), eq(cols['tenantId']!, tenantId),
+          companyCol ? or(eq(companyCol, companyId), isNull(companyCol)) : undefined)).limit(1);
       row = found[0] as Record<string, unknown> | undefined;
       if (row) break;
     }
@@ -719,7 +722,7 @@ export async function propose(req: Request, input: ProposeInput): Promise<Action
   const summary = input.summary.trim();
   return db.transaction(async (tx) => {
     // S3: whatever `before` the agent sent is ignored.
-    const before = await engineBefore(tx, tenantId, built.steps);
+    const before = await engineBefore(tx, tenantId, companyId, built.steps);
     const payload = payloadOf(summary, built.steps, before);
     const conn = await loadConnection(tx, tenantId, connectionId, 'update');
     if (!conn || conn.needsConfirm || conn.revoking) throw AppError.forbidden('This AI connection cannot act now.', 'MCP_OFF');
