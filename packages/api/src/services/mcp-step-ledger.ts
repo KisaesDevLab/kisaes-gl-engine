@@ -44,6 +44,7 @@ import { AppError } from '../utils/errors.js';
 import { log } from '../utils/logger.js';
 import type { McpAgentRoute, McpStepKind } from '../desktop/route-classes.js';
 import { currentPrincipal, setPrincipalActionId, setSupersedeWatcher } from './principal-context.js';
+import { scanJsonKeys } from '../utils/json-dup-keys.js';
 import { EMPTY_SHA256, finishPendingRevoke, multipartSha, type StoredStep } from './mcp-store.service.js';
 import { recordReversalOnTx, releaseRolledBackReversal } from './mcp-undo.js';
 
@@ -81,6 +82,8 @@ declare global {
     interface Request {
       /** SHA-256 hex of the raw JSON body, when the request carries X-CL-Action (verify hook). */
       mcpRawBodySha256?: string;
+      /** The raw JSON body repeats a key at some level (verify hook; such a body is never applied). */
+      mcpRawBodyDupKey?: boolean;
       /** The bound step of an agent write (set by the gate). */
       mcpStep?: McpStepCtx;
       /** A multipart step's expected file SHA-256 (checked after multer). */
@@ -116,6 +119,8 @@ function noAction(): AppError {
 export function mcpRawBodyVerify(req: IncomingMessage, _res: ServerResponse, buf: Buffer): void {
   if (req.headers[X_CL_ACTION] === undefined) return;
   (req as Request).mcpRawBodySha256 = crypto.createHash('sha256').update(buf).digest('hex');
+  // SF2: the exact bytes applied have one value per key (a change stored before the propose-time check included).
+  if (buf.length > 0 && scanJsonKeys(buf.toString('utf8')) === 'dup_key') (req as Request).mcpRawBodyDupKey = true;
 }
 
 // ── Binding (the agent gate) ─────────────────────────────────────────
@@ -208,6 +213,7 @@ export async function bindAgentWrite(req: Request, route: McpAgentRoute): Promis
     req.mcpExpectedFileSha256 = s.bodySha256;
   } else {
     if (isMultipart) throw mismatch('body');
+    if (req.mcpRawBodyDupKey) throw mismatch('body', { detail: 'body_dup_key' });
     const sha = req.mcpRawBodySha256 ?? EMPTY_SHA256;
     if (sha !== s.bodySha256) throw mismatch('body');
   }
@@ -221,14 +227,19 @@ export async function bindAgentWrite(req: Request, route: McpAgentRoute): Promis
 }
 
 /** After multer: a multipart step's file must be the one proposed (409 MCP_ACTION_MISMATCH body). */
-export function assertAgentFileStep(req: Request, file: Buffer | undefined): void {
+export function assertAgentFileStep(req: Request, file: Buffer | undefined, originalName?: string): void {
   if (!req.mcpStep || req.mcpExpectedFileSha256 === undefined) return;
   const sha = crypto.createHash('sha256').update(file ?? Buffer.alloc(0)).digest('hex');
-  // E2/S2: the form fields (where the file goes) are bound with the bytes.
+  // E2/S2: the form fields (where the file goes) are bound with the bytes. Security review 2 (M5): a repeated
+  // field (multer gives an array) is refused, and the file name is bound too.
   const fields: Record<string, string> = {};
   const body = (req.body ?? {}) as Record<string, unknown>;
-  for (const [k, v] of Object.entries(body)) fields[k] = typeof v === 'string' ? v : JSON.stringify(v);
-  if (multipartSha(fields, sha) !== req.mcpExpectedFileSha256) throw mismatch('body');
+  for (const [k, v] of Object.entries(body)) {
+    if (typeof v !== 'string') throw mismatch('body', { detail: 'field_not_single' });
+    fields[k] = v;
+  }
+  const name = originalName ?? (req as Request & { file?: { originalname?: string } }).file?.originalname ?? '';
+  if (multipartSha(fields, sha, name) !== req.mcpExpectedFileSha256) throw mismatch('body');
 }
 
 // ── Recording ────────────────────────────────────────────────────────

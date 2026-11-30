@@ -149,10 +149,15 @@ describe('agent principals (U-297)', () => {
     const info = await call('GET', '/api/v1/desktop/info');
     expect(info.json['capabilities']).toEqual(expect.arrayContaining(['agent-principal-v1']));
 
-    const r = await call('POST', '/api/v1/mcp-connections', { name: 'Claude', role: 'owner' });
+    // Security review 2 M6: never an owner.
+    const asOwner = await call('POST', '/api/v1/mcp-connections', { name: 'Claude', role: 'owner' });
+    expect([asOwner.status, code(asOwner)]).toEqual([400, 'AGENT_ROLE_OWNER']);
+    const r = await call('POST', '/api/v1/mcp-connections', { name: 'Claude', role: 'accountant' });
     expect(r.status, JSON.stringify(r.json)).toBe(201);
     expect(r.json['apiKey']).toMatch(/^sk_live_[0-9a-f]{64}$/);
-    expect(r.json['connection']).toMatchObject({ name: 'Claude', role: 'owner', templateId: null, isActive: true });
+    expect(r.json['connection']).toMatchObject({ name: 'Claude', role: 'accountant', templateId: null, isActive: true });
+    // The rest of this block runs as an agent given the owner role before M6 (a legacy row): checked as an accountant.
+    await q(`UPDATE user_tenant_access SET role = 'owner' WHERE user_id = $1 AND tenant_id = $2`, [r.json['connection'].id, tenantId]);
     admin = { id: r.json['connection'].id, key: r.json['apiKey'] };
     users.push(admin.id);
 
@@ -183,7 +188,7 @@ describe('agent principals (U-297)', () => {
     refusedFor(byAgent, 'SESSION_AUTH_REQUIRED');
     const byViewer = await call('POST', '/api/v1/mcp-connections', { name: 'x', role: 'owner' }, { jwt: viewerJwt });
     expect(byViewer.status).toBe(403);
-    const badTemplate = await call('POST', '/api/v1/mcp-connections', { name: 'x', role: 'owner', templateId: crypto.randomUUID() });
+    const badTemplate = await call('POST', '/api/v1/mcp-connections', { name: 'x', role: 'accountant', templateId: crypto.randomUUID() });
     expect([badTemplate.status, code(badTemplate)]).toEqual([400, 'AGENT_TEMPLATE_ROLE']);
     // The /api-keys router neither lists nor changes an agent's key.
     const keys = await call('GET', '/api/v1/api-keys');
@@ -215,6 +220,21 @@ describe('agent principals (U-297)', () => {
 
   it('an owner-role agent never passes the Q-332 powers', async () => {
     const asAgent = { key: admin.key };
+    // M6: the legacy owner row is checked as an accountant (the stored row is not migrated).
+    expect((await q<{ role: string }>('SELECT role FROM user_tenant_access WHERE user_id = $1 AND tenant_id = $2', [admin.id, tenantId]))[0]!.role).toBe('owner');
+    const { apiKeyAuth } = await import('../middleware/api-key-auth.js');
+    const express = (await import('express')).default;
+    const mini = express();
+    mini.get('/api/v1/accounts', (req, res, next) => { apiKeyAuth(req, res, next).catch(next); }, (req, res) => { res.json({ role: req.userRole }); });
+    mini.use((err: unknown, _req: import('express').Request, res: import('express').Response, _next: unknown) => { res.status(500).json({ err: String(err) }); });
+    const srv = http.createServer(mini);
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    try {
+      const seen = await fetch(`http://127.0.0.1:${(srv.address() as AddressInfo).port}/api/v1/accounts`, { headers: { 'x-api-key': admin.key, 'x-company-id': companyId } });
+      expect(await seen.json()).toEqual({ role: 'accountant' });
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
     const invite = await call('POST', '/api/v1/company/invite-user', { email: `x-${stamp}@example.test`, displayName: 'X', role: 'owner' }, asAgent);
     refusedFor(invite, 'OWNER_REQUIRED');
     const role = await call('PATCH', `/api/v1/company/users/${ownerId}`, { role: 'readonly' }, asAgent);
@@ -270,7 +290,10 @@ describe('agent principals (U-297)', () => {
     const after = await call('POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `T12 b ${stamp}` }, { key: admin.key });
     expect([after.status, code(after)]).toEqual([403, 'PERMISSION_DENIED']);
     expect((await call('GET', '/api/v1/contacts', undefined, { key: admin.key })).status).toBe(200);
-    const promote = await call('PATCH', `/api/v1/company/users/${admin.id}`, { role: 'owner' });
+    // Security review 2 M6: never back to owner; accountant has the same book rights.
+    const toOwner = await call('PATCH', `/api/v1/company/users/${admin.id}`, { role: 'owner' });
+    expect([toOwner.status, code(toOwner)]).toEqual([400, 'AGENT_ROLE_OWNER']);
+    const promote = await call('PATCH', `/api/v1/company/users/${admin.id}`, { role: 'accountant' });
     expect(promote.status).toBe(200);
     const again = await call('POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `T12 c ${stamp}` }, { key: admin.key });
     expect(again.status).toBe(201);
@@ -336,6 +359,18 @@ describe('the Q-332 predicates behind the agent gate (U-297)', () => {
     fn(req as Req, {} as import('express').Response, (e?: unknown) => { out = e ?? null; });
     return out;
   };
+
+  it('a saved report is never editable for an agent, even its own or with an owner role (security review 2 M6)', async () => {
+    const { canEdit } = await import('../services/report-definitions.service.js');
+    const { runWithPrincipal } = await import('../services/principal-context.js');
+    const me = crypto.randomUUID();
+    const viewer = { userId: me, userRole: 'owner', isSuperAdmin: false };
+    expect(canEdit({ createdBy: crypto.randomUUID() }, viewer)).toBe(true);
+    runWithPrincipal({ kind: 'agent', userId: me, origin: `mcp:${me}`, actionId: null }, () => {
+      expect(canEdit({ createdBy: crypto.randomUUID() }, viewer)).toBe(false);
+      expect(canEdit({ createdBy: me }, viewer)).toBe(false);
+    });
+  });
 
   it('closing date admin, team_management, TB owner and reconcile undo are false for an owner-role agent', async () => {
     const cps = await import('../services/closing-password.service.js');

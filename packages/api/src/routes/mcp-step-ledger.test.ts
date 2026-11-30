@@ -78,7 +78,7 @@ async function propose(agent: { key: string }, steps: unknown[], summary = 'Add 
 }
 
 async function mintAgent(name: string): Promise<{ id: string; key: string }> {
-  const m = await call('POST', '/api/v1/mcp-connections', { name, role: 'owner' });
+  const m = await call('POST', '/api/v1/mcp-connections', { name, role: 'accountant' });
   expect(m.status, JSON.stringify(m.json)).toBe(201);
   const a = { id: m.json['connection'].id as string, key: m.json['apiKey'] as string };
   agents.push(a);
@@ -228,6 +228,19 @@ describe('mcp-step-ledger-v1', () => {
     const waiting = await seed([{ method: 'POST', path: '/api/v1/contacts', body }], 'waiting');
     expect(details(await send(ag, 'POST', '/api/v1/contacts', body, hdr(waiting, 0)))['reason']).toBe('state');
     expect((await q<{ n: number }>('SELECT count(*)::int AS n FROM contacts WHERE tenant_id = $1', [tenantId]))[0]!.n).toBe(before);
+    expect(await stepRows(id)).toEqual([]);
+  });
+
+  it('never applies a body that repeats a key, even one stored before the propose-time check (security review 2 SF2)', async () => {
+    const good = JSON.stringify({ contactType: 'vendor', displayName: `Dup ${stamp}` });
+    const id = await seed([{ method: 'POST', path: '/api/v1/contacts', body: good }]);
+    // A row stored before the check: its body (and hash) repeat displayName.
+    const dup = `{"contactType":"vendor","displayName":"Dup ${stamp}","displayName":"Other ${stamp}"}`;
+    const dupSha = crypto.createHash('sha256').update(dup, 'utf8').digest('hex');
+    await q(`UPDATE mcp_actions SET steps = jsonb_set(jsonb_set(steps, '{0,body}', to_jsonb($1::text)), '{0,bodySha256}', to_jsonb($2::text))
+      WHERE id = $3`, [dup, dupSha, id]);
+    const r = await send(ag, 'POST', '/api/v1/contacts', dup, hdr(id, 0));
+    expect([r.status, code(r), details(r)['reason'], details(r)['detail']]).toEqual([409, 'MCP_ACTION_MISMATCH', 'body', 'body_dup_key']);
     expect(await stepRows(id)).toEqual([]);
   });
 

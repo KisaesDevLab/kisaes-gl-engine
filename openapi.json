@@ -13128,9 +13128,7 @@
         "tags": [
           "attachments"
         ],
-        "x-lan": "workstation",
-        "x-mcp": "read",
-        "x-mcp-step": "none"
+        "x-lan": "workstation"
       }
     },
     "/api/v1/attachments/{id}/link": {
@@ -20874,9 +20872,7 @@
         "tags": [
           "bill-captures"
         ],
-        "x-lan": "workstation",
-        "x-mcp": "read",
-        "x-mcp-step": "none"
+        "x-lan": "workstation"
       }
     },
     "/api/v1/bill-captures/{id}/reprocess": {
@@ -32747,6 +32743,38 @@
                           ],
                           "type": "string"
                         },
+                        "queuedByAi": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "properties": {
+                                "actionId": {
+                                  "anyOf": [
+                                    {
+                                      "format": "uuid",
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "connectionId": {
+                                  "format": "uuid",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "connectionId",
+                                "actionId"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "subject": {
                           "type": "string"
                         },
@@ -32812,7 +32840,8 @@
                         "subject",
                         "body",
                         "userId",
-                        "createdAt"
+                        "createdAt",
+                        "queuedByAi"
                       ],
                       "type": "object"
                     }
@@ -40131,7 +40160,7 @@
     },
     "/api/v1/forms/email-queue": {
       "get": {
-        "description": "Each item: the message (to, cc, bcc, subject, body), the form it sends (transactionId, txnNumber, txnType, txnStatus, contactName), who queued it and when. No PDF is stored; the client makes it at send time (Q-P20q). kind says which route sends it: transaction (an invoice) POST /invoices/:id/email, credit_memo POST /credit-memos/:id/email, sales_receipt (txnType cash_sale) POST /sales-receipts/:id/email (sales-doc-email-v1), customer_statement POST /customer-statements/:id/email, each with outboxId.",
+        "description": "Each item: the message (to, cc, bcc, subject, body), the form it sends (transactionId, txnNumber, txnType, txnStatus, contactName), who queued it and when. No PDF is stored; the client makes it at send time (Q-P20q). kind says which route sends it: transaction (an invoice) POST /invoices/:id/email, credit_memo POST /credit-memos/:id/email, sales_receipt (txnType cash_sale) POST /sales-receipts/:id/email (sales-doc-email-v1), customer_statement POST /customer-statements/:id/email, each with outboxId. queuedByAi {connectionId, actionId}: an AI connection queued the message (null when a person did); an AI connection may queue only addresses on the customer's record, with no Cc or Bcc (400 MCP_EMAIL_RECIPIENTS {reason cc_bcc|not_on_record|no_contact}).",
         "operationId": "get_api_v1_forms_email_queue",
         "responses": {
           "200": {
@@ -40191,6 +40220,38 @@
                               "customer_statement"
                             ],
                             "type": "string"
+                          },
+                          "queuedByAi": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": true,
+                                "properties": {
+                                  "actionId": {
+                                    "anyOf": [
+                                      {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "connectionId": {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "connectionId",
+                                  "actionId"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
                           },
                           "subject": {
                             "type": "string"
@@ -40257,7 +40318,8 @@
                           "subject",
                           "body",
                           "userId",
-                          "createdAt"
+                          "createdAt",
+                          "queuedByAi"
                         ],
                         "type": "object"
                       },
@@ -47357,6 +47419,38 @@
                           ],
                           "type": "string"
                         },
+                        "queuedByAi": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "properties": {
+                                "actionId": {
+                                  "anyOf": [
+                                    {
+                                      "format": "uuid",
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "connectionId": {
+                                  "format": "uuid",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "connectionId",
+                                "actionId"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "subject": {
                           "type": "string"
                         },
@@ -47422,7 +47516,8 @@
                         "subject",
                         "body",
                         "userId",
-                        "createdAt"
+                        "createdAt",
+                        "queuedByAi"
                       ],
                       "type": "object"
                     }
@@ -49541,6 +49636,11 @@
                                 "items": {
                                   "additionalProperties": true,
                                   "properties": {
+                                    "beforeUnavailable": {
+                                      "const": true,
+                                      "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                      "type": "boolean"
+                                    },
                                     "body": {
                                       "description": "The exact body text to send; only on one row reads.",
                                       "type": [
@@ -49889,7 +49989,8 @@
                                     {
                                       "type": "null"
                                     }
-                                  ]
+                                  ],
+                                  "description": "The upload's file name; required for an upload (400 MCP_BAD_STEP file_name) and bound with the bytes and fields: the upload must carry exactly this name (security review 2 M5)."
                                 },
                                 "sha256": {
                                   "description": "SHA-256 of the file bytes",
@@ -50074,6 +50175,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -50541,6 +50647,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -50976,6 +51087,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -51390,6 +51506,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -51806,6 +51927,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -52241,6 +52367,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -52692,6 +52823,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -53131,6 +53267,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -53544,6 +53685,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -53982,6 +54128,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -54410,6 +54561,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -54824,6 +54980,11 @@
                               "items": {
                                 "additionalProperties": true,
                                 "properties": {
+                                  "beforeUnavailable": {
+                                    "const": true,
+                                    "description": "Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says \"Old values not available\".",
+                                    "type": "boolean"
+                                  },
                                   "body": {
                                     "description": "The exact body text to send; only on one row reads.",
                                     "type": [
@@ -55222,7 +55383,7 @@
         "x-lan": "host"
       },
       "post": {
-        "description": "Session only, team_management. The key (apiKey) is returned once and never again. The agent cannot sign in; its role is read live on every request. 400 AGENT_TEMPLATE_ROLE when templateId is sent without role bookkeeper. The connection is bound to the company named by X-Company-Id (agent-allow-list-v1): every request it makes runs there.",
+        "description": "Session only, team_management. The key (apiKey) is returned once and never again. The agent cannot sign in; its role is read live on every request. 400 AGENT_TEMPLATE_ROLE when templateId is sent without role bookkeeper. 400 AGENT_ROLE_OWNER for role owner: an AI connection is never an owner (security review 2 M6; also refused at a Team role change; one given owner before is checked as accountant). The connection is bound to the company named by X-Company-Id (agent-allow-list-v1): every request it makes runs there.",
         "operationId": "post_api_v1_mcp_connections",
         "requestBody": {
           "content": {
@@ -81320,6 +81481,38 @@
                           ],
                           "type": "string"
                         },
+                        "queuedByAi": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "properties": {
+                                "actionId": {
+                                  "anyOf": [
+                                    {
+                                      "format": "uuid",
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "connectionId": {
+                                  "format": "uuid",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "connectionId",
+                                "actionId"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "subject": {
                           "type": "string"
                         },
@@ -81385,7 +81578,8 @@
                         "subject",
                         "body",
                         "userId",
-                        "createdAt"
+                        "createdAt",
+                        "queuedByAi"
                       ],
                       "type": "object"
                     }

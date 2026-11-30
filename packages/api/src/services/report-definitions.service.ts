@@ -42,6 +42,7 @@ import { auditLog, auditLogMany } from '../middleware/audit.js';
 import { claimAndRecord } from './idempotency.service.js';
 import { hiddenReferences, missingReferences, missingReferencesMany, type HiddenReference, type MissingReference } from './report-definition-refs.js';
 import { hiddenAccountIds } from './visibility.js';
+import { isAgentPrincipal } from './principal-context.js';
 
 export type DefinitionRow = typeof reportDefinitions.$inferSelect;
 export type GroupRow = typeof reportDefinitionGroups.$inferSelect;
@@ -244,6 +245,8 @@ export interface Viewer { userId?: string; userRole?: string; isSuperAdmin?: boo
 
 /** Q-310: the author, an owner or a super admin. */
 export function canEdit(row: Pick<DefinitionRow, 'createdBy'>, viewer: Viewer): boolean {
+  // A11 security review 2 (M6): an AI connection never edits saved reports (its write routes are refused too).
+  if (isAgentPrincipal()) return false;
   return !!viewer.isSuperAdmin || viewer.userRole === 'owner' || (!!viewer.userId && row.createdBy === viewer.userId);
 }
 

@@ -41,6 +41,7 @@ import { claimIdempotency, recordIdempotentEntity } from './idempotency.service.
 import { recordSendEvent } from './document-send.service.js';
 import * as ledger from './ledger.service.js';
 import { getInvoice } from './invoice.service.js';
+import { auditPrincipalColumns, isAgentPrincipal } from './principal-context.js';
 
 export interface InvoiceEmailMessage {
   to: string[];
@@ -190,6 +191,38 @@ async function lockDocument(tx: Tx, tenantId: string, txnType: EmailableTxnType,
   return row;
 }
 
+/** The addresses stored on a contact's record (its email field may hold several, separated by , ; or spaces), lower case. */
+function contactAddresses(email: string | null | undefined): Set<string> {
+  const out = new Set<string>();
+  for (const part of (email ?? '').split(/[,;\s]+/)) {
+    const a = part.trim().toLowerCase();
+    if (a.includes('@')) out.add(a);
+  }
+  return out;
+}
+
+/**
+ * A11 security review 2 (SF1): an AI connection mails only the customer's
+ * own addresses. For an agent principal: no cc or bcc (400
+ * MCP_EMAIL_RECIPIENTS reason cc_bcc), and every `to` address must already
+ * be on the contact's record (reason not_on_record; reason no_contact when
+ * the document has no contact). People are unaffected. Run inside the
+ * transaction that queues or sends.
+ */
+export async function assertAgentRecipients(
+  tx: Tx, tenantId: string, contactId: string | null | undefined, input: { to: string[]; cc: string[]; bcc: string[] },
+): Promise<void> {
+  if (!isAgentPrincipal()) return;
+  const refuse = (reason: string) => AppError.badRequest(
+    'An AI connection can email only the addresses already on the customer\'s record, with no Cc or Bcc.', 'MCP_EMAIL_RECIPIENTS', { reason });
+  if (input.cc.length > 0 || input.bcc.length > 0) throw refuse('cc_bcc');
+  if (!contactId) throw refuse('no_contact');
+  const [c] = await tx.select({ email: contacts.email }).from(contacts)
+    .where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, contactId))).limit(1);
+  const known = contactAddresses(c?.email);
+  if (input.to.length === 0 || input.to.some((a) => !known.has(a.trim().toLowerCase()))) throw refuse('not_on_record');
+}
+
 function outboxGone(): AppError {
   return new AppError(404, 'That message is no longer in the Outbox', 'OUTBOX_ITEM_NOT_FOUND');
 }
@@ -246,10 +279,12 @@ export async function emailSalesDocument(
     await claimIdempotency(tx);
     const [pre] = await tx.select({
       id: transactions.id, txnType: transactions.txnType, status: transactions.status, companyId: transactions.companyId,
+      contactId: transactions.contactId,
     }).from(transactions).where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, invoiceId))).limit(1);
     if (!pre || pre.status === 'deleted' || ledger.inOtherCompany(pre, companyId)) throw docNotFound(txnType);
     assertDocType(pre, txnType);
     if (pre.status === 'void') throw voidRefusal(txnType);
+    await assertAgentRecipients(tx, tenantId, pre.contactId, input);
     if (input.outboxId) {
       const [queued] = await tx.select({ id: formEmailQueue.id }).from(formEmailQueue)
         .where(and(
@@ -298,6 +333,8 @@ const itemColumns = {
   subject: formEmailQueue.subject,
   body: formEmailQueue.body,
   userId: formEmailQueue.userId,
+  origin: formEmailQueue.origin,
+  actionId: formEmailQueue.actionId,
   createdAt: formEmailQueue.createdAt,
 };
 
@@ -325,6 +362,8 @@ function statementQueueQuery(tenantId: string, companyId?: string, id?: string) 
     subject: customerStatementEmailQueue.subject,
     body: customerStatementEmailQueue.body,
     userId: customerStatementEmailQueue.userId,
+    origin: customerStatementEmailQueue.origin,
+    actionId: customerStatementEmailQueue.actionId,
     createdAt: customerStatementEmailQueue.createdAt,
   }).from(customerStatementEmailQueue)
     .leftJoin(customerStatements, and(eq(customerStatements.tenantId, customerStatementEmailQueue.tenantId), eq(customerStatements.id, customerStatementEmailQueue.customerStatementId)))
@@ -348,19 +387,28 @@ export type OutboxKind = 'transaction' | 'credit_memo' | 'sales_receipt' | 'cust
 export const OUTBOX_KINDS = ['transaction', 'credit_memo', 'sales_receipt', 'customer_statement'] as const;
 
 /** An Outbox row (U-127; U-140 adds kind and customerStatementId; U-144 the credit_memo and sales_receipt kinds). */
-export type OutboxItem = Omit<QueueRow, 'transactionId'> & {
+export type OutboxItem = Omit<QueueRow, 'transactionId' | 'origin' | 'actionId'> & {
   transactionId: string | null; kind: OutboxKind; customerStatementId: string | null;
+  /** A11 security review 2 (SF1): set when an AI connection queued the message. */
+  queuedByAi: { connectionId: string; actionId: string | null } | null;
 };
 function formKind(txnType: string | null): OutboxKind {
   if (txnType === 'credit_memo') return 'credit_memo';
   if (txnType === 'cash_sale') return 'sales_receipt';
   return 'transaction';
 }
-const fromForm = (r: QueueRow): OutboxItem => ({ ...r, kind: formKind(r.txnType), customerStatementId: null });
+/** A11 security review 2 (SF1): the AI connection that queued the row (null for a person's). */
+function queuedBy(origin: string | null, actionId: string | null): { connectionId: string; actionId: string | null } | null {
+  return origin?.startsWith('mcp:') ? { connectionId: origin.slice(4), actionId } : null;
+}
+const fromForm = ({ origin, actionId, ...r }: QueueRow): OutboxItem => ({
+  ...r, kind: formKind(r.txnType), customerStatementId: null, queuedByAi: queuedBy(origin, actionId),
+});
 const fromStatement = (r: StatementQueueRow): OutboxItem => ({
   id: r.id, transactionId: null, txnNumber: r.txnNumber ?? null, txnType: 'customer_statement', txnStatus: null,
   contactName: r.contactName ?? null, to: r.to, cc: r.cc, bcc: r.bcc, subject: r.subject, body: r.body, userId: r.userId,
   createdAt: r.createdAt, kind: 'customer_statement', customerStatementId: r.customerStatementId,
+  queuedByAi: queuedBy(r.origin, r.actionId),
 });
 
 /** GET /forms/email-queue: the company's Outbox (forms and statements), oldest first. */
@@ -402,6 +450,8 @@ export async function queueSalesDocumentEmail(
     await claimIdempotency(tx);
     const row = await lockDocument(tx, tenantId, txnType, invoiceId, companyId);
     if (row.status === 'void') throw voidRefusal(txnType);
+    await assertAgentRecipients(tx, tenantId, row.contactId, input);
+    const principal = auditPrincipalColumns();
     const [item] = await tx.insert(formEmailQueue).values({
       tenantId,
       companyId: row.companyId ?? companyId ?? null,
@@ -412,6 +462,8 @@ export async function queueSalesDocumentEmail(
       subject: oneLine(input.subject),
       body: input.body,
       userId: userId ?? null,
+      origin: principal.origin,
+      actionId: principal.origin ? principal.actionId : null,
     }).returning({ id: formEmailQueue.id });
     await recordIdempotentEntity(tx, 'form_email_queue', item!.id);
     await auditLog(tenantId, 'create', 'form_email_queue', item!.id, null, {

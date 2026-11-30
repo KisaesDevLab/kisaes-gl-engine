@@ -65,6 +65,8 @@ mcpConnectionsRouter.post('/', companyContext, validate(createConnectionSchema),
   summary: 'Create an AI connection: an agent user and its API key (agent-principal-v1)',
   description: 'Session only, team_management. The key (apiKey) is returned once and never again. The agent cannot sign in; '
     + 'its role is read live on every request. 400 AGENT_TEMPLATE_ROLE when templateId is sent without role bookkeeper. '
+    + '400 AGENT_ROLE_OWNER for role owner: an AI connection is never an owner (security review 2 M6; also refused at a Team role '
+    + 'change; one given owner before is checked as accountant). '
     + 'The connection is bound to the company named by X-Company-Id (agent-allow-list-v1): every request it makes runs there.',
   tags: ['mcp-connections'],
   response: z.object({ connection: connectionView, apiKey: z.string() }),

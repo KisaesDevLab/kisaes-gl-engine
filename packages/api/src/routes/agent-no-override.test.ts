@@ -110,7 +110,7 @@ beforeAll(async () => {
   ownerJwt = jwt.sign({ userId: ownerId, tenantId, role: 'owner', isSuperAdmin: true }, env.JWT_SECRET, { expiresIn: '30m' });
   bankId = (await q<{ id: string }>(`SELECT id FROM accounts WHERE tenant_id = $1 AND detail_type = 'bank' AND is_active ORDER BY account_number LIMIT 1`, [tenantId]))[0]!.id;
   revenueId = (await q<{ id: string }>(`SELECT id FROM accounts WHERE tenant_id = $1 AND account_type = 'revenue' AND is_active AND is_system IS NOT TRUE ORDER BY account_number LIMIT 1`, [tenantId]))[0]!.id;
-  const m = await call('POST', '/api/v1/mcp-connections', { name: 'Claude', role: 'owner' });
+  const m = await call('POST', '/api/v1/mcp-connections', { name: 'Claude', role: 'accountant' });
   expect(m.status, JSON.stringify(m.json)).toBe(201);
   agent = { id: m.json['connection'].id, key: m.json['apiKey'] };
   // U-300 (mcp-store-v1): MCP starts off; these tests run with every switch on and no review.

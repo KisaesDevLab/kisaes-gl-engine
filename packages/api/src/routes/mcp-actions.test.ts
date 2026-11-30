@@ -77,7 +77,7 @@ async function propose(agent: { key: string }, steps: unknown[], summary = 'Add 
 }
 
 async function mintAgent(name: string): Promise<{ id: string; key: string }> {
-  const m = await call('POST', '/api/v1/mcp-connections', { name, role: 'owner' });
+  const m = await call('POST', '/api/v1/mcp-connections', { name, role: 'accountant' });
   expect(m.status, JSON.stringify(m.json)).toBe(201);
   const a = { id: m.json['connection'].id as string, key: m.json['apiKey'] as string };
   agents.push(a);
@@ -235,6 +235,27 @@ describe('propose: class x switch x review -> status', () => {
     expect(code(human)).toBe('MCP_AGENT_ONLY');
     const big = await propose(agents[0]!, [{ method: 'POST', path: '/api/v1/contacts', body: JSON.stringify({ contactType: 'vendor', displayName: 'x', notes: 'n'.repeat(300_000) }) }]);
     expect([big.status, code(big)]).toEqual([413, 'MCP_PAYLOAD_TOO_LARGE']);
+  });
+
+  it('refuses a body that repeats a key at any level or is not an object (security review 2 SF2)', async () => {
+    await setSettings(ALL_ON);
+    const je = (lines: string) => `{"txnType":"journal_entry","txnDate":"2026-01-02","memo":"m","lines":[${lines}]}`;
+    for (const [body, reason] of [
+      ['{"contactType":"vendor","displayName":"A","displayName":"B"}', 'body_dup_key'],
+      [je('{"accountId":"x","debit":"1.00","debit":"100.00"},{"accountId":"y","credit":"1.00"}'), 'body_dup_key'],
+      ['{"contactType":"vendor","display\\"Name":"A","display\\u0022Name":"B"}', 'body_dup_key'],
+      ['{"contactType":"vendor","displayName":"A","display\\u004eame":"B"}', 'body_dup_key'],
+      ['["contactType"]', 'body_not_object'],
+      ['"vendor"', 'body_not_object'],
+      ['{"a":1}x', 'body_not_json'],
+    ] as const) {
+      const r = await propose(agents[0]!, [{ method: 'POST', path: '/api/v1/contacts', body }]);
+      expect([r.status, code(r), details(r)['reason']], body).toEqual([400, 'MCP_BAD_STEP', reason]);
+    }
+    // The same key in sibling objects (two lines) is fine.
+    const ok = await propose(agents[0]!, [{ method: 'POST', path: '/api/v1/transactions',
+      body: je('{"accountId":"x","debit":"1.00"},{"accountId":"y","credit":"1.00"}') }]);
+    expect(ok.status, JSON.stringify(ok.json)).toBe(201);
   });
 
   it('an agent sees only its own rows; a person sees the company', async () => {

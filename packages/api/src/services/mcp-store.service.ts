@@ -24,13 +24,14 @@
 
 import crypto from 'node:crypto';
 import type { Request } from 'express';
-import { and, eq, getTableColumns, getTableName, is, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, getTableColumns, getTableName, is, isNull, or, sql, type AnyColumn, type SQL } from 'drizzle-orm';
 import { PgTable } from 'drizzle-orm/pg-core';
 import { can, type PermissionAction, type ResourceKey } from '@kis-books/shared';
 import { db, type DbOrTx, type Tx } from '../db/index.js';
 import { auditLog } from '../middleware/audit.js';
 import { resolvePermissionsForRequest } from '../middleware/permission.js';
 import { AppError } from '../utils/errors.js';
+import { scanJsonKeys } from '../utils/json-dup-keys.js';
 import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
 import { mcpAgentRuleOf, type McpActionClass, type McpStepKind } from '../desktop/route-classes.js';
 import { hiddenAccountIdsFor, sensitiveAccountError, transactionsTouchingHidden } from './visibility.js';
@@ -299,6 +300,8 @@ export interface StoredStep {
   /** Upload steps (E2/S2): the file bytes' SHA-256 and the non-file form fields; bodySha256 = multipartSha(fileFields, fileSha256). */
   fileSha256?: string | null;
   fileFields?: Record<string, string> | null;
+  /** Security review 2 (M8): an edit / Delete-Void step of an existing record whose old values are not in `before`. */
+  beforeUnavailable?: true;
 }
 
 type ActionRow = {
@@ -518,10 +521,15 @@ export interface ProposeStepInput {
  * attachableId, ...) together with the file bytes' hash. A step stored before
  * this (no fileSha256) can never match, so it is refused rather than applied
  * to a record chosen at apply time.
+ *
+ * Security review 2 (M5), version 2: the file name is bound too
+ * (`{"v":2,"fields":[...],"file":"<sha>","name":"<file name>"}`); the upload
+ * must carry exactly the proposed name. A step stored with version 1 no
+ * longer matches (409 MCP_ACTION_MISMATCH body; propose it again).
  */
-export function multipartSha(fields: Readonly<Record<string, string>>, fileSha256: string): string {
+export function multipartSha(fields: Readonly<Record<string, string>>, fileSha256: string, fileName: string): string {
   const sorted = Object.keys(fields).sort().map((k) => [k, fields[k]]);
-  return sha256Hex(Buffer.from(JSON.stringify({ v: 1, fields: sorted, file: fileSha256 }), 'utf8'));
+  return sha256Hex(Buffer.from(JSON.stringify({ v: 2, fields: sorted, file: fileSha256, name: fileName }), 'utf8'));
 }
 
 export interface ProposeInput {
@@ -585,14 +593,21 @@ export function buildSteps(input: ProposeInput): { steps: StoredStep[]; classes:
     if (s.file) {
       if (s.body != null) throw badStep(i, 'body_and_file');
       if (!SHA_RE.test(s.file.sha256)) throw badStep(i, 'file_sha');
+      // M5: the file name is bound with the bytes and the fields.
+      if (typeof s.file.name !== 'string' || s.file.name.length === 0) throw badStep(i, 'file_name');
       contentType = 'multipart';
       fileSha256 = s.file.sha256.toLowerCase();
       fileFields = { ...(s.file.fields ?? {}) };
       // The record the file lands on is part of what is accepted (and of the visibility check).
       collectIds(fileFields, all, accounts);
-      bodySha256 = multipartSha(fileFields, fileSha256);
-      fileName = s.file.name ?? null;
+      fileName = s.file.name;
+      bodySha256 = multipartSha(fileFields, fileSha256, fileName);
     } else if (s.body != null && s.body.length > 0) {
+      // Security review 2 SF2: one value per key at every level (JSON.parse keeps the last; a review may show the first).
+      const scan = scanJsonKeys(s.body);
+      if (scan === 'invalid') throw badStep(i, 'body_not_json');
+      if (scan === 'not_object') throw badStep(i, 'body_not_object');
+      if (scan === 'dup_key') throw badStep(i, 'body_dup_key');
       let parsed: unknown;
       try { parsed = JSON.parse(s.body); } catch { throw badStep(i, 'body_not_json'); }
       collectIds(parsed, all, accounts);
@@ -672,46 +687,127 @@ async function tableNamed(name: string): Promise<PgTable | null> {
 }
 
 /**
+ * Security review 2 (M8): how the engine reads the old values of a record an
+ * agent edits or voids. `table` holds the record (its `id` is the path id);
+ * `lines` its child rows, which fill the edit body's array `keys` (the first
+ * one the body uses), one object per row in line order, restricted to the
+ * keys the body's own line objects use (all columns when none match);
+ * `pluck` turns each row into one column's value (a list of ids).
+ */
+export interface BeforeReader {
+  table: string;
+  lines?: { table: string; fk: string; keys: readonly string[]; order?: string; pluck?: string; skipIf?: string };
+}
+
+const TXN_READER: BeforeReader = {
+  table: 'transactions',
+  lines: { table: 'journal_lines', fk: 'transactionId', keys: ['lines'], order: 'lineOrder', skipIf: 'isVoidReversal' },
+};
+
+/** Path prefix (after /api/v1/) -> reader; the longest prefix wins. Every edit / Delete-Void agent rule must match one (guard test). */
+const BEFORE_READERS: ReadonlyArray<readonly [string, BeforeReader]> = [
+  ['accounts/', { table: 'accounts' }],
+  ['contacts/', { table: 'contacts' }],
+  ['items/', { table: 'items' }],
+  ['price-levels/', { table: 'price_levels', lines: { table: 'price_level_items', fk: 'priceLevelId', keys: ['items', 'prices', 'lines'] } }],
+  ['unit-sets/', { table: 'unit_sets', lines: { table: 'unit_set_units', fk: 'unitSetId', keys: ['units', 'lines'] } }],
+  ['tags/transactions/', { table: 'transactions', lines: { table: 'transaction_tags', fk: 'transactionId', keys: ['tagIds'], pluck: 'tagId' } }],
+  ['tags/', { table: 'tags' }],
+  ...['transactions/', 'checks/', 'bills/', 'bill-payments/', 'vendor-credits/', 'invoices/', 'payments/', 'credit-memos/',
+    'sales-receipts/', 'inventory/adjustments/'].map((p) => [p, TXN_READER] as const),
+  ['sales-tax/agencies/', { table: 'sales_tax_agencies' }],
+  ['sales-tax/codes/', { table: 'sales_tax_codes' }],
+  ['sales-tax/items/', { table: 'sales_tax_items' }],
+  ['sales-tax/exemptions/', { table: 'contact_tax_exemptions' }],
+  ['daily-sales/entries/', { table: 'daily_sales_entries', lines: { table: 'daily_sales_entry_values', fk: 'entryId', keys: ['values', 'lines'] } }],
+  ['practice/conditional-rules/', { table: 'conditional_rules' }],
+  ['banking/reconciliations/', { table: 'reconciliations', lines: { table: 'reconciliation_lines', fk: 'reconciliationId', keys: ['lines'] } }],
+  ['banking/statement-lines/', { table: 'bank_statement_lines' }],
+  ['document-drafts/', { table: 'document_drafts' }],
+  ['attachments/', { table: 'attachments' }],
+];
+
+/** The reader of an agent rule template (`PUT /api/v1/bills/{id}`); null when none is listed. */
+export function beforeReaderOf(template: string): BeforeReader | null {
+  const path = template.slice(template.indexOf(' ') + 1).replace(/^\/api\/v1\//, '');
+  let best: readonly [string, BeforeReader] | null = null;
+  for (const r of BEFORE_READERS) if (path.startsWith(r[0]) && (!best || r[0].length > best[0].length)) best = r;
+  return best ? best[1] : null;
+}
+
+const LINE_NEVER = new Set([...NEVER_BEFORE, 'transactionId', 'priceLevelId', 'unitSetId', 'entryId', 'reconciliationId']);
+
+/**
  * A11 security review S3: `before` is built by the engine, never taken from
  * the agent. For the change's first edit or Delete/Void step that names an
- * existing record, the record is read now (in `tx`): the table named by the
- * route (`/a/b-c/{id}` -> `a_b_c`), else `transactions`. Its value is a flat
- * JSON object in the edit body's own shape: the fields the step's body sets
- * (as stored, camelCase), or for a Delete/Void step (void, inactivate) a
- * few header fields. Null when no step names an existing record. A person's
- * undo of an edit PUTs exactly these fields back (plus expectedUpdatedAt).
+ * existing record, the record is read now (in `tx`) with its template's
+ * reader (BEFORE_READERS, M8): a flat JSON object in the edit body's own
+ * shape, the fields the step's body sets (as stored, camelCase) plus, for a
+ * body with lines, the old lines; for a Delete/Void step (void, inactivate)
+ * a few header fields. Null when no step names an existing record. Every
+ * other edit / Delete-Void step naming an existing record (no reader, record
+ * not found, or not the first) is marked `beforeUnavailable: true` so the
+ * review can say its old values are not shown. A person's undo of an edit
+ * PUTs these fields back (plus expectedUpdatedAt).
  */
-export async function engineBefore(tx: Tx, tenantId: string, companyId: string, steps: readonly StoredStep[]): Promise<string | null> {
+export async function engineBefore(tx: Tx, tenantId: string, companyId: string, steps: StoredStep[]): Promise<string | null> {
+  let before: string | null = null;
   for (const s of steps) {
     if (s.cls !== 'edit' && s.cls !== 'deleteVoid') continue;
     const segs = s.path.split('?')[0]!.split('/').filter(Boolean);
     const at = segs.findIndex((seg) => UUID_RE.test(seg));
     if (at < 0 || segs.slice(0, at).some((seg) => seg.includes('{'))) continue;
-    const id = segs[at]!.toLowerCase();
-    const derived = segs.slice(2, at).join('_').replace(/-/g, '_');
-    let row: Record<string, unknown> | undefined;
-    for (const name of [derived, 'transactions']) {
-      const t = await tableNamed(name);
-      const cols = t ? getTableColumns(t) : null;
-      if (!t || !cols || !('id' in cols) || !('tenantId' in cols)) continue;
-      // The action's company only (a table with company_id); tenant-wide rows (null company) stay readable.
-      const companyCol = cols['companyId'];
-      const found = await tx.select().from(t)
-        .where(and(eq(cols['id']!, id), eq(cols['tenantId']!, tenantId),
-          companyCol ? or(eq(companyCol, companyId), isNull(companyCol)) : undefined)).limit(1);
-      row = found[0] as Record<string, unknown> | undefined;
-      if (row) break;
-    }
-    if (!row) continue;
-    let edited: unknown = null;
-    try { edited = s.cls === 'edit' && s.body ? JSON.parse(s.body) : null; } catch { edited = null; }
-    const keys = edited && typeof edited === 'object' && !Array.isArray(edited)
-      ? Object.keys(edited as Record<string, unknown>) : HEADER_FIELDS;
-    const out: Record<string, unknown> = {};
-    for (const k of keys) if (!NEVER_BEFORE.has(k) && k in row) out[k] = row[k] ?? null;
-    return JSON.stringify(out);
+    const reader: BeforeReader | null = before === null ? beforeReaderOf(s.template) : null;
+    const built: string | null = reader ? await readBefore(tx, tenantId, companyId, reader, segs[at]!.toLowerCase(), s) : null;
+    if (built === null) { s.beforeUnavailable = true; continue; }
+    before = built;
   }
-  return null;
+  return before;
+}
+
+async function scopedRows(tx: Tx, tableName: string, where: (cols: Record<string, AnyColumn>) => SQL | undefined, tenantId: string,
+  companyId: string, order?: string): Promise<Array<Record<string, unknown>> | null> {
+  const t = await tableNamed(tableName);
+  const cols = t ? getTableColumns(t) as Record<string, AnyColumn> : null;
+  if (!t || !cols || !('tenantId' in cols)) return null;
+  // The action's company only (a table with company_id); tenant-wide rows (null company) stay readable.
+  const companyCol = cols['companyId'];
+  const q = tx.select().from(t).where(and(where(cols), eq(cols['tenantId']!, tenantId),
+    companyCol ? or(eq(companyCol, companyId), isNull(companyCol)) : undefined));
+  const rows = order && cols[order] ? await q.orderBy(asc(cols[order]!)).limit(500) : await q.limit(500);
+  return rows as Array<Record<string, unknown>>;
+}
+
+async function readBefore(tx: Tx, tenantId: string, companyId: string, reader: BeforeReader, id: string, s: StoredStep): Promise<string | null> {
+  const head = await scopedRows(tx, reader.table, (c) => (c['id'] ? eq(c['id'], id) : undefined), tenantId, companyId);
+  const row = head?.[0];
+  if (!row) return null;
+  let edited: unknown = null;
+  try { edited = s.cls === 'edit' && s.body ? JSON.parse(s.body) : null; } catch { edited = null; }
+  const body = edited && typeof edited === 'object' && !Array.isArray(edited) ? edited as Record<string, unknown> : null;
+  const out: Record<string, unknown> = {};
+  for (const k of body ? Object.keys(body) : HEADER_FIELDS) if (!NEVER_BEFORE.has(k) && k in row) out[k] = row[k] ?? null;
+  const l = reader.lines;
+  const key = l && body ? l.keys.find((k) => Array.isArray(body[k])) : undefined;
+  if (l && key) {
+    const rows = await scopedRows(tx, l.table, (c) => (c[l.fk] ? eq(c[l.fk]!, id) : undefined), tenantId, companyId, l.order);
+    if (rows) {
+      const live = l.skipIf ? rows.filter((r) => r[l.skipIf!] !== true) : rows;
+      if (l.pluck) out[key] = live.map((r) => r[l.pluck!] ?? null);
+      else {
+        const used = new Set<string>();
+        for (const x of body![key] as unknown[]) if (x && typeof x === 'object') for (const k of Object.keys(x)) used.add(k);
+        const pick = (r: Record<string, unknown>) => {
+          const keys = [...used].filter((k) => k in r && !LINE_NEVER.has(k));
+          const o: Record<string, unknown> = {};
+          for (const k of keys.length > 0 ? keys : Object.keys(r).filter((k) => !LINE_NEVER.has(k))) o[k] = r[k] ?? null;
+          return o;
+        };
+        out[key] = live.map(pick);
+      }
+    }
+  }
+  return JSON.stringify(out);
 }
 
 export async function propose(req: Request, input: ProposeInput): Promise<ActionView> {

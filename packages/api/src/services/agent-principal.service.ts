@@ -33,6 +33,16 @@ import { bumpGeneration, revokeConnectionActions } from './mcp-store.service.js'
 export const AGENT_ROLES = ['owner', 'accountant', 'bookkeeper', 'readonly'] as const;
 export type AgentRole = typeof AGENT_ROLES[number];
 
+/**
+ * A11 security review 2 (M6): an AI connection is never an owner, at create
+ * or at a role change (400 AGENT_ROLE_OWNER). 'owner' stays in AGENT_ROLES
+ * only so the request schema is unchanged; an agent given it before is
+ * checked as an accountant (middleware/api-key-auth.ts).
+ */
+export function agentOwnerRefused(): AppError {
+  return AppError.badRequest('An AI connection cannot be an owner. Choose Accountant, Bookkeeper or View only.', 'AGENT_ROLE_OWNER');
+}
+
 export interface MintAgentInput {
   name: string;
   /** U-299 (S10): the one company the connection works in (the minting Admin's current company). */
@@ -79,6 +89,7 @@ export async function mintAgentPrincipal(
   if (!(AGENT_ROLES as readonly string[]).includes(input.role)) {
     throw AppError.badRequest(`Role must be one of: ${AGENT_ROLES.join(', ')}`, 'AGENT_ROLE_INVALID');
   }
+  if (input.role === 'owner') throw agentOwnerRefused();
   if (input.templateId) {
     if (input.role !== 'bookkeeper') {
       throw AppError.badRequest('A permission template needs the bookkeeper role.', 'AGENT_TEMPLATE_ROLE');

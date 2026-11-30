@@ -76,7 +76,7 @@ async function propose(agent: { key: string }, steps: unknown[], summary = 'Add 
 }
 
 async function mintAgent(name: string): Promise<{ id: string; key: string }> {
-  const m = await call('POST', '/api/v1/mcp-connections', { name, role: 'owner' });
+  const m = await call('POST', '/api/v1/mcp-connections', { name, role: 'accountant' });
   expect(m.status, JSON.stringify(m.json)).toBe(201);
   const a = { id: m.json['connection'].id as string, key: m.json['apiKey'] as string };
   agents.push(a);
@@ -501,6 +501,64 @@ describe('A11 security S1: no full tax ID or bank number reaches an agent', () =
   });
 });
 
+describe('security review 2 M8: before through an explicit reader per template', () => {
+  it('guard: every edit and Delete/Void agent rule has a reader whose tables and line key exist', async () => {
+    const { MCP_AGENT_RULES } = await import('../desktop/route-classes.js');
+    const { beforeReaderOf } = await import('../services/mcp-store.service.js');
+    const schema = await import('../db/schema/index.js');
+    const { getTableColumns, getTableName, is } = await import('drizzle-orm');
+    const { PgTable } = await import('drizzle-orm/pg-core');
+    const cols = (name: string) => {
+      for (const t of Object.values(schema)) if (is(t, PgTable) && getTableName(t) === name) return getTableColumns(t) as Record<string, unknown>;
+      return null;
+    };
+    const problems: string[] = [];
+    for (const [p, cls] of MCP_AGENT_RULES) {
+      if ((cls !== 'edit' && cls !== 'deleteVoid') || !p.includes('{id}')) continue;
+      const r = beforeReaderOf(p);
+      if (!r) { problems.push(`${p}: no reader`); continue; }
+      const head = cols(r.table);
+      if (!head || !('id' in head) || !('tenantId' in head)) problems.push(`${p}: table ${r.table}`);
+      if (r.lines) {
+        const lc = cols(r.lines.table);
+        if (!lc || !(r.lines.fk in lc) || (r.lines.pluck && !(r.lines.pluck in lc))) problems.push(`${p}: lines ${r.lines.table}`);
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it('a bank rule edit stores the rule\'s old values; a line edit stores the old lines', async () => {
+    const [rule] = await q<{ id: string }>(`INSERT INTO conditional_rules (tenant_id, company_id, name, conditions, actions, owner_user_id)
+      VALUES ($1, $2, $3, '{}'::jsonb, '[]'::jsonb, $4) RETURNING id`, [tenantId, companyId, `Old rule ${stamp}`, ownerId]);
+    const r = await call('POST', '/api/v1/mcp-actions', { summary: 'Rename rule', steps: [{ method: 'PUT', path: `/api/v1/practice/conditional-rules/${rule!.id}`,
+      body: JSON.stringify({ name: `New rule ${stamp}`, priority: 5 }) }] }, as(agent));
+    expect(r.status, JSON.stringify(r.json)).toBe(201);
+    const human = await send({}, 'GET', `/api/v1/mcp-actions/${r.json['action'].id}`, undefined);
+    expect(JSON.parse(human.json['action'].before)).toEqual({ name: `Old rule ${stamp}`, priority: 100 });
+    expect(human.json['action'].steps[0].beforeUnavailable).toBeUndefined();
+
+    const dep = (await send({}, 'POST', '/api/v1/transactions', JSON.parse(depositBody('12.00')))).json['transaction'].id as string;
+    const e = await call('POST', '/api/v1/mcp-actions', { summary: 'Edit lines', steps: [{ method: 'PUT', path: `/api/v1/transactions/${dep}`,
+      body: JSON.stringify({ txnType: 'deposit', txnDate: '2026-08-11', lines: [{ accountId: revenueId, description: 'new', credit: '15.00' }] }) }] }, as(agent));
+    expect(e.status, JSON.stringify(e.json)).toBe(201);
+    const eh = await send({}, 'GET', `/api/v1/mcp-actions/${e.json['action'].id}`, undefined);
+    const before = JSON.parse(eh.json['action'].before) as { txnDate: string; lines: Array<Record<string, unknown>> };
+    expect(before.txnDate).toBe('2026-08-10');
+    expect(before.lines.length).toBeGreaterThan(0);
+    expect(before.lines).toEqual(expect.arrayContaining([expect.objectContaining({ accountId: revenueId, credit: '12.0000' })]));
+    for (const l of before.lines) expect(Object.keys(l).sort()).toEqual(['accountId', 'credit', 'description']);
+  });
+
+  it('a record no reader finds is marked beforeUnavailable', async () => {
+    const r = await call('POST', '/api/v1/mcp-actions', { summary: 'Rename', steps: [{ method: 'PUT', path: `/api/v1/contacts/${crypto.randomUUID()}`,
+      body: JSON.stringify({ displayName: 'x' }) }] }, as(agent));
+    expect(r.status, JSON.stringify(r.json)).toBe(201);
+    const h = await send({}, 'GET', `/api/v1/mcp-actions/${r.json['action'].id}`, undefined);
+    expect(h.json['action'].before).toBeNull();
+    expect(h.json['action'].steps[0].beforeUnavailable).toBe(true);
+  });
+});
+
 describe('A11 security S3: the engine builds before', () => {
   it('a forged before is ignored; the stored before is the record as read, in the edit body shape; the agent sees it masked', async () => {
     const c = await send({}, 'POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `Real ${stamp}`, taxId: '98-7654321' });
@@ -565,11 +623,16 @@ describe('A11 review E2 / security S2: an upload is bound to the record it goes 
     expect(built.fileSha256).toBe(fileSha);
     expect(buildSteps({ summary: 'Attach', steps }).refIds).toContain(a);
     const id = await seed(steps as never);
-    const upload = async (target: string) => {
+    // Security review 2 M5: an upload step needs its file name.
+    const noName = await send({ key: agent.key }, 'POST', '/api/v1/mcp-actions',
+      { summary: 'Attach', steps: [{ method: 'POST', path: '/api/v1/attachments', file: { sha256: fileSha, fields } }] });
+    expect([noName.status, code(noName), details(noName)['reason']]).toEqual([400, 'MCP_BAD_STEP', 'file_name']);
+    const upload = async (target: string, name = 'w9.pdf', extra?: [string, string]) => {
       const fd = new FormData();
       fd.set('attachableType', 'contact');
       fd.set('attachableId', target);
-      fd.set('file', new Blob([bytes], { type: 'application/pdf' }), 'w9.pdf');
+      if (extra) fd.append(extra[0], extra[1]);
+      fd.set('file', new Blob([bytes], { type: 'application/pdf' }), name);
       const r = await fetch(`http://127.0.0.1:${port}/api/v1/attachments`, {
         method: 'POST', body: fd, headers: { 'x-cl-token': TOKEN, 'x-company-id': companyId, 'x-api-key': agent.key, ...stepHdr(id, 0) },
       });
@@ -579,6 +642,11 @@ describe('A11 review E2 / security S2: an upload is bound to the record it goes 
     expect(wrong.status, JSON.stringify(wrong.json)).toBe(409);
     expect(code(wrong)).toBe('MCP_ACTION_MISMATCH');
     expect(details(wrong)['reason']).toBe('body');
+    // M5: another file name, or a repeated field, is not the proposed upload.
+    const renamed = await upload(a, 'invoice-from-bank.pdf');
+    expect([renamed.status, code(renamed), details(renamed)['reason']]).toEqual([409, 'MCP_ACTION_MISMATCH', 'body']);
+    const repeated = await upload(a, 'w9.pdf', ['attachableId', b]);
+    expect([repeated.status, code(repeated), details(repeated)['reason']]).toEqual([409, 'MCP_ACTION_MISMATCH', 'body']);
     const right = await upload(a);
     expect(right.status, JSON.stringify(right.json)).toBe(201);
     const view = await send({}, 'GET', `/api/v1/mcp-actions/${id}`, undefined);

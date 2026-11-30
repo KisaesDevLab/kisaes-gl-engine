@@ -29,6 +29,9 @@ export const AGENT_REDACTED_FIELDS: ReadonlySet<string> = new Set([
  */
 const BANK_PARENTS: ReadonlySet<string> = new Set(['checkSettings', 'check_settings']);
 
+/** Free text read from a document (bill capture `extraction.rawText`, OCR text): null for an agent. */
+export const AGENT_DROPPED_TEXT: ReadonlySet<string> = new Set(['rawText', 'raw_text', 'ocrText', 'ocr_text']);
+
 export function last4(v: unknown): string | null {
   if (typeof v !== 'string' && typeof v !== 'number') return null;
   const digits = String(v).replace(/\D/g, '');
@@ -52,6 +55,11 @@ export function redactForAgent(value: unknown, parent: string | null = null, dep
     const bank = parent !== null && BANK_PARENTS.has(parent) && (k === 'accountNumber' || k === 'account_number');
     if (AGENT_REDACTED_FIELDS.has(k) || bank) {
       out[suffix(k)] = last4(v);
+      continue;
+    }
+    if (AGENT_DROPPED_TEXT.has(k) && typeof v === 'string') {
+      // Security review 2 (item 8): full OCR text of a document can hold a tax ID or bank number in any form.
+      out[k] = null;
       continue;
     }
     if (k === 'before' && typeof v === 'string') {
@@ -87,4 +95,81 @@ export function redactAgentResponses(req: Request): void {
   res.clAgentRedact = true;
   const json = res.json.bind(res);
   res.json = ((body: unknown) => json(redactForAgent(body))) as typeof res.json;
+  refuseNonJsonForAgent(res);
+}
+
+const isJsonType = (ct: string) => /^application\/([a-z0-9.+-]*\+)?json\b/i.test(ct.trim());
+
+function headerArgType(args: unknown[]): string | undefined {
+  for (const a of args) {
+    if (!a || typeof a !== 'object') continue;
+    if (Array.isArray(a)) {
+      for (let i = 0; i + 1 < a.length; i += 2) if (String(a[i]).toLowerCase() === 'content-type') return String(a[i + 1]);
+      continue;
+    }
+    for (const [k, v] of Object.entries(a as Record<string, unknown>)) if (k.toLowerCase() === 'content-type') return String(v);
+  }
+  return undefined;
+}
+
+const hasBytes = (chunk: unknown) => chunk != null && typeof chunk !== 'function' && (chunk as { length?: number }).length !== 0;
+
+/**
+ * A11 security review 2 (M1), the backstop: redaction covers only JSON, so
+ * an agent never receives any other body (a CSV or PDF report, a file).
+ * The gate refuses those routes and formats up front (MCP_AGENT_REFUSED,
+ * MCP_FORMAT); should a handler still start a non-JSON body (a content type
+ * that is not JSON, or bytes with none), the body is dropped and the answer
+ * becomes 403 MCP_OFF_LIMITS {reason: 'not_json'}. Bodiless answers (204,
+ * HEAD) pass.
+ */
+export function refuseNonJsonForAgent(res: Response): void {
+  const r = res as Response & { clAgentNonJson?: boolean };
+  if (r.clAgentNonJson) return;
+  r.clAgentNonJson = true;
+  const origWriteHead = res.writeHead.bind(res) as (...a: unknown[]) => Response;
+  const origWrite = res.write.bind(res) as (...a: unknown[]) => boolean;
+  const origEnd = res.end.bind(res) as (...a: unknown[]) => Response;
+  let decided = false;
+  let blocked = false;
+  let sending = false;
+
+  const decide = (bytes: boolean, argType?: string) => {
+    if (decided || res.headersSent) return;
+    const ct = argType ?? (res.getHeader('content-type') as string | undefined);
+    if (ct !== undefined) { decided = true; blocked = !isJsonType(String(ct)); return; }
+    if (bytes) { decided = true; blocked = true; }
+  };
+  const sendBlock = () => {
+    if (sending) return;
+    sending = true;
+    for (const h of res.getHeaderNames()) if (h !== 'x-request-id') res.removeHeader(h);
+    const body = JSON.stringify({ error: {
+      message: 'An AI connection reads data only. A person can open files and printouts in ClientLedger.',
+      code: 'MCP_OFF_LIMITS', details: { reason: 'not_json' },
+    } });
+    res.statusCode = 403;
+    res.setHeader('content-type', 'application/json; charset=utf-8');
+    res.setHeader('content-length', Buffer.byteLength(body));
+    origEnd(body);
+  };
+
+  res.writeHead = ((...args: unknown[]) => {
+    if (sending) return origWriteHead(...args);
+    decide(false, headerArgType(args.slice(1)));
+    if (blocked) { sendBlock(); return res; }
+    return origWriteHead(...args);
+  }) as typeof res.writeHead;
+  res.write = ((...args: unknown[]) => {
+    if (sending) return false;
+    decide(hasBytes(args[0]));
+    if (blocked) { sendBlock(); return false; }
+    return origWrite(...args);
+  }) as typeof res.write;
+  res.end = ((...args: unknown[]) => {
+    if (sending) return res;
+    decide(hasBytes(args[0]));
+    if (blocked) { sendBlock(); return res; }
+    return origEnd(...args);
+  }) as typeof res.end;
 }

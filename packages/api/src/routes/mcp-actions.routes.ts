@@ -84,6 +84,7 @@ const stepView = z.object({
   contentType: z.enum(['json', 'multipart', 'none']),
   bodySha256: z.string().describe('SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {"v":1,"fields":[[name,value]...sorted],"file":"<fileSha256>"} JSON text).'),
   fileSha256: z.string().nullable().optional().describe('Multipart (E2/S2): SHA-256 of the file bytes.'),
+  beforeUnavailable: z.literal(true).optional().describe('Security review 2 (M8): this step names an existing record whose old values are not in `before`; the review says "Old values not available".'),
   fileFields: z.record(z.string()).nullable().optional().describe('Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId).'),
   body: z.string().nullable().optional().describe('The exact body text to send; only on one row reads.'),
   fileName: z.string().nullable(),
@@ -117,7 +118,8 @@ export const proposeSchema = z.object({
     body: z.string().nullable().optional().describe('The exact JSON text the bridge will send (amounts as strings).'),
     file: z.object({
       sha256: z.string().regex(/^[0-9a-f]{64}$/).describe('SHA-256 of the file bytes'),
-      name: z.string().max(255).nullable().optional(),
+      name: z.string().max(255).nullable().optional()
+        .describe('The upload\'s file name; required for an upload (400 MCP_BAD_STEP file_name) and bound with the bytes and fields: the upload must carry exactly this name (security review 2 M5).'),
       fields: z.record(z.string().max(100), z.string().max(2000)).refine((f) => Object.keys(f).length <= 20, 'at most 20 fields')
         .nullable().optional()
         .describe('E2/S2: every non-file form field the upload sends (attachableType, attachableId, ...), bound with the file: the request must carry exactly these, or 409 MCP_ACTION_MISMATCH reason body.'),

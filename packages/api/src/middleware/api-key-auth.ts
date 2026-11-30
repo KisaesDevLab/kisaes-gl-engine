@@ -64,6 +64,9 @@ export async function apiKeyAuth(req: Request, _res: Response, next: NextFunctio
       boundCompanyId: record.allowedCompanies ?? null,
     });
     role = access!.role || owner.role;
+    // A11 security review 2 (M6): an agent is never an owner. One given the role before this is checked as the
+    // next role down (accountant: the same book rights, none of the owner-only powers); no data is migrated.
+    if (role === 'owner') role = 'accountant';
   } else {
     if (!record.isActive) {
       throw AppError.unauthorized('API key has been revoked');

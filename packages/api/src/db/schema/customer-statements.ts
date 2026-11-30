@@ -64,6 +64,9 @@ export const customerStatementEmailQueue = pgTable('customer_statement_email_que
   subject: varchar('subject', { length: 500 }).notNull().default(''),
   body: text('body').notNull().default(''),
   userId: uuid('user_id'),
+  // A11 security review 2 (0295): set when an AI connection queued the message (as audit_log).
+  origin: varchar('origin', { length: 80 }),
+  actionId: uuid('action_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   companyIdx: index('idx_cs_email_queue_company').on(t.tenantId, t.companyId, t.createdAt),

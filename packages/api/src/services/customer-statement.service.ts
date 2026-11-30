@@ -37,6 +37,7 @@ import { arOpenItemsAsOf, ageOpenItems, daysBetween, type OpenItem } from './ar-
 import { addressLinesFromParts } from './check-address.js';
 import * as documentNumbers from './document-number.service.js';
 import { claimIdempotency, recordIdempotentEntity } from './idempotency.service.js';
+import { auditPrincipalColumns } from './principal-context.js';
 
 const Decimal = DecimalLib.default || DecimalLib;
 type DecimalValue = InstanceType<typeof Decimal>;
@@ -330,6 +331,7 @@ export async function emailStatement(tenantId: string, id: string, input: Statem
   const mail = await import('./invoice-email.service.js');
   await mail.sendFormEmail(tenantId, companyId, input, async (tx) => {
     const row = await loadStatement(tx, tenantId, id, companyId, true);
+    await mail.assertAgentRecipients(tx, tenantId, row.contactId, input);
     if (input.outboxId) {
       const [q] = await tx.select({ id: customerStatementEmailQueue.id }).from(customerStatementEmailQueue)
         .where(and(eq(customerStatementEmailQueue.tenantId, tenantId), eq(customerStatementEmailQueue.id, input.outboxId),
@@ -355,10 +357,15 @@ export async function queueStatementEmail(
   const itemId = await db.transaction(async (tx) => {
     await claimIdempotency(tx);
     const row = await loadStatement(tx, tenantId, id, companyId, true);
+    const mail = await import('./invoice-email.service.js');
+    // A11 security review 2 (SF1): an AI connection mails only the customer's own addresses.
+    await mail.assertAgentRecipients(tx, tenantId, row.contactId, input);
+    const principal = auditPrincipalColumns();
     const [item] = await tx.insert(customerStatementEmailQueue).values({
       tenantId, companyId: row.companyId, customerStatementId: id,
       toAddresses: input.to.map((a) => a.trim()), ccAddresses: input.cc.map((a) => a.trim()), bccAddresses: input.bcc.map((a) => a.trim()),
       subject: input.subject.replace(/[\r\n]+/g, ' ').trim(), body: input.body, userId: userId ?? null,
+      origin: principal.origin, actionId: principal.origin ? principal.actionId : null,
     }).returning({ id: customerStatementEmailQueue.id });
     await recordIdempotentEntity(tx, 'form_email_queue', item!.id);
     await auditLog(tenantId, 'create', 'customer_statement_email_queue', item!.id, null, {
