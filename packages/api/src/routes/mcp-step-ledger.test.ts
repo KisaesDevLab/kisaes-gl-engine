@@ -681,4 +681,52 @@ describe('every ledger rule records a step', () => {
     expect(__mcpStepDiagnostics.unrecorded).toEqual([]);
     expect(__idempotencyDiagnostics.unclaimed).toEqual([]);
   });
+
+  // A11 review E3: every `ledger` rule is either run above (here or in the Delete/Void test) or listed here
+  // with why it is not yet; a new ledger rule fails this test until it is one or the other. These still rely on
+  // claimIdempotency recording the step first (idempotency.routes.test.ts forbids unclaimed 2xx on keyed routes);
+  // the watchResponse fallback would show as __mcpStepDiagnostics.unrecorded.
+  const DELETE_VOID_RUN = [
+    'POST /api/v1/transactions/{id}/void', 'DELETE /api/v1/transactions/{id}', 'POST /api/v1/bills/{id}/void',
+    'POST /api/v1/bill-payments/{id}/void', 'POST /api/v1/vendor-credits/{id}/void', 'POST /api/v1/invoices/{id}/void',
+    'POST /api/v1/payments/{id}/void',
+  ];
+  const NOT_YET: Record<string, string> = {
+    ...Object.fromEntries(['PUT /api/v1/transactions/{id}', 'PUT /api/v1/checks/{id}', 'PUT /api/v1/bills/{id}', 'PUT /api/v1/vendor-credits/{id}',
+      'PUT /api/v1/invoices/{id}', 'PUT /api/v1/payments/{id}', 'PUT /api/v1/credit-memos/{id}', 'PUT /api/v1/sales-receipts/{id}',
+      'PUT /api/v1/inventory/adjustments/{id}'].map((p) => [p, 'form edit: needs the whole form body of an existing record (fixture not written yet)'])),
+    ...Object.fromEntries(['POST /api/v1/bill-payments', 'POST /api/v1/vendor-credits', 'POST /api/v1/invoices', 'POST /api/v1/payments/receive',
+      'POST /api/v1/credit-memos', 'POST /api/v1/customer-refunds', 'POST /api/v1/sales-receipts', 'POST /api/v1/payments/write-off-recoveries']
+      .map((p) => [p, 'form create: run only as setup by a person here; agent fixture not written yet'])),
+    ...Object.fromEntries(['agencies', 'codes', 'exemptions', 'items'].flatMap((l) => [`POST /api/v1/sales-tax/${l}`, `PUT /api/v1/sales-tax/${l}/{id}`])
+      .map((p) => [p, 'sales tax list: needs agency/code setup fixtures'])),
+    'POST /api/v1/sales-tax/payments': 'needs tax owed for a closed filing period',
+    'POST /api/v1/unit-sets': 'unit set body fixture not written yet (PUT is run)',
+    'POST /api/v1/inventory/adjustments': 'needs an inventory item with stock',
+    'POST /api/v1/inventory/adjustments/{id}/void': 'needs an inventory adjustment (refused at propose: not reversible)',
+    'DELETE /api/v1/inventory/adjustments/{id}': 'needs an inventory adjustment (refused at propose: not reversible)',
+    'POST /api/v1/inventory/counts': 'needs an inventory item with stock',
+    'POST /api/v1/finance-charges/assess': 'needs overdue invoices and finance charge settings',
+    'POST /api/v1/daily-sales/entries/{id}/post': 'needs a complete daily sales draft (template lines and tenders)',
+    'POST /api/v1/daily-sales/entries/{id}/void': 'needs a posted daily sales entry (refused at propose: not reversible)',
+    'POST /api/v1/banking/feed/accept': 'needs imported bank feed rows',
+    'POST /api/v1/banking/reconciliations': 'run in reconciliation tests as a person; agent fixture not written yet',
+    'POST /api/v1/banking/reconciliations/{id}/complete': 'needs a balanced reconciliation',
+    'POST /api/v1/document-drafts': 'needs an uploaded document',
+    'POST /api/v1/document-drafts/{id}/convert': 'needs a ready draft with extracted fields',
+    'POST /api/v1/bill-captures/{id}/enter': 'needs a bill capture',
+    'POST /api/v1/attachments': 'multipart: run in mcp-undo.test.ts (A11 review E2)',
+    'POST /api/v1/attachments/{id}/link': 'needs an unlinked attachment',
+    'POST /api/v1/attachments/{id}/unlink': 'needs a linked attachment',
+    'POST /api/v1/customer-statement-runs': 'needs customers with open balances',
+  };
+  it('every ledger rule is run as an agent above or listed with its reason (A11 review E3)', async () => {
+    const { MCP_AGENT_RULES } = await import('../desktop/route-classes.js');
+    const ledger = MCP_AGENT_RULES.filter(([, , k]) => k === 'ledger').map(([p]) => p);
+    const run = new Set([...cases.map(([p]) => p), ...DELETE_VOID_RUN]);
+    const missing = ledger.filter((p) => !run.has(p) && !(p in NOT_YET));
+    expect(missing, 'ledger rules neither run nor listed').toEqual([]);
+    const stale = Object.keys(NOT_YET).filter((p) => run.has(p) || !ledger.includes(p));
+    expect(stale, 'listed but run, or no longer a ledger rule').toEqual([]);
+  });
 });
