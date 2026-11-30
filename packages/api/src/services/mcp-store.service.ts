@@ -944,6 +944,32 @@ export async function failAction(req: Request, id: string, reason: string): Prom
   });
 }
 
+/**
+ * A11 review: a person stops a change stuck in `applying` (its applier is
+ * gone, e.g. MCP was turned off mid-apply or the app closed). With committed
+ * steps it becomes `failed` (Needs attention; undo/start then reverses them);
+ * with none, `rejected`. A step the applier still sends afterwards is refused
+ * (writeStep re-checks `applying` under FOR UPDATE). Finishes a pending revoke.
+ */
+export async function stopAction(req: Request, id: string, reason: string | null): Promise<FailResult> {
+  return db.transaction(async (tx) => {
+    const row = await lockAction(tx, req.tenantId, req.companyId, id);
+    if (row.status !== 'applying') throw actionState(row.status);
+    await assertViewerSeesAll(req, row);
+    await assertTargetPermissions(req, row.steps);
+    let comp: { compensated: number[]; notReversed: number[] } = { compensated: [], notReversed: [] };
+    if (await hasCommittedSteps(tx, row)) {
+      comp = await failPartlyDone(tx, req.tenantId, row, req.userId, 'stopped',
+        reason ?? 'Stopped by a person while it was being applied. Undo it to reverse what was done.');
+    } else {
+      await transition(tx, req.tenantId, id, 'applying', 'rejected', req.userId, { reason: 'stopped' },
+        sql`, reason = ${reason ?? 'Stopped by a person before any of it was done.'}`);
+    }
+    await finishPendingRevoke(tx, req.tenantId, row.connection_id);
+    return { action: await reread(tx, req, id), ...comp };
+  });
+}
+
 // ── Restore ──────────────────────────────────────────────────────────
 
 /** Q-A11k: accepted | applying -> interrupted; every connection must be confirmed again (which re-mints its key). */

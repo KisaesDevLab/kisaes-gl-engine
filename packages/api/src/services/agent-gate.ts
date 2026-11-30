@@ -98,6 +98,11 @@ function allowedWhileRevoking(route: McpAgentRoute): boolean {
     || route.pattern === 'POST /api/v1/mcp-actions/{id}/interrupt' || route.cls !== 'read';
 }
 
+/** The agent's ways out of `applying`: fail, interrupt, and compensation (whose pseudo-rule is the fail pattern). */
+function isLeaveApplyingRoute(route: McpAgentRoute): boolean {
+  return route.pattern === 'POST /api/v1/mcp-actions/{id}/fail' || route.pattern === 'POST /api/v1/mcp-actions/{id}/interrupt';
+}
+
 /**
  * U-300 (mcp-store-v1): the settings store (`mcp_settings`,
  * `mcp_connections`). MCP off, the connection not confirmed (after a
@@ -114,6 +119,11 @@ export async function mcpSwitchesRefusal(req: Request, route: McpAgentRoute): Pr
   const conn = await loadConnection(db, req.tenantId, req.userId);
   if (!conn || conn.companyId.toLowerCase() !== companyId.toLowerCase() || conn.needsConfirm) return mcpOff('unconfirmed');
   if (conn.revoking && !allowedWhileRevoking(route)) return mcpOff('revoked');
+  // A11 review: a change already applying must be able to leave `applying` when MCP (or a class) is turned
+  // off mid-apply: its /fail, /interrupt and compensation calls (the compensation pseudo-rule is the /fail
+  // pattern) stay allowed. They act only on the connection's own applying rows (lockOwn / the binding);
+  // every further step is refused by the switch below.
+  if (isLeaveApplyingRoute(route)) return null;
   const settings = await loadSettings(db, req.tenantId, companyId);
   if (!settings.enabled) return mcpOff('switched_off');
   if (isActivityRoute(route)) return null;

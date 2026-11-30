@@ -261,6 +261,20 @@ mcpActionsRouter.post('/:id/reject', ...human, validate(rejectSchema), describe(
   res.json({ action: await store.rejectAction(req, idOf(req), (req.body as z.infer<typeof rejectSchema>).reason ?? null) });
 });
 
+const stopSchema = z.object({ reason: z.string().trim().max(500).nullable().optional() }).strict();
+mcpActionsRouter.post('/:id/stop', ...human, validate(stopSchema), describe({
+  summary: 'Stop a change stuck in applying: applying -> failed (steps committed) | rejected (none) (A11 review)',
+  description: 'For a change whose applier is gone (MCP turned off mid-apply, the app closed). With committed steps the row is '
+    + 'failed (Needs attention) with {compensated, notReversed}, and POST /undo/start then reverses them; with none it is rejected. '
+    + 'A step the applier still sends afterwards is refused (409 MCP_ACTION_MISMATCH state). 409 MCP_ACTION_STATE when not applying.',
+  tags: ['mcp-actions'],
+  params: idParams,
+  body: stopSchema,
+  response: actionResponse.extend({ compensated: z.array(z.number().int()), notReversed: z.array(z.number().int()) }),
+}), async (req, res) => {
+  res.json(await store.stopAction(req, idOf(req), (req.body as z.infer<typeof stopSchema>).reason ?? null));
+});
+
 mcpActionsRouter.post('/:id/apply', agentOnly, describe({
   summary: 'Start applying an accepted change: accepted -> applying (agent; mcp-store-v1)',
   description: 'Re-reads the switches FOR SHARE (409 MCP_SETTINGS_CHANGED). Then send each step with X-CL-Action (mcp-step-ledger-v1).',

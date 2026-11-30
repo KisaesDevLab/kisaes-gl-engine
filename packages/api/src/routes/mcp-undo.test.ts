@@ -563,6 +563,57 @@ describe('A11 review E2 / security S2: an upload is bound to the record it goes 
   });
 });
 
+describe('A11 review: MCP turned off mid-apply never strands a row in applying', () => {
+  it('the next step is refused; the agent still compensates its own step and fails the row', async () => {
+    const steps = [depositStep('71.00'), depositStep('72.00')];
+    const id = await seed(steps);
+    const [made] = await applyAll(id, steps.slice(0, 1));
+    await setSettings({ enabled: false });
+    try {
+      const next = await send({ key: agent.key }, 'POST', steps[1]!.path, steps[1]!.body, stepHdr(id, 1));
+      expect(code(next)).toBe('MCP_OFF');
+      const v = await send({ key: agent.key }, 'POST', `/api/v1/transactions/${made}/void`, { reason: 'Compensate' }, compHdr(id, 0));
+      expect(v.status, JSON.stringify(v.json)).toBe(200);
+      const f = await send({ key: agent.key }, 'POST', `/api/v1/mcp-actions/${id}/fail`, { reason: 'MCP was turned off' });
+      expect(f.status, JSON.stringify(f.json)).toBe(200);
+      expect(f.json['action'].status).toBe('failed');
+      expect(f.json['compensated']).toEqual([0]);
+      // Other agent routes stay off.
+      expect(code(await send({ key: agent.key }, 'GET', '/api/v1/mcp-actions', undefined))).toBe('MCP_OFF');
+    } finally {
+      await setSettings({ enabled: true });
+    }
+  });
+
+  it('a person stops an orphaned applying row (failed), the applier cannot continue, and undo restores the trial balance', async () => {
+    const before = await tb();
+    const steps = [depositStep('73.00'), depositStep('74.00')];
+    const id = await seed(steps);
+    const [made] = await applyAll(id, steps.slice(0, 1));
+    await setSettings({ enabled: false });
+    try {
+      expect(code(await send({ key: agent.key }, 'POST', `/api/v1/mcp-actions/${id}/stop`, {}))).toBeDefined();
+      expect(await status(id)).toBe('applying');
+      const stop = await send({}, 'POST', `/api/v1/mcp-actions/${id}/stop`, {});
+      expect(stop.status, JSON.stringify(stop.json)).toBe(200);
+      expect(stop.json['action'].status).toBe('failed');
+      expect(stop.json['notReversed']).toEqual([0]);
+      expect(code(await send({}, 'POST', `/api/v1/mcp-actions/${id}/stop`, {}))).toBe('MCP_ACTION_STATE');
+    } finally {
+      await setSettings({ enabled: true });
+    }
+    const late = await send({ key: agent.key }, 'POST', steps[1]!.path, steps[1]!.body, stepHdr(id, 1));
+    expect(code(late)).toBe('MCP_ACTION_MISMATCH');
+    expect((await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/start`, undefined)).status).toBe(200);
+    expect((await send({}, 'POST', `/api/v1/transactions/${made}/void`, { reason: 'Undo' }, { 'x-cl-action': id })).status).toBe(200);
+    expect((await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/finish`, undefined)).json['action'].status).toBe('undone');
+    expect(await tb()).toBe(before);
+    // Nothing committed: stop rejects.
+    const idle = await seed([depositStep('75.00')]);
+    expect((await send({}, 'POST', `/api/v1/mcp-actions/${idle}/stop`, { reason: 'stuck' })).json['action'].status).toBe('rejected');
+  });
+});
+
 describe('U-302 reinstated entries in line listings (item 6)', () => {
   it('void then reinstate a journal entry: the general ledger detail shows it once and its totals are unchanged', async () => {
     const { buildGeneralLedger } = await import('../services/report.service.js');
