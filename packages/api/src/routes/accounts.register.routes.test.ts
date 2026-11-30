@@ -108,26 +108,26 @@ describe('GET /accounts/:id/register money shape', () => {
   it('keeps JSON numbers by default and sends exact decimal strings with ?exact=1', async () => {
     await post('2026-03-01', '0.1000', 'deposit');
     await post('2026-03-02', '0.2000', 'deposit');
-    await post('2026-03-03', '12.3456', 'expense');
+    await post('2026-03-03', '12.35', 'expense');
 
     const legacy = await get(`/api/v1/accounts/${bankId}/register?${RANGE}`);
     expect(legacy.status).toBe(200);
     expect(legacy.json.lines.map((l: any) => l.runningBalance)).toEqual([0.1, 0.3, -12.05]);
-    expect(legacy.json.lines[2].payment).toBe(12.3456);
+    expect(legacy.json.lines[2].payment).toBe(12.35);
     expect(legacy.json.endingBalance).toBe(-12.05);
     expect(typeof legacy.json.balanceForward).toBe('number');
 
     const exact = await get(`/api/v1/accounts/${bankId}/register?${RANGE}&exact=1`);
     expect(exact.status).toBe(200);
     expect(exact.json.balanceForward).toBe('0.0000');
-    expect(exact.json.lines.map((l: any) => l.runningBalance)).toEqual(['0.1000', '0.3000', '-12.0456']);
+    expect(exact.json.lines.map((l: any) => l.runningBalance)).toEqual(['0.1000', '0.3000', '-12.0500']);
     expect(exact.json.lines.map((l: any) => [l.deposit, l.payment])).toEqual([
-      ['0.1000', null], ['0.2000', null], [null, '12.3456'],
+      ['0.1000', null], ['0.2000', null], [null, '12.3500'],
     ]);
-    expect(exact.json.endingBalance).toBe('-12.0456');
+    expect(exact.json.endingBalance).toBe('-12.0500');
 
     const exactTrue = await get(`/api/v1/accounts/${bankId}/register?${RANGE}&exact=true`);
-    expect(exactTrue.json.endingBalance).toBe('-12.0456');
+    expect(exactTrue.json.endingBalance).toBe('-12.0500');
   });
 
   it('applies the reconciled filter (exact status) and the tag_id filter without changing balances', async () => {
@@ -165,7 +165,7 @@ describe('GET /accounts/:id/register money shape', () => {
 
   it('summary has unfiltered endingBalance and clearedBalance (through end_date when given)', async () => {
     const dep = await post('2026-03-01', '500.0000', 'deposit');
-    const chk = await post('2026-03-02', '40.1234', 'expense');
+    const chk = await post('2026-03-02', '40.12', 'expense');
     await post('2026-03-03', '10.0000', 'expense');
     await post('2026-04-01', '1.0000', 'deposit');
     // A draft never counts.
@@ -185,25 +185,25 @@ describe('GET /accounts/:id/register money shape', () => {
     const all = await get(`/api/v1/accounts/${bankId}/register/summary?exact=1`);
     expect(all.status).toBe(200);
     expect(all.json).toMatchObject({
-      currentBalance: '450.8766', endingBalance: '450.8766', clearedBalance: '459.8766', asOfDate: null,
+      currentBalance: '450.8800', endingBalance: '450.8800', clearedBalance: '459.8800', asOfDate: null,
     });
     const march = await get(`/api/v1/accounts/${bankId}/register/summary?exact=1&end_date=2026-03-31`);
-    expect(march.json).toMatchObject({ endingBalance: '449.8766', clearedBalance: '459.8766', asOfDate: '2026-03-31' });
+    expect(march.json).toMatchObject({ endingBalance: '449.8800', clearedBalance: '459.8800', asOfDate: '2026-03-31' });
     const legacy = await get(`/api/v1/accounts/${bankId}/register/summary?end_date=2026-03-31`);
     expect(legacy.json).toMatchObject({ endingBalance: 449.88, clearedBalance: 459.88 });
     // Matches the register's own unfiltered ending balance.
     const reg = await get(`/api/v1/accounts/${bankId}/register?start_date=2026-03-01&end_date=2026-03-31&exact=1&payee=nobody`);
-    expect(reg.json.endingBalance).toBe('449.8766');
+    expect(reg.json.endingBalance).toBe('449.8800');
 
     expect((await get(`/api/v1/accounts/${bankId}/register/summary?end_date=31-03-2026`)).status).toBe(400);
   });
 
   it('summary currentBalance is a number by default and a decimal string under ?exact=1', async () => {
-    await post('2026-03-01', '100.1234', 'deposit');
+    await post('2026-03-01', '100.12', 'deposit');
     const legacy = await get(`/api/v1/accounts/${bankId}/register/summary`);
     expect(legacy.status).toBe(200);
-    expect(legacy.json.currentBalance).toBe(100.1234);
+    expect(legacy.json.currentBalance).toBe(100.12);
     const exact = await get(`/api/v1/accounts/${bankId}/register/summary?exact=1`);
-    expect(exact.json.currentBalance).toBe('100.1234');
+    expect(exact.json.currentBalance).toBe('100.1200');
   });
 });

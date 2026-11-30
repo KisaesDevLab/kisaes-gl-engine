@@ -6,7 +6,8 @@
 // 4 places first and add up the rounded values for the total line
 // (A/R, A/P, deposit account), so what is stored balances exactly under
 // the exact balance rule (U-65). Two lines of 1.5 x 0.3333 = 0.49995 each
-// store as 0.5000 + 0.5000; the total must be 1.0000, not 0.9999.
+// store as 0.5000 + 0.5000; the total must be 1.0000, not 0.9999. Since U-303 a
+// typed amount finer than a cent is refused (AMOUNT_SUBCENT), never rounded.
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { and, eq, inArray } from 'drizzle-orm';
@@ -131,33 +132,36 @@ describe('posting builders sum rounded lines (M2)', () => {
     expect(amountOn(lines, ids.ar, 'credit')).toEqual(['1.0000']);
   });
 
-  it('bill and vendor credit: A/P is the sum of the rounded line amounts', async () => {
+  it('bill and vendor credit: a typed amount finer than a cent is refused, not rounded (U-303)', async () => {
     const lines5 = [
       { accountId: ids.expense, amount: '0.33335' },
       { accountId: ids.expense, amount: '0.33335' },
     ];
-    const bill = await billService.createBill(tenantId, { contactId: ids.vendor, txnDate: '2026-07-31', lines: lines5 });
+    await expect(billService.createBill(tenantId, { contactId: ids.vendor, txnDate: '2026-07-31', lines: lines5 }))
+      .rejects.toMatchObject({ code: 'AMOUNT_SUBCENT' });
+    await expect(vendorCreditService.createVendorCredit(tenantId, { contactId: ids.vendor, txnDate: '2026-07-31', lines: lines5 }))
+      .rejects.toMatchObject({ code: 'AMOUNT_SUBCENT' });
+    const cents = [{ accountId: ids.expense, amount: '0.33' }, { accountId: ids.expense, amount: '0.34' }];
+    const bill = await billService.createBill(tenantId, { contactId: ids.vendor, txnDate: '2026-07-31', lines: cents });
     const bl = await linesOf(bill.id);
-    expect(amountOn(bl, ids.expense, 'debit')).toEqual(['0.3334', '0.3334']);
-    expect(amountOn(bl, ids.ap, 'credit')).toEqual(['0.6668']);
-
-    const vc = await vendorCreditService.createVendorCredit(tenantId, { contactId: ids.vendor, txnDate: '2026-07-31', lines: lines5 });
-    const vl = await linesOf(vc.id);
-    expect(amountOn(vl, ids.expense, 'credit')).toEqual(['0.3334', '0.3334']);
-    expect(amountOn(vl, ids.ap, 'debit')).toEqual(['0.6668']);
-    expect(vc.total).toBe('0.6668');
+    expect(amountOn(bl, ids.expense, 'debit').sort()).toEqual(['0.3300', '0.3400']);
+    expect(amountOn(bl, ids.ap, 'credit')).toEqual(['0.6700']);
   });
 
-  it('bill payment with a credit: bill and credit amounts are rounded before the totals', async () => {
+  it('bill payment: each amount applied must be whole cents; whole-cent payments balance exactly', async () => {
     const one = [{ accountId: ids.expense, amount: '1.0000' }];
     const b1 = await billService.createBill(tenantId, { contactId: ids.vendor, txnDate: '2026-07-01', lines: one });
     const b2 = await billService.createBill(tenantId, { contactId: ids.vendor, txnDate: '2026-07-01', lines: one });
     const vc = await vendorCreditService.createVendorCredit(tenantId, { contactId: ids.vendor, txnDate: '2026-07-01', lines: one });
-    // Unrounded: bills 0.6667, credit 0.33335 -> A/P 0.6667 vs cash 0.3334 + credit 0.3334.
-    const res = await billPaymentService.payBills(tenantId, {
+    await expect(billPaymentService.payBills(tenantId, {
       bankAccountId: ids.bank, txnDate: '2026-07-31', method: 'check', printLater: true,
       bills: [{ billId: b1.id, amount: '0.33335' }, { billId: b2.id, amount: '0.33335' }],
       credits: [{ creditId: vc.id, billId: b1.id, amount: '0.33335' }],
+    } as any)).rejects.toMatchObject({ code: 'AMOUNT_SUBCENT', details: { field: 'bills.0.amount' } });
+    const res = await billPaymentService.payBills(tenantId, {
+      bankAccountId: ids.bank, txnDate: '2026-07-31', method: 'check', printLater: true,
+      bills: [{ billId: b1.id, amount: '0.33' }, { billId: b2.id, amount: '0.34' }],
+      credits: [{ creditId: vc.id, billId: b1.id, amount: '0.33' }],
     } as any);
     expect(res).toBeDefined();
     const pays = await db.select().from(transactions).where(and(eq(transactions.tenantId, tenantId), eq(transactions.txnType, 'bill_payment')));
@@ -165,6 +169,6 @@ describe('posting builders sum rounded lines (M2)', () => {
     const pl = await linesOf(pays[0]!.id);
     const sum = (side: 'debit' | 'credit') => pl.reduce((s, l) => s + Math.round(Number(l[side]) * 10000), 0);
     expect(sum('debit')).toBe(sum('credit'));
-    expect(amountOn(pl, ids.ap, 'debit')).toContain('0.6668');
+    expect(amountOn(pl, ids.ap, 'debit')).toContain('0.6700');
   });
 });

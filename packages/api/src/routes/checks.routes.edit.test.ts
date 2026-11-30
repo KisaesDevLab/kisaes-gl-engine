@@ -192,17 +192,19 @@ async function detail(id: string) {
 }
 
 describe('exact line sum', () => {
-  it('POST /checks refuses lines that miss the amount by 0.0001 either way', async () => {
+  it('POST /checks refuses lines that miss the amount by 0.01 either way, and sub-cent lines (U-303)', async () => {
     for (const lines of [
-      [{ accountId: t.expenseId, amount: '60.00' }, { accountId: t.otherExpenseId, amount: '90.0001' }],
-      [{ accountId: t.expenseId, amount: '60.00' }, { accountId: t.otherExpenseId, amount: '89.9999' }],
-      // The old float path let anything within a cent through.
-      [{ accountId: t.expenseId, amount: '149.995' }],
+      [{ accountId: t.expenseId, amount: '60.00' }, { accountId: t.otherExpenseId, amount: '90.01' }],
+      [{ accountId: t.expenseId, amount: '60.00' }, { accountId: t.otherExpenseId, amount: '89.99' }],
     ]) {
       const r = await call('POST', '/api/v1/checks', body({ lines }));
       expect(r.status).toBe(400);
       expect(r.json.error.code).toBe('VALIDATION_ERROR');
     }
+    // The old float path let anything within a cent through; a sub-cent line is now refused as such.
+    const half = await call('POST', '/api/v1/checks', body({ lines: [{ accountId: t.expenseId, amount: '149.995' }] }));
+    expect(half.status).toBe(400);
+    expect(half.json.error.code).toBe('AMOUNT_SUBCENT');
     expect(await db.select().from(transactions).where(eq(transactions.tenantId, t.tenantId))).toHaveLength(0);
   });
 
@@ -221,7 +223,8 @@ describe('exact line sum', () => {
     for (const amount of ['1e2', '1,000.00', '$5', '10.12345']) {
       const r = await call('POST', '/api/v1/checks', body({ amount, lines: [{ accountId: t.expenseId, amount }] }));
       expect(r.status).toBe(400);
-      expect(r.json.error.code).toBe('VALIDATION_ERROR');
+      // Five places is also a fraction of a cent (U-303).
+      expect(r.json.error.code).toBe(amount === '10.12345' ? 'AMOUNT_SUBCENT' : 'VALIDATION_ERROR');
     }
   });
 
@@ -287,7 +290,7 @@ describe('PUT /checks/:id', () => {
   it('refuses lines that do not sum exactly and changes nothing', async () => {
     const check = await createCheck();
     const r = await call('PUT', `/api/v1/checks/${check.id}`, body({
-      amount: '150.00', lines: [{ accountId: t.expenseId, amount: '150.0001' }],
+      amount: '150.00', lines: [{ accountId: t.expenseId, amount: '150.01' }],
     }));
     expect(r.status).toBe(400);
     expect(r.json.error.code).toBe('VALIDATION_ERROR');

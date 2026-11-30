@@ -60,7 +60,7 @@ const expense = (amount: string, account = expenseId, date = '2026-03-02') => ({
 
 describe('audit before-image with lines', () => {
   it('update records the header and the original lines', async () => {
-    const txn = await ledger.postTransaction(tenantId, expense('40.1234'));
+    const txn = await ledger.postTransaction(tenantId, expense('40.12'));
     await ledger.updateTransaction(tenantId, txn.id, expense('55.0000', otherExpenseId, '2026-03-05'));
 
     const before = await lastAudit('update', txn.id);
@@ -68,8 +68,8 @@ describe('audit before-image with lines', () => {
     expect(before.memo).toBe('paper');
     const lines = (before.lines as any[]).map((l) => [l.accountId, l.debit, l.credit]).sort();
     expect(lines).toEqual([
-      [bankId, '0.0000', '40.1234'],
-      [expenseId, '40.1234', '0.0000'],
+      [bankId, '0.0000', '40.1200'],
+      [expenseId, '40.1200', '0.0000'],
     ].sort());
   });
 
