@@ -48,6 +48,7 @@ import { desktopOnly } from '../desktop/features.js';
 import * as company1099ThresholdsService from '../services/company-1099-thresholds.service.js';
 import { THRESHOLD_AMOUNT_RE } from '../services/company-1099-thresholds.service.js';
 import { FORM_1099_BOXES, type FormBox } from '../services/portal-1099.boxes.js';
+import { agentNotAllowed, isAgentPrincipal } from '../services/principal-context.js';
 
 // Force the on-disk extension from the claimed MIME, not from the upload
 // filename. An uploader can send `Content-Type: image/png` with an
@@ -228,7 +229,7 @@ companyRouter.put('/settings', requireCompanySettingsWrite, expectStamp('compani
 }), async (req, res) => {
   const company = await markClosingDateAdminRefusal(res, () => companyService.updateCompany(req.tenantId, req.companyId, req.body, req.userId, {
     password: res.locals['closingPassword'] as string | undefined,
-    actor: { userId: req.userId, userRole: req.userRole, isSuperAdmin: req.isSuperAdmin },
+    actor: { userId: req.userId, userRole: req.userRole, isSuperAdmin: req.isSuperAdmin, principalKind: req.principalKind },
   }));
   res.json({
     settings: {
@@ -380,7 +381,7 @@ companyRouter.put('/closing-password', requireCompanySettingsWrite, expectStamp(
   const result = await markClosingDateAdminRefusal(res, () => closingPasswordService.setClosingPassword(req.tenantId, req.companyId, {
     currentPassword: req.body.currentPassword,
     newPassword: req.body.newPassword,
-  }, { userId: req.userId, userRole: req.userRole, isSuperAdmin: req.isSuperAdmin }));
+  }, { userId: req.userId, userRole: req.userRole, isSuperAdmin: req.isSuperAdmin, principalKind: req.principalKind }));
   res.json(result);
 });
 
@@ -402,7 +403,7 @@ companyRouter.post('/closing-password/reset', requireCompanySettingsWrite, closi
   const result = await closingPasswordService.resetClosingPassword(req.tenantId, req.companyId, {
     accountPassword: req.body.accountPassword,
     newPassword: req.body.newPassword,
-  }, { userId: req.userId, userRole: req.userRole, isSuperAdmin: req.isSuperAdmin });
+  }, { userId: req.userId, userRole: req.userRole, isSuperAdmin: req.isSuperAdmin, principalKind: req.principalKind });
   res.json(result);
 });
 
@@ -608,6 +609,8 @@ companyRouter.get('/users', async (req, res) => {
     passwordChangeRequired: u.passwordChangeRequired,
     // Peer screen share per-user override (D9); tri-state, null = inherit.
     shareAllowed: u.shareAllowed ?? null,
+    // U-297 (agent-principal-v1): an AI connection; role and Remove only.
+    isAgent: u.isAgent,
   }));
   res.json({ users: sanitized });
 });
@@ -772,6 +775,8 @@ companyRouter.delete('/stripe', requirePaymentsAdmin, async (req, res) => {
 // not shadow the named routes above. Owner-only; guarded server-side against
 // deleting the last company or one with real activity.
 companyRouter.delete('/:id', async (req, res) => {
+  // U-297 / Q-332: deleting a company is never an AI connection's.
+  if (isAgentPrincipal(req)) throw agentNotAllowed();
   if (req.userRole !== 'owner' && !req.isSuperAdmin) throw AppError.forbidden('Only owners can delete companies');
   const result = await companyService.deleteCompany(req.tenantId, req.params['id']!, req.userId);
   res.json(result);

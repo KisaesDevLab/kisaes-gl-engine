@@ -34,6 +34,12 @@ function assertUserUsable(user: typeof users.$inferSelect | undefined): asserts 
   if (user.passwordChangeRequired) {
     throw new McpAuthError('PASSWORD_CHANGE_REQUIRED', 'Choose a new password in the app to continue', true);
   }
+  // U-297: an agent user's key (an AI connection) works on the REST API only,
+  // where its live role and the agent rules apply; this server would replay
+  // the key's scopes. An agent never signs in, so it holds no OAuth token.
+  if (user.userType === 'agent') {
+    throw new McpAuthError('AUTH_REQUIRED', 'This key is for an AI connection and works with the REST API only');
+  }
 }
 
 export async function resolveMcpAuth(token: string, opts: McpAuthOptions): Promise<McpAuthContext> {
