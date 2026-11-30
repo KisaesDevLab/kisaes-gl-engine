@@ -64,6 +64,12 @@ describe('non-JSON answers to an agent (M1 backstop)', () => {
   });
 });
 
+it('full OCR text never reaches an agent (bill capture extraction.rawText)', async () => {
+  const { redactForAgent } = await import('./agent-redact.js');
+  expect(redactForAgent({ extraction: { status: 'ocr_only', rawText: 'EIN 12-3456789 acct 000123456789', vendor: 'Ace' } }))
+    .toEqual({ extraction: { status: 'ocr_only', rawText: null, vendor: 'Ace' } });
+});
+
 describe('the gate refuses file formats up front', () => {
   const req = (query: Record<string, unknown>, body?: unknown) => ({ query, body }) as unknown as Request;
   it.each([...AGENT_FILE_FORMATS].map((f) => [f]))('format=%s is MCP_FORMAT', (f) => {

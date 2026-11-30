@@ -29,6 +29,9 @@ export const AGENT_REDACTED_FIELDS: ReadonlySet<string> = new Set([
  */
 const BANK_PARENTS: ReadonlySet<string> = new Set(['checkSettings', 'check_settings']);
 
+/** Free text read from a document (bill capture `extraction.rawText`, OCR text): null for an agent. */
+export const AGENT_DROPPED_TEXT: ReadonlySet<string> = new Set(['rawText', 'raw_text', 'ocrText', 'ocr_text']);
+
 export function last4(v: unknown): string | null {
   if (typeof v !== 'string' && typeof v !== 'number') return null;
   const digits = String(v).replace(/\D/g, '');
@@ -52,6 +55,11 @@ export function redactForAgent(value: unknown, parent: string | null = null, dep
     const bank = parent !== null && BANK_PARENTS.has(parent) && (k === 'accountNumber' || k === 'account_number');
     if (AGENT_REDACTED_FIELDS.has(k) || bank) {
       out[suffix(k)] = last4(v);
+      continue;
+    }
+    if (AGENT_DROPPED_TEXT.has(k) && typeof v === 'string') {
+      // Security review 2 (item 8): full OCR text of a document can hold a tax ID or bank number in any form.
+      out[k] = null;
       continue;
     }
     if (k === 'before' && typeof v === 'string') {
