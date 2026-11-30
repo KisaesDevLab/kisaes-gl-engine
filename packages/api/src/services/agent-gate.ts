@@ -168,6 +168,33 @@ export function assertAgentRoute(req: Request): McpAgentRoute {
   return route;
 }
 
+/** `format` values that make a route answer with a file instead of JSON (reports: csv, pdf; others for safety). */
+export const AGENT_FILE_FORMATS: ReadonlySet<string> = new Set([
+  'csv', 'tsv', 'pdf', 'xlsx', 'xls', 'ods', 'html', 'htm', 'txt', 'text', 'xml', 'zip', 'docx', 'ofx', 'qfx', 'qbo', 'iif',
+]);
+
+/**
+ * A11 security review 2 (M1): an agent reads JSON only (redaction covers
+ * only JSON). A `format` (query or JSON body) naming a file format is 400
+ * MCP_FORMAT {format}; `format` values that pick a JSON layout (a
+ * statement's open_item, ...) pass. agent-redact.ts refuses any non-JSON
+ * body that still starts.
+ */
+export function assertAgentFormat(req: Request): void {
+  const values: unknown[] = [];
+  const query = (req.query ?? {}) as Record<string, unknown>;
+  for (const [k, v] of Object.entries(query)) if (k.toLowerCase() === 'format' || k.toLowerCase() === 'export') values.push(...(Array.isArray(v) ? v : [v]));
+  const body = req.body as Record<string, unknown> | undefined;
+  if (body && typeof body === 'object' && !Array.isArray(body) && 'format' in body) values.push(body['format']);
+  for (const v of values) {
+    const f = typeof v === 'string' ? v.trim().toLowerCase().replace(/^\./, '') : v;
+    if (typeof f !== 'string' || AGENT_FILE_FORMATS.has(f) || f.includes('/')) {
+      throw new AppError(400, 'An AI connection reads reports as data only (no CSV, PDF or spreadsheet files).', 'MCP_FORMAT',
+        { format: typeof f === 'string' ? f.slice(0, 20) : null });
+    }
+  }
+}
+
 /** The pseudo-rule of a compensation call: needs MCP on (like the Activity routes), allowed while revoking. */
 const COMPENSATION_ROUTE: McpAgentRoute = { pattern: 'POST /api/v1/mcp-actions/{id}/fail', cls: 'read', stepKind: 'none' };
 
@@ -189,6 +216,7 @@ export async function runAgentGate(req: Request, companyId: string): Promise<voi
     return;
   }
   const route = assertAgentRoute(req);
+  assertAgentFormat(req);
   bindAgentCompany(req, companyId);
   const refusal = await mcpSwitchesRefusal(req, route);
   if (refusal) throw refusal;

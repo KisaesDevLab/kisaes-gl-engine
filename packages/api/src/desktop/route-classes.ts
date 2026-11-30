@@ -682,9 +682,9 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   ['POST /api/v1/document-drafts', CR, 'ledger'], ['PUT /api/v1/document-drafts/{id}', ED, 'ledger'],
   ['POST /api/v1/document-drafts/{id}/convert', CR, 'ledger'],
   ['GET /api/v1/bill-captures', RD, 'none'], ['GET /api/v1/bill-captures/{id}', RD, 'none'],
-  ['GET /api/v1/bill-captures/{id}/file', RD, 'none'], ['POST /api/v1/bill-captures/{id}/enter', CR, 'ledger'],
+  ['POST /api/v1/bill-captures/{id}/enter', CR, 'ledger'],
   ['GET /api/v1/attachments', RD, 'none'], ['GET /api/v1/attachments/{id}', RD, 'none'],
-  ['GET /api/v1/attachments/{id}/download', RD, 'none'], ['GET /api/v1/attachments/library', RD, 'none'],
+  ['GET /api/v1/attachments/library', RD, 'none'],
   ['GET /api/v1/attachments/unlinked', RD, 'none'],
   ['POST /api/v1/attachments', CR, 'ledger'], ['POST /api/v1/attachments/{id}/link', CR, 'ledger'],
   // U-302: detach (the file stays in the library) is Delete/Void; statement match is a tick (Edit, set semantics).
@@ -886,6 +886,9 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   'POST /api/v1/bill-captures/*/reprocess': 'document reading runs on the desktop host',
   'POST /api/v1/attachments/bulk-download': 'export (Q-A11f)', 'DELETE /api/v1/attachments/*': 'not an MCP tool',
   'POST /api/v1/attachments/*/ocr': 'document reading runs on the desktop host',
+  // A11 security review 2 (M1): file bodies skip the JSON redaction; an agent reads data only.
+  'GET /api/v1/attachments/*/download': 'sends the file itself, not JSON (security review 2 M1)',
+  'GET /api/v1/bill-captures/*/file': 'sends the file itself, not JSON (security review 2 M1)',
   'POST /api/v1/customer-statements/*/sent': 'not an MCP tool',
   'DELETE /api/v1/forms/email-queue/*': 'not an MCP tool', 'POST /api/v1/forms/mark-printed': 'printing runs on the desktop',
   'GET /api/v1/audit-log/export': 'export (Q-A11f)',

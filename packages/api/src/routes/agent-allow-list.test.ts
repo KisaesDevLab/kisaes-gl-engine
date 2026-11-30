@@ -192,6 +192,24 @@ describe('the agent allow-list (U-299)', () => {
     expect((await call('GET', '/api/v1/accounts', undefined, { jwt: ownerJwt, company: otherCompanyId })).status).toBe(200);
   });
 
+  it('an agent reads JSON only: file formats are 400 MCP_FORMAT, file routes are off the list (security review 2 M1)', async () => {
+    for (const f of ['csv', 'pdf', 'xlsx', 'CSV', 'text/csv']) {
+      const r = await call('GET', `/api/v1/reports/profit-loss?start_date=2026-01-01&end_date=2026-12-31&format=${encodeURIComponent(f)}`, undefined, asAgent());
+      expect([r.status, code(r)], f).toEqual([400, 'MCP_FORMAT']);
+    }
+    const bodyFormat = await call('POST', '/api/v1/reports/general-ledger', { start_date: '2026-01-01', end_date: '2026-12-31', format: 'pdf' }, asAgent());
+    expect([bodyFormat.status, code(bodyFormat)]).toEqual([400, 'MCP_FORMAT']);
+    // A JSON layout choice passes; a person still gets the CSV.
+    expect((await call('GET', '/api/v1/reports/profit-loss?start_date=2026-01-01&end_date=2026-12-31&format=json', undefined, asAgent())).status).toBe(200);
+    const person = await fetch(`http://127.0.0.1:${port}/api/v1/reports/profit-loss?start_date=2026-01-01&end_date=2026-12-31&format=csv`,
+      { headers: { 'x-cl-token': TOKEN, 'x-company-id': companyId, authorization: `Bearer ${ownerJwt}` } });
+    expect([person.status, person.headers.get('content-type')?.startsWith('text/csv')]).toEqual([200, true]);
+    for (const p of [`/api/v1/attachments/${crypto.randomUUID()}/download`, `/api/v1/bill-captures/${crypto.randomUUID()}/file`]) {
+      const r = await call('GET', p, undefined, asAgent());
+      expect([r.status, code(r), reason(r)], p).toEqual([403, 'MCP_OFF_LIMITS', 'route']);
+    }
+  });
+
   it('a connection with no company is 403 MCP_OFF (unbound); a removed one is 403 MCP_OFF (revoked)', async () => {
     await q('UPDATE api_keys SET allowed_companies = NULL WHERE user_id = $1', [agent.id]);
     const unbound = await call('GET', '/api/v1/accounts', undefined, asAgent());

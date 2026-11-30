@@ -13128,9 +13128,7 @@
         "tags": [
           "attachments"
         ],
-        "x-lan": "workstation",
-        "x-mcp": "read",
-        "x-mcp-step": "none"
+        "x-lan": "workstation"
       }
     },
     "/api/v1/attachments/{id}/link": {
@@ -20874,9 +20872,7 @@
         "tags": [
           "bill-captures"
         ],
-        "x-lan": "workstation",
-        "x-mcp": "read",
-        "x-mcp-step": "none"
+        "x-lan": "workstation"
       }
     },
     "/api/v1/bill-captures/{id}/reprocess": {
