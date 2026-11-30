@@ -18786,6 +18786,10 @@
                     "items": {
                       "additionalProperties": true,
                       "properties": {
+                        "expectedUpdatedAt": {
+                          "format": "date-time",
+                          "type": "string"
+                        },
                         "isCleared": {
                           "type": "boolean"
                         },
