@@ -3,7 +3,6 @@
 // See LICENSE and NOTICE.md for terms.
 
 import { z } from 'zod';
-import { currencyAmountIssue } from '../utils/currency-amount.js';
 
 // Mirrors the BatchRow interface in packages/api/src/services/batch.service.ts.
 // Both `amount`/`debit`/`credit` accept number OR string because users can
@@ -15,9 +14,9 @@ export const batchRowSchema = z.object({
   contactName: z.string().max(255).optional(),
   accountName: z.string().max(255).optional(),
   memo: z.string().max(2000).optional(),
-  amount: z.union([z.number(), z.string()]).superRefine(currencyAmountIssue).optional(),
-  debit: z.union([z.number(), z.string()]).superRefine(currencyAmountIssue).optional(),
-  credit: z.union([z.number(), z.string()]).superRefine(currencyAmountIssue).optional(),
+  amount: z.union([z.number(), z.string()]).optional(),
+  debit: z.union([z.number(), z.string()]).optional(),
+  credit: z.union([z.number(), z.string()]).optional(),
   description: z.string().max(2000).optional(),
   dueDate: z.string().max(40).optional(),
   invoiceNo: z.string().max(80).optional(),
@@ -93,7 +92,8 @@ export const batchGroupTxnTypeEnum = z.enum([
   'journal_entry',
 ]);
 
-const batchAmountString = z.string().max(32).superRefine(currencyAmountIssue); // whole cents (U-303)
+// Whole cents (U-303) are checked per row by the services, so every bad row is listed.
+const batchAmountString = z.string().max(32);
 
 export const batchGroupRowSchema = z.object({
   // Unique across the whole request; every per-row error names it.

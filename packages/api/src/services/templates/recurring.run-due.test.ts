@@ -358,19 +358,19 @@ describe('legacy schedules and the web / server paths', () => {
 
   it('a web schedule of an expense converts to a draft; processAllDue posts it once', async () => {
     const exp = await ledger.postTransaction(c.tenantId, {
-      txnType: 'expense', txnDate: '2026-01-05', total: '12.3456',
-      lines: [{ accountId: c.expense, debit: '12.3456', credit: '0' }, { accountId: c.bank, debit: '0', credit: '12.3456' }],
+      txnType: 'expense', txnDate: '2026-01-05', total: '12.35',
+      lines: [{ accountId: c.expense, debit: '12.35', credit: '0' }, { accountId: c.bank, debit: '0', credit: '12.35' }],
     }, c.userId, c.companyId);
     const sched = await recurringService.create(c.tenantId, exp.id, { frequency: 'monthly', startDate: '2026-02-05', name: 'Supplies' }, c.userId);
     expect(sched!.templateName).toBe('Supplies');
     const tpl = await srv.request('GET', `/api/v1/templates/${sched!.templateId}`, c.token, undefined, c.companyId);
-    expect(tpl.json.template).toMatchObject({ kind: 'expense', total: '12.3456', sourceTransactionId: exp.id });
+    expect(tpl.json.template).toMatchObject({ kind: 'expense', total: '12.3500', sourceTransactionId: exp.id });
     await db.update(recurringSchedules).set({ nextOccurrence: '2020-01-05', startDate: '2020-01-05', endDate: '2020-02-05' })
       .where(eq(recurringSchedules.id, sched!.id));
     const result = await recurringService.processAllDue();
     expect(result.processed).toBeGreaterThanOrEqual(2);
     const mine = (await txnsOf()).filter((x) => x.sourceId === sched!.templateId);
-    expect(mine.map((x) => [x.txnDate, x.total])).toEqual([['2020-01-05', '12.3456'], ['2020-02-05', '12.3456']]);
+    expect(mine.map((x) => [x.txnDate, x.total])).toEqual([['2020-01-05', '12.3500'], ['2020-02-05', '12.3500']]);
     expect((await recurringService.processAllDue()).processed).toBe(0);
   });
 });

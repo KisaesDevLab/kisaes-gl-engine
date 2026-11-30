@@ -142,7 +142,7 @@ describe('DELETE /transactions/:id — balances and visibility', () => {
     const revenueBefore = await balanceOf(revenueId);
     const summaryBefore = await registerService.getRegisterSummary(tenantId, bankId, { exact: true });
 
-    const txnId = await createDeposit('2026-03-02', '123.4567');
+    const txnId = await createDeposit('2026-03-02', '123.45');
     expect(await balanceOf(bankId)).not.toBe(bankBefore);
 
     const r = await call('DELETE', `/api/v1/transactions/${txnId}`, { reason: 'entered twice' });

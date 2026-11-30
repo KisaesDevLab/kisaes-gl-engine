@@ -124,7 +124,7 @@ describe('atomic save', () => {
     // Row 37 is a valid amount (15 integer digits, what numeric(19,4)
     // holds), but on top of rows 1-36 it takes the expense account's
     // balance past numeric(19,4): the database refuses it at posting.
-    checks.push({ rowNumber: 37, date: '2026-04-01', accountId: c.expense, amount: '999999999999999.9999' } as typeof checks[number]);
+    checks.push({ rowNumber: 37, date: '2026-04-01', accountId: c.expense, amount: '999999999999999.99' } as typeof checks[number]);
     const deposits = Array.from({ length: 13 }, (_, i) => ({
       rowNumber: 38 + i, date: '2026-04-02', accountId: c.income, amount: '25.00',
     }));
@@ -362,13 +362,20 @@ describe('Idempotency-Key', () => {
 });
 
 describe('exact journal entries and strings only', () => {
-  it('refuses 0.0001 out of balance and a JSON number; enforces the A/R name rule', async () => {
+  it('refuses 0.01 out of balance, a sub-cent amount and a JSON number; enforces the A/R name rule', async () => {
     const off = await save({ groups: [{ txn_type: 'journal_entry', rows: [
-      { rowNumber: 1, date: '2026-04-01', entry: 'a', accountId: c.expense, debit: '100.0001' },
+      { rowNumber: 1, date: '2026-04-01', entry: 'a', accountId: c.expense, debit: '100.01' },
       { rowNumber: 2, date: '2026-04-01', entry: 'a', accountId: c.savings, credit: '100.0000' },
     ] }] });
     expect(off.status).toBe(400);
     expect(off.json.error.details.rows[0].errors[0].code).toBe('TXN_UNBALANCED');
+    // U-303: a fraction of a cent is listed with its row.
+    const sub = await save({ groups: [{ txn_type: 'journal_entry', rows: [
+      { rowNumber: 1, date: '2026-04-01', entry: 'a', accountId: c.expense, debit: '100.0001' },
+      { rowNumber: 2, date: '2026-04-01', entry: 'a', accountId: c.savings, credit: '100.0001' },
+    ] }] });
+    expect(sub.status).toBe(400);
+    expect(sub.json.error.details.rows[0].errors[0]).toMatchObject({ field: 'debit', code: 'AMOUNT_SUBCENT' });
 
     const num = await save({ groups: [{ txn_type: 'journal_entry', rows: [
       { rowNumber: 1, date: '2026-04-01', entry: 'a', accountId: c.expense, debit: 100 },
@@ -691,15 +698,15 @@ describe('database errors and exact sums (L7, L8)', () => {
     expect(classifyDbError(new Error('no code'))).toBeNull();
   });
 
-  it('compares journal entry totals beyond 20 significant digits exactly', async () => {
-    // 11 x 999,999,999,999,999.9999 against 10 of them plus ...9998: off
-    // by 0.0001 at 21 significant digits (decimal.js's default precision
-    // of 20 would round both totals to the same value).
-    const big = '999999999999999.9999';
+  it('compares journal entry totals beyond float precision exactly', async () => {
+    // 11 x 999,999,999,999,999.99 against 10 of them plus ...98: off by 0.01
+    // at 19 significant digits. (Before U-303 this used 4 places to reach 21
+    // digits; whole-cent rows of at most 15 integer digits can't get there.)
+    const big = '999999999999999.99';
     const rows = [
       ...Array.from({ length: 11 }, (_, i) => ({ rowNumber: i + 1, date: '2026-04-01', entry: 'a', accountId: c.expense, debit: big })),
       ...Array.from({ length: 10 }, (_, i) => ({ rowNumber: 12 + i, date: '2026-04-01', entry: 'a', accountId: c.savings, credit: big })),
-      { rowNumber: 22, date: '2026-04-01', entry: 'a', accountId: c.savings, credit: '999999999999999.9998' },
+      { rowNumber: 22, date: '2026-04-01', entry: 'a', accountId: c.savings, credit: '999999999999999.98' },
     ];
     const res = await validate({ groups: [{ txn_type: 'journal_entry', rows }] });
     expect(res.status).toBe(200);

@@ -190,7 +190,7 @@ describe('daily sales closing date (U-57)', () => {
       templateId: s.templateId, values: [{ templateLineId: s.salesLineId, amount: 10.5 }],
     });
     expect(preview.status).toBe(400);
-    const ok = await request('POST', '/api/v1/daily-sales/entries', s.token, draft('2026-07-02', '-0.0001'));
+    const ok = await request('POST', '/api/v1/daily-sales/entries', s.token, draft('2026-07-02', '-0.01'));
     expect(ok.status).toBe(201);
   });
 

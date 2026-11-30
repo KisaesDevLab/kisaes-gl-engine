@@ -150,15 +150,19 @@ describe('exact Bank Feed posting (U-164)', () => {
     expect(DESKTOP_CAPABILITIES).toContain('feed-exact-v1');
   });
 
-  it('an unsplit 4-decimal amount posts exactly as stored', async () => {
-    const id = await feedItem('12.3456');
+  it('an unsplit amount posts exactly as stored; a 4-decimal one is refused, nothing posted (U-303)', async () => {
+    const sub = await feedItem('12.3456');
+    const refused = await cat(sub, { accountId: supplies });
+    expect(refused.status).toBe(400);
+    expect(refused.json.error.code).toBe('AMOUNT_SUBCENT');
+    const id = await feedItem('12.3400');
     const r = await cat(id, { accountId: supplies });
     expect(r.status).toBe(200);
     const { total, lines } = await postedLines(id);
-    expect(total).toBe('12.3456');
+    expect(total).toBe('12.3400');
     expect(lines).toEqual([
-      { accountId: supplies, debit: '12.3456', credit: '0.0000' },
-      { accountId: bankId, debit: '0.0000', credit: '12.3456' },
+      { accountId: supplies, debit: '12.3400', credit: '0.0000' },
+      { accountId: bankId, debit: '0.0000', credit: '12.3400' },
     ]);
   });
 
