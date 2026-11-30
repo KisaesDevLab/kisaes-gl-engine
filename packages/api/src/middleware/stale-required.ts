@@ -34,6 +34,7 @@
 
 import type { NextFunction, Request, Response } from 'express';
 import { acceptsNullStamp, staleClassOf } from '../desktop/route-classes.js';
+import { AppError } from '../utils/errors.js';
 
 /**
  * The stamp a request carries for `field`: the body's when present and not
@@ -94,6 +95,23 @@ function explicitNullCreate(req: Request, field: string): boolean {
   return !!body && typeof body === 'object' && !Array.isArray(body) && body[field] === null;
 }
 
+const STALE_REQUIRED_MESSAGE = 'This change needs the record as you last read it. Reload it and try again.';
+
+/** Whether the request has the shape of an agent's compensation call (decided after authentication). */
+function looksLikeCompensation(req: Request): boolean {
+  const key = req.headers['idempotency-key'];
+  return req.headers['x-cl-action'] !== undefined && typeof key === 'string' && /^[0-9a-f]{32}_c\d{1,3}_\d{1,4}$/.test(key);
+}
+
+declare global {
+  namespace Express {
+    interface Request {
+      /** A11 review: the 428 field of a request shaped like a compensation, checked after authentication. */
+      clStaleDeferred?: string;
+    }
+  }
+}
+
 export function staleRequired() {
   return function clStaleRequired(req: Request, res: Response, next: NextFunction): void {
     const field = requiredStampField(req.method, req.path);
@@ -101,12 +119,22 @@ export function staleRequired() {
       next();
       return;
     }
-    res.status(428).json({
-      error: {
-        message: 'This change needs the record as you last read it. Reload it and try again.',
-        code: 'STALE_REQUIRED',
-        details: { field },
-      },
-    });
+    if (looksLikeCompensation(req)) {
+      // A11 review (office-network mode): an agent's compensation reverses an entity its own applying change
+      // created a moment ago (the binding proves it); it carries no stamp. Decided after authentication by
+      // enforceDeferredStaleRequired: anything that is not a bound compensation still gets the 428.
+      req.clStaleDeferred = field;
+      next();
+      return;
+    }
+    res.status(428).json({ error: { message: STALE_REQUIRED_MESSAGE, code: 'STALE_REQUIRED', details: { field } } });
   };
+}
+
+/** After authentication: a deferred request that is not a bound agent compensation is 428 STALE_REQUIRED. */
+export function enforceDeferredStaleRequired(req: Request): void {
+  const field = req.clStaleDeferred;
+  if (field === undefined) return;
+  if (req.principalKind === 'agent' && req.mcpReversal?.kind === 'compensation') return;
+  throw new AppError(428, STALE_REQUIRED_MESSAGE, 'STALE_REQUIRED', { field });
 }

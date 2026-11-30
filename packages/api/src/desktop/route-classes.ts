@@ -186,6 +186,7 @@ export const LAN_WORKSTATION_RULES: readonly string[] = [
   'POST /api/v1/mcp-actions/*/release',
   'POST /api/v1/mcp-actions/*/accept',
   'POST /api/v1/mcp-actions/*/reject',
+  'POST /api/v1/mcp-actions/*/stop',
   'POST /api/v1/mcp-actions/*/undo/start',
   'POST /api/v1/mcp-actions/*/undo/finish',
 ];
@@ -284,7 +285,7 @@ export const STALE_RULES: ReadonlyArray<readonly [string, StaleClass]> = [
   ['DELETE /api/v1/forms/email-queue/*', G], ['POST /api/v1/forms/mark-printed', N],
   // AI connection Activity (U-300, U-302): every transition is a compare-and-set on the row's state.
   ['POST /api/v1/mcp-actions/*/claim', G], ['POST /api/v1/mcp-actions/*/release', G],
-  ['POST /api/v1/mcp-actions/*/accept', G], ['POST /api/v1/mcp-actions/*/reject', G],
+  ['POST /api/v1/mcp-actions/*/accept', G], ['POST /api/v1/mcp-actions/*/reject', G], ['POST /api/v1/mcp-actions/*/stop', G],
   ['POST /api/v1/mcp-actions/*/undo/start', G], ['POST /api/v1/mcp-actions/*/undo/finish', G],
   // Inventory.
   ['POST /api/v1/inventory/adjustments', C], ['WRITE /api/v1/inventory/adjustments/*', U],
@@ -753,6 +754,7 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   '* /api/v1/mcp-settings/**': 'MCP settings (Q-332)',
   'POST /api/v1/mcp-actions/*/claim': 'a person opens a change in a form (Q-A11d)', 'POST /api/v1/mcp-actions/*/release': 'a person closes the form (Q-A11d)',
   'POST /api/v1/mcp-actions/*/accept': 'only a person accepts (Q-A11d)', 'POST /api/v1/mcp-actions/*/reject': 'only a person rejects (Q-A11d)',
+  'POST /api/v1/mcp-actions/*/stop': 'only a person stops a change stuck applying (A11 review)',
   'POST /api/v1/mcp-actions/after-restore': 'restore (Q-332, Q-A11k)',
   'POST /api/v1/mcp-actions/*/undo/*': 'only a person undoes a change (Q-331, U-302)',
   '* /api/v1/api-keys/**': 'API keys (Q-332)',

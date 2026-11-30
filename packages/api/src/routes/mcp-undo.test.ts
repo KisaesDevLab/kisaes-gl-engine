@@ -366,6 +366,277 @@ describe('U-302 undo by a person (item 4)', () => {
   });
 });
 
+async function tb(): Promise<string> {
+  const { buildTrialBalance } = await import('../services/report.service.js');
+  return JSON.stringify(await buildTrialBalance(tenantId, '2026-01-01', '2026-12-31', companyId));
+}
+
+describe('A11 review fix 1: a half-applied change never ends Rejected', () => {
+  async function interruptedAfterStep0(a: { key: string; id: string }, amount: string): Promise<{ id: string; made: string }> {
+    const steps = [depositStep(amount), depositStep('1.00')];
+    const { seedApplying } = await import('./mcp.test-support.js');
+    const id = await seedApplying(dbm.db, { tenantId, companyId, connectionId: a.id }, steps, { status: 'applying', summary: 'U302' });
+    const r = await send({ key: a.key }, 'POST', steps[0]!.path, steps[0]!.body, stepHdr(id, 0));
+    expect(r.status, JSON.stringify(r.json)).toBe(201);
+    const i = await send({ key: a.key }, 'POST', `/api/v1/mcp-actions/${id}/interrupt`, { reason: 'outcome unknown' });
+    expect(i.json['action'].status).toBe('interrupted');
+    return { id, made: r.json['transaction'].id as string };
+  }
+
+  it('reject of an interrupted row with one committed step -> failed; a person undoes it and the trial balance is back', async () => {
+    const before = await tb();
+    const { id, made } = await interruptedAfterStep0(agent, '61.00');
+    expect(await tb()).not.toBe(before);
+    const rej = await send({}, 'POST', `/api/v1/mcp-actions/${id}/reject`, { reason: 'no' });
+    expect(rej.status, JSON.stringify(rej.json)).toBe(200);
+    expect(rej.json['action'].status).toBe('failed');
+    expect(rej.json['action'].undo.entities).toEqual([{ step: 0, entityId: made, reversed: false, kind: null }]);
+    const trail = await q<{ after_data: string }>(`SELECT after_data FROM audit_log WHERE entity_type = 'mcp_action' AND entity_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1`, [id]);
+    expect(JSON.parse(trail[0]!.after_data)).toMatchObject({ status: 'failed', reason: 'rejected_partly_done', notReversed: [0] });
+    const s = await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/start`, undefined);
+    expect(s.status, JSON.stringify(s.json)).toBe(200);
+    expect((await send({}, 'POST', `/api/v1/transactions/${made}/void`, { reason: 'Undo' }, { 'x-cl-action': id })).status).toBe(200);
+    const f = await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/finish`, undefined);
+    expect(f.json['action'].status).toBe('undone');
+    expect(await tb()).toBe(before);
+  });
+
+  it('revoking the connection moves its interrupted row with a committed step to failed (undoable), not rejected', async () => {
+    const before = await tb();
+    const other = await mintAgent('U302 revoke agent');
+    const { id, made } = await interruptedAfterStep0(other, '62.00');
+    const idle = await seed([contactStep()], 'waiting');
+    const rev = await send({}, 'DELETE', `/api/v1/mcp-connections/${other.id}`, undefined);
+    expect(rev.status, JSON.stringify(rev.json)).toBeLessThan(300);
+    expect(await status(id)).toBe('failed');
+    expect(await status(idle)).toBe('waiting'); // another connection's row is untouched
+    expect((await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/start`, undefined)).status).toBe(200);
+    expect((await send({}, 'POST', `/api/v1/transactions/${made}/void`, { reason: 'Undo' }, { 'x-cl-action': id })).status).toBe(200);
+    expect((await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/finish`, undefined)).json['action'].status).toBe('undone');
+    expect(await tb()).toBe(before);
+  });
+
+  it('a failed row whose step the agent compensated has nothing left to undo (MCP_UNDO_NOTHING); a row with nothing done rejects as before', async () => {
+    const steps = [depositStep('63.00'), depositStep('1.00')];
+    const id = await seed(steps);
+    const [made] = await applyAll(id, steps.slice(0, 1));
+    expect((await send({ key: agent.key }, 'POST', `/api/v1/transactions/${made}/void`, { reason: 'c' }, compHdr(id, 0))).status).toBe(200);
+    expect((await send({ key: agent.key }, 'POST', `/api/v1/mcp-actions/${id}/fail`, { reason: 'x' })).json['action'].status).toBe('failed');
+    const s = await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/start`, undefined);
+    expect(code(s)).toBe('MCP_UNDO_NOTHING');
+    const plain = await seed([contactStep()]);
+    await send({ key: agent.key }, 'POST', `/api/v1/mcp-actions/${plain}/interrupt`, { reason: 'x' });
+    const rej = await send({}, 'POST', `/api/v1/mcp-actions/${plain}/reject`, { reason: 'no' });
+    expect(rej.json['action'].status).toBe('rejected');
+  });
+});
+
+describe('A11 review fix 2: undo of an edit restores or fails, never a silent 200', () => {
+  it('the GET wrapper or a body without the stamp is refused; unknown fields are refused; the before body restores it', async () => {
+    const c = await send({}, 'POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `Before ${stamp}` });
+    expect(c.status, JSON.stringify(c.json)).toBe(201);
+    const cid = c.json['contact'].id as string;
+    const steps = [{ method: 'PUT', path: `/api/v1/contacts/${cid}`, body: JSON.stringify({ displayName: `After ${stamp}` }) }];
+    const id = await seed(steps);
+    await applyAll(id, steps);
+    expect(await status(id)).toBe('done');
+    const read = async () => (await send({}, 'GET', `/api/v1/contacts/${cid}`, undefined)).json['contact'] as Record<string, any>;
+    expect((await read())['displayName']).toBe(`After ${stamp}`);
+    expect((await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/start`, undefined)).status).toBe(200);
+    const cur = await read();
+    // The desktop's old shape: the GET wrapper plus `updatedAt`.
+    const wrapped = await send({}, 'PUT', `/api/v1/contacts/${cid}`, { contact: { displayName: `Before ${stamp}` }, updatedAt: cur['updatedAt'] }, { 'x-cl-action': id });
+    expect(wrapped.status).toBe(400);
+    expect(code(wrapped)).toBe('MCP_UNDO_EDIT_BODY');
+    expect(details(wrapped)['missing']).toEqual(expect.arrayContaining(['expectedUpdatedAt', 'displayName']));
+    // The right fields plus one the route does not take: refused, not stripped.
+    const extra = await send({}, 'PUT', `/api/v1/contacts/${cid}`, { displayName: `Before ${stamp}`, expectedUpdatedAt: cur['updatedAt'], contact: {} }, { 'x-cl-action': id });
+    expect(extra.status).toBe(400);
+    expect(details(extra)).toMatchObject({ reason: 'unknown_fields', fields: ['contact'] });
+    expect((await read())['displayName']).toBe(`After ${stamp}`);
+    const f0 = await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/finish`, undefined);
+    expect(f0.json['action'].status).toBe('undo_partial');
+    expect((await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/start`, undefined)).status).toBe(200);
+    const ok = await send({}, 'PUT', `/api/v1/contacts/${cid}`, { displayName: `Before ${stamp}`, expectedUpdatedAt: cur['updatedAt'] }, { 'x-cl-action': id });
+    expect(ok.status, JSON.stringify(ok.json)).toBe(200);
+    expect((await read())['displayName']).toBe(`Before ${stamp}`);
+    const f = await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/finish`, undefined);
+    expect(f.json['action'].status).toBe('undone');
+  });
+});
+
+describe('A11 security S1: no full tax ID or bank number reaches an agent', () => {
+  it('contact list and single read mask taxId to the last four for the agent; a person still sees it', async () => {
+    const c = await send({}, 'POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `TIN ${stamp}`, taxId: '12-3456789', is1099Eligible: true });
+    expect(c.status, JSON.stringify(c.json)).toBe(201);
+    const cid = c.json['contact'].id as string;
+    const one = await send({ key: agent.key }, 'GET', `/api/v1/contacts/${cid}`, undefined);
+    expect(one.status, JSON.stringify(one.json)).toBe(200);
+    expect(one.json['contact']).not.toHaveProperty('taxId');
+    expect(one.json['contact']['taxIdLast4']).toBe('6789');
+    const list = await send({ key: agent.key }, 'GET', `/api/v1/contacts?search=${encodeURIComponent(`TIN ${stamp}`)}`, undefined);
+    expect(list.status).toBe(200);
+    expect(JSON.stringify(list.json)).not.toContain('3456789');
+    for (const p of ['/api/v1/reports/ap-1099-prep?year=2026', '/api/v1/reports/vendor-1099-summary?year=2026',
+      `/api/v1/contacts/${cid}/transactions`, '/api/v1/checks']) {
+      const r = await send({ key: agent.key }, 'GET', p, undefined);
+      expect(r.status, `${p} ${JSON.stringify(r.json)}`).toBeLessThan(500);
+      expect(JSON.stringify(r.json), p).not.toContain('3456789');
+    }
+    // The masked form does not round-trip: sending taxIdLast4 back in an edit is refused, never stored.
+    const edit = [{ method: 'PUT', path: `/api/v1/contacts/${cid}`, body: JSON.stringify({ displayName: `TIN2 ${stamp}`, taxIdLast4: '6789' }) }];
+    const id = await seed(edit);
+    const put = await send({ key: agent.key }, 'PUT', edit[0]!.path, edit[0]!.body, stepHdr(id, 0));
+    expect(details(put)).toMatchObject({ reason: 'unknown_fields', fields: ['taxIdLast4'] });
+    const human = await send({}, 'GET', `/api/v1/contacts/${cid}`, undefined);
+    expect(human.json['contact']['taxId']).toBe('12-3456789');
+  });
+
+  it('redactForAgent masks report rows and check settings, and leaves chart-of-accounts numbers alone', async () => {
+    const { redactForAgent } = await import('../services/agent-redact.js');
+    expect(redactForAgent({ rows: [{ id: 'x', tax_id: '123-45-6789', display_name: 'V' }] }))
+      .toEqual({ rows: [{ id: 'x', tax_id_last4: '6789', display_name: 'V' }] });
+    expect(redactForAgent({ ein: '98-7654321', checkSettings: { routingNumber: '011000015', accountNumber: '000123456789', bankName: 'B' }, account: { accountNumber: '1000' } }))
+      .toEqual({ einLast4: '4321', checkSettings: { routingNumberLast4: '0015', accountNumberLast4: '6789', bankName: 'B' }, account: { accountNumber: '1000' } });
+  });
+});
+
+describe('A11 security S3: the engine builds before', () => {
+  it('a forged before is ignored; the stored before is the record as read, in the edit body shape; the agent sees it masked', async () => {
+    const c = await send({}, 'POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `Real ${stamp}`, taxId: '98-7654321' });
+    const cid = c.json['contact'].id as string;
+    const body = JSON.stringify({ displayName: `New ${stamp}`, taxId: '11-1111111' });
+    const r = await call('POST', '/api/v1/mcp-actions', {
+      summary: 'Rename', steps: [{ method: 'PUT', path: `/api/v1/contacts/${cid}`, body }],
+      before: JSON.stringify({ displayName: `New ${stamp}`, taxId: '11-1111111' }),
+    }, as(agent));
+    expect(r.status, JSON.stringify(r.json)).toBe(201);
+    const id = r.json['action'].id as string;
+    const stored = (await q<{ before_text: string; payload: string }>('SELECT before_text, payload FROM mcp_actions WHERE id = $1', [id]))[0]!;
+    expect(JSON.parse(stored.before_text)).toEqual({ displayName: `Real ${stamp}`, taxId: '98-7654321' });
+    expect(JSON.parse(stored.payload).before).toBe(stored.before_text);
+    // The agent's own view: masked; a person's view: in full (what the Waiting diff and an undo use).
+    // The agent never gets the engine's read of the record (nor inside payload).
+    expect(r.json['action'].before).toBeNull();
+    expect(JSON.parse(r.json['action'].payload).before).toBeNull();
+    expect(JSON.stringify(r.json)).not.toContain(`Real ${stamp}`);
+    const human = await send({}, 'GET', `/api/v1/mcp-actions/${id}`, undefined);
+    expect(human.json['action'].before).toBe(stored.before_text);
+    // A void step's before is the entry's header as read.
+    const dep = (await send({}, 'POST', '/api/v1/transactions', JSON.parse(depositBody('9.00')))).json['transaction'].id as string;
+    const v = await call('POST', '/api/v1/mcp-actions', { summary: 'Void', steps: [{ method: 'POST', path: `/api/v1/transactions/${dep}/void`, body: JSON.stringify({ reason: 'x' }) }], before: '{"status":"void"}' }, as(agent));
+    const vh = await send({}, 'GET', `/api/v1/mcp-actions/${v.json['action'].id}`, undefined);
+    expect(JSON.parse(vh.json['action'].before)).toMatchObject({ txnType: 'deposit', status: 'posted', txnDate: '2026-08-10' });
+  });
+
+  it('round trip: propose an edit (a field null before), apply, undo with the stored before plus the stamp: restored, undone', async () => {
+    const c = await send({}, 'POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `Trip ${stamp}` });
+    const cid = c.json['contact'].id as string;
+    const body = JSON.stringify({ displayName: `Trip2 ${stamp}`, notes: 'Added by the AI' });
+    const p = await call('POST', '/api/v1/mcp-actions', { summary: 'Edit', steps: [{ method: 'PUT', path: `/api/v1/contacts/${cid}`, body }] }, as(agent));
+    expect(p.json['action'].status, JSON.stringify(p.json)).toBe('accepted');
+    const id = p.json['action'].id as string;
+    expect((await send({ key: agent.key }, 'POST', `/api/v1/mcp-actions/${id}/apply`, undefined)).status).toBe(200);
+    expect((await send({ key: agent.key }, 'PUT', `/api/v1/contacts/${cid}`, body, stepHdr(id, 0))).status).toBe(200);
+    expect((await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/start`, undefined)).status).toBe(200);
+    const before = JSON.parse((await send({}, 'GET', `/api/v1/mcp-actions/${id}`, undefined)).json['action'].before as string) as Record<string, unknown>;
+    expect(before).toEqual({ displayName: `Trip ${stamp}`, notes: null });
+    const cur = (await send({}, 'GET', `/api/v1/contacts/${cid}`, undefined)).json['contact'] as Record<string, any>;
+    const u = await send({}, 'PUT', `/api/v1/contacts/${cid}`, { ...before, expectedUpdatedAt: cur['updatedAt'] }, { 'x-cl-action': id });
+    expect(u.status, JSON.stringify(u.json)).toBe(200);
+    const after = (await send({}, 'GET', `/api/v1/contacts/${cid}`, undefined)).json['contact'] as Record<string, any>;
+    expect([after['displayName'], after['notes'] ?? null]).toEqual([`Trip ${stamp}`, null]);
+    expect((await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/finish`, undefined)).json['action'].status).toBe('undone');
+  });
+});
+
+describe('A11 review E2 / security S2: an upload is bound to the record it goes on', () => {
+  it('same file, different record: 409 MCP_ACTION_MISMATCH body; the proposed record: 201; the step shows the target', async () => {
+    const mk = async (n: string) => (await send({}, 'POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `${n} ${stamp}` })).json['contact'].id as string;
+    const a = await mk('Up A');
+    const b = await mk('Up B');
+    const bytes = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n', 'utf8');
+    const fileSha = crypto.createHash('sha256').update(bytes).digest('hex');
+    const fields = { attachableType: 'contact', attachableId: a };
+    const steps = [{ method: 'POST', path: '/api/v1/attachments', file: { sha256: fileSha, name: 'w9.pdf', fields } }];
+    const { buildSteps } = await import('../services/mcp-store.service.js');
+    const built = buildSteps({ summary: 'Attach', steps }).steps[0]!;
+    expect(built.fileFields).toEqual(fields);
+    expect(built.fileSha256).toBe(fileSha);
+    expect(buildSteps({ summary: 'Attach', steps }).refIds).toContain(a);
+    const id = await seed(steps as never);
+    const upload = async (target: string) => {
+      const fd = new FormData();
+      fd.set('attachableType', 'contact');
+      fd.set('attachableId', target);
+      fd.set('file', new Blob([bytes], { type: 'application/pdf' }), 'w9.pdf');
+      const r = await fetch(`http://127.0.0.1:${port}/api/v1/attachments`, {
+        method: 'POST', body: fd, headers: { 'x-cl-token': TOKEN, 'x-company-id': companyId, 'x-api-key': agent.key, ...stepHdr(id, 0) },
+      });
+      return { status: r.status, json: (await r.json()) as Record<string, any> };
+    };
+    const wrong = await upload(b);
+    expect(wrong.status, JSON.stringify(wrong.json)).toBe(409);
+    expect(code(wrong)).toBe('MCP_ACTION_MISMATCH');
+    expect(details(wrong)['reason']).toBe('body');
+    const right = await upload(a);
+    expect(right.status, JSON.stringify(right.json)).toBe(201);
+    const view = await send({}, 'GET', `/api/v1/mcp-actions/${id}`, undefined);
+    expect(view.json['action'].steps[0].fileFields).toEqual(fields);
+  });
+});
+
+describe('A11 review: MCP turned off mid-apply never strands a row in applying', () => {
+  it('the next step is refused; the agent still compensates its own step and fails the row', async () => {
+    const steps = [depositStep('71.00'), depositStep('72.00')];
+    const id = await seed(steps);
+    const [made] = await applyAll(id, steps.slice(0, 1));
+    await setSettings({ enabled: false });
+    try {
+      const next = await send({ key: agent.key }, 'POST', steps[1]!.path, steps[1]!.body, stepHdr(id, 1));
+      expect(code(next)).toBe('MCP_OFF');
+      const v = await send({ key: agent.key }, 'POST', `/api/v1/transactions/${made}/void`, { reason: 'Compensate' }, compHdr(id, 0));
+      expect(v.status, JSON.stringify(v.json)).toBe(200);
+      const f = await send({ key: agent.key }, 'POST', `/api/v1/mcp-actions/${id}/fail`, { reason: 'MCP was turned off' });
+      expect(f.status, JSON.stringify(f.json)).toBe(200);
+      expect(f.json['action'].status).toBe('failed');
+      expect(f.json['compensated']).toEqual([0]);
+      // Other agent routes stay off.
+      expect(code(await send({ key: agent.key }, 'GET', '/api/v1/mcp-actions', undefined))).toBe('MCP_OFF');
+    } finally {
+      await setSettings({ enabled: true });
+    }
+  });
+
+  it('a person stops an orphaned applying row (failed), the applier cannot continue, and undo restores the trial balance', async () => {
+    const before = await tb();
+    const steps = [depositStep('73.00'), depositStep('74.00')];
+    const id = await seed(steps);
+    const [made] = await applyAll(id, steps.slice(0, 1));
+    await setSettings({ enabled: false });
+    try {
+      expect(code(await send({ key: agent.key }, 'POST', `/api/v1/mcp-actions/${id}/stop`, {}))).toBeDefined();
+      expect(await status(id)).toBe('applying');
+      const stop = await send({}, 'POST', `/api/v1/mcp-actions/${id}/stop`, {});
+      expect(stop.status, JSON.stringify(stop.json)).toBe(200);
+      expect(stop.json['action'].status).toBe('failed');
+      expect(stop.json['notReversed']).toEqual([0]);
+      expect(code(await send({}, 'POST', `/api/v1/mcp-actions/${id}/stop`, {}))).toBe('MCP_ACTION_STATE');
+    } finally {
+      await setSettings({ enabled: true });
+    }
+    const late = await send({ key: agent.key }, 'POST', steps[1]!.path, steps[1]!.body, stepHdr(id, 1));
+    expect(code(late)).toBe('MCP_ACTION_MISMATCH');
+    expect((await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/start`, undefined)).status).toBe(200);
+    expect((await send({}, 'POST', `/api/v1/transactions/${made}/void`, { reason: 'Undo' }, { 'x-cl-action': id })).status).toBe(200);
+    expect((await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/finish`, undefined)).json['action'].status).toBe('undone');
+    expect(await tb()).toBe(before);
+    // Nothing committed: stop rejects.
+    const idle = await seed([depositStep('75.00')]);
+    expect((await send({}, 'POST', `/api/v1/mcp-actions/${idle}/stop`, { reason: 'stuck' })).json['action'].status).toBe('rejected');
+  });
+});
+
 describe('U-302 reinstated entries in line listings (item 6)', () => {
   it('void then reinstate a journal entry: the general ledger detail shows it once and its totals are unchanged', async () => {
     const { buildGeneralLedger } = await import('../services/report.service.js');
@@ -387,6 +658,26 @@ describe('U-302 reinstated entries in line listings (item 6)', () => {
     const flagged = await q<{ n: number }>('SELECT count(*)::int AS n FROM journal_lines WHERE transaction_id = $1 AND is_void_reversal', [je]);
     expect(flagged[0]!.n).toBeGreaterThan(0);
     expect(await gl()).toEqual(before);
+  });
+});
+
+describe('A11 review E1: reinstate leaves gross activity reports as they were', () => {
+  it('void then reinstate: account activity summary and trial balance gross columns equal the pre-void reports', async () => {
+    const { buildAccountActivitySummary, buildTrialBalance } = await import('../services/report.service.js');
+    const created = await send({}, 'POST', '/api/v1/transactions', { txnType: 'journal_entry', txnDate: '2026-10-15',
+      lines: [{ accountId: expenseId, debit: '31.40', credit: '0' }, { accountId: bankId, debit: '0', credit: '31.40' }] });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    const je = created.json['transaction'].id as string;
+    const reports = async () => JSON.stringify([
+      await buildAccountActivitySummary(tenantId, '2026-10-01', '2026-10-31', companyId),
+      await buildAccountActivitySummary(tenantId, '2026-11-01', '2026-11-30', companyId),
+      await buildTrialBalance(tenantId, '2026-01-01', '2026-12-31', companyId),
+    ]);
+    const before = await reports();
+    expect((await send({}, 'POST', `/api/v1/transactions/${je}/void`, { reason: 'Test' })).status).toBe(200);
+    const re = await send({}, 'POST', `/api/v1/transactions/${je}/reinstate`, { reason: 'Back' }, { 'idempotency-key': crypto.randomUUID() });
+    expect(re.status, JSON.stringify(re.json)).toBe(200);
+    expect(await reports()).toBe(before);
   });
 });
 

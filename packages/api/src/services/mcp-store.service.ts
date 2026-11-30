@@ -24,7 +24,8 @@
 
 import crypto from 'node:crypto';
 import type { Request } from 'express';
-import { sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, getTableName, is, isNull, or, sql } from 'drizzle-orm';
+import { PgTable } from 'drizzle-orm/pg-core';
 import { can, type PermissionAction, type ResourceKey } from '@kis-books/shared';
 import { db, type DbOrTx, type Tx } from '../db/index.js';
 import { auditLog } from '../middleware/audit.js';
@@ -239,12 +240,17 @@ export async function finishPendingRevoke(tx: Tx, tenantId: string, connectionId
  * number of rows still applying; 0 means the key is off now.
  */
 export async function revokeConnectionActions(tx: Tx, tenantId: string, connectionId: string, userId: string): Promise<number> {
-  const rows = await tx.execute<{ id: string; status: string }>(sql`
-    SELECT id, status FROM mcp_actions WHERE connection_id = ${connectionId} AND tenant_id = ${tenantId}
+  const rows = await tx.execute<{ id: string; status: string; steps: StoredStep[]; next_step: number }>(sql`
+    SELECT id, status, steps, next_step FROM mcp_actions WHERE connection_id = ${connectionId} AND tenant_id = ${tenantId}
       AND status IN ('waiting', 'claimed', 'accepted', 'interrupted', 'applying') FOR UPDATE`);
   let applying = 0;
   for (const row of rows.rows) {
     if (row.status === 'applying') { applying++; continue; }
+    if (await hasCommittedSteps(tx, row)) {
+      // Part of it is in the books: Needs attention (a person can undo it), never Rejected.
+      await failPartlyDone(tx, tenantId, row, userId, 'connection_removed', 'The AI connection was removed after part of this change was done.');
+      continue;
+    }
     await transition(tx, tenantId, row.id, row.status, 'rejected', userId, { reason: 'connection_removed' },
       sql`, reason = 'The AI connection was removed.', claimed_by = NULL, claimed_at = NULL, claim_touched_at = NULL`);
   }
@@ -252,6 +258,30 @@ export async function revokeConnectionActions(tx: Tx, tenantId: string, connecti
     await tx.execute(sql`UPDATE mcp_connections SET revoking_at = now() WHERE id = ${connectionId} AND tenant_id = ${tenantId}`);
   }
   return applying;
+}
+
+/** Whether any step of the row is committed (recorded in mcp_action_steps or counted by next_step). */
+export async function hasCommittedSteps(exec: DbOrTx, row: { id: string; next_step: number }): Promise<boolean> {
+  if (row.next_step > 0) return true;
+  const r = await exec.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM mcp_action_steps WHERE action_id = ${row.id}`);
+  return (r.rows[0]?.n ?? 0) > 0;
+}
+
+/**
+ * A row with committed steps that is being rejected, removed with its
+ * connection, or failed by a person: `failed` (Needs attention) with the
+ * compensation report, so the committed steps stay undoable (undo/start
+ * accepts failed rows). A row with committed steps never reaches `rejected`.
+ */
+async function failPartlyDone(
+  tx: Tx, tenantId: string, row: { id: string; status: string; steps: StoredStep[]; next_step: number },
+  userId: string, why: string, reason: string,
+): Promise<{ compensated: number[]; notReversed: number[] }> {
+  const { compensationOf } = await import('./mcp-undo.js');
+  const comp = await compensationOf(tx, row);
+  await transition(tx, tenantId, row.id, row.status, 'failed', userId, { reason: why, ...comp },
+    sql`, reason = ${reason}, claimed_by = NULL, claimed_at = NULL, claim_touched_at = NULL`);
+  return comp;
 }
 
 // ── Action rows ──────────────────────────────────────────────────────
@@ -266,6 +296,9 @@ export interface StoredStep {
   bodySha256: string;
   body: string | null;
   fileName: string | null;
+  /** Upload steps (E2/S2): the file bytes' SHA-256 and the non-file form fields; bodySha256 = multipartSha(fileFields, fileSha256). */
+  fileSha256?: string | null;
+  fileFields?: Record<string, string> | null;
 }
 
 type ActionRow = {
@@ -475,7 +508,20 @@ export interface ProposeStepInput {
   method: string;
   path: string;
   body?: string | null;
-  file?: { sha256: string; name?: string | null } | null;
+  file?: { sha256: string; name?: string | null; fields?: Record<string, string> | null } | null;
+}
+
+/**
+ * A11 review E2 / security S2: what an upload step binds. The SHA-256 of the
+ * canonical text `{"v":1,"fields":[[name,value],...] (sorted by name),"file":"<file sha256>"}`
+ * (JSON.stringify, UTF-8): every non-file form field (attachableType,
+ * attachableId, ...) together with the file bytes' hash. A step stored before
+ * this (no fileSha256) can never match, so it is refused rather than applied
+ * to a record chosen at apply time.
+ */
+export function multipartSha(fields: Readonly<Record<string, string>>, fileSha256: string): string {
+  const sorted = Object.keys(fields).sort().map((k) => [k, fields[k]]);
+  return sha256Hex(Buffer.from(JSON.stringify({ v: 1, fields: sorted, file: fileSha256 }), 'utf8'));
 }
 
 export interface ProposeInput {
@@ -534,11 +580,17 @@ export function buildSteps(input: ProposeInput): { steps: StoredStep[]; classes:
     let bodySha256 = EMPTY_SHA256;
     let body: string | null = null;
     let fileName: string | null = null;
+    let fileSha256: string | null = null;
+    let fileFields: Record<string, string> | null = null;
     if (s.file) {
       if (s.body != null) throw badStep(i, 'body_and_file');
       if (!SHA_RE.test(s.file.sha256)) throw badStep(i, 'file_sha');
       contentType = 'multipart';
-      bodySha256 = s.file.sha256;
+      fileSha256 = s.file.sha256.toLowerCase();
+      fileFields = { ...(s.file.fields ?? {}) };
+      // The record the file lands on is part of what is accepted (and of the visibility check).
+      collectIds(fileFields, all, accounts);
+      bodySha256 = multipartSha(fileFields, fileSha256);
       fileName = s.file.name ?? null;
     } else if (s.body != null && s.body.length > 0) {
       let parsed: unknown;
@@ -548,7 +600,10 @@ export function buildSteps(input: ProposeInput): { steps: StoredStep[]; classes:
       body = s.body;
       bodySha256 = sha256Hex(Buffer.from(s.body, 'utf8'));
     }
-    return { method, path: s.path, template: rule.pattern, cls: rule.cls, stepKind: rule.stepKind, contentType, bodySha256, body, fileName };
+    return {
+      method, path: s.path, template: rule.pattern, cls: rule.cls, stepKind: rule.stepKind, contentType, bodySha256, body, fileName,
+      ...(contentType === 'multipart' ? { fileSha256, fileFields } : {}),
+    };
   });
   const classes = [...new Set(steps.map((s) => s.cls))];
   return { steps, classes, refIds: [...all], accountIds: [...accounts] };
@@ -558,7 +613,11 @@ export function buildSteps(input: ProposeInput): { steps: StoredStep[]; classes:
 export function payloadOf(summary: string, steps: readonly StoredStep[], before: string | null): { text: string; sha: string } {
   const text = JSON.stringify({
     summary,
-    steps: steps.map((s) => ({ method: s.method, path: s.path, body: s.body, file: s.contentType === 'multipart' ? { sha256: s.bodySha256, name: s.fileName } : null })),
+    steps: steps.map((s) => ({
+      method: s.method, path: s.path, body: s.body,
+      file: s.contentType !== 'multipart' ? null
+        : s.fileSha256 ? { sha256: s.fileSha256, name: s.fileName, fields: s.fileFields ?? {} } : { sha256: s.bodySha256, name: s.fileName },
+    })),
     before,
   });
   return { text, sha: sha256Hex(Buffer.from(text, 'utf8')) };
@@ -601,15 +660,70 @@ async function hasNotReversibleStep(tx: Tx, tenantId: string, steps: readonly St
   return r.rows.some((x) => unsupported(x.txn_type));
 }
 
+/** Fields shown as `before` of a step with no JSON body (a void, an inactivate). */
+const HEADER_FIELDS = ['txnType', 'txnNumber', 'txnDate', 'status', 'total', 'contactId', 'memo', 'name', 'displayName', 'accountNumber', 'isActive'];
+const NEVER_BEFORE = new Set(['id', 'tenantId', 'companyId', 'updatedAt', 'createdAt', 'expectedUpdatedAt']);
+
+/** The Drizzle table whose SQL name is `name` (null when the schema has none). */
+async function tableNamed(name: string): Promise<PgTable | null> {
+  const schema = await import('../db/schema/index.js');
+  for (const t of Object.values(schema)) if (is(t, PgTable) && getTableName(t) === name) return t;
+  return null;
+}
+
+/**
+ * A11 security review S3: `before` is built by the engine, never taken from
+ * the agent. For the change's first edit or Delete/Void step that names an
+ * existing record, the record is read now (in `tx`): the table named by the
+ * route (`/a/b-c/{id}` -> `a_b_c`), else `transactions`. Its value is a flat
+ * JSON object in the edit body's own shape: the fields the step's body sets
+ * (as stored, camelCase), or for a Delete/Void step (void, inactivate) a
+ * few header fields. Null when no step names an existing record. A person's
+ * undo of an edit PUTs exactly these fields back (plus expectedUpdatedAt).
+ */
+export async function engineBefore(tx: Tx, tenantId: string, companyId: string, steps: readonly StoredStep[]): Promise<string | null> {
+  for (const s of steps) {
+    if (s.cls !== 'edit' && s.cls !== 'deleteVoid') continue;
+    const segs = s.path.split('?')[0]!.split('/').filter(Boolean);
+    const at = segs.findIndex((seg) => UUID_RE.test(seg));
+    if (at < 0 || segs.slice(0, at).some((seg) => seg.includes('{'))) continue;
+    const id = segs[at]!.toLowerCase();
+    const derived = segs.slice(2, at).join('_').replace(/-/g, '_');
+    let row: Record<string, unknown> | undefined;
+    for (const name of [derived, 'transactions']) {
+      const t = await tableNamed(name);
+      const cols = t ? getTableColumns(t) : null;
+      if (!t || !cols || !('id' in cols) || !('tenantId' in cols)) continue;
+      // The action's company only (a table with company_id); tenant-wide rows (null company) stay readable.
+      const companyCol = cols['companyId'];
+      const found = await tx.select().from(t)
+        .where(and(eq(cols['id']!, id), eq(cols['tenantId']!, tenantId),
+          companyCol ? or(eq(companyCol, companyId), isNull(companyCol)) : undefined)).limit(1);
+      row = found[0] as Record<string, unknown> | undefined;
+      if (row) break;
+    }
+    if (!row) continue;
+    let edited: unknown = null;
+    try { edited = s.cls === 'edit' && s.body ? JSON.parse(s.body) : null; } catch { edited = null; }
+    const keys = edited && typeof edited === 'object' && !Array.isArray(edited)
+      ? Object.keys(edited as Record<string, unknown>) : HEADER_FIELDS;
+    const out: Record<string, unknown> = {};
+    for (const k of keys) if (!NEVER_BEFORE.has(k) && k in row) out[k] = row[k] ?? null;
+    return JSON.stringify(out);
+  }
+  return null;
+}
+
 export async function propose(req: Request, input: ProposeInput): Promise<ActionView> {
   const tenantId = req.tenantId;
   const companyId = req.agentCompanyId ?? req.companyId;
   const connectionId = req.userId;
   const built = buildSteps(input);
-  const before = input.before ?? null;
   const summary = input.summary.trim();
-  const payload = payloadOf(summary, built.steps, before);
   return db.transaction(async (tx) => {
+    // S3: whatever `before` the agent sent is ignored.
+    const before = await engineBefore(tx, tenantId, companyId, built.steps);
+    const payload = payloadOf(summary, built.steps, before);
     const conn = await loadConnection(tx, tenantId, connectionId, 'update');
     if (!conn || conn.needsConfirm || conn.revoking) throw AppError.forbidden('This AI connection cannot act now.', 'MCP_OFF');
     const settings = await loadSettings(tx, tenantId, companyId, 'share');
@@ -772,6 +886,12 @@ export async function rejectAction(req: Request, id: string, reason: string | nu
     if (!['waiting', 'interrupted', 'accepted'].includes(row.status)) throw actionState(row.status);
     await assertViewerSeesAll(req, row);
     await assertTargetPermissions(req, row.steps);
+    if (await hasCommittedSteps(tx, row)) {
+      // An interrupted (or re-accepted) row with committed steps: Needs attention, undoable; never Rejected.
+      await failPartlyDone(tx, req.tenantId, row, req.userId, 'rejected_partly_done',
+        reason ?? 'Rejected after part of this change was done. Undo it to reverse what was done.');
+      return reread(tx, req, id);
+    }
     await transition(tx, req.tenantId, id, row.status, 'rejected', req.userId, { reason: reason ? 'given' : null },
       sql`, reason = ${reason}`);
     return reread(tx, req, id);
@@ -813,8 +933,7 @@ export async function failAction(req: Request, id: string, reason: string): Prom
   return db.transaction(async (tx) => {
     const row = await lockOwn(tx, req, id);
     if (row.status !== 'applying') throw actionState(row.status);
-    const steps = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM mcp_action_steps WHERE action_id = ${id}`);
-    const nothingDone = row.next_step === 0 && (steps.rows[0]?.n ?? 0) === 0;
+    const nothingDone = !(await hasCommittedSteps(tx, row));
     const conn = await loadConnection(tx, req.tenantId, row.connection_id);
     // Q-A11e: nothing committed -> back to Waiting with the reason (Rejected when the connection is being removed).
     const to: McpStatus = nothingDone ? (conn?.revoking ? 'rejected' : 'waiting') : 'failed';
@@ -823,6 +942,32 @@ export async function failAction(req: Request, id: string, reason: string): Prom
     const comp = nothingDone ? { compensated: [], notReversed: [] } : await compensationOf(tx, row);
     await transition(tx, req.tenantId, id, 'applying', to, req.userId, { reason: 'failed', ...comp },
       sql`, reason = ${reason}, accepted_by = ${nothingDone ? null : row.accepted_by}, accepted_at = ${nothingDone ? null : row.accepted_at}`);
+    await finishPendingRevoke(tx, req.tenantId, row.connection_id);
+    return { action: await reread(tx, req, id), ...comp };
+  });
+}
+
+/**
+ * A11 review: a person stops a change stuck in `applying` (its applier is
+ * gone, e.g. MCP was turned off mid-apply or the app closed). With committed
+ * steps it becomes `failed` (Needs attention; undo/start then reverses them);
+ * with none, `rejected`. A step the applier still sends afterwards is refused
+ * (writeStep re-checks `applying` under FOR UPDATE). Finishes a pending revoke.
+ */
+export async function stopAction(req: Request, id: string, reason: string | null): Promise<FailResult> {
+  return db.transaction(async (tx) => {
+    const row = await lockAction(tx, req.tenantId, req.companyId, id);
+    if (row.status !== 'applying') throw actionState(row.status);
+    await assertViewerSeesAll(req, row);
+    await assertTargetPermissions(req, row.steps);
+    let comp: { compensated: number[]; notReversed: number[] } = { compensated: [], notReversed: [] };
+    if (await hasCommittedSteps(tx, row)) {
+      comp = await failPartlyDone(tx, req.tenantId, row, req.userId, 'stopped',
+        reason ?? 'Stopped by a person while it was being applied. Undo it to reverse what was done.');
+    } else {
+      await transition(tx, req.tenantId, id, 'applying', 'rejected', req.userId, { reason: 'stopped' },
+        sql`, reason = ${reason ?? 'Stopped by a person before any of it was done.'}`);
+    }
     await finishPendingRevoke(tx, req.tenantId, row.connection_id);
     return { action: await reread(tx, req, id), ...comp };
   });

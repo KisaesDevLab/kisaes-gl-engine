@@ -49396,6 +49396,7 @@
                             ]
                           },
                           "before": {
+                            "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                             "type": [
                               "string",
                               "null"
@@ -49500,7 +49501,7 @@
                                       ]
                                     },
                                     "bodySha256": {
-                                      "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                      "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                       "type": "string"
                                     },
                                     "cls": {
@@ -49521,7 +49522,28 @@
                                       ],
                                       "type": "string"
                                     },
+                                    "fileFields": {
+                                      "anyOf": [
+                                        {
+                                          "additionalProperties": {
+                                            "type": "string"
+                                          },
+                                          "type": "object"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                    },
                                     "fileName": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "fileSha256": {
+                                      "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                       "type": [
                                         "string",
                                         "null"
@@ -49774,7 +49796,7 @@
                         "type": "null"
                       }
                     ],
-                    "description": "For an edit: the record as the agent read it (shown as a diff)."
+                    "description": "Ignored (S3): the engine reads the record itself and stores that as before. Kept so older clients still validate."
                   },
                   "steps": {
                     "items": {
@@ -49792,6 +49814,24 @@
                             {
                               "additionalProperties": false,
                               "properties": {
+                                "fields": {
+                                  "anyOf": [
+                                    {
+                                      "additionalProperties": {
+                                        "maxLength": 2000,
+                                        "type": "string"
+                                      },
+                                      "propertyNames": {
+                                        "maxLength": 100
+                                      },
+                                      "type": "object"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "E2/S2: every non-file form field the upload sends (attachableType, attachableId, ...), bound with the file: the request must carry exactly these, or 409 MCP_ACTION_MISMATCH reason body."
+                                },
                                 "name": {
                                   "anyOf": [
                                     {
@@ -49804,6 +49844,7 @@
                                   ]
                                 },
                                 "sha256": {
+                                  "description": "SHA-256 of the file bytes",
                                   "pattern": "^[0-9a-f]{64}$",
                                   "type": "string"
                                 }
@@ -49888,6 +49929,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
@@ -49992,7 +50034,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -50013,7 +50055,28 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"
@@ -50333,6 +50396,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
@@ -50437,7 +50501,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -50458,7 +50522,28 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"
@@ -50746,6 +50831,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
@@ -50850,7 +50936,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -50871,7 +50957,28 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"
@@ -51138,6 +51245,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
@@ -51242,7 +51350,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -51263,7 +51371,28 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"
@@ -51532,6 +51661,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
@@ -51636,7 +51766,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -51657,7 +51787,28 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"
@@ -51945,6 +52096,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
@@ -52049,7 +52201,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -52070,7 +52222,28 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"
@@ -52374,6 +52547,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
@@ -52478,7 +52652,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -52499,7 +52673,28 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"
@@ -52791,6 +52986,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
@@ -52895,7 +53091,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -52916,7 +53112,28 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"
@@ -53182,6 +53399,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
@@ -53286,7 +53504,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -53307,7 +53525,28 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"
@@ -53531,10 +53770,10 @@
         "x-stale": "state-guarded"
       }
     },
-    "/api/v1/mcp-actions/{id}/undo/finish": {
+    "/api/v1/mcp-actions/{id}/stop": {
       "post": {
-        "description": "undone when every entity that can be undone was reversed (cannotUndo steps, a sent email MCP_UNDO_EMAIL or a step with no reversal route MCP_UNDO_NO_ROUTE, are left out and listed), else undo_partial: /undo/start again continues from the progress.",
-        "operationId": "post_api_v1_mcp_actions_by_id_undo_finish",
+        "description": "For a change whose applier is gone (MCP turned off mid-apply, the app closed). With committed steps the row is failed (Needs attention) with {compensated, notReversed}, and POST /undo/start then reverses them; with none it is rejected. A step the applier still sends afterwards is refused (409 MCP_ACTION_MISMATCH state). 409 MCP_ACTION_STATE when not applying.",
+        "operationId": "post_api_v1_mcp_actions_by_id_stop",
         "parameters": [
           {
             "in": "path",
@@ -53546,6 +53785,30 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "reason": {
+                    "anyOf": [
+                      {
+                        "maxLength": 500,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -53574,6 +53837,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
@@ -53678,7 +53942,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -53699,7 +53963,456 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "method": {
+                                    "type": "string"
+                                  },
+                                  "path": {
+                                    "description": "Concrete path; a segment {step:N} is the first entity id step N recorded.",
+                                    "type": "string"
+                                  },
+                                  "stepKind": {
+                                    "enum": [
+                                      "ledger",
+                                      "setIdem",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "template": {
+                                    "description": "The MCP_AGENT_RULES row it matched.",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "method",
+                                  "path",
+                                  "template",
+                                  "cls",
+                                  "stepKind",
+                                  "contentType",
+                                  "bodySha256",
+                                  "fileName"
+                                ],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "stepsDone": {
+                          "items": {
+                            "additionalProperties": true,
+                            "properties": {
+                              "entityIds": {
+                                "items": {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "entityType": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "step": {
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "step",
+                              "entityType",
+                              "entityIds"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "summary": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "undo": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "properties": {
+                                "cannotUndo": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "code": {
+                                        "enum": [
+                                          "MCP_UNDO_EMAIL",
+                                          "MCP_UNDO_NO_ROUTE"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "code"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "entities": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "entityId": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "kind": {
+                                        "anyOf": [
+                                          {
+                                            "enum": [
+                                              "compensation",
+                                              "undo"
+                                            ],
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "reversed": {
+                                        "type": "boolean"
+                                      },
+                                      "step": {
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "step",
+                                      "entityId",
+                                      "reversed",
+                                      "kind"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "state": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "state",
+                                "entities",
+                                "cannotUndo"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-undo-v1: rows done, failed (kind compensation) or undoing / undone / undo_partial (kind undo); null otherwise."
+                        },
+                        "updatedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "connectionId",
+                        "status",
+                        "classes",
+                        "summary",
+                        "steps",
+                        "payloadSha256",
+                        "reason",
+                        "refusedReason",
+                        "nextStep",
+                        "stepsDone",
+                        "claimedBy",
+                        "claimedAt",
+                        "acceptedBy",
+                        "acceptedAt",
+                        "createdAt",
+                        "updatedAt",
+                        "hidden"
+                      ],
+                      "type": "object"
+                    },
+                    "compensated": {
+                      "items": {
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    },
+                    "notReversed": {
+                      "items": {
+                        "type": "integer"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "action",
+                    "compensated",
+                    "notReversed"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Stop a change stuck in applying: applying -> failed (steps committed) | rejected (none) (A11 review)",
+        "tags": [
+          "mcp-actions"
+        ],
+        "x-lan": "workstation",
+        "x-stale": "state-guarded"
+      }
+    },
+    "/api/v1/mcp-actions/{id}/undo/finish": {
+      "post": {
+        "description": "undone when every entity that can be undone was reversed (cannotUndo steps, a sent email MCP_UNDO_EMAIL or a step with no reversal route MCP_UNDO_NO_ROUTE, are left out and listed), else undo_partial: /undo/start again continues from the progress.",
+        "operationId": "post_api_v1_mcp_actions_by_id_undo_finish",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "action": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "acceptedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "acceptedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "claimedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "classes": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "connectionId": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "createdAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "hidden": {
+                          "description": "S7: the row touches an account hidden from the viewer; summary, steps, payload and before are null.",
+                          "type": "boolean"
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "nextStep": {
+                          "type": "integer"
+                        },
+                        "payload": {
+                          "description": "Engine-built JSON text {summary, steps:[{method, path, body, file}], before}; the Waiting detail renders only this.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "payloadSha256": {
+                          "description": "SHA-256 hex of payload (UTF-8); Accept sends it back.",
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "refusedReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "enum": [
+                            "refused",
+                            "waiting",
+                            "claimed",
+                            "accepted",
+                            "applying",
+                            "done",
+                            "failed",
+                            "interrupted",
+                            "rejected",
+                            "superseded",
+                            "undoing",
+                            "undone",
+                            "undo_partial"
+                          ],
+                          "type": "string"
+                        },
+                        "steps": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "additionalProperties": true,
+                                "properties": {
+                                  "body": {
+                                    "description": "The exact body text to send; only on one row reads.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "bodySha256": {
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
+                                    "type": "string"
+                                  },
+                                  "cls": {
+                                    "enum": [
+                                      "read",
+                                      "create",
+                                      "edit",
+                                      "deleteVoid",
+                                      "sendPrint"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "contentType": {
+                                    "enum": [
+                                      "json",
+                                      "multipart",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
+                                  "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"
@@ -53966,6 +54679,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
@@ -54070,7 +54784,7 @@
                                     ]
                                   },
                                   "bodySha256": {
-                                    "description": "SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).",
+                                    "description": "SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {\"v\":1,\"fields\":[[name,value]...sorted],\"file\":\"<fileSha256>\"} JSON text).",
                                     "type": "string"
                                   },
                                   "cls": {
@@ -54091,7 +54805,28 @@
                                     ],
                                     "type": "string"
                                   },
+                                  "fileFields": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": {
+                                          "type": "string"
+                                        },
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId)."
+                                  },
                                   "fileName": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "fileSha256": {
+                                    "description": "Multipart (E2/S2): SHA-256 of the file bytes.",
                                     "type": [
                                       "string",
                                       "null"

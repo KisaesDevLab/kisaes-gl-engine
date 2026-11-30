@@ -84,6 +84,10 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
       // Resolve the hidden set now, on the pool, so no service ever needs a
       // second pool connection for it while holding a transaction open.
       .then(() => hiddenAccountIdsFor(req))
+      // A11 review: a stamp-less request shaped like a compensation passes LAN 428 only when bound as one
+      // (the agent gate bound it during authentication).
+      .then(() => (req.clStaleDeferred !== undefined
+        ? import('./stale-required.js').then((m) => m.enforceDeferredStaleRequired(req)) : undefined))
       // U-302 (mcp-undo-v1): a person's X-CL-Action only undoes an `undoing` change (409 MCP_ACTION_MISMATCH otherwise).
       .then(() => (req.headers['x-cl-action'] !== undefined && req.principalKind !== 'agent'
         ? import('../services/mcp-undo.js').then((m) => m.bindHumanReversal(req)) : undefined))

@@ -2334,7 +2334,7 @@ export async function buildAccountDetailReport(
       FROM journal_lines jl
       JOIN transactions t ON t.id = jl.transaction_id AND t.tenant_id = ${tenantId}
       JOIN accounts a ON a.id = jl.account_id AND a.account_type IN (${typeList})
-      WHERE jl.tenant_id = ${tenantId} AND t.status = 'posted'
+      WHERE jl.tenant_id = ${tenantId} AND t.status = 'posted' AND jl.is_void_reversal = false
         AND t.basis <> 'cash'
         AND t.txn_date < ${startDate}
         AND ${companyFilter(companyId)}
@@ -3637,6 +3637,7 @@ export async function buildTrialBalance(
       ), 0) as total_credit
     FROM accounts a
     LEFT JOIN journal_lines jl ON jl.account_id = a.id AND jl.tenant_id = ${tenantId}
+      AND jl.is_void_reversal = false  -- txn-reinstate-v1: a reinstated entry's void-reversal pair nets to zero but would add to both gross columns
       AND jl.transaction_id IN (
         SELECT id FROM transactions
         WHERE tenant_id = ${tenantId} AND status = 'posted' AND txn_date <= ${endDate}
@@ -3798,6 +3799,7 @@ export async function buildAccountActivitySummary(
       COALESCE(SUM(jl.credit), 0) as total_credit
     FROM accounts a
     LEFT JOIN journal_lines jl ON jl.account_id = a.id AND jl.tenant_id = ${tenantId}
+      AND jl.is_void_reversal = false  -- txn-reinstate-v1: a reinstated entry's void-reversal pair nets to zero but would add to both gross columns
       AND jl.transaction_id IN (
         SELECT id FROM transactions
         WHERE tenant_id = ${tenantId} AND status = 'posted'

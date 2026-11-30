@@ -82,7 +82,9 @@ const stepView = z.object({
   template: z.string().describe('The MCP_AGENT_RULES row it matched.'),
   cls: z.enum(['read', 'create', 'edit', 'deleteVoid', 'sendPrint']), stepKind: z.enum(['ledger', 'setIdem', 'none']),
   contentType: z.enum(['json', 'multipart', 'none']),
-  bodySha256: z.string().describe('SHA-256 hex of the exact body bytes (multipart: the file; none: of the empty string).'),
+  bodySha256: z.string().describe('SHA-256 hex of the exact body bytes (none: of the empty string; multipart: of the canonical {"v":1,"fields":[[name,value]...sorted],"file":"<fileSha256>"} JSON text).'),
+  fileSha256: z.string().nullable().optional().describe('Multipart (E2/S2): SHA-256 of the file bytes.'),
+  fileFields: z.record(z.string()).nullable().optional().describe('Multipart (E2/S2): the non-file form fields bound with the file (where it goes: attachableType, attachableId).'),
   body: z.string().nullable().optional().describe('The exact body text to send; only on one row reads.'),
   fileName: z.string().nullable(),
 });
@@ -92,7 +94,7 @@ const actionView = z.object({
   summary: z.string().nullable(), steps: z.array(stepView).nullable(),
   payload: z.string().nullable().optional().describe('Engine-built JSON text {summary, steps:[{method, path, body, file}], before}; the Waiting detail renders only this.'),
   payloadSha256: z.string().describe('SHA-256 hex of payload (UTF-8); Accept sends it back.'),
-  before: z.string().nullable().optional(),
+  before: z.string().nullable().optional().describe('Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.'),
   reason: z.string().nullable(), refusedReason: z.string().nullable(), nextStep: z.number().int(),
   stepsDone: z.array(z.object({ step: z.number().int(), entityType: z.string().nullable(), entityIds: z.array(z.string().uuid()) })),
   claimedBy: z.string().uuid().nullable(), claimedAt: z.string().nullable(),
@@ -113,10 +115,16 @@ export const proposeSchema = z.object({
     method: z.enum(['POST', 'PUT', 'PATCH', 'DELETE']),
     path: z.string().min(8).max(2000),
     body: z.string().nullable().optional().describe('The exact JSON text the bridge will send (amounts as strings).'),
-    file: z.object({ sha256: z.string().regex(/^[0-9a-f]{64}$/), name: z.string().max(255).nullable().optional() }).strict().nullable().optional()
+    file: z.object({
+      sha256: z.string().regex(/^[0-9a-f]{64}$/).describe('SHA-256 of the file bytes'),
+      name: z.string().max(255).nullable().optional(),
+      fields: z.record(z.string().max(100), z.string().max(2000)).refine((f) => Object.keys(f).length <= 20, 'at most 20 fields')
+        .nullable().optional()
+        .describe('E2/S2: every non-file form field the upload sends (attachableType, attachableId, ...), bound with the file: the request must carry exactly these, or 409 MCP_ACTION_MISMATCH reason body.'),
+    }).strict().nullable().optional()
       .describe('A multipart step: the SHA-256 of the file it will upload.'),
   }).strict()).min(1).max(store.MCP_MAX_STEPS),
-  before: z.string().max(200_000).nullable().optional().describe('For an edit: the record as the agent read it (shown as a diff).'),
+  before: z.string().max(200_000).nullable().optional().describe('Ignored (S3): the engine reads the record itself and stores that as before. Kept so older clients still validate.'),
 }).strict();
 
 const listQuery = z.object({
@@ -251,6 +259,20 @@ mcpActionsRouter.post('/:id/reject', ...human, validate(rejectSchema), describe(
   response: actionResponse,
 }), async (req, res) => {
   res.json({ action: await store.rejectAction(req, idOf(req), (req.body as z.infer<typeof rejectSchema>).reason ?? null) });
+});
+
+const stopSchema = z.object({ reason: z.string().trim().max(500).nullable().optional() }).strict();
+mcpActionsRouter.post('/:id/stop', ...human, validate(stopSchema), describe({
+  summary: 'Stop a change stuck in applying: applying -> failed (steps committed) | rejected (none) (A11 review)',
+  description: 'For a change whose applier is gone (MCP turned off mid-apply, the app closed). With committed steps the row is '
+    + 'failed (Needs attention) with {compensated, notReversed}, and POST /undo/start then reverses them; with none it is rejected. '
+    + 'A step the applier still sends afterwards is refused (409 MCP_ACTION_MISMATCH state). 409 MCP_ACTION_STATE when not applying.',
+  tags: ['mcp-actions'],
+  params: idParams,
+  body: stopSchema,
+  response: actionResponse.extend({ compensated: z.array(z.number().int()), notReversed: z.array(z.number().int()) }),
+}), async (req, res) => {
+  res.json(await store.stopAction(req, idOf(req), (req.body as z.infer<typeof stopSchema>).reason ?? null));
 });
 
 mcpActionsRouter.post('/:id/apply', agentOnly, describe({

@@ -57,6 +57,8 @@ export interface ReversalCtx {
   userId: string;
   kind: ReversalKind;
   route: string;
+  /** The reversal route's family (an edit reversal records only on its own write). */
+  family?: Family;
   marks: ReversalMark[];
   /** Record only after a 2xx whose body passes this (feed undo answers 200 with failures). */
   resultCheck?: (body: unknown) => boolean;
@@ -84,9 +86,10 @@ function mismatch(reason: string, extra: Record<string, unknown> = {}): AppError
 
 export type Family =
   | 'void' | 'feedUndo' | 'reconCancel' | 'reconUndo' | 'inactivate' | 'listDelete' | 'attachDelete'
-  | 'detach' | 'queueDelete' | 'ruleDelete' | 'draftDiscard' | 'reinstate' | 'reactivate' | 'edit';
+  | 'detach' | 'queueDelete' | 'ruleDelete' | 'draftDiscard' | 'reinstate' | 'reactivate' | 'edit' | 'salesDraftDelete';
 
-interface RouteDef { pattern: string; family: Family; agent: boolean; target: 'path' | 'undoGroupId' }
+/** `compensationOnly`: the agent's own compensation may use it; a person's undo may not (409 MCP_ACTION_MISMATCH path). */
+interface RouteDef { pattern: string; family: Family; agent: boolean; target: 'path' | 'undoGroupId'; compensationOnly?: boolean }
 
 const SALES_TAX_LISTS = ['agencies', 'codes', 'exemptions', 'items'];
 const RECON_START = `POST ${A}/banking/reconciliations`;
@@ -100,6 +103,10 @@ export const REVERSAL_ROUTES: readonly RouteDef[] = [
   ...['transactions', 'bills', 'bill-payments', 'vendor-credits', 'invoices', 'payments', 'inventory/adjustments', 'daily-sales/entries']
     .map((b): RouteDef => ({ pattern: `POST ${A}/${b}/{id}/void`, family: 'void', agent: true, target: 'path' })),
   { pattern: `DELETE ${A}/transactions/{id}`, family: 'void', agent: true, target: 'path' },
+  // A11 review: a daily-sales draft the change created (two-step: create, then post) cannot be voided (void refuses
+  // unposted entries) and agents may not DELETE; as a compensation only, the agent deletes its own draft (the
+  // route refuses a posted entry: that one is voided).
+  { pattern: `DELETE ${A}/daily-sales/entries/{id}`, family: 'salesDraftDelete', agent: true, target: 'path', compensationOnly: true },
   { pattern: `POST ${A}/banking/feed/undo`, family: 'feedUndo', agent: true, target: 'undoGroupId' },
   { pattern: `POST ${A}/banking/reconciliations/{id}/cancel`, family: 'reconCancel', agent: true, target: 'path' },
   { pattern: `POST ${A}/banking/reconciliations/{id}/undo`, family: 'reconUndo', agent: false, target: 'path' },
@@ -150,6 +157,7 @@ export function routeReverses(route: RouteDef, step: StepLike): boolean {
     case 'draftDiscard': return t === `POST ${A}/document-drafts`;
     case 'reinstate': return step.cls === 'deleteVoid' && step.stepKind === 'ledger';
     case 'reactivate': return t === `POST ${baseOf(route.pattern)}/{id}/deactivate`;
+    case 'salesDraftDelete': return t === `POST ${A}/daily-sales/entries`;
     case 'edit': return t === route.pattern || (route.pattern.startsWith('PUT ') && t === `DELETE ${baseOf(route.pattern)}/{id}`);
   }
 }
@@ -212,10 +220,25 @@ export async function stepTargets(exec: DbOrTx, actionId: string, steps: readonl
   return out;
 }
 
+/**
+ * `step:entity` -> the kind that reversed it. Compensation sees only its own
+ * rows; an undo also counts what the agent already compensated (a failed or
+ * rejected-after-partial row a person then undoes: those entities are
+ * reversed, never reversed twice).
+ */
+async function reversedMap(exec: DbOrTx, actionId: string, kind: ReversalKind): Promise<Map<string, ReversalKind>> {
+  const r = await exec.execute<{ step: number; entity_id: string; kind: ReversalKind }>(sql`SELECT step, entity_id::text AS entity_id, kind
+    FROM mcp_action_reversals WHERE action_id = ${actionId} ${kind === 'compensation' ? sql`AND kind = 'compensation'` : sql``}
+    ORDER BY created_at`);
+  const out = new Map<string, ReversalKind>();
+  for (const x of r.rows) {
+    const k = `${x.step}:${x.entity_id.toLowerCase()}`;
+    if (!out.has(k)) out.set(k, x.kind);
+  }
+  return out;
+}
 async function reversedSet(exec: DbOrTx, actionId: string, kind: ReversalKind): Promise<Set<string>> {
-  const r = await exec.execute<{ step: number; entity_id: string }>(sql`SELECT step, entity_id::text AS entity_id
-    FROM mcp_action_reversals WHERE action_id = ${actionId} AND kind = ${kind}`);
-  return new Set(r.rows.map((x) => `${x.step}:${x.entity_id.toLowerCase()}`));
+  return new Set((await reversedMap(exec, actionId, kind)).keys());
 }
 
 type BindRow = { id: string; status: string; connection_id: string; company_id: string; steps: store.StoredStep[]; next_step: number };
@@ -302,7 +325,7 @@ export async function bindAgentCompensation(req: Request): Promise<void> {
     throw mismatch('path');
   }
   bindReversal(req, {
-    actionId: row.id, tenantId: req.tenantId, userId: req.userId, kind: 'compensation', route: route.def.pattern, marks,
+    actionId: row.id, tenantId: req.tenantId, userId: req.userId, kind: 'compensation', route: route.def.pattern, family: route.def.family, marks,
     ...(route.def.family === 'feedUndo' ? { resultCheck: feedUndoOk } : {}),
   });
   setPrincipalActionId(req, row.id);
@@ -331,7 +354,7 @@ export async function bindHumanReversal(req: Request): Promise<void> {
   if (typeof company === 'string' && company.toLowerCase() !== row.company_id.toLowerCase()) throw mismatch('not_found');
   if (row.status !== 'undoing') throw mismatch('state', { status: row.status });
   const route = reversalRouteOf(req.method, req.originalUrl || req.url);
-  if (!route) throw mismatch('path');
+  if (!route || route.def.compensationOnly) throw mismatch('path');
   const target = targetOf(req, route.def, route.pathId);
   if (!target) throw mismatch('path');
   const { marks, already, email } = await marksFor(row, route.def, target, 'undo');
@@ -340,10 +363,46 @@ export async function bindHumanReversal(req: Request): Promise<void> {
     if (already) throw alreadyReversed();
     throw mismatch('path');
   }
+  if (route.def.family === 'edit') assertEditRestoreBody(req, row, marks);
   bindReversal(req, {
-    actionId: row.id, tenantId: req.tenantId, userId: req.userId, kind: 'undo', route: route.def.pattern, marks,
+    actionId: row.id, tenantId: req.tenantId, userId: req.userId, kind: 'undo', route: route.def.pattern, family: route.def.family, marks,
     ...(route.def.family === 'feedUndo' ? { resultCheck: feedUndoOk } : {}),
   });
+}
+
+/**
+ * A11 review B1: a person's undo of an edit is the edit route itself, sent
+ * with the record as it was before the change (`before`, the edit body's own
+ * shape) and the record's current stamp. The body must be a JSON object that
+ * carries `expectedUpdatedAt` and every field the change's edit step set
+ * (undoing an inactivate through PUT needs `isActive: true`). Fields the
+ * route does not take are refused by validate() (unknown_fields). Anything
+ * else is 400 MCP_UNDO_EDIT_BODY {missing}: a 200 that restored nothing is
+ * never recorded as an undo.
+ */
+function assertEditRestoreBody(req: Request, row: BindRow, marks: readonly ReversalMark[]): void {
+  const body = req.body as Record<string, unknown> | undefined;
+  const refuse = (missing: string[]) => AppError.badRequest(
+    'Send the record as it was before the change, with its current updatedAt as expectedUpdatedAt.', 'MCP_UNDO_EDIT_BODY', { missing });
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw refuse(['body']);
+  const missing = new Set<string>();
+  if (typeof body['expectedUpdatedAt'] !== 'string') missing.add('expectedUpdatedAt');
+  for (const m of marks) {
+    const s = row.steps[m.step];
+    if (!s) continue;
+    if (s.method === 'DELETE') {
+      if (body['isActive'] !== true) missing.add('isActive');
+      continue;
+    }
+    let edited: unknown = null;
+    try { edited = s.body ? JSON.parse(s.body) : null; } catch { edited = null; }
+    if (edited && typeof edited === 'object' && !Array.isArray(edited)) {
+      for (const k of Object.keys(edited as Record<string, unknown>)) {
+        if (k !== 'expectedUpdatedAt' && !(k in body)) missing.add(k);
+      }
+    }
+  }
+  if (missing.size > 0) throw refuse([...missing]);
 }
 
 // ── Recording ───────────────────────────────────────────────────────
@@ -356,6 +415,12 @@ function bindReversal(req: Request, ctx: ReversalCtx): void {
     if (res.statusCode < 200 || res.statusCode >= 300) return;
     // A result-checked reversal (feed undo) records only in its own transaction (recordResultReversal).
     if (ctx.resultCheck || ctx.recordedTx !== undefined) { ctx.recorded = ctx.recordedTx !== undefined; return; }
+    // A11 review B1: an edit reversal counts only when its own write recorded it (in the posting transaction);
+    // a 200 alone is not proof the record was put back.
+    if (ctx.family === 'edit') {
+      log.warn({ component: 'mcp', event: 'reversal_unrecorded', route: ctx.route });
+      return;
+    }
     void db.transaction(async (tx) => {
       ctx.recordedTx = tx;
       await writeReversal(tx, ctx);
@@ -428,23 +493,34 @@ export interface UndoView {
   cannotUndo: Array<{ step: number; code: string }>;
 }
 
-const UNDO_VIEW_STATES = new Set(['done', 'failed', 'undoing', 'undone', 'undo_partial']);
+const UNDO_VIEW_STATES = new Set(['done', 'failed', 'interrupted', 'undoing', 'undone', 'undo_partial']);
 
-/** The `undo` block of Activity rows in a done / failed / undo state (null for the others). */
+/**
+ * States a person may start an undo from. `failed` and `interrupted` rows
+ * carry committed steps a person must be able to reverse (a half-applied
+ * change never ends where nothing can put it back); undoStart refuses a row
+ * with nothing left to reverse (MCP_UNDO_NOTHING).
+ */
+const UNDO_START_STATES = new Set(['done', 'undo_partial', 'failed', 'interrupted']);
+
+/**
+ * The `undo` block of Activity rows in a done / failed / interrupted / undo
+ * state (null for the others). `entities[].kind` is the kind that reversed
+ * the entity (an agent's compensation or a person's undo).
+ */
 export async function undoViewsOf(exec: DbOrTx, rows: ReadonlyArray<{ id: string; status: string; steps: store.StoredStep[]; next_step: number }>): Promise<Map<string, UndoView>> {
   const out = new Map<string, UndoView>();
   for (const row of rows) {
     if (!UNDO_VIEW_STATES.has(row.status)) continue;
-    const kind: ReversalKind = row.status === 'failed' ? 'compensation' : 'undo';
     const targets = await stepTargets(exec, row.id, row.steps, row.next_step);
-    const done = await reversedSet(exec, row.id, kind);
+    const done = await reversedMap(exec, row.id, 'undo');
     const view: UndoView = { state: row.status, entities: [], cannotUndo: [] };
     for (const t of targets) {
-      const code = kind === 'undo' ? cannotUndo(t) : null;
+      const code = cannotUndo(t);
       if (code) { view.cannotUndo.push({ step: t.step, code }); continue; }
       for (const e of t.targets) {
-        const reversed = done.has(`${t.step}:${e}`);
-        view.entities.push({ step: t.step, entityId: e, reversed, kind: reversed ? kind : null });
+        const by = done.get(`${t.step}:${e}`) ?? null;
+        view.entities.push({ step: t.step, entityId: e, reversed: by !== null, kind: by });
       }
     }
     out.set(row.id, view);
@@ -474,9 +550,14 @@ function isReconAdmin(req: Request): boolean {
 export async function undoStart(req: Request, id: string): Promise<{ action: store.ActionView }> {
   return db.transaction(async (tx) => {
     const row = await store.lockAction(tx, req.tenantId, req.companyId, id);
-    if (row.status !== 'done' && row.status !== 'undo_partial') throw store.actionState(row.status);
+    if (!UNDO_START_STATES.has(row.status)) throw store.actionState(row.status);
     await store.assertViewerSeesAll(req, row);
     await store.assertTargetPermissions(req, row.steps);
+    const pending = (await undoViewsOf(tx, [row])).get(row.id)!.entities.filter((e) => !e.reversed);
+    if (pending.length === 0) {
+      // Nothing committed, or everything already reversed (or only a sent email): there is nothing to undo.
+      throw AppError.conflict('There is nothing left to undo in this change.', 'MCP_UNDO_NOTHING', { status: row.status });
+    }
     const targets = await stepTargets(tx, row.id, row.steps, row.next_step);
     const recon = targets.filter((t) => RECON_TPLS.has(t.template));
     if (recon.length > 0) {
@@ -503,7 +584,7 @@ export async function undoFinish(req: Request, id: string): Promise<{ action: st
     if (row.status !== 'undoing') throw store.actionState(row.status);
     await store.assertViewerSeesAll(req, row);
     const view = (await undoViewsOf(tx, [row])).get(row.id)!;
-    const all = view.entities.every((e) => e.reversed);
+    const all = view.entities.length > 0 && view.entities.every((e) => e.reversed);
     const to = all ? 'undone' : 'undo_partial';
     await store.transition(tx, req.tenantId, id, 'undoing', to, req.userId, {
       undo: 'finish', reversed: view.entities.filter((e) => e.reversed).length, remaining: view.entities.filter((e) => !e.reversed).length,
