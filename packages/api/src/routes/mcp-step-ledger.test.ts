@@ -231,6 +231,19 @@ describe('mcp-step-ledger-v1', () => {
     expect(await stepRows(id)).toEqual([]);
   });
 
+  it('never applies a body that repeats a key, even one stored before the propose-time check (security review 2 SF2)', async () => {
+    const good = JSON.stringify({ contactType: 'vendor', displayName: `Dup ${stamp}` });
+    const id = await seed([{ method: 'POST', path: '/api/v1/contacts', body: good }]);
+    // A row stored before the check: its body (and hash) repeat displayName.
+    const dup = `{"contactType":"vendor","displayName":"Dup ${stamp}","displayName":"Other ${stamp}"}`;
+    const dupSha = crypto.createHash('sha256').update(dup, 'utf8').digest('hex');
+    await q(`UPDATE mcp_actions SET steps = jsonb_set(jsonb_set(steps, '{0,body}', to_jsonb($1::text)), '{0,bodySha256}', to_jsonb($2::text))
+      WHERE id = $3`, [dup, dupSha, id]);
+    const r = await send(ag, 'POST', '/api/v1/contacts', dup, hdr(id, 0));
+    expect([r.status, code(r), details(r)['reason'], details(r)['detail']]).toEqual([409, 'MCP_ACTION_MISMATCH', 'body', 'body_dup_key']);
+    expect(await stepRows(id)).toEqual([]);
+  });
+
   it('propose -> accept -> apply -> steps: entity ids recorded in the posting transaction, {step:N} resolved, done (T3)', async () => {
     const create = JSON.stringify({ contactType: 'vendor', displayName: `Flow ${stamp}` });
     const edit = JSON.stringify({ displayName: `Flow ${stamp} Ltd` });

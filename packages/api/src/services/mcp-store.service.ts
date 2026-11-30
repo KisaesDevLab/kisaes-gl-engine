@@ -31,6 +31,7 @@ import { db, type DbOrTx, type Tx } from '../db/index.js';
 import { auditLog } from '../middleware/audit.js';
 import { resolvePermissionsForRequest } from '../middleware/permission.js';
 import { AppError } from '../utils/errors.js';
+import { scanJsonKeys } from '../utils/json-dup-keys.js';
 import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
 import { mcpAgentRuleOf, type McpActionClass, type McpStepKind } from '../desktop/route-classes.js';
 import { hiddenAccountIdsFor, sensitiveAccountError, transactionsTouchingHidden } from './visibility.js';
@@ -593,6 +594,11 @@ export function buildSteps(input: ProposeInput): { steps: StoredStep[]; classes:
       bodySha256 = multipartSha(fileFields, fileSha256);
       fileName = s.file.name ?? null;
     } else if (s.body != null && s.body.length > 0) {
+      // Security review 2 SF2: one value per key at every level (JSON.parse keeps the last; a review may show the first).
+      const scan = scanJsonKeys(s.body);
+      if (scan === 'invalid') throw badStep(i, 'body_not_json');
+      if (scan === 'not_object') throw badStep(i, 'body_not_object');
+      if (scan === 'dup_key') throw badStep(i, 'body_dup_key');
       let parsed: unknown;
       try { parsed = JSON.parse(s.body); } catch { throw badStep(i, 'body_not_json'); }
       collectIds(parsed, all, accounts);
