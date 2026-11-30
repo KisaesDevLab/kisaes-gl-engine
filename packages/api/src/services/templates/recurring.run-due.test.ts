@@ -404,3 +404,28 @@ describe('money', () => {
     }
   });
 });
+
+describe('run-due with a template that is refused (U-303)', () => {
+  it('a legacy sub-cent template is skipped and listed for the owner; the other templates still post', async () => {
+    const expense = async (amount: string) => ledger.postTransaction(c.tenantId, {
+      txnType: 'expense', txnDate: '2026-01-05', total: amount,
+      lines: [{ accountId: c.expense, debit: amount, credit: '0' }, { accountId: c.bank, debit: '0', credit: amount }],
+    }, c.userId, c.companyId);
+    const good = await expense('7.00');
+    const old = await expense('3.00');
+    // Stored before U-303 (seeded directly): the snapshot the schedule takes carries 3.005.
+    await db.execute(sql`UPDATE journal_lines SET debit = CASE WHEN debit > 0 THEN 3.005 ELSE 0 END,
+      credit = CASE WHEN credit > 0 THEN 3.005 ELSE 0 END WHERE transaction_id = ${old.id}`);
+    await db.execute(sql`UPDATE transactions SET total = 3.005 WHERE id = ${old.id}`);
+    const sOld = await recurringService.create(c.tenantId, old.id, { frequency: 'monthly', startDate: '2026-02-05', name: 'Old' }, c.userId);
+    const sGood = await recurringService.create(c.tenantId, good.id, { frequency: 'monthly', startDate: '2026-02-05', name: 'Good' }, c.userId);
+    const r = await runDue({ asOf: '2026-02-10' });
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    // The refusal (400 AMOUNT_SUBCENT) is recorded as a skipped date with reason VALIDATION, which the owner sees in attention.
+    expect(r.json.failed, JSON.stringify(r.json)).toEqual([]);
+    expect(r.json.skipped).toMatchObject([{ templateId: sOld!.templateId, occurrenceDate: '2026-02-05', reason: 'VALIDATION' }]);
+    const att = await srv.request('GET', '/api/v1/recurring/attention?asOf=2026-02-10', c.token, undefined, c.companyId);
+    expect(att.json.skipped).toMatchObject([{ templateId: sOld!.templateId, reason: 'VALIDATION' }]);
+    expect(r.json.posted.map((p: { templateId: string }) => p.templateId)).toEqual([sGood!.templateId]);
+  });
+});

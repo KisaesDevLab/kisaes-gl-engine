@@ -119,7 +119,9 @@ export function reliefAtCost(s: WalkState, q: Dec, fallbackCost: Dec | null): De
   if (s.q.greaterThan(0) && q.lessThanOrEqualTo(s.q)) return round2(s.v.times(q).dividedBy(s.q));
   const excess = q.minus(Decimal.max(s.q, ZERO));
   const c = s.l.greaterThan(0) ? s.l : (fallbackCost ?? ZERO);
-  return (s.q.greaterThan(0) ? s.v : ZERO).plus(round2(excess.times(c)));
+  // All on-hand value goes, to the cent (U-303): a fraction of a cent left by a
+  // stored sub-cent receipt stays in the inventory value, as rounding does above.
+  return (s.q.greaterThan(0) ? round2(s.v) : ZERO).plus(round2(excess.times(c)));
 }
 
 /** Value of r > 0 units coming back in at cost (customer return, adjust up without a value). */
@@ -153,9 +155,11 @@ export function stepRow(s: WalkState, row: WalkRow): { fig: RowFigures; after: W
   let v = s.v.plus(value).plus(correction);
   // Residual: a row leaving Q = 0 with value left moves it to COGS.
   let residual = ZERO;
-  if (q.isZero() && !v.isZero()) {
-    residual = v.negated();
-    v = ZERO;
+  // To the cent (U-303): a fraction of a cent (only from a stored sub-cent
+  // receipt) stays in the inventory value rather than post.
+  if (q.isZero() && !round2(v).isZero()) {
+    residual = round2(v).negated();
+    v = v.minus(round2(v));
   }
   const l = q.greaterThan(0) && v.greaterThan(0) ? round6(v.dividedBy(q)) : s.l;
   return { fig: { value, correction, residual }, after: { q, v, l } };

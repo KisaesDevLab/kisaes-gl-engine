@@ -49,6 +49,7 @@ import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import type { DbOrTx, Tx } from '../db/index.js';
 import { inventoryMovements, items, journalLines, transactions } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
+import { AMOUNT_SUBCENT, AMOUNT_SUBCENT_MESSAGE, hasSubCent } from '@kis-books/shared';
 import { auditLogMany } from '../middleware/audit.js';
 import {
   Decimal, round6, walk, ZERO_STATE, type Dec, type MovementKind, type SaleLink, type WalkRow, type WalkState,
@@ -1035,6 +1036,15 @@ async function reconcileLines(tx: Tx, tenantId: string, movements: readonly Move
       }));
       nextOrder.set(m.transactionId, maxOrder + want.length);
       for (const l of want) add(l.accountId, d(l.debit).minus(d(l.credit)));
+    }
+  }
+  // Whole cents (U-303): the walk rounds every figure to the cent, so a
+  // sub-cent derived line is an engine fault; refused like any posting.
+  for (const r of [...toInsert, ...toUpdate]) {
+    for (const [side, v] of [['debit', r.debit], ['credit', r.credit]] as const) {
+      if (hasSubCent(v)) {
+        throw AppError.badRequest(`inventoryLines.${side}: ${AMOUNT_SUBCENT_MESSAGE}`, AMOUNT_SUBCENT, { field: `inventoryLines.${side}` });
+      }
     }
   }
   // Derived costing lines are maintained by the engine: they move no record stamp (U-291).

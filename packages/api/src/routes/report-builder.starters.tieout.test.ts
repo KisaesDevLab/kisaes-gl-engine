@@ -22,7 +22,7 @@ import http from 'http';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { BUILDER_STARTERS, type BuilderDefinition } from '@kis-books/shared';
 import { db } from '../db/index.js';
 import { accounts, contacts, items, paymentApplications, billPaymentApplications, tags } from '../db/schema/index.js';
@@ -82,11 +82,25 @@ const total = (rows: Row[], nodeId: string, col = 0) => D(rows.find((r) => r.kin
 const dropZero = (m: Record<string, string>) => Object.fromEntries(Object.entries(m).filter(([, v]) => !new Decimal(v).isZero()));
 
 type L = { accountId: string; debit: string; credit: string; contactId?: string; itemId?: string };
-const post = (txnType: string, date: string, lines: L[], extra: Record<string, unknown> = {}) =>
-  ledger.postTransaction(c.tenantId, {
-    txnType: txnType as never, txnDate: date, memo: txnType, lines,
-    total: lines.reduce((s, l) => s.plus(l.debit), new Decimal(0)).toFixed(4), ...extra,
+// A line with 4 places is a row stored before U-303 (postings are whole cents
+// now): the entry is posted at whole cents, then given its old amounts
+// directly, as existing data would be.
+const cents = (v: string) => new Decimal(v).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+const post = async (txnType: string, date: string, lines: L[], extra: Record<string, unknown> = {}) => {
+  const t = await ledger.postTransaction(c.tenantId, {
+    txnType: txnType as never, txnDate: date, memo: txnType,
+    lines: lines.map((l) => ({ ...l, debit: cents(l.debit), credit: cents(l.credit) })),
+    total: lines.reduce((s, l) => s.plus(cents(l.debit)), new Decimal(0)).toFixed(4), ...extra,
   } as never, c.userId, c.companyId);
+  if (lines.some((l) => !new Decimal(l.debit).equals(cents(l.debit)) || !new Decimal(l.credit).equals(cents(l.credit)))) {
+    for (const [i, l] of lines.entries()) {
+      await db.execute(sql`UPDATE journal_lines SET debit = ${l.debit}::numeric, credit = ${l.credit}::numeric WHERE transaction_id = ${t.id} AND line_order = ${i}`);
+    }
+    const total = lines.reduce((s, l) => s.plus(l.debit), new Decimal(0)).toFixed(4);
+    await db.execute(sql`UPDATE transactions SET total = ${total}::numeric, balance_due = CASE WHEN balance_due IS NULL THEN NULL ELSE ${total}::numeric END WHERE id = ${t.id}`);
+  }
+  return t;
+};
 
 beforeAll(async () => {
   const app = express();

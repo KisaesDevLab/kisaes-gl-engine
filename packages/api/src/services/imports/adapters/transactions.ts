@@ -192,6 +192,16 @@ function documentOf(rows: RawRow[], errors: ImportValidationError[]): CanonicalT
         if (!isImportAmount(d)) { errors.push(importAmountError(r.rowNumber, 'line_debit', r.raw.line_debit)); continue; }
         if (!isImportAmount(k)) { errors.push(importAmountError(r.rowNumber, 'line_credit', r.raw.line_credit)); continue; }
         amount = d.minus(k);
+        if (d.decimalPlaces() > 2 || k.decimalPlaces() > 2) {
+          const field = d.decimalPlaces() > 2 ? 'line_debit' : 'line_credit';
+          errors.push(err(r.rowNumber, field, 'IMPORT_AMOUNT_CENTS', `Row ${r.rowNumber}: an amount has at most 2 decimal places (whole cents).`));
+          continue;
+        }
+      }
+      // Whole cents (U-303): a posted amount has at most 2 decimal places.
+      if (amount.decimalPlaces() > 2) {
+        errors.push(err(r.rowNumber, 'line_amount', 'IMPORT_AMOUNT_CENTS', `Row ${r.rowNumber}: an amount has at most 2 decimal places (whole cents).`));
+        continue;
       }
       if (!c.line_account) {
         errors.push(err(r.rowNumber, 'line_account', 'IMPORT_MISSING_FIELD', `Row ${r.rowNumber}: line_account is blank.`));
@@ -205,8 +215,9 @@ function documentOf(rows: RawRow[], errors: ImportValidationError[]): CanonicalT
       }
       const a = parseImportAmount(r.raw.line_amount, { signed: true, blank: 'invalid' });
       if (!isImportAmount(a)) { errors.push(importAmountError(r.rowNumber, 'line_amount', r.raw.line_amount)); continue; }
-      if (docType === 'invoice' && a.decimalPlaces() > 2) {
-        errors.push(err(r.rowNumber, 'line_amount', 'IMPORT_AMOUNT_CENTS', `Row ${r.rowNumber}: an invoice line amount has at most 2 decimal places.`));
+      // Whole cents (U-303): every document's line amount, not only invoices'.
+      if (a.decimalPlaces() > 2) {
+        errors.push(err(r.rowNumber, 'line_amount', 'IMPORT_AMOUNT_CENTS', `Row ${r.rowNumber}: a ${docType === 'invoice' ? 'n invoice' : ' ' + docType.replace('_', ' ')} line amount has at most 2 decimal places.`));
         continue;
       }
       if (!c.line_account && !c.line_item) {
