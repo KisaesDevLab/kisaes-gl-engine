@@ -465,6 +465,42 @@ describe('A11 review fix 2: undo of an edit restores or fails, never a silent 20
   });
 });
 
+describe('A11 security S1: no full tax ID or bank number reaches an agent', () => {
+  it('contact list and single read mask taxId to the last four for the agent; a person still sees it', async () => {
+    const c = await send({}, 'POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `TIN ${stamp}`, taxId: '12-3456789', is1099Eligible: true });
+    expect(c.status, JSON.stringify(c.json)).toBe(201);
+    const cid = c.json['contact'].id as string;
+    const one = await send({ key: agent.key }, 'GET', `/api/v1/contacts/${cid}`, undefined);
+    expect(one.status, JSON.stringify(one.json)).toBe(200);
+    expect(one.json['contact']).not.toHaveProperty('taxId');
+    expect(one.json['contact']['taxIdLast4']).toBe('6789');
+    const list = await send({ key: agent.key }, 'GET', `/api/v1/contacts?search=${encodeURIComponent(`TIN ${stamp}`)}`, undefined);
+    expect(list.status).toBe(200);
+    expect(JSON.stringify(list.json)).not.toContain('3456789');
+    for (const p of ['/api/v1/reports/ap-1099-prep?year=2026', '/api/v1/reports/vendor-1099-summary?year=2026',
+      `/api/v1/contacts/${cid}/transactions`, '/api/v1/checks']) {
+      const r = await send({ key: agent.key }, 'GET', p, undefined);
+      expect(r.status, `${p} ${JSON.stringify(r.json)}`).toBeLessThan(500);
+      expect(JSON.stringify(r.json), p).not.toContain('3456789');
+    }
+    // The masked form does not round-trip: sending taxIdLast4 back in an edit is refused, never stored.
+    const edit = [{ method: 'PUT', path: `/api/v1/contacts/${cid}`, body: JSON.stringify({ displayName: `TIN2 ${stamp}`, taxIdLast4: '6789' }) }];
+    const id = await seed(edit);
+    const put = await send({ key: agent.key }, 'PUT', edit[0]!.path, edit[0]!.body, stepHdr(id, 0));
+    expect(details(put)).toMatchObject({ reason: 'unknown_fields', fields: ['taxIdLast4'] });
+    const human = await send({}, 'GET', `/api/v1/contacts/${cid}`, undefined);
+    expect(human.json['contact']['taxId']).toBe('12-3456789');
+  });
+
+  it('redactForAgent masks report rows and check settings, and leaves chart-of-accounts numbers alone', async () => {
+    const { redactForAgent } = await import('../services/agent-redact.js');
+    expect(redactForAgent({ rows: [{ id: 'x', tax_id: '123-45-6789', display_name: 'V' }] }))
+      .toEqual({ rows: [{ id: 'x', tax_id_last4: '6789', display_name: 'V' }] });
+    expect(redactForAgent({ ein: '98-7654321', checkSettings: { routingNumber: '011000015', accountNumber: '000123456789', bankName: 'B' }, account: { accountNumber: '1000' } }))
+      .toEqual({ einLast4: '4321', checkSettings: { routingNumberLast4: '0015', accountNumberLast4: '6789', bankName: 'B' }, account: { accountNumber: '1000' } });
+  });
+});
+
 describe('U-302 reinstated entries in line listings (item 6)', () => {
   it('void then reinstate a journal entry: the general ledger detail shows it once and its totals are unchanged', async () => {
     const { buildGeneralLedger } = await import('../services/report.service.js');

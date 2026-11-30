@@ -163,6 +163,9 @@ const COMPENSATION_ROUTE: McpAgentRoute = { pattern: 'POST /api/v1/mcp-actions/{
 
 /** Steps 2, 3 and the U-300 hook, for a live agent credential bound to `companyId`. */
 export async function runAgentGate(req: Request, companyId: string): Promise<void> {
+  // A11 security review S1: no full tax ID or bank number in any answer to an agent.
+  const { redactAgentResponses } = await import('./agent-redact.js');
+  redactAgentResponses(req);
   // U-302 (mcp-undo-v1): the agent reversing its own committed step of an applying change (compensation). Only the
   // reversal routes of mcp-undo.ts, only for an entity that row's own steps recorded; the route allow-list and the
   // class switch (Delete/Void) are bypassed for that call only. MCP must be on; a connection being removed may still compensate.
