@@ -500,8 +500,12 @@ conditionalRulesRouter.post('/', idempotent({ successStatus: 201 }), validate(cr
 // replay is checked too (the handler checks again).
 async function requireRuleEditScope(req: Request, _res: unknown, next: () => void) {
   const ctx = await resolveFirmContext(req);
-  const before = await crudService.getById(req.tenantId, req.params['id']!, { firmId: ctx.firmId });
-  assertCanAuthorScope(before.scope, ctx);
+  // A rule the caller can't see is left to validation and the handler (400 before 404, as before).
+  const before = await crudService.getById(req.tenantId, req.params['id']!, { firmId: ctx.firmId }).catch((err: unknown) => {
+    if (err instanceof AppError && err.statusCode === 404) return null;
+    throw err;
+  });
+  if (before) assertCanAuthorScope(before.scope, ctx);
   next();
 }
 
