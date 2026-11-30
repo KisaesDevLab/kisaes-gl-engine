@@ -60,7 +60,8 @@ describe('migration 0244 invoice email queue', () => {
 
   it('stores no attachment: the message fields only, recipients default to []', async () => {
     await inRolledBackTx(async (tx) => {
-      expect(await columns(tx)).toEqual(ALL);
+      // 0295 (A11 security review 2) adds origin and action_id.
+      expect(await columns(tx)).toEqual([...ALL, 'action_id', 'origin'].sort());
       const r = await tx.execute(sql`INSERT INTO form_email_queue (tenant_id, transaction_id)
         VALUES (gen_random_uuid(), gen_random_uuid()) RETURNING to_addresses::text AS t, subject AS s, body AS b`);
       expect(r.rows[0]).toEqual({ t: '[]', s: '', b: '' });
