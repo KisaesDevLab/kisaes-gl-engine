@@ -496,11 +496,18 @@ conditionalRulesRouter.post('/', idempotent({ successStatus: 201 }), validate(cr
   res.status(201).json(rule);
 });
 
+// Authoring-scope check of an edit, as middleware ahead of idempotent() so a
+// replay is checked too (the handler checks again).
+async function requireRuleEditScope(req: Request, _res: unknown, next: () => void) {
+  const ctx = await resolveFirmContext(req);
+  const before = await crudService.getById(req.tenantId, req.params['id']!, { firmId: ctx.firmId });
+  assertCanAuthorScope(before.scope, ctx);
+  next();
+}
+
 // Idempotency-Key (U-300): the edit and its audit row commit in one
-// transaction with the key. As on create, the scope check runs in the
-// handler, so a replay (same user, same request, within 24 hours) is not
-// re-checked against the rule's tier.
-conditionalRulesRouter.put('/:id', idempotent({
+// transaction with the key.
+conditionalRulesRouter.put('/:id', requireRuleEditScope, idempotent({
   successStatus: 200,
   replay: async (req) => {
     const ctx = await resolveFirmContext(req);
