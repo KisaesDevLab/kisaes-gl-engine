@@ -3,6 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import { z } from 'zod';
+import { currencyAmountIssue } from '../utils/currency-amount.js';
 import { CHECK_LAYOUT_VALUES } from '../types/checks.js';
 
 export const writeCheckSchema = z.object({
@@ -14,7 +15,7 @@ export const writeCheckSchema = z.object({
   // Bounded because the Write Check form exposes it as a free textarea.
   payeeAddress: z.string().max(500).optional(),
   txnDate: z.string().min(1),
-  amount: z.string().min(1),
+  amount: z.string().min(1).superRefine(currencyAmountIssue),
   printedMemo: z.string().max(255).optional(),
   memo: z.string().optional(),
   printLater: z.boolean().default(false),
@@ -26,7 +27,7 @@ export const writeCheckSchema = z.object({
   lines: z.array(z.object({
     accountId: z.string().uuid(),
     description: z.string().optional(),
-    amount: z.string().min(1),
+    amount: z.string().min(1).superRefine(currencyAmountIssue),
     // ADR 0XX: per-line tag. `tagIds` remains for header-level multi-tag
     // compatibility; `tagId` here is the line-level value.
     tagId: z.string().uuid().nullable().optional(),

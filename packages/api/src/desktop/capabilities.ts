@@ -2095,4 +2095,16 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * detail, account ledger, journal and transaction reports. On a LAN, people reach Activity from a workstation.
    */
   'mcp-undo-v1',
+  /**
+   * U-303 (ClientLedger A11, owner 2026-11-30; no migration). Posted amounts are whole cents: a journal line whose debit or
+   * credit, or a document amount stored with it (subtotal, taxAmount, total, amountPaid, balanceDue, creditsApplied), has a
+   * non-zero third or fourth decimal is 400 AMOUNT_SUBCENT {field} at the posting choke point (postTransaction,
+   * updateTransaction, bill payments), never rounded; request fields that post (journal lines, expenses, checks, transfers,
+   * deposits, payments, refunds, bills, vendor credits, bill payments, daily sales, recurring templates, inventory adjustment
+   * values, opening balances, batch imports, fixed split rules) answer the same code with the field path. "10.5000" is
+   * accepted. Rates, quantities, unit prices, percents and matching thresholds keep 4 places. Void, delete, reinstate and
+   * tenant import copy stored lines and are not refused. Verify Data (full) adds SUBCENT_AMOUNT (warning, found and never
+   * rewritten) with detail {table, columns, description}.
+   */
+  'whole-cent-postings-v1',
 ];

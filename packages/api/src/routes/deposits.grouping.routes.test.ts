@@ -6,7 +6,7 @@
 // deposit-grouping-v1, deposit-cashback-v1, vendor-refund-v1,
 // feed-deposit-groupings-v1):
 //   - a deposit line with sourceTransactionId deposits a Payments Clearing
-//     item: clearing account, exact amount (0.0001 off is refused), once
+//     item: clearing account, exact amount (0.01 off is refused), once
 //     (409 ALREADY_DEPOSITED, also under a race), same tenant and company;
 //     void / delete / edit-removal release it; a deposited item can't be
 //     voided or deleted under its deposit;
@@ -211,9 +211,9 @@ describe('deposit grouping (U-52)', () => {
     expect(await balance(c.clearing)).toBe('19.9900');
   });
 
-  it('refuses an amount 0.0001 off the undeposited amount, and more than 4 places', async () => {
+  it('refuses an amount 0.01 off the undeposited amount, and fractions of a cent (U-303)', async () => {
     const p1 = await payment(c, '100.0000');
-    for (const amount of ['100.0001', '99.9999']) {
+    for (const amount of ['100.01', '99.99']) {
       const res = await request('POST', '/api/v1/transactions', c.token, deposit(c, [
         { accountId: c.clearing, amount, sourceTransactionId: p1 },
       ]));
@@ -225,7 +225,7 @@ describe('deposit grouping (U-52)', () => {
       { accountId: c.clearing, amount: '100.00001', sourceTransactionId: p1 },
     ]));
     expect(fifth.status).toBe(400);
-    expect(fifth.json.error.code).toBe('VALIDATION_ERROR');
+    expect(fifth.json.error.code).toBe('AMOUNT_SUBCENT');
     const none = await db.select().from(depositLines).where(eq(depositLines.sourceTransactionId, p1));
     expect(none).toHaveLength(0);
   });
@@ -468,7 +468,7 @@ describe('vendor refunds (U-54)', () => {
     expect(apLine.credit).toBe('80.0000');
 
     const over = await request('POST', '/api/v1/transactions', c.token, deposit(c, [
-      { accountId: c.ap, amount: '120.0001', sourceTransactionId: credit.id },
+      { accountId: c.ap, amount: '120.01', sourceTransactionId: credit.id },
     ]));
     expect(over.status).toBe(409);
     expect(over.json.error.code).toBe('VENDOR_CREDIT_EXCEEDED');
@@ -540,9 +540,9 @@ describe('deposit suggestions for a feed item (U-56)', () => {
     expect(res.json.candidates.every((s: any) => s.items.every((i: any) => i.date <= '2026-08-23'))).toBe(true);
   });
 
-  it('never offers a set that is 0.0001 off', async () => {
+  it('never offers a set that is 0.01 off', async () => {
     await payment(c, '100.0000', '2026-08-10');
-    await payment(c, '50.0001', '2026-08-10');
+    await payment(c, '50.01', '2026-08-10');
     const id = await feedItem(c, '-150.0000', '2026-08-10');
     const res = await request('GET', `/api/v1/banking/feed/${id}/deposit-groupings`, c.token);
     expect(res.status).toBe(200);
@@ -673,13 +673,14 @@ describe('deposit review fixes', () => {
         { accountId: c.fee, amount },
       ], { strictAmounts: true }));
       expect(res.status).toBe(400);
-      expect(res.json.error.code).toBe('VALIDATION_ERROR');
+      // Five places is a fraction of a cent (U-303).
+      expect(res.json.error.code).toBe(amount === '10.12345' ? 'AMOUNT_SUBCENT' : 'VALIDATION_ERROR');
     }
     const ok = await request('POST', '/api/v1/transactions', c.token, deposit(c, [
-      { accountId: c.fee, amount: '100.1234' },
+      { accountId: c.fee, amount: '100.1200' },
     ], { strictAmounts: true }));
     expect(ok.status).toBe(201);
-    expect(ok.json.transaction.total).toBe('100.1234');
+    expect(ok.json.transaction.total).toBe('100.1200');
 
     // Without the flag, a plain line keeps the old leniency.
     const lenient = await request('POST', '/api/v1/transactions', c.token, deposit(c, [

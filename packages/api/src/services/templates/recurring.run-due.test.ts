@@ -358,19 +358,19 @@ describe('legacy schedules and the web / server paths', () => {
 
   it('a web schedule of an expense converts to a draft; processAllDue posts it once', async () => {
     const exp = await ledger.postTransaction(c.tenantId, {
-      txnType: 'expense', txnDate: '2026-01-05', total: '12.3456',
-      lines: [{ accountId: c.expense, debit: '12.3456', credit: '0' }, { accountId: c.bank, debit: '0', credit: '12.3456' }],
+      txnType: 'expense', txnDate: '2026-01-05', total: '12.35',
+      lines: [{ accountId: c.expense, debit: '12.35', credit: '0' }, { accountId: c.bank, debit: '0', credit: '12.35' }],
     }, c.userId, c.companyId);
     const sched = await recurringService.create(c.tenantId, exp.id, { frequency: 'monthly', startDate: '2026-02-05', name: 'Supplies' }, c.userId);
     expect(sched!.templateName).toBe('Supplies');
     const tpl = await srv.request('GET', `/api/v1/templates/${sched!.templateId}`, c.token, undefined, c.companyId);
-    expect(tpl.json.template).toMatchObject({ kind: 'expense', total: '12.3456', sourceTransactionId: exp.id });
+    expect(tpl.json.template).toMatchObject({ kind: 'expense', total: '12.3500', sourceTransactionId: exp.id });
     await db.update(recurringSchedules).set({ nextOccurrence: '2020-01-05', startDate: '2020-01-05', endDate: '2020-02-05' })
       .where(eq(recurringSchedules.id, sched!.id));
     const result = await recurringService.processAllDue();
     expect(result.processed).toBeGreaterThanOrEqual(2);
     const mine = (await txnsOf()).filter((x) => x.sourceId === sched!.templateId);
-    expect(mine.map((x) => [x.txnDate, x.total])).toEqual([['2020-01-05', '12.3456'], ['2020-02-05', '12.3456']]);
+    expect(mine.map((x) => [x.txnDate, x.total])).toEqual([['2020-01-05', '12.3500'], ['2020-02-05', '12.3500']]);
     expect((await recurringService.processAllDue()).processed).toBe(0);
   });
 });
@@ -402,5 +402,30 @@ describe('money', () => {
       const text = readFileSync(f, 'utf8');
       expect(text, f).not.toMatch(/parseFloat\(|Number\(\s*[a-zA-Z_.]*(amount|debit|credit|total|balance)/i);
     }
+  });
+});
+
+describe('run-due with a template that is refused (U-303)', () => {
+  it('a legacy sub-cent template is skipped and listed for the owner; the other templates still post', async () => {
+    const expense = async (amount: string) => ledger.postTransaction(c.tenantId, {
+      txnType: 'expense', txnDate: '2026-01-05', total: amount,
+      lines: [{ accountId: c.expense, debit: amount, credit: '0' }, { accountId: c.bank, debit: '0', credit: amount }],
+    }, c.userId, c.companyId);
+    const good = await expense('7.00');
+    const old = await expense('3.00');
+    // Stored before U-303 (seeded directly): the snapshot the schedule takes carries 3.005.
+    await db.execute(sql`UPDATE journal_lines SET debit = CASE WHEN debit > 0 THEN 3.005 ELSE 0 END,
+      credit = CASE WHEN credit > 0 THEN 3.005 ELSE 0 END WHERE transaction_id = ${old.id}`);
+    await db.execute(sql`UPDATE transactions SET total = 3.005 WHERE id = ${old.id}`);
+    const sOld = await recurringService.create(c.tenantId, old.id, { frequency: 'monthly', startDate: '2026-02-05', name: 'Old' }, c.userId);
+    const sGood = await recurringService.create(c.tenantId, good.id, { frequency: 'monthly', startDate: '2026-02-05', name: 'Good' }, c.userId);
+    const r = await runDue({ asOf: '2026-02-10' });
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    // The refusal (400 AMOUNT_SUBCENT) is recorded as a skipped date with reason VALIDATION, which the owner sees in attention.
+    expect(r.json.failed, JSON.stringify(r.json)).toEqual([]);
+    expect(r.json.skipped).toMatchObject([{ templateId: sOld!.templateId, occurrenceDate: '2026-02-05', reason: 'VALIDATION' }]);
+    const att = await srv.request('GET', '/api/v1/recurring/attention?asOf=2026-02-10', c.token, undefined, c.companyId);
+    expect(att.json.skipped).toMatchObject([{ templateId: sOld!.templateId, reason: 'VALIDATION' }]);
+    expect(r.json.posted.map((p: { templateId: string }) => p.templateId)).toEqual([sGood!.templateId]);
   });
 });

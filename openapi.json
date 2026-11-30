@@ -44776,6 +44776,30 @@
                           "code": {
                             "type": "string"
                           },
+                          "detail": {
+                            "additionalProperties": true,
+                            "description": "SUBCENT_AMOUNT (U-303): the table, the columns holding a fraction of a cent, and a plain description. Found, never rewritten.",
+                            "properties": {
+                              "columns": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "description": {
+                                "type": "string"
+                              },
+                              "table": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "table",
+                              "columns",
+                              "description"
+                            ],
+                            "type": "object"
+                          },
                           "fix": {
                             "anyOf": [
                               {
@@ -45095,6 +45119,30 @@
                           },
                           "code": {
                             "type": "string"
+                          },
+                          "detail": {
+                            "additionalProperties": true,
+                            "description": "SUBCENT_AMOUNT (U-303): the table, the columns holding a fraction of a cent, and a plain description. Found, never rewritten.",
+                            "properties": {
+                              "columns": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "description": {
+                                "type": "string"
+                              },
+                              "table": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "table",
+                              "columns",
+                              "description"
+                            ],
+                            "type": "object"
                           },
                           "fix": {
                             "anyOf": [

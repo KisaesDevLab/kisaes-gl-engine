@@ -538,18 +538,24 @@ describe('reversing entries (U-61)', () => {
 });
 
 describe('exact balance (U-65)', () => {
-  it('refuses 0.0001 off, accepts exact four-place amounts', async () => {
+  it('refuses 0.01 off, accepts exact amounts; a four-place amount is not whole cents (U-303)', async () => {
     const off = await request('POST', '/api/v1/transactions', c.token, je([
-      { accountId: c.expense, debit: '100.0001', credit: '0' },
+      { accountId: c.expense, debit: '100.01', credit: '0' },
       { accountId: c.bank, debit: '0', credit: '100.0000' },
     ]));
     expect(off.status).toBe(400);
     expect(off.json.error.message).toMatch(/does not balance/);
     const exact = await request('POST', '/api/v1/transactions', c.token, je([
+      { accountId: c.expense, debit: '100.0100', credit: '0' },
+      { accountId: c.bank, debit: '0', credit: '100.01' },
+    ]));
+    expect(exact.status).toBe(201);
+    const subCent = await request('POST', '/api/v1/transactions', c.token, je([
       { accountId: c.expense, debit: '100.0001', credit: '0' },
       { accountId: c.bank, debit: '0', credit: '100.0001' },
     ]));
-    expect(exact.status).toBe(201);
+    expect(subCent.status).toBe(400);
+    expect(subCent.json.error.code).toBe('AMOUNT_SUBCENT');
   });
 
   it('compares at the stored scale: sub-0.0001 parts that round apart are refused', async () => {

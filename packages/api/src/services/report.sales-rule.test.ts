@@ -95,11 +95,18 @@ describe('the sales rule (Q-A07b)', () => {
 
 describe('A/R Aging Summary exact buckets (Q-A07c)', () => {
   it('ages each item\'s exact open: two items open 10.005 make 20.0100; the cent figures are unchanged', async () => {
+    // Stored before U-303 (postings are whole cents now): posted at 10.01, then
+    // given the old 10.005 directly, as existing data would be.
     for (const d of ['2026-05-01', '2026-05-02']) {
-      await post('invoice', d, [
-        { accountId: id['ar']!, debit: '10.005', credit: '0' },
-        { accountId: id['rev']!, debit: '0', credit: '10.005' },
+      const t = await post('invoice', d, [
+        { accountId: id['ar']!, debit: '10.01', credit: '0' },
+        { accountId: id['rev']!, debit: '0', credit: '10.01' },
       ], { contactId: id['Header Co'], dueDate: '2026-06-30' });
+      const txnId = (t as { id: string }).id;
+      for (const l of await db.select().from(journalLines).where(eq(journalLines.transactionId, txnId))) {
+        await db.update(journalLines).set(Number(l.debit) > 0 ? { debit: '10.0050' } : { credit: '10.0050' }).where(eq(journalLines.id, l.id));
+      }
+      await db.update(transactions).set({ total: '10.0050', balanceDue: '10.0050' }).where(eq(transactions.id, txnId));
     }
     const r = await reportService.buildARAgingSummary(tenantId, '2026-05-31');
     expect(r.totalExact).toBe('20.0100');

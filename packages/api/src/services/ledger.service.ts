@@ -6,6 +6,7 @@ import { eq, and, or, sql, lte, count, inArray, notInArray, isNull } from 'drizz
 import DecimalLib from 'decimal.js';
 const Decimal = DecimalLib.default || DecimalLib;
 import type { JournalLineInput, TxnType, TxnStatus, PaymentMethod, BulkUpdateTransactionsInput, BulkUpdateTransactionsResult } from '@kis-books/shared';
+import { AMOUNT_SUBCENT, AMOUNT_SUBCENT_MESSAGE, CURRENCY_DECIMALS, hasSubCent } from '@kis-books/shared';
 import { db, type DbOrTx, type Tx } from '../db/index.js';
 import { transactionWithRetry } from '../db/transaction.js';
 import { transactions, journalLines, accounts, companies, contacts, reconciliations, reconciliationLines, bankFeedItems, transactionTags, items, tags } from '../db/schema/index.js';
@@ -668,6 +669,53 @@ export function assertBalanced(lines:ReadonlyArray<{ debit?: string | null; cred
   return { debits, credits };
 }
 
+/**
+ * The whole-cent guarantee (U-303, whole-cent-postings-v1): every journal
+ * line a posting writes, and every document amount stored with it, has at
+ * most CURRENCY_DECIMALS significant places. A non-zero third or fourth
+ * decimal is 400 AMOUNT_SUBCENT naming the field (`lines.2.debit`, `total`),
+ * never rounded. Called by every writer of new amounts: postTransaction,
+ * updateTransaction and bill payments. Writers that copy stored lines
+ * (void and delete reversals, reinstate, tenant import) are exempt so a
+ * legacy sub-cent document can still be voided, deleted or restored.
+ */
+export function assertWholeCents(
+  lines: ReadonlyArray<{ debit?: string | null; credit?: string | null }>,
+  header: Readonly<Record<string, string | null | undefined>> = {},
+): void {
+  lines.forEach((line, i) => {
+    assertWholeCentAmount(line.debit, `lines.${i}.debit`);
+    assertWholeCentAmount(line.credit, `lines.${i}.credit`);
+  });
+  for (const [field, value] of Object.entries(header)) assertWholeCentAmount(value, field);
+}
+
+/**
+ * One amount of the whole-cent rule (U-303), judged by its exact decimal
+ * value (so "5e-3" is caught as well as "0.005"; "10.5000" passes). A value
+ * that is not a number is left to the caller's own parse.
+ */
+export function assertWholeCentAmount(value: unknown, field: string): void {
+  if (value === null || value === undefined || value === '') return;
+  let places: number;
+  try {
+    places = (value instanceof Decimal ? value : new Decimal(String(value).trim())).decimalPlaces();
+  } catch {
+    return;
+  }
+  if (hasSubCent(value) || places > CURRENCY_DECIMALS) {
+    throw AppError.badRequest(`${field}: ${AMOUNT_SUBCENT_MESSAGE}`, AMOUNT_SUBCENT, { field });
+  }
+}
+
+/** The document amounts of a posting that are stored with it (transactions header). */
+function headerAmounts(input: PostTransactionInput): Record<string, string | null | undefined> {
+  return {
+    subtotal: input.subtotal, taxAmount: input.taxAmount, total: input.total,
+    amountPaid: input.amountPaid, balanceDue: input.balanceDue, creditsApplied: input.creditsApplied,
+  };
+}
+
 export { PostTransactionInput };
 
 /** journal_lines.unit_id and base_quantity of a line (U-161): set only when the line names a unit (resolveLineUnits). */
@@ -696,6 +744,8 @@ export async function postTransaction(
   // memory, and a fast-fail on bad input avoids unnecessary lock churn.
   // Exact decimal comparison, no tolerance (U-65).
   const { debits: totalDebits, credits: totalCredits } = assertBalanced(input.lines);
+  // Whole cents (U-303): 400 AMOUNT_SUBCENT, never rounded.
+  assertWholeCents(input.lines, headerAmounts(input));
   // Sensitive accounts (U-33): 403 SENSITIVE_ACCOUNT before the closed-period check.
   await assertNoHiddenLines(input.lines.map((l) => l.accountId));
 
@@ -1648,6 +1698,9 @@ export async function updateTransaction(
   // Validate the new lines balance up front (in-memory, no DB access);
   // exact, no tolerance (U-65).
   assertBalanced(input.lines);
+  // Whole cents (U-303): every new line, kept lines included (a legacy
+  // sub-cent document is corrected or voided, not re-saved as it was).
+  assertWholeCents(input.lines, headerAmounts(input));
 
   // Wrap in a database transaction AND lock the row. Without the lock,
   // two concurrent updates of the same transaction can interleave their

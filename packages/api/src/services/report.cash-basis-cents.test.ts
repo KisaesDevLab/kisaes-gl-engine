@@ -182,14 +182,21 @@ describe('cash basis pro-rates to the cent (U-209)', () => {
   });
 
   it('a sub-cent bill paid in full keeps its places, so the payment still balances', async () => {
+    // Postings are whole cents since U-303: the bill and payment are posted
+    // at 20.01 and given their old 20.005 directly, as stored data would be.
     const bill = await post('bill', '2026-11-01', [
-      { accountId: repairs.id, debit: '20.005', credit: '0' },
-      { accountId: ap.id, debit: '0', credit: '20.005' },
-    ], { total: '20.005' });
+      { accountId: repairs.id, debit: '20.01', credit: '0' },
+      { accountId: ap.id, debit: '0', credit: '20.01' },
+    ], { total: '20.01' });
     const p = await post('bill_payment', '2026-11-05', [
-      { accountId: ap.id, debit: '20.005', credit: '0' },
-      { accountId: cash.id, debit: '0', credit: '20.005' },
-    ], { total: '20.005' });
+      { accountId: ap.id, debit: '20.01', credit: '0' },
+      { accountId: cash.id, debit: '0', credit: '20.01' },
+    ], { total: '20.01' });
+    for (const id of [bill.id, p.id]) {
+      await db.update(journalLines).set({ debit: sql`CASE WHEN debit > 0 THEN 20.005 ELSE 0 END`, credit: sql`CASE WHEN credit > 0 THEN 20.005 ELSE 0 END` })
+        .where(eq(journalLines.transactionId, id));
+      await db.update(transactions).set({ total: '20.0050' }).where(eq(transactions.id, id));
+    }
     await db.insert(billPaymentApplications).values({ tenantId, paymentId: p.id, billId: bill.id, amount: '20.005' });
     const all = await virtualLedger(null, '2026-12-31');
     expectCentsAndBalanced(all, 4);

@@ -165,20 +165,54 @@ interface CostIn { amount: string; desc?: string; contactId?: string | null; qty
 async function postCosts(costs: CostIn[], opts: { date?: string; companyId?: string | null; co?: Co } = {}) {
   const co = opts.co ?? c;
   const total = costs.reduce((s, x) => s + Math.round(Number(x.amount) * 10000), 0) / 10000;
+  // A 4-place cost is a legacy row (U-303): posted in whole cents, then seeded back.
+  const legacy = costs.flatMap((x, i) => {
+    const cents = (Math.round(Number(x.amount) * 100) / 100).toFixed(2);
+    return Math.round(Number(x.amount) * 10000) === Math.round(Number(cents) * 10000) ? [] : [{ i, exact: x.amount, cents }];
+  });
+  const posted = costs.map((x, i) => {
+    const l = legacy.find((g) => g.i === i);
+    return l ? { ...x, amount: l.cents } : x;
+  });
+  const postedTotal = posted.reduce((s, x) => s + Math.round(Number(x.amount) * 10000), 0) / 10000;
   const txn = await ledger.postTransaction(co.tenantId, {
-    txnType: 'expense', txnDate: opts.date ?? '2026-10-01', total: total.toFixed(4), memo: 'job costs',
+    txnType: 'expense', txnDate: opts.date ?? '2026-10-01', total: postedTotal.toFixed(4), memo: 'job costs',
     lines: [
-      ...costs.map((x, i) => ({
+      ...posted.map((x, i) => ({
         accountId: x.account ?? co.expense,
         debit: Number(x.amount) >= 0 ? x.amount : '0', credit: Number(x.amount) < 0 ? x.amount.replace('-', '') : '0',
         description: x.desc ?? `cost ${i + 1}`, contactId: x.contactId === undefined ? co.customer : x.contactId,
         isBillable: true, quantity: x.qty, unitPrice: x.unitPrice,
       })),
-      { accountId: co.bank, debit: total < 0 ? (-total).toFixed(4) : '0', credit: total >= 0 ? total.toFixed(4) : '0', description: 'paid' },
+      { accountId: co.bank, debit: postedTotal < 0 ? (-postedTotal).toFixed(4) : '0', credit: postedTotal >= 0 ? postedTotal.toFixed(4) : '0', description: 'paid' },
     ],
   }, undefined, opts.companyId === null ? undefined : (opts.companyId ?? co.companyId));
   const ids = txn.lines.filter((l) => l.isBillable).sort((a, b) => (a.lineOrder ?? 0) - (b.lineOrder ?? 0)).map((l) => l.id);
+  if (legacy.length) await seedLegacyAmounts(co, txn.id, ids, legacy, total);
   return { txn, ids };
+}
+
+/**
+ * Postings are whole cents since U-303, but costs stored before it may carry
+ * 4 places. Such a cost is posted at its whole-cent amount and then given its
+ * old 4-place amount directly in the database, as existing data would be
+ * (lines, the bank line, the total and the two account balances together, so
+ * the books still balance).
+ */
+async function seedLegacyAmounts(co: Co, txnId: string, ids: string[], legacy: Array<{ i: number; exact: string; cents: string }>, exactTotal: number) {
+  let costDelta = 0;
+  for (const { i, exact, cents } of legacy) {
+    const neg = exact.startsWith('-');
+    await db.update(journalLines).set(neg ? { credit: exact.slice(1) } : { debit: exact }).where(eq(journalLines.id, ids[i]!));
+    costDelta += Math.round(Number(exact) * 10000) - Math.round(Number(cents) * 10000);
+  }
+  const bankAmount = (Math.abs(exactTotal)).toFixed(4);
+  await db.update(journalLines).set(exactTotal >= 0 ? { credit: bankAmount } : { debit: bankAmount })
+    .where(and(eq(journalLines.transactionId, txnId), eq(journalLines.accountId, co.bank)));
+  await db.update(transactions).set({ total: exactTotal.toFixed(4) }).where(eq(transactions.id, txnId));
+  const delta = (costDelta / 10000).toFixed(4);
+  await db.update(accounts).set({ balance: sql`balance + ${delta}::numeric` }).where(eq(accounts.id, co.expense));
+  await db.update(accounts).set({ balance: sql`balance - ${delta}::numeric` }).where(eq(accounts.id, co.bank));
 }
 
 const billLine = (id: string, extra: Record<string, unknown> = {}) => ({ billableSourceLineId: id, accountId: c.revenue, isTaxable: false, ...extra });

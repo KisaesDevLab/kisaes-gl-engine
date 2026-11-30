@@ -66,8 +66,8 @@ function goodRows() {
     row('INV-1', 'invoice', '2026-09-15', '1001', 'Bluestem Veterinary Clinic', '2026-10-15', 'September work', '', ref.item, 'Advice', '300.25', '', '', ref.tag),
     row('INV-2', 'invoice', '2026-09-20', '', 'Prairie Fork Kennels', '', '', ref.income, '', 'Kennel visit', '80.00'),
     row('INV-2', 'invoice', '2026-09-20', '', 'Prairie Fork Kennels', '', '', ref.income, '', 'Discount', '-5.00'),
-    row('B-1', 'bill', '2026-09-18', 'V-778', ref.vendor, '2026-10-18', '', ref.expense, '', 'Feed', '410.1234', '', '', ref.tag),
-    row('B-1', 'bill', '2026-09-18', 'V-778', ref.vendor, '2026-10-18', '', '', ref.item, 'Outside help', '89.8766'),
+    row('B-1', 'bill', '2026-09-18', 'V-778', ref.vendor, '2026-10-18', '', ref.expense, '', 'Feed', '410.12', '', '', ref.tag),
+    row('B-1', 'bill', '2026-09-18', 'V-778', ref.vendor, '2026-10-18', '', '', ref.item, 'Outside help', '89.88'),
     row('JE-1', 'journal_entry', '2026-09-30', 'ADJ-9', '', '', 'Reclass', ref.expense, '', 'Move', '', '75.50'),
     row('JE-1', 'journal_entry', '2026-09-30', 'ADJ-9', '', '', 'Reclass', ref.income, '', 'Move', '', '', '70.50'),
     row('JE-1', 'journal_entry', '2026-09-30', 'ADJ-9', '', '', 'Reclass', ref.income, '', 'Move', '', '', '5.00'),
@@ -125,7 +125,7 @@ describe('U-268 spreadsheet documents: parse', () => {
     expect(documents.map((d) => [d.groupId, d.docType, d.lines.length])).toEqual([
       ['INV-1', 'invoice', 2], ['INV-2', 'invoice', 2], ['B-1', 'bill', 2], ['JE-1', 'journal_entry', 3], ['JE-2', 'journal_entry', 2],
     ]);
-    expect(documents[2]!.lines.map((l) => l.amount)).toEqual(['410.1234', '89.8766']);
+    expect(documents[2]!.lines.map((l) => l.amount)).toEqual(['410.12', '89.88']);
     expect(documents[3]!.lines.map((l) => l.amount)).toEqual(['75.50', '-70.50', '-5.00']);
     expect(documents[0]).toMatchObject({ rowNumber: 2, date: '2026-09-15', number: '1001', dueDate: '2026-10-15', memo: 'September work' });
   });
@@ -146,8 +146,11 @@ describe('U-268 spreadsheet documents: parse', () => {
       row('K', 'invoice', '2026-09-30', '', 'A', '', '', ref.income, '', '', '1e3'),
       row('L', 'invoice', '2026-09-30', '', 'A', '', '', ref.income, '', '', '10.005'),
       row('M', 'bill', '2026-09-30', '', 'V', '', '', ref.expense, '', '', '1.23456'),
+      // Whole cents on every document type (U-303).
+      row('N', 'bill', '2026-09-30', '', 'V', '', '', ref.expense, '', '', '1.005'),
     ]).map((x) => x.slice(1))).toEqual([
       ['line_amount', 'IMPORT_AMOUNT_INVALID'], ['line_amount', 'IMPORT_AMOUNT_INVALID'], ['line_amount', 'IMPORT_AMOUNT_CENTS'], ['line_amount', 'IMPORT_AMOUNT_INVALID'],
+      ['line_amount', 'IMPORT_AMOUNT_CENTS'],
     ]);
     expect(codes([
       row('X', 'estimate', '2026-09-30', '', 'A', '', '', ref.income, '', '', '10.00'),

@@ -2,6 +2,7 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
+import { AMOUNT_SUBCENT_MESSAGE, hasSubCent } from '@kis-books/shared';
 import { eq, and, sql, ilike, inArray, desc, or, isNull } from 'drizzle-orm';
 import { db, pool } from '../db/index.js';
 import { accounts, contacts, transactions, journalLines } from '../db/schema/index.js';
@@ -221,11 +222,14 @@ export async function validateBatch(tenantId: string, txnType: string, contextAc
     if (txnType !== 'journal_entry') {
       const amt = lenientDecimal(row.amount);
       if (!amt.greaterThan(0)) errors.push({ field: 'amount', message: 'Amount must be greater than 0' });
+      if (hasSubCent(row.amount)) errors.push({ field: 'amount', message: AMOUNT_SUBCENT_MESSAGE }); // U-303
     } else {
       const d = lenientDecimal(row.debit);
       const c = lenientDecimal(row.credit);
       if (d.isZero() && c.isZero()) errors.push({ field: 'debit', message: 'Debit or credit is required' });
       if (d.greaterThan(0) && c.greaterThan(0)) errors.push({ field: 'debit', message: 'Cannot have both debit and credit' });
+      if (hasSubCent(row.debit)) errors.push({ field: 'debit', message: AMOUNT_SUBCENT_MESSAGE }); // U-303
+      if (hasSubCent(row.credit)) errors.push({ field: 'credit', message: AMOUNT_SUBCENT_MESSAGE });
     }
 
     // Resolve account: the picked id first (tenant-scoped), else by name.

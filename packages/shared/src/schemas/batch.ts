@@ -92,6 +92,7 @@ export const batchGroupTxnTypeEnum = z.enum([
   'journal_entry',
 ]);
 
+// Whole cents (U-303) are checked per row by the services, so every bad row is listed.
 const batchAmountString = z.string().max(32);
 
 export const batchGroupRowSchema = z.object({

@@ -593,7 +593,8 @@ describe('inventory-costing-v1 guards (B3, B4)', () => {
     const ap = (await db.select().from(accounts).where(and(eq(accounts.tenantId, c.tenantId), eq(accounts.systemTag, 'accounts_payable'))))[0]!.id;
     await expect(postTransaction(c.tenantId, { txnType: 'bill', txnDate: '2026-01-06', contactId: w.vendor, lines: [
       { accountId: w.asset, debit: '3.3333', credit: '0', itemId: w.items.get('W'), quantity: '1' }, { accountId: ap, debit: '0', credit: '3.3333' }] } as never, c.userId, c.companyId))
-      .rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+      // Refused first by the whole-cent rule (U-303); the costing guard (N5) is behind it.
+      .rejects.toMatchObject({ code: 'AMOUNT_SUBCENT' });
     await expect(postAdjustment(c.tenantId, c.companyId, { txnDate: '2026-01-06', adjustmentAccountId: w.adjustment,
       lines: [{ itemId: w.items.get('W')!, quantityChange: '-2', valueChange: '5.00' }] }, c.userId)).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
     expect((await req('POST', `/transactions/${w.docs.get('A2')}/void`, { reason: 'x' })).status).toBe(200);

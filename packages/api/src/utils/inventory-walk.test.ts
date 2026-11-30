@@ -37,3 +37,28 @@ describe('walk: a linked return that sorts before its sale', () => {
     expect(dec(value('M1')).plus(dec(value('M2'))).toFixed(2), 'every unit back = R').toBe('17.00');
   });
 });
+
+describe('walk: a stored sub-cent receipt (U-303, whole-cent-postings-v1)', () => {
+  const cents = (d: { toFixed: (n: number) => string }) => /^-?\d+\.\d{2}0*$/.test(d.toFixed(4));
+  it('relieves and clears to the cent; the fraction of a cent stays in the inventory value', () => {
+    // 3 units received at 10.005 before U-303 (a 4-place line amount stored then).
+    const rows = [row('B1', 'receipt', '3', 'given', '10.005'), row('I1', 'sale', '-3', 'derived', null)];
+    const res = walk(ZERO_STATE, rows);
+    const sale = res.rows[1]!.fig;
+    expect([sale.value, sale.correction, sale.residual].every(cents)).toBe(true);
+    expect(sale.value.toFixed(2)).toBe('-10.01');
+    expect(sale.residual.toFixed(2)).toBe('0.01');
+    // On hand 0; the half cent is kept in value, as GL inventory still holds it.
+    expect(res.final.q.toFixed(0)).toBe('0');
+    expect(res.final.v.toFixed(4)).toBe('0.0050');
+  });
+
+  it('a sale past on hand takes all on-hand value to the cent plus the excess at cost', () => {
+    const rows = [row('B1', 'receipt', '3', 'given', '10.005'), row('I1', 'sale', '-4', 'derived', null)];
+    const res = walk(ZERO_STATE, rows);
+    const sale = res.rows[1]!.fig;
+    expect([sale.value, sale.correction, sale.residual].every(cents)).toBe(true);
+    // round2(10.005) + round2(1 x L 3.335) = 10.01 + 3.34.
+    expect(sale.value.toFixed(2)).toBe('-13.35');
+  });
+});

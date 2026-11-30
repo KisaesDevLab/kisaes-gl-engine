@@ -51,6 +51,9 @@ const finding = z.object({
   severity: z.enum(['error', 'warning']),
   subject: z.object({ type: z.enum(['account', 'transaction', 'document_draft', 'item']), id: z.string().uuid(), label: z.string() }),
   amounts: amounts.optional(),
+  detail: z.object({
+    table: z.string(), columns: z.array(z.string()), description: z.string(),
+  }).optional().describe('SUBCENT_AMOUNT (U-303): the table, the columns holding a fraction of a cent, and a plain description. Found, never rewritten.'),
   fix: z.enum(['recompute_account_balance']).nullable(),
 });
 const runSchema = z.object({

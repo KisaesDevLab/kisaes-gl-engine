@@ -23,6 +23,7 @@
 //   - an Idempotency-Key replays the stored result of the same body and
 //     refuses a different body (409), scoped by tenant and company.
 
+import { AMOUNT_SUBCENT, AMOUNT_SUBCENT_MESSAGE, hasSubCent } from '@kis-books/shared';
 import crypto from 'crypto';
 import DecimalLib from 'decimal.js';
 import { and, eq, ilike, inArray, isNull, lt, or, sql } from 'drizzle-orm';
@@ -131,6 +132,11 @@ function parseMoney(raw: string | undefined, field: string, errors: RowError[]):
   const s = raw.trim();
   if (!MONEY_RE.test(s)) {
     errors.push({ field, message: `${field} must be a decimal amount with at most 4 decimal places`, code: 'VALIDATION_ERROR' });
+    return null;
+  }
+  // Whole cents (U-303): listed with the row like any other bad field.
+  if (hasSubCent(s)) {
+    errors.push({ field, message: `${field}: ${AMOUNT_SUBCENT_MESSAGE}`, code: AMOUNT_SUBCENT });
     return null;
   }
   return new Decimal(s);

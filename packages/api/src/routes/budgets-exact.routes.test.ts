@@ -437,12 +437,21 @@ describe('budgets-exact-v1 (U-203)', () => {
 
   it('fill from actuals and adjust % round each cell to the cent, half away from zero', async () => {
     // Prior-year activity at 4 places for a FY2032 budget (actuals from 2031).
-    const post = (date: string, account: string, amount: string, debitAccount = true) => ledger.postTransaction(tenantId, {
-      txnType: 'journal_entry', txnDate: date, memo: 'fill',
-      lines: debitAccount
-        ? [{ accountId: acct[account]!, debit: amount, credit: '0', tagId: null }, { accountId: acct['1000']!, debit: '0', credit: amount, tagId: null }]
-        : [{ accountId: acct['1000']!, debit: amount, credit: '0', tagId: null }, { accountId: acct[account]!, debit: '0', credit: amount, tagId: null }],
-    } as Parameters<typeof ledger.postTransaction>[1], undefined, companyId);
+    // Actuals with 4 places are rows stored before U-303 (postings are whole
+    // cents now): posted at a whole-cent amount, then given the old amount
+    // directly, as existing data would be.
+    const post = async (date: string, account: string, amount: string, debitAccount = true) => {
+      const cents = (Math.round(Number(amount) * 100) / 100 || 0.01).toFixed(2);
+      const t = await ledger.postTransaction(tenantId, {
+        txnType: 'journal_entry', txnDate: date, memo: 'fill',
+        lines: debitAccount
+          ? [{ accountId: acct[account]!, debit: cents, credit: '0', tagId: null }, { accountId: acct['1000']!, debit: '0', credit: cents, tagId: null }]
+          : [{ accountId: acct['1000']!, debit: cents, credit: '0', tagId: null }, { accountId: acct[account]!, debit: '0', credit: cents, tagId: null }],
+      } as Parameters<typeof ledger.postTransaction>[1], undefined, companyId);
+      await db.execute(sql`UPDATE journal_lines SET debit = CASE WHEN debit > 0 THEN ${amount}::numeric ELSE 0 END,
+        credit = CASE WHEN credit > 0 THEN ${amount}::numeric ELSE 0 END WHERE transaction_id = ${t.id}`);
+      return t;
+    };
     await post('2031-01-10', '6100', '10.0050');
     await post('2031-01-11', '6100', '0.0025');
     await post('2031-02-10', '6100', '20.0049');

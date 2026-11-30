@@ -95,14 +95,14 @@ describe('create each kind; nothing posts', () => {
 
     const je = await post({
       name: 'Depreciation', kind: 'journal_entry',
-      draft: { memo: 'Monthly', basis: 'accrual', lines: [{ accountId: c.expense, debit: '100.1234' }, { accountId: c.bank, credit: '100.1234' }] },
+      draft: { memo: 'Monthly', basis: 'accrual', lines: [{ accountId: c.expense, debit: '100.12' }, { accountId: c.bank, credit: '100.12' }] },
     });
     expect(je.status, JSON.stringify(je.json)).toBe(201);
     expect(je.json.template.draft).toEqual({
       memo: 'Monthly', basis: 'accrual',
       lines: [
-        { accountId: c.expense, debit: '100.1234', credit: '0.0000', tagId: null },
-        { accountId: c.bank, debit: '0.0000', credit: '100.1234', tagId: null },
+        { accountId: c.expense, debit: '100.1200', credit: '0.0000', tagId: null },
+        { accountId: c.bank, debit: '0.0000', credit: '100.1200', tagId: null },
       ],
     });
 
@@ -129,8 +129,9 @@ describe('create each kind; nothing posts', () => {
 describe('refusals', () => {
   const cases: Array<[string, (c: Co) => unknown, string, string?]> = [
     ['JSON number amount', (c) => ({ kind: 'transfer', draft: { ...transferDraft(c), amount: 49 } }), 'VALIDATION_ERROR'],
-    ['5 decimal places', (c) => ({ kind: 'transfer', draft: { ...transferDraft(c), amount: '1.00001' } }), 'VALIDATION_ERROR'],
-    ['unbalanced journal entry', (c) => ({ kind: 'journal_entry', draft: { lines: [{ accountId: c.expense, debit: '10.0000' }, { accountId: c.bank, credit: '9.9999' }] } }), 'VALIDATION_ERROR'],
+    ['5 decimal places', (c) => ({ kind: 'transfer', draft: { ...transferDraft(c), amount: '1.00001' } }), 'AMOUNT_SUBCENT'],
+    ['a fraction of a cent (U-303)', (c) => ({ kind: 'transfer', draft: { ...transferDraft(c), amount: '1.001' } }), 'AMOUNT_SUBCENT'],
+    ['unbalanced journal entry', (c) => ({ kind: 'journal_entry', draft: { lines: [{ accountId: c.expense, debit: '10.0000' }, { accountId: c.bank, credit: '9.99' }] } }), 'VALIDATION_ERROR'],
     ['check lines ≠ amount', (c) => ({ kind: 'check', draft: { bankAccountId: c.bank, payeeNameOnCheck: 'X', amount: '10.0000', lines: [{ accountId: c.expense, amount: '9.0000' }] } }), 'VALIDATION_ERROR'],
     ['deposit sourceTransactionId', (c) => ({ kind: 'deposit', draft: { depositToAccountId: c.bank, lines: [{ accountId: c.income, amount: '5', sourceTransactionId: c.bank }] } }), 'TEMPLATE_DEPOSIT_GROUPING'],
     ['checkNumber', (c) => ({ kind: 'check', draft: { bankAccountId: c.bank, payeeNameOnCheck: 'X', amount: '1', checkNumber: 1001, lines: [{ accountId: c.expense, amount: '1' }] } }), 'TEMPLATE_FIELD_NOT_ALLOWED', 'checkNumber'],

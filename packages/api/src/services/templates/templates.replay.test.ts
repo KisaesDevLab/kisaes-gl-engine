@@ -43,12 +43,14 @@ function rng(seed: number) {
 
 function money(r: () => number, max = 100000): string {
   // Integer minor units -> an exact string with 0..4 places (never a float).
+  // Whole cents (U-303): 3 or 4 places are trailing zeros ("12.3400").
   const units = 1 + Math.floor(r() * max * 10000);
   const whole = Math.floor(units / 10000);
   const frac = String(units % 10000).padStart(4, '0');
   const places = Math.floor(r() * 5);
   if (places === 0) return `${whole + 1}`;
-  return `${whole}.${frac.slice(0, places).replace(/^0+$/, '1'.padStart(places, '0'))}`;
+  const cents = Math.min(places, 2);
+  return `${whole}.${frac.slice(0, cents).replace(/^0+$/, '1'.padStart(cents, '0'))}${'0'.repeat(places - cents)}`;
 }
 
 const pick = <T>(r: () => number, xs: T[]) => xs[Math.floor(r() * xs.length)]!;

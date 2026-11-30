@@ -3,6 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import { z } from 'zod';
+import { currencyAmountIssue } from '../utils/currency-amount.js';
 import {
   ACTION_TYPES,
   CONDITION_FIELDS,
@@ -128,7 +129,7 @@ const splitPercentageEntry = z.object({
 const splitFixedEntry = z.object({
   accountId: z.string().uuid(),
   // Stored as decimal string to match journal_lines.debit/credit.
-  amount: z.string().regex(/^-?\d+(\.\d{1,4})?$/),
+  amount: z.string().regex(/^-?\d+(\.\d{1,4})?$/).superRefine(currencyAmountIssue), // whole cents (U-303)
   tagId: z.string().uuid().optional(),
   memo: z.string().max(500).optional(),
 });

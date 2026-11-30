@@ -3,6 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import { z } from 'zod';
+import { currencyAmountIssue } from '../utils/currency-amount.js';
 
 // Inventory adjustments and physical counts (U-159, inventory-adjust-v1).
 // Quantities are decimal strings in the item's base unit, at most 4 places;
@@ -21,7 +22,7 @@ const MAX_LINES = 500;
 export const inventoryAdjustmentLineSchema = z.object({
   itemId: z.string().uuid(),
   quantityChange: z.string().min(1).max(20).nullable().optional(),
-  valueChange: z.string().min(1).max(20).nullable().optional(),
+  valueChange: z.string().min(1).max(20).superRefine(currencyAmountIssue).nullable().optional(),
   // The unit quantityChange is in (U-161, units-of-measure-v1): a unit of the item's set; null = the base unit.
   unitId: z.string().uuid().nullable().optional(),
 });
@@ -75,7 +76,7 @@ export const inventoryCountSchema = z.object({
  */
 export const itemOpeningSchema = z.object({
   quantity: z.string().min(1).max(20),
-  value: z.string().min(1).max(20),
+  value: z.string().min(1).max(20).superRefine(currencyAmountIssue),
   asOf: isoDate,
 });
 

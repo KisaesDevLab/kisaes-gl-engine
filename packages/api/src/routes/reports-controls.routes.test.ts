@@ -100,7 +100,7 @@ describe('Closing Date Exceptions (closing-exceptions-v1)', () => {
     await db.update(companies).set({ closingPasswordHash: await bcrypt.hash(PASSWORD, 4) }).where(eq(companies.id, c.companyId));
 
     // Edit in the closed period with the password: listed, exact amounts.
-    r = await h.request('PUT', `/api/v1/transactions/${jan}`, c.token, { ...expenseBody('2026-01-15', '20.005'), closingPassword: PASSWORD });
+    r = await h.request('PUT', `/api/v1/transactions/${jan}`, c.token, { ...expenseBody('2026-01-15', '20.01'), closingPassword: PASSWORD });
     expect(r.status, JSON.stringify(r.json)).toBe(200);
     // Created in the closed period with the password.
     const feb = await expense('2026-02-01', '7.25', { closingPassword: PASSWORD });
@@ -119,7 +119,7 @@ describe('Closing Date Exceptions (closing-exceptions-v1)', () => {
     const rows = rep.data.map((x: any) => ({ ...x, at: typeof x.at }));
     expect(rows[0]).toMatchObject({
       action: 'update', transactionId: jan, txnType: 'expense', txnDateBefore: '2026-01-15', txnDateAfter: '2026-01-15',
-      closingDate: '2026-03-31', method: 'password', amountBeforeExact: '12.5000', amountAfterExact: '20.0050',
+      closingDate: '2026-03-31', method: 'password', amountBeforeExact: '12.5000', amountAfterExact: '20.0100',
       userId: c.userId, userName: 'Owner', at: 'string',
     });
     expect(rows[1]).toMatchObject({
