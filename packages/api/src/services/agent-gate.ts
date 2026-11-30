@@ -41,13 +41,13 @@ declare global {
 export type McpOffReason = 'revoked' | 'unbound' | 'switched_off' | 'unconfirmed';
 
 /** 403 MCP_OFF: this AI connection cannot act now (details.reason). */
-export function mcpOff(reason: McpOffReason): AppError {
+export function mcpOff(reason: McpOffReason, extra: Record<string, unknown> = {}): AppError {
   const message = reason === 'revoked'
     ? 'This AI connection was removed. Connect it again in ClientLedger.'
-    : reason === 'unbound'
+    : reason === 'unbound' || reason === 'unconfirmed'
       ? 'This AI connection needs to be confirmed again in ClientLedger.'
       : 'AI connections are turned off for this company.';
-  return new AppError(403, message, MCP_OFF, { reason });
+  return new AppError(403, message, MCP_OFF, { reason, ...extra });
 }
 
 /** 403 MCP_OFF_LIMITS: an AI connection may never call this (details.reason). */
@@ -83,14 +83,36 @@ export function assertAgentCredentialLive(state: AgentCredentialState): string {
   return state.boundCompanyId;
 }
 
+/** The agent's own Activity routes (U-300): they need MCP on, not the Read switch. */
+function isActivityRoute(route: McpAgentRoute): boolean {
+  return route.pattern.includes(' /api/v1/mcp-actions');
+}
+
+/** What a connection being removed may still do: read its rows, report a failure (and, U-300 PR B, finish its applying rows). */
+function allowedWhileRevoking(route: McpAgentRoute): boolean {
+  return route.pattern.startsWith('GET /api/v1/mcp-actions') || route.pattern === 'POST /api/v1/mcp-actions/{id}/fail';
+}
+
 /**
- * U-300 fills this in from its settings store (`mcp_settings`,
- * `mcp_connections`): MCP off, Read off, or the connection not confirmed
- * (`MCP_OFF` with reason switched_off / unconfirmed), and the per-class
- * switches for the matched route. Until then every live, bound connection
- * passes. Returning an AppError refuses the request.
+ * U-300 (mcp-store-v1): the settings store (`mcp_settings`,
+ * `mcp_connections`). MCP off, the connection not confirmed (after a
+ * restore) or being removed, or the matched route's class switched off, is
+ * 403 MCP_OFF (reason switched_off with the class / unconfirmed / revoked).
+ * The agent's own Activity routes need only MCP on. Returning an AppError
+ * refuses the request.
  */
-export async function mcpSwitchesRefusal(_req: Request, _route: McpAgentRoute): Promise<AppError | null> {
+export async function mcpSwitchesRefusal(req: Request, route: McpAgentRoute): Promise<AppError | null> {
+  const companyId = req.agentCompanyId;
+  if (!companyId) return mcpOff('unbound');
+  const { loadConnection, loadSettings, classOn } = await import('./mcp-store.service.js');
+  const { db } = await import('../db/index.js');
+  const conn = await loadConnection(db, req.tenantId, req.userId);
+  if (!conn || conn.companyId.toLowerCase() !== companyId.toLowerCase() || conn.needsConfirm) return mcpOff('unconfirmed');
+  if (conn.revoking && !allowedWhileRevoking(route)) return mcpOff('revoked');
+  const settings = await loadSettings(db, req.tenantId, companyId);
+  if (!settings.enabled) return mcpOff('switched_off');
+  if (isActivityRoute(route)) return null;
+  if (!classOn(settings, route.cls)) return mcpOff('switched_off', { class: route.cls });
   return null;
 }
 

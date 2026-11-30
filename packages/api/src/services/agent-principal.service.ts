@@ -28,6 +28,7 @@ import { auditLog } from '../middleware/audit.js';
 import { AppError } from '../utils/errors.js';
 import { isDesktop } from '../desktop/profile.js';
 import { assertNotWorkspace, requireWorkspaceTenantId } from '../desktop/workspace.js';
+import { bumpGeneration, revokeConnectionActions } from './mcp-store.service.js';
 
 export const AGENT_ROLES = ['owner', 'accountant', 'bookkeeper', 'readonly'] as const;
 export type AgentRole = typeof AGENT_ROLES[number];
@@ -52,6 +53,10 @@ export interface AgentConnection {
   keyPrefix: string | null;
   lastUsedAt: string | null;
   createdAt: string | null;
+  /** U-300: after a restore the connection must be confirmed again (POST /mcp-connections/{id}/confirm). */
+  needsConfirm: boolean;
+  /** U-300: removed while a change was applying; the key turns off when it finishes. */
+  revoking: boolean;
 }
 
 const iso = (d: Date | string | null | undefined): string | null => (d ? new Date(d).toISOString() : null);
@@ -121,6 +126,10 @@ export async function mintAgentPrincipal(
       allowedCompanies: input.companyId,
     }).returning();
     if (!key) throw AppError.internal('Failed to create the AI connection');
+    // U-300 (mcp-store-v1): the connection's state row; confirmed at birth.
+    await tx.execute(sql`INSERT INTO mcp_connections (id, tenant_id, company_id, needs_confirm, confirmed_at)
+      VALUES (${user.id}, ${tenantId}, ${input.companyId}, false, now())`);
+    await bumpGeneration(tx, tenantId, input.companyId);
     await auditLog(tenantId, 'create', 'mcp_connection', user.id, null,
       { name: input.name, role: input.role, templateId: input.templateId ?? null, keyPrefix }, createdBy, tx);
     return { user, key };
@@ -137,6 +146,8 @@ export async function mintAgentPrincipal(
       keyPrefix,
       lastUsedAt: null,
       createdAt: iso(result.user.createdAt),
+      needsConfirm: false,
+      revoking: false,
     },
     apiKey: rawKey,
   };
@@ -147,10 +158,12 @@ export async function listAgentConnections(tenantId: string): Promise<AgentConne
   const rows = await db.execute<{
     id: string; name: string | null; role: string; template_id: string | null; is_active: boolean;
     key_prefix: string | null; last_used_at: Date | null; created_at: Date | null; company_id: string | null;
+    needs_confirm: boolean | null; revoking: boolean | null;
   }>(sql`
     SELECT u.id, u.display_name AS name, COALESCE(uta.role, u.role) AS role, up.template_id,
       (uta.is_active AND COALESCE(u.is_active, true) AND COALESCE(k.is_active, false)) AS is_active,
-      k.key_prefix, k.last_used_at, u.created_at, k.allowed_companies AS company_id
+      k.key_prefix, k.last_used_at, u.created_at, k.allowed_companies AS company_id,
+      mc.needs_confirm, (mc.revoking_at IS NOT NULL) AS revoking
     FROM user_tenant_access uta
     JOIN users u ON u.id = uta.user_id AND u.user_type = 'agent'
     LEFT JOIN user_permissions up ON up.tenant_id = uta.tenant_id AND up.user_id = u.id
@@ -158,6 +171,7 @@ export async function listAgentConnections(tenantId: string): Promise<AgentConne
       SELECT key_prefix, last_used_at, is_active, allowed_companies FROM api_keys
       WHERE user_id = u.id AND tenant_id = uta.tenant_id ORDER BY created_at DESC LIMIT 1
     ) k ON true
+    LEFT JOIN mcp_connections mc ON mc.id = u.id AND mc.tenant_id = uta.tenant_id
     WHERE uta.tenant_id = ${tenantId}
     ORDER BY u.created_at, u.id`);
   return rows.rows.map((r) => ({
@@ -170,6 +184,9 @@ export async function listAgentConnections(tenantId: string): Promise<AgentConne
     keyPrefix: r.key_prefix ?? null,
     lastUsedAt: iso(r.last_used_at),
     createdAt: iso(r.created_at),
+    // No state row (made before U-300 and never bound): needs confirming, as the gate treats it.
+    needsConfirm: r.needs_confirm !== false,
+    revoking: r.revoking === true,
   }));
 }
 
@@ -179,14 +196,23 @@ export async function listAgentConnections(tenantId: string): Promise<AgentConne
  * stay for the audit trail. Idempotent; 404 for an id that is not an agent of
  * this company.
  */
-export async function revokeAgentConnection(tenantId: string, agentUserId: string, revokedBy: string): Promise<void> {
-  await db.transaction(async (tx) => {
+export async function revokeAgentConnection(tenantId: string, agentUserId: string, revokedBy: string): Promise<{ pendingApplying: number }> {
+  return db.transaction(async (tx) => {
     const [row] = await tx.select({ id: users.id, isActive: users.isActive }).from(users)
       .innerJoin(userTenantAccess, and(eq(userTenantAccess.userId, users.id), eq(userTenantAccess.tenantId, tenantId)))
       .where(and(eq(users.id, agentUserId), eq(users.userType, 'agent')))
       .for('update', { of: users })
       .limit(1);
     if (!row) throw AppError.notFound('AI connection not found');
+    // U-300: waiting | claimed | accepted | interrupted -> rejected. A change still applying finishes (or
+    // compensates) first; the key turns off when the last one leaves applying (mcp-store.service.ts).
+    const pendingApplying = await revokeConnectionActions(tx, tenantId, agentUserId, revokedBy);
+    const [conn] = (await tx.execute<{ company_id: string }>(sql`SELECT company_id FROM mcp_connections WHERE id = ${agentUserId} AND tenant_id = ${tenantId}`)).rows;
+    if (conn) await bumpGeneration(tx, tenantId, conn.company_id);
+    if (pendingApplying > 0) {
+      await auditLog(tenantId, 'update', 'mcp_connection', agentUserId, { isActive: true }, { action: 'revoke_pending', pendingApplying }, revokedBy, tx);
+      return { pendingApplying };
+    }
     const keys = await tx.update(apiKeys).set({ isActive: false, revokedAt: new Date(), revokedBy })
       .where(and(eq(apiKeys.userId, agentUserId), eq(apiKeys.isActive, true)))
       .returning({ id: apiKeys.id });
@@ -195,5 +221,57 @@ export async function revokeAgentConnection(tenantId: string, agentUserId: strin
     if (row.isActive !== false || keys.length > 0) {
       await auditLog(tenantId, 'update', 'mcp_connection', agentUserId, { isActive: true }, { isActive: false, action: 'revoke' }, revokedBy, tx);
     }
+    return { pendingApplying: 0 };
   });
 }
+
+/**
+ * "Confirm again" (U-300, Q-A11k): after a restore, a person with
+ * team_management re-mints the connection's key. Every older key of the
+ * agent turns off; the new key is returned once. 404 for an id that is not
+ * a live agent of this company.
+ */
+export async function confirmAgentConnection(
+  tenantId: string,
+  agentUserId: string,
+  confirmedBy: string,
+): Promise<{ connection: AgentConnection; apiKey: string }> {
+  const rawKey = generateAgentKey();
+  const keyHash = crypto.createHash('sha256').update(rawKey).digest('hex');
+  const keyPrefix = rawKey.slice(0, 12);
+  await db.transaction(async (tx) => {
+    const [row] = (await tx.execute<{ id: string; is_active: boolean; name: string | null; company_id: string | null; revoking: boolean }>(sql`
+      SELECT u.id, (COALESCE(u.is_active, true) AND uta.is_active) AS is_active, u.display_name AS name, mc.company_id,
+        (mc.revoking_at IS NOT NULL) AS revoking
+      FROM users u
+      JOIN user_tenant_access uta ON uta.user_id = u.id AND uta.tenant_id = ${tenantId}
+      LEFT JOIN mcp_connections mc ON mc.id = u.id AND mc.tenant_id = ${tenantId}
+      WHERE u.id = ${agentUserId} AND u.user_type = 'agent'
+      FOR UPDATE OF u`)).rows;
+    if (!row || row.is_active !== true || row.revoking) throw AppError.notFound('AI connection not found');
+    if (!row.company_id) {
+      throw AppError.conflict('This AI connection was made before it could be confirmed. Remove it and connect again.', 'MCP_CONNECTION_UNBOUND');
+    }
+    await tx.update(apiKeys).set({ isActive: false, revokedAt: new Date(), revokedBy: confirmedBy })
+      .where(and(eq(apiKeys.userId, agentUserId), eq(apiKeys.isActive, true)));
+    await tx.insert(apiKeys).values({
+      tenantId,
+      userId: agentUserId,
+      name: row.name ?? 'AI connection',
+      keyPrefix,
+      keyHash,
+      role: 'readonly',
+      scopes: 'read',
+      allowedCompanies: row.company_id,
+    });
+    await tx.execute(sql`UPDATE mcp_connections SET needs_confirm = false, confirmed_at = now()
+      WHERE id = ${agentUserId} AND tenant_id = ${tenantId}`);
+    await bumpGeneration(tx, tenantId, row.company_id);
+    await auditLog(tenantId, 'update', 'mcp_connection', agentUserId, { needsConfirm: true },
+      { needsConfirm: false, action: 'confirm', keyPrefix }, confirmedBy, tx);
+  });
+  const connection = (await listAgentConnections(tenantId)).find((c) => c.id === agentUserId);
+  if (!connection) throw AppError.notFound('AI connection not found');
+  return { connection, apiKey: rawKey };
+}
+

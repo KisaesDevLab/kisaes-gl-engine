@@ -1,0 +1,399 @@
+// Copyright 2026 Kisaes LLC
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
+
+// U-300 (mcp-store-v1, ClientLedger A11) over HTTP in desktop mode: the
+// MCP switches, propose (class x switch x review -> status), own rows only,
+// claim / accept / reject compare-and-set (races included), the accept
+// checks (payload SHA-256, switches, target permissions, hidden accounts),
+// apply / fail, after-restore with Confirm again, and revoke with a change
+// still applying. Every transition writes an audit row.
+
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import type { AddressInfo } from 'node:net';
+import type { Express } from 'express';
+import jwt from 'jsonwebtoken';
+
+const TOKEN = 'mcpstore_' + 'a'.repeat(40);
+let dataDir = '';
+let app: Express;
+let server: http.Server;
+let port = 0;
+let workspaceId = '';
+let ownerId = '';
+let tenantId = '';
+let companyId = '';
+let ownerJwt = '';
+let readonlyId = '';
+let readonlyJwt = '';
+let secondId = '';
+let secondJwt = '';
+const agents: Array<{ id: string; key: string }> = [];
+const stamp = crypto.randomUUID().slice(0, 8);
+
+type Db = typeof import('../db/index.js');
+let dbm: Db;
+type Res = { status: number; json: Record<string, any> };
+
+async function call(method: string, p: string, body?: unknown, auth: { jwt?: string; key?: string } = { jwt: ownerJwt }): Promise<Res> {
+  const headers: Record<string, string> = { 'x-cl-token': TOKEN, 'x-company-id': companyId };
+  if (auth.key) headers['x-api-key'] = auth.key;
+  else if (auth.jwt) headers['authorization'] = `Bearer ${auth.jwt}`;
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  const r = await fetch(`http://127.0.0.1:${port}${p}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const ct = r.headers.get('content-type') ?? '';
+  return { status: r.status, json: ct.includes('application/json') ? (await r.json()) as Record<string, any> : {} };
+}
+const code = (r: Res): string | undefined => r.json['error']?.code ?? r.json['code'];
+const details = (r: Res): Record<string, any> => r.json['error']?.details ?? {};
+const as = (a: { key: string }) => ({ key: a.key });
+
+async function q<T>(text: string, params: unknown[] = []): Promise<T[]> {
+  const { sql } = await import('drizzle-orm');
+  const chunks = text.split(/\$(\d+)/);
+  let query = sql.raw(chunks[0]!);
+  for (let i = 1; i < chunks.length; i += 2) query = sql`${query}${params[Number(chunks[i]) - 1]}${sql.raw(chunks[i + 1]!)}`;
+  return (await dbm.db.execute(query)).rows as T[];
+}
+
+async function setSettings(s: Record<string, unknown>): Promise<Res> {
+  const r = await call('PUT', '/api/v1/mcp-settings', s);
+  expect(r.status, JSON.stringify(r.json)).toBe(200);
+  return r;
+}
+const ALL_ON = { enabled: true, read: true, create: true, edit: true, sendPrint: true, review: { create: true, edit: true, sendPrint: true } };
+
+const sha = (s: string) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
+const contactStep = (name = `Vendor ${crypto.randomUUID().slice(0, 6)}`) =>
+  ({ method: 'POST', path: '/api/v1/contacts', body: JSON.stringify({ contactType: 'vendor', displayName: name }) });
+
+async function propose(agent: { key: string }, steps: unknown[], summary = 'Add a vendor'): Promise<Res> {
+  return call('POST', '/api/v1/mcp-actions', { summary, steps }, as(agent));
+}
+
+async function mintAgent(name: string): Promise<{ id: string; key: string }> {
+  const m = await call('POST', '/api/v1/mcp-connections', { name, role: 'owner' });
+  expect(m.status, JSON.stringify(m.json)).toBe(201);
+  const a = { id: m.json['connection'].id as string, key: m.json['apiKey'] as string };
+  agents.push(a);
+  return a;
+}
+
+async function humanUser(role: string): Promise<{ id: string; jwt: string }> {
+  const { env } = await import('../config/env.js');
+  const [u] = await q<{ id: string }>(`INSERT INTO users (tenant_id, email, password_hash, display_name, role, user_type)
+    VALUES ($1, $2, 'x', $3, $4, 'staff') RETURNING id`, [workspaceId, `u300-${role}-${crypto.randomUUID().slice(0, 6)}@example.test`, role, role]);
+  await q('INSERT INTO user_tenant_access (user_id, tenant_id, role) VALUES ($1, $2, $3)', [u!.id, tenantId, role]);
+  return { id: u!.id, jwt: jwt.sign({ userId: u!.id, tenantId, role, isSuperAdmin: false }, env.JWT_SECRET, { expiresIn: '30m' }) };
+}
+
+beforeAll(async () => {
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cl-mcp-store-'));
+  vi.resetModules();
+  const profile = await import('../desktop/profile.js');
+  profile.loadDesktopProfile({ CL_MODE: 'desktop', CL_TOKEN: TOKEN, CL_BIND: '127.0.0.1:0', CL_DATA_DIR: dataDir });
+  ({ app } = await import('../app.js'));
+  dbm = await import('../db/index.js');
+  server = http.createServer(app);
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  port = (server.address() as AddressInfo).port;
+  const { setDesktopBoundAddress } = await import('../middleware/desktop-gate.js');
+  setDesktopBoundAddress('127.0.0.1', port);
+  const ws = await import('../desktop/workspace.js');
+  ws._resetWorkspaceCacheForTests();
+  const created = await ws.createWorkspaceWithOwner({ email: `u300-owner-${stamp}@example.test`, displayName: 'Owner', password: 'owner password 1234' });
+  workspaceId = created.workspaceTenantId;
+  ownerId = created.userId;
+  const { env } = await import('../config/env.js');
+  const wsJwt = jwt.sign({ userId: ownerId, tenantId: workspaceId, role: 'owner', isSuperAdmin: true }, env.JWT_SECRET, { expiresIn: '30m' });
+  const r = await fetch(`http://127.0.0.1:${port}/api/v1/tenants`, {
+    method: 'POST', headers: { 'x-cl-token': TOKEN, authorization: `Bearer ${wsJwt}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ name: `U300 Co ${stamp}`, businessType: 'default' }),
+  });
+  expect(r.status).toBe(201);
+  tenantId = ((await r.json()) as { id: string }).id;
+  companyId = (await q<{ id: string }>('SELECT id FROM companies WHERE tenant_id = $1 LIMIT 1', [tenantId]))[0]!.id;
+  ownerJwt = jwt.sign({ userId: ownerId, tenantId, role: 'owner', isSuperAdmin: true }, env.JWT_SECRET, { expiresIn: '30m' });
+  ({ id: readonlyId, jwt: readonlyJwt } = await humanUser('readonly'));
+  ({ id: secondId, jwt: secondJwt } = await humanUser('owner'));
+}, 300_000);
+
+afterAll(async () => {
+  server?.closeAllConnections();
+  if (!dbm) return;
+  await new Promise<void>((r) => (server ? server.close(() => r()) : r()));
+  const { sql } = await import('drizzle-orm');
+  const { buildPortabilityPlan, scopeSql } = await import('../services/tenant-portability/plan.js');
+  const plan = await buildPortabilityPlan(dbm.db);
+  if (tenantId) {
+    await dbm.db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL session_replication_role = replica`);
+      for (const t of [...plan.scoped].reverse()) {
+        const where = scopeSql(plan, t, 'a').replace('$1', `'${tenantId}'::uuid`);
+        await tx.execute(sql.raw(`DELETE FROM "${t}" a WHERE ${where}`));
+      }
+      await tx.execute(sql`DELETE FROM api_keys WHERE tenant_id = ${tenantId}`);
+      await tx.execute(sql`DELETE FROM user_tenant_access WHERE tenant_id = ${tenantId}`);
+      await tx.execute(sql`DELETE FROM tenants WHERE id = ${tenantId}`);
+    }).catch(() => undefined);
+  }
+  for (const u of [...agents.map((a) => a.id), ownerId, readonlyId, secondId].filter(Boolean)) {
+    await dbm.db.execute(sql`DELETE FROM api_keys WHERE user_id = ${u}`);
+    await dbm.db.execute(sql`DELETE FROM sessions WHERE user_id = ${u}`);
+    await dbm.db.execute(sql`DELETE FROM user_permissions WHERE user_id = ${u}`);
+    await dbm.db.execute(sql`DELETE FROM user_tenant_access WHERE user_id = ${u}`);
+    await dbm.db.execute(sql`DELETE FROM users WHERE id = ${u}`);
+  }
+  await dbm.db.execute(sql`DELETE FROM audit_log WHERE tenant_id = ${workspaceId}`);
+  await dbm.db.execute(sql`DELETE FROM users WHERE tenant_id = ${workspaceId}`);
+  await dbm.db.execute(sql`DELETE FROM tenants WHERE id = ${workspaceId}`);
+  (await import('../desktop/workspace.js'))._resetWorkspaceCacheForTests();
+  (await import('../desktop/profile.js'))._resetDesktopProfileForTests();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+describe('settings and the switches gate', () => {
+  it('starts off with the Q-328 values; only a person changes it; generation rises', async () => {
+    const info = await call('GET', '/api/v1/desktop/info');
+    expect(info.json['capabilities']).toEqual(expect.arrayContaining(['mcp-store-v1']));
+    const a = await mintAgent('Claude');
+    const s0 = await call('GET', '/api/v1/mcp-settings');
+    expect(s0.json['settings']).toMatchObject({ enabled: false, read: true, create: false, edit: false, deleteVoid: false, sendPrint: false,
+      review: { create: true, edit: true, deleteVoid: true, sendPrint: true }, deleteVoidAvailable: false });
+    const off = await call('GET', '/api/v1/accounts', undefined, as(a));
+    expect([off.status, code(off), details(off)['reason']]).toEqual([403, 'MCP_OFF', 'switched_off']);
+    expect(code(await call('GET', '/api/v1/mcp-settings', undefined, as(a)))).toBe('MCP_OFF_LIMITS');
+    const on = await setSettings({ enabled: true });
+    expect(BigInt(on.json['settings'].generation)).toBeGreaterThan(BigInt(s0.json['settings'].generation));
+    expect(on.json['settings']).toMatchObject({ enabled: true, read: true, create: false });
+    expect((await call('GET', '/api/v1/accounts', undefined, as(a))).status).toBe(200);
+    // A write class switched off: 403 with the class.
+    const w = await call('POST', '/api/v1/contacts', { contactType: 'vendor', displayName: 'x' }, as(a));
+    expect([w.status, code(w), details(w)['reason'], details(w)['class']]).toEqual([403, 'MCP_OFF', 'switched_off', 'create']);
+    // Agents never reach settings; Delete/Void cannot be turned on before txn-reinstate-v1.
+    expect(code(await call('PUT', '/api/v1/mcp-settings', { create: true }, as(a)))).toBe('MCP_OFF_LIMITS');
+    expect(code(await call('PUT', '/api/v1/mcp-settings', { deleteVoid: true }))).toBe('MCP_NOT_AVAILABLE');
+    expect((await call('PUT', '/api/v1/mcp-settings', { create: true }, { jwt: readonlyJwt })).status).toBe(403);
+  });
+});
+
+describe('propose: class x switch x review -> status', () => {
+  const cases: Array<{ cls: string; step: () => unknown; switchKey: string }> = [
+    { cls: 'create', switchKey: 'create', step: () => contactStep() },
+    { cls: 'edit', switchKey: 'edit', step: () => ({ method: 'PUT', path: `/api/v1/contacts/${crypto.randomUUID()}`, body: '{"displayName":"New name","expectedUpdatedAt":"2026-01-01T00:00:00.000Z"}' }) },
+    { cls: 'sendPrint', switchKey: 'sendPrint', step: () => ({ method: 'POST', path: `/api/v1/invoices/${crypto.randomUUID()}/email`, body: '{}' }) },
+  ];
+  it.each(cases.flatMap((c) => [
+    [c.cls, false, false, 'refused'], [c.cls, false, true, 'refused'], [c.cls, true, true, 'waiting'], [c.cls, true, false, 'accepted'],
+  ] as const))('%s: switch %s, review %s -> %s', async (cls, on, review, expected) => {
+    const c = cases.find((x) => x.cls === cls)!;
+    const a = agents[0]!;
+    await setSettings({ ...ALL_ON, [c.switchKey]: on, review: { ...ALL_ON.review, [c.switchKey]: review } });
+    const r = await propose(a, [c.step()]);
+    expect(r.status, JSON.stringify(r.json)).toBe(201);
+    expect(r.json['action']).toMatchObject({ status: expected, classes: [cls], refusedReason: expected === 'refused' ? 'switched_off' : null });
+    expect(r.json['action'].payloadSha256).toBe(sha(r.json['action'].payload));
+  });
+
+  it('Delete/Void is refused while txn-reinstate-v1 is absent, switches or not', async () => {
+    await setSettings(ALL_ON);
+    const r = await propose(agents[0]!, [{ method: 'POST', path: `/api/v1/bills/${crypto.randomUUID()}/void`, body: '{}' }]);
+    expect(r.json['action']).toMatchObject({ status: 'refused', refusedReason: 'not_available', classes: ['deleteVoid'] });
+  });
+
+  it('mixed classes need every switch; any review on means waiting', async () => {
+    await setSettings({ ...ALL_ON, review: { create: false, edit: true, sendPrint: false } });
+    const steps = [contactStep(), { method: 'PUT', path: `/api/v1/contacts/{step:0}`, body: '{"displayName":"B","expectedUpdatedAt":null}' }];
+    expect((await propose(agents[0]!, steps)).json['action'].status).toBe('waiting');
+    await setSettings({ edit: false });
+    expect((await propose(agents[0]!, steps)).json['action']).toMatchObject({ status: 'refused', refusedReason: 'switched_off' });
+  });
+
+  it('refuses bad steps: reads, unlisted routes, forward step references, non-JSON bodies, and people', async () => {
+    await setSettings(ALL_ON);
+    for (const [step, reason] of [
+      [{ method: 'POST', path: '/api/v1/invoices/preview', body: '{}' }, 'read'],
+      [{ method: 'POST', path: '/api/v1/batch/save', body: '{}' }, 'route'],
+      [{ method: 'PUT', path: '/api/v1/contacts/{step:0}', body: '{}' }, 'step_ref'],
+      [{ method: 'POST', path: '/api/v1/contacts', body: 'not json' }, 'body_not_json'],
+      [{ method: 'POST', path: '/api/v1/mcp-actions/' + crypto.randomUUID() + '/apply' }, 'read'],
+    ] as const) {
+      const r = await propose(agents[0]!, [step]);
+      expect([r.status, code(r), details(r)['reason']], JSON.stringify(step)).toEqual([400, 'MCP_BAD_STEP', reason]);
+    }
+    const human = await call('POST', '/api/v1/mcp-actions', { summary: 'x', steps: [contactStep()] });
+    expect(code(human)).toBe('MCP_AGENT_ONLY');
+    const big = await propose(agents[0]!, [{ method: 'POST', path: '/api/v1/contacts', body: JSON.stringify({ contactType: 'vendor', displayName: 'x', notes: 'n'.repeat(300_000) }) }]);
+    expect([big.status, code(big)]).toEqual([413, 'MCP_PAYLOAD_TOO_LARGE']);
+  });
+
+  it('an agent sees only its own rows; a person sees the company', async () => {
+    await setSettings(ALL_ON);
+    const other = await mintAgent('Other');
+    const mine = (await propose(agents[0]!, [contactStep()])).json['action'].id as string;
+    const theirs = (await propose(other, [contactStep()])).json['action'].id as string;
+    expect((await call('GET', `/api/v1/mcp-actions/${theirs}`, undefined, as(agents[0]!))).status).toBe(404);
+    expect((await call('GET', `/api/v1/mcp-actions/${mine}`, undefined, as(agents[0]!))).json['action'].payload).toBeTypeOf('string');
+    const list = await call('GET', '/api/v1/mcp-actions?tab=waiting', undefined, as(agents[0]!));
+    expect(list.json['actions'].every((x: { connectionId: string }) => x.connectionId === agents[0]!.id)).toBe(true);
+    const all = await call('GET', '/api/v1/mcp-actions?tab=waiting');
+    expect(all.json['actions'].map((x: { id: string }) => x.id)).toEqual(expect.arrayContaining([mine, theirs]));
+    expect(all.json['actions'][0].payload).toBeUndefined();
+    // Agents can't claim, accept, reject or restore.
+    for (const p of [`/${mine}/claim`, `/${mine}/accept`, `/${mine}/reject`, '/after-restore']) {
+      expect(code(await call('POST', `/api/v1/mcp-actions${p}`, {}, as(agents[0]!))), p).toBe('MCP_OFF_LIMITS');
+    }
+  });
+});
+
+describe('claim, accept and reject (compare-and-set)', () => {
+  async function waiting(): Promise<{ id: string; sha: string }> {
+    await setSettings(ALL_ON);
+    const a = (await propose(agents[0]!, [contactStep()])).json['action'];
+    expect(a.status).toBe('waiting');
+    return { id: a.id, sha: a.payloadSha256 };
+  }
+
+  it('a claim blocks the others; release and 30 minutes idle free it', async () => {
+    const w = await waiting();
+    expect((await call('POST', `/api/v1/mcp-actions/${w.id}/claim`)).json['action'].status).toBe('claimed');
+    expect((await call('POST', `/api/v1/mcp-actions/${w.id}/claim`)).status).toBe(200);
+    const other = await call('POST', `/api/v1/mcp-actions/${w.id}/claim`, undefined, { jwt: secondJwt });
+    expect([other.status, code(other), details(other)['claimedBy']]).toEqual([409, 'MCP_CLAIMED', ownerId]);
+    expect(code(await call('POST', `/api/v1/mcp-actions/${w.id}/accept`, { payloadSha256: w.sha }, { jwt: secondJwt }))).toBe('MCP_CLAIMED');
+    expect(code(await call('POST', `/api/v1/mcp-actions/${w.id}/reject`, {}))).toBe('MCP_CLAIMED');
+    expect(code(await call('POST', `/api/v1/mcp-actions/${w.id}/release`, undefined, { jwt: secondJwt }))).toBe('MCP_CLAIMED');
+    expect((await call('POST', `/api/v1/mcp-actions/${w.id}/release`)).json['action'].status).toBe('waiting');
+    await call('POST', `/api/v1/mcp-actions/${w.id}/claim`);
+    await q(`UPDATE mcp_actions SET claim_touched_at = now() - interval '31 minutes' WHERE id = $1`, [w.id]);
+    const acc = await call('POST', `/api/v1/mcp-actions/${w.id}/accept`, { payloadSha256: w.sha }, { jwt: secondJwt });
+    expect(acc.json['action']).toMatchObject({ status: 'accepted', acceptedBy: secondId });
+    const trail = await q<{ after_data: string }>(`SELECT after_data FROM audit_log WHERE entity_type = 'mcp_action' AND entity_id = $1 ORDER BY created_at, id`, [w.id]);
+    expect(trail.map((t) => JSON.parse(t.after_data).status)).toEqual(['waiting', 'claimed', 'waiting', 'claimed', 'waiting', 'accepted']);
+  });
+
+  it('races: of two claims one wins; of two accepts one wins; accept against reject one wins', async () => {
+    for (let i = 0; i < 5; i++) {
+      const w = await waiting();
+      const claims = await Promise.all([
+        call('POST', `/api/v1/mcp-actions/${w.id}/claim`), call('POST', `/api/v1/mcp-actions/${w.id}/claim`, undefined, { jwt: secondJwt }),
+      ]);
+      expect(claims.map((c) => c.status).sort()).toEqual([200, 409]);
+      const winner = claims[0]!.status === 200 ? ownerJwt : secondJwt;
+      await call('POST', `/api/v1/mcp-actions/${w.id}/release`, undefined, { jwt: winner });
+      const accepts = await Promise.all([
+        call('POST', `/api/v1/mcp-actions/${w.id}/accept`, { payloadSha256: w.sha }),
+        call('POST', `/api/v1/mcp-actions/${w.id}/accept`, { payloadSha256: w.sha }, { jwt: secondJwt }),
+      ]);
+      expect(accepts.map((c) => c.status).sort()).toEqual([200, 409]);
+      expect(accepts.map(code).filter(Boolean)).toEqual(['MCP_ACTION_STATE']);
+      const w2 = await waiting();
+      const mixed = await Promise.all([
+        call('POST', `/api/v1/mcp-actions/${w2.id}/accept`, { payloadSha256: w2.sha }),
+        call('POST', `/api/v1/mcp-actions/${w2.id}/reject`, { reason: 'No' }, { jwt: secondJwt }),
+      ]);
+      // Reject may also take an accepted row: accept-then-reject both succeed, reject-then-accept is one 409.
+      expect(mixed.filter((c) => c.status === 200).length).toBeGreaterThanOrEqual(1);
+      expect(mixed.every((c) => c.status === 200 || code(c) === 'MCP_ACTION_STATE')).toBe(true);
+      const [row] = await q<{ status: string }>('SELECT status FROM mcp_actions WHERE id = $1', [w2.id]);
+      expect(['accepted', 'rejected']).toContain(row!.status);
+    }
+  });
+
+  it('accept needs the shown payload, live switches, the target permissions and every account visible', async () => {
+    const w = await waiting();
+    const wrong = await call('POST', `/api/v1/mcp-actions/${w.id}/accept`, { payloadSha256: sha('something else') });
+    expect([wrong.status, code(wrong)]).toEqual([409, 'MCP_PAYLOAD_CHANGED']);
+    await setSettings({ create: false });
+    const sw = await call('POST', `/api/v1/mcp-actions/${w.id}/accept`, { payloadSha256: w.sha });
+    expect([sw.status, code(sw), details(sw)['class']]).toEqual([409, 'MCP_SETTINGS_CHANGED', 'create']);
+    await setSettings({ create: true });
+    const ro = await call('POST', `/api/v1/mcp-actions/${w.id}/accept`, { payloadSha256: w.sha }, { jwt: readonlyJwt });
+    expect([ro.status, code(ro)]).toEqual([403, 'MCP_ACCEPT_PERMISSION']);
+    expect((await q<{ status: string }>('SELECT status FROM mcp_actions WHERE id = $1', [w.id]))[0]!.status).toBe('waiting');
+
+    // A step naming a sensitive account: hidden from the readonly person (no sensitive_accounts right).
+    const [acct] = await q<{ id: string }>(`SELECT id FROM accounts WHERE tenant_id = $1 AND account_type = 'expense' LIMIT 1`, [tenantId]);
+    await q('UPDATE accounts SET is_sensitive = true WHERE id = $1', [acct!.id]);
+    try {
+      const h = (await propose(agents[0]!, [{ method: 'POST', path: '/api/v1/items',
+        body: JSON.stringify({ name: `Item ${stamp}`, expenseAccountId: acct!.id }) }])).json['action'];
+      const hidden = await call('POST', `/api/v1/mcp-actions/${h.id}/accept`, { payloadSha256: h.payloadSha256 }, { jwt: readonlyJwt });
+      expect([hidden.status, code(hidden)]).toEqual([403, 'SENSITIVE_ACCOUNT']);
+      const list = await call('GET', '/api/v1/mcp-actions?tab=waiting', undefined, { jwt: readonlyJwt });
+      const row = list.json['actions'].find((x: { id: string }) => x.id === h.id);
+      expect(row).toMatchObject({ hidden: true, summary: null, steps: null });
+      expect((await call('GET', `/api/v1/mcp-actions/${h.id}`, undefined, { jwt: readonlyJwt })).json['action'].payload).toBeNull();
+      expect((await call('GET', `/api/v1/mcp-actions/${h.id}`)).json['action'].hidden).toBe(false);
+    } finally {
+      await q('UPDATE accounts SET is_sensitive = false WHERE id = $1', [acct!.id]);
+    }
+  });
+});
+
+describe('apply, fail, restore, revoke', () => {
+  it('apply re-checks the switches; a failure with nothing done goes back to Waiting', async () => {
+    await setSettings({ ...ALL_ON, review: { create: false, edit: false, sendPrint: false } });
+    const a = (await propose(agents[0]!, [contactStep()])).json['action'];
+    expect(a.status).toBe('accepted');
+    await setSettings({ create: false });
+    expect(code(await call('POST', `/api/v1/mcp-actions/${a.id}/apply`, undefined, as(agents[0]!)))).toBe('MCP_SETTINGS_CHANGED');
+    await setSettings({ create: true });
+    expect((await call('POST', `/api/v1/mcp-actions/${a.id}/apply`, undefined, as(agents[0]!))).json['action'].status).toBe('applying');
+    expect(code(await call('POST', `/api/v1/mcp-actions/${a.id}/apply`, undefined, as(agents[0]!)))).toBe('MCP_ACTION_STATE');
+    expect(code(await call('POST', `/api/v1/mcp-actions/${a.id}/apply`))).toBe('MCP_AGENT_ONLY');
+    const f = await call('POST', `/api/v1/mcp-actions/${a.id}/fail`, { reason: 'The engine said no' }, as(agents[0]!));
+    expect(f.json['action']).toMatchObject({ status: 'waiting', reason: 'The engine said no', acceptedBy: null });
+  });
+
+  it('after a restore: in-flight rows are interrupted, connections confirm again with a new key', async () => {
+    await setSettings({ ...ALL_ON, review: { create: false, edit: false, sendPrint: false } });
+    const ag = agents[0]!;
+    const accepted = (await propose(ag, [contactStep()])).json['action'];
+    const applying = (await propose(ag, [contactStep()])).json['action'];
+    await call('POST', `/api/v1/mcp-actions/${applying.id}/apply`, undefined, as(ag));
+    const g0 = (await call('GET', '/api/v1/mcp-settings')).json['settings'].generation;
+    const r = await call('POST', '/api/v1/mcp-actions/after-restore');
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(r.json['interrupted']).toBeGreaterThanOrEqual(2);
+    expect(BigInt(r.json['generation'])).toBeGreaterThan(BigInt(g0));
+    for (const id of [accepted.id, applying.id]) {
+      expect((await call('GET', `/api/v1/mcp-actions/${id}`)).json['action'].status).toBe('interrupted');
+    }
+    const blocked = await call('GET', '/api/v1/accounts', undefined, as(ag));
+    expect([code(blocked), details(blocked)['reason']]).toEqual(['MCP_OFF', 'unconfirmed']);
+    expect((await call('GET', '/api/v1/mcp-connections')).json['connections'].find((c: { id: string }) => c.id === ag.id).needsConfirm).toBe(true);
+    const conf = await call('POST', `/api/v1/mcp-connections/${ag.id}/confirm`);
+    expect(conf.status, JSON.stringify(conf.json)).toBe(200);
+    expect(conf.json['connection'].needsConfirm).toBe(false);
+    const old = await call('GET', '/api/v1/accounts', undefined, as(ag));
+    expect([code(old), details(old)['reason']]).toEqual(['MCP_OFF', 'revoked']);
+    ag.key = conf.json['apiKey'];
+    expect((await call('GET', '/api/v1/accounts', undefined, as(ag))).status).toBe(200);
+    // A person re-accepts an interrupted row; never automatic.
+    const re = await call('POST', `/api/v1/mcp-actions/${accepted.id}/accept`, { payloadSha256: accepted.payloadSha256 });
+    expect(re.json['action'].status).toBe('accepted');
+  });
+
+  it('revoke: waiting rows are rejected; an applying row keeps the key until it ends', async () => {
+    await setSettings({ ...ALL_ON, review: { create: true, edit: false, sendPrint: false } });
+    const ag = await mintAgent('Revoked');
+    const w = (await propose(ag, [contactStep()])).json['action'];
+    await setSettings({ review: { create: false } });
+    const ap = (await propose(ag, [contactStep()])).json['action'];
+    await call('POST', `/api/v1/mcp-actions/${ap.id}/apply`, undefined, as(ag));
+    const rv = await call('DELETE', `/api/v1/mcp-connections/${ag.id}`);
+    expect(rv.json).toEqual({ revoked: true, pendingApplying: 1 });
+    expect((await call('GET', `/api/v1/mcp-actions/${w.id}`)).json['action'].status).toBe('rejected');
+    expect(code(await propose(ag, [contactStep()]))).toBe('MCP_OFF');
+    expect((await call('GET', `/api/v1/mcp-actions/${ap.id}`, undefined, as(ag))).status).toBe(200);
+    expect((await call('POST', `/api/v1/mcp-actions/${ap.id}/fail`, { reason: 'stopped' }, as(ag))).json['action'].status).toBe('rejected');
+    const after = await call('GET', '/api/v1/mcp-actions', undefined, as(ag));
+    expect([code(after), details(after)['reason']]).toEqual(['MCP_OFF', 'revoked']);
+  });
+});

@@ -96,6 +96,9 @@ beforeAll(async () => {
   const m = await call('POST', '/api/v1/mcp-connections', { name: 'Claude', role: 'owner' });
   expect(m.status, JSON.stringify(m.json)).toBe(201);
   agent = { id: m.json['connection'].id, key: m.json['apiKey'] };
+  // U-300 (mcp-store-v1): MCP starts off; these tests run with every switch on and no review.
+  const mcpOn = await call('PUT', '/api/v1/mcp-settings', { enabled: true, read: true, create: true, edit: true, sendPrint: true, review: { create: false, edit: false, deleteVoid: false, sendPrint: false } });
+  expect(mcpOn.status, JSON.stringify(mcpOn.json)).toBe(200);
 }, 300_000);
 
 afterAll(async () => {

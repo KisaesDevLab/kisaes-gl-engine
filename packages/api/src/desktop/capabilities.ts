@@ -2033,4 +2033,25 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * unchanged.
    */
   'agent-allow-list-v1',
+  /**
+   * U-300 (ClientLedger A11, migration 0293). The AI connection Activity store. GET/PUT /mcp-settings (session; PUT needs
+   * team_management): per company enabled, read, create, edit, deleteVoid, sendPrint and review.{create, edit, deleteVoid,
+   * sendPrint}, plus generation (bigint text; rises on every settings or connection change and on after-restore) and
+   * deleteVoidAvailable (false until txn-reinstate-v1; turning deleteVoid on before is 409 MCP_NOT_AVAILABLE). No row: MCP off
+   * with the Q-328 starting values. The agent gate adds 403 MCP_OFF reasons switched_off ({class} for a class switch) and
+   * unconfirmed. POST /mcp-actions (agent): {summary, steps:[{method, path, body?|file?}], before?} -> 201 {action}; the engine
+   * picks refused (refusedReason switched_off | not_available), waiting (review on) or accepted; 256 KB, 50 steps, 200 waiting
+   * per connection (429 MCP_TOO_MANY_WAITING). action.payload is engine-built text and payloadSha256 its SHA-256; each step
+   * keeps its route template, class, stepKind and bodySha256. GET /mcp-actions (tabs waiting | attention | done | rejected,
+   * 200 per page) and GET /mcp-actions/{id}: a person sees the company, an agent its own rows; rows touching an account hidden
+   * from the viewer are hidden:true with no summary or steps. Session only: claim (waiting -> claimed, refresh; 30 min idle
+   * releases), release, accept {payloadSha256} (waiting | interrupted -> accepted; 409 MCP_PAYLOAD_CHANGED, MCP_SETTINGS_CHANGED,
+   * MCP_CLAIMED; 403 MCP_ACCEPT_PERMISSION when the person fails a target route permission, SENSITIVE_ACCOUNT), reject, and
+   * after-restore (accepted | applying -> interrupted; connections needsConfirm). Agent, own rows: apply (accepted ->
+   * applying, switches re-read) and fail {reason} (-> waiting when no step committed, else failed). /mcp-connections rows add
+   * needsConfirm and revoking; POST /mcp-connections/{id}/confirm re-mints the key; DELETE rejects waiting rows and, with a
+   * change applying, keeps the key for it until it ends (pendingApplying). Every transition writes an audit row
+   * (entity mcp_action) in its transaction.
+   */
+  'mcp-store-v1',
 ];

@@ -50,13 +50,16 @@ function actionForMethod(method: string): PermissionAction {
 // line per domain router subsumes the scattered `req.userRole ===
 // 'readonly'` checks.
 export function requireResource(resource: ResourceKey) {
-  return async (req: Request, _res: Response, next: NextFunction) => {
+  const guard = async (req: Request, _res: Response, next: NextFunction) => {
     const perms = await resolvePermissionsForRequest(req);
     if (!can(perms, resource, actionForMethod(req.method))) {
       throw AppError.forbidden('You do not have permission for this feature', 'PERMISSION_DENIED');
     }
     next();
   };
+  // Read by the MCP accept check (U-300: the accepter must pass the target
+  // route's guards) and route walks in tests; no runtime effect.
+  return Object.assign(guard, { resourceGuard: resource });
 }
 
 // Finer guard when a single route needs a specific action regardless of

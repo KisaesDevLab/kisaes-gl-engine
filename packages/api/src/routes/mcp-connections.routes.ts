@@ -8,7 +8,9 @@
  *   POST   /        {name, role, templateId?} -> 201 {connection, apiKey}: mints the agent
  *                   user and its API key in one transaction; the key is shown once.
  *   GET    /        {connections: [...]}
- *   DELETE /:id     -> {revoked: true}: keys, access and the agent user turned off.
+ *   DELETE /:id     -> {revoked: true, pendingApplying}: keys, access and the agent user turned off
+ *                   (U-300: its waiting changes rejected; with a change still applying, once it ends).
+ *   POST   /:id/confirm -> {connection, apiKey}: Confirm again after a restore (U-300); re-mints the key.
  *
  * A signed-in human only (403 SESSION_AUTH_REQUIRED for any API key, an
  * agent's included) with team_management on the company (the owner, a super
@@ -27,7 +29,7 @@ import { companyContext } from '../middleware/company.js';
 import { describe } from '../middleware/describe.js';
 import { AppError } from '../utils/errors.js';
 import { refuseAgentPrincipal } from '../services/principal-context.js';
-import { AGENT_ROLES, listAgentConnections, mintAgentPrincipal, revokeAgentConnection } from '../services/agent-principal.service.js';
+import { AGENT_ROLES, confirmAgentConnection, listAgentConnections, mintAgentPrincipal, revokeAgentConnection } from '../services/agent-principal.service.js';
 
 export const mcpConnectionsRouter = Router();
 mcpConnectionsRouter.use(authenticate);
@@ -49,6 +51,8 @@ const connectionView = z.object({
   keyPrefix: z.string().nullable(),
   lastUsedAt: z.string().nullable(),
   createdAt: z.string().nullable(),
+  needsConfirm: z.boolean().describe('mcp-store-v1: after a restore (or for a connection made before U-300) it gets 403 MCP_OFF unconfirmed until POST /mcp-connections/{id}/confirm.'),
+  revoking: z.boolean().describe('mcp-store-v1: removed while a change was applying; its key turns off when that change ends.'),
 });
 
 export const createConnectionSchema = z.object({
@@ -81,12 +85,29 @@ mcpConnectionsRouter.get('/', describe({
 
 mcpConnectionsRouter.delete('/:id', describe({
   summary: 'Remove an AI connection: its key stops working at once (agent-principal-v1)',
+  description: 'mcp-store-v1: its waiting, claimed, accepted and interrupted changes become rejected. A change still applying finishes or '
+    + 'fails first (pendingApplying > 0): until then the key may only finish it; then it turns off.',
   tags: ['mcp-connections'],
   params: z.object({ id: z.string().uuid() }),
-  response: z.object({ revoked: z.literal(true) }),
+  response: z.object({ revoked: z.literal(true), pendingApplying: z.number().int() }),
 }), async (req, res) => {
   const id = req.params['id']!;
   if (!z.string().uuid().safeParse(id).success) throw AppError.notFound('AI connection not found');
-  await revokeAgentConnection(req.tenantId, id, req.userId);
-  res.json({ revoked: true });
+  const { pendingApplying } = await revokeAgentConnection(req.tenantId, id, req.userId);
+  res.json({ revoked: true, pendingApplying });
+});
+
+mcpConnectionsRouter.post('/:id/confirm', describe({
+  summary: 'Confirm an AI connection again after a restore: a new key (mcp-store-v1)',
+  description: 'Session only, team_management. Every older key of the connection turns off; apiKey is returned once. '
+    + '404 for a removed connection; 409 MCP_CONNECTION_UNBOUND for one made before connections were bound to a company.',
+  tags: ['mcp-connections'],
+  params: z.object({ id: z.string().uuid() }),
+  response: z.object({ connection: connectionView, apiKey: z.string() }),
+}), async (req, res) => {
+  const id = req.params['id']!;
+  if (!z.string().uuid().safeParse(id).success) throw AppError.notFound('AI connection not found');
+  const result = await confirmAgentConnection(req.tenantId, id, req.userId);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(result);
 });

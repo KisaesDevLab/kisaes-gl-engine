@@ -1,0 +1,790 @@
+// Copyright 2026 Kisaes LLC
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
+
+/**
+ * The AI connection Activity store (U-300, mcp-store-v1): per-company MCP
+ * switches, connection state, and the proposals ("actions") an agent makes.
+ *
+ *   - An agent proposes; the engine picks `refused` (a switch is off, or
+ *     Delete/Void while txn-reinstate-v1 is absent), `waiting` (a step class
+ *     has Require review on) or `accepted`.
+ *   - A signed-in person claims (opens in a form), accepts (binding to the
+ *     payload SHA-256 shown) or rejects; never an agent.
+ *   - The agent moves accepted -> applying (switches re-read) and reports a
+ *     failure; the step ledger (mcp-step-ledger-v1) moves applying -> done.
+ *   - A restore moves accepted | applying -> interrupted and makes every
+ *     connection "Confirm again".
+ *
+ * Every transition is a compare-and-set on the row, locked FOR UPDATE, and
+ * writes an audit row (entity 'mcp_action') in the same transaction. The
+ * payload is engine-built text: what a person accepts is exactly what the
+ * steps send. No amounts or names are logged.
+ */
+
+import crypto from 'node:crypto';
+import type { Request } from 'express';
+import { sql } from 'drizzle-orm';
+import { can, type PermissionAction, type ResourceKey } from '@kis-books/shared';
+import { db, type DbOrTx, type Tx } from '../db/index.js';
+import { auditLog } from '../middleware/audit.js';
+import { resolvePermissionsForRequest } from '../middleware/permission.js';
+import { AppError } from '../utils/errors.js';
+import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
+import { mcpAgentRuleOf, type McpActionClass, type McpStepKind } from '../desktop/route-classes.js';
+import { hiddenAccountIdsFor, sensitiveAccountError, transactionsTouchingHidden } from './visibility.js';
+
+// ── Constants ────────────────────────────────────────────────────────
+
+export const MCP_PROPOSE_MAX_BYTES = 256 * 1024;
+export const MCP_MAX_WAITING_PER_CONNECTION = 200;
+export const MCP_MAX_STEPS = 50;
+export const MCP_PAGE_SIZE = 200;
+export const MCP_CLAIM_IDLE_MINUTES = 30;
+export const TXN_REINSTATE_CAPABILITY = 'txn-reinstate-v1';
+
+export const MCP_STATUSES = [
+  'refused', 'waiting', 'claimed', 'accepted', 'applying', 'done', 'failed', 'interrupted',
+  'rejected', 'superseded', 'undoing', 'undone', 'undo_partial',
+] as const;
+export type McpStatus = typeof MCP_STATUSES[number];
+
+/** Activity tabs (Q-A11c). In-flight rows (accepted, applying) show with Waiting. */
+export const MCP_TABS: Record<string, readonly McpStatus[]> = {
+  waiting: ['waiting', 'claimed', 'accepted', 'applying'],
+  attention: ['failed', 'interrupted', 'undo_partial'],
+  done: ['done', 'undoing', 'undone'],
+  rejected: ['rejected', 'refused', 'superseded'],
+};
+
+type WriteClass = Exclude<McpActionClass, 'read'>;
+const WRITE_CLASSES: readonly WriteClass[] = ['create', 'edit', 'deleteVoid', 'sendPrint'];
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SHA_RE = /^[0-9a-f]{64}$/;
+
+export function sha256Hex(data: string | Buffer): string {
+  return crypto.createHash('sha256').update(data).digest('hex');
+}
+export const EMPTY_SHA256 = sha256Hex('');
+
+export function reinstateAvailable(): boolean {
+  return DESKTOP_CAPABILITIES.includes(TXN_REINSTATE_CAPABILITY);
+}
+
+// ── Errors ───────────────────────────────────────────────────────────
+
+export function actionState(status: string): AppError {
+  return AppError.conflict('This change is no longer in a state that allows this.', 'MCP_ACTION_STATE', { status });
+}
+function claimedError(claimedBy: string | null): AppError {
+  return AppError.conflict('Someone has this change open in a form.', 'MCP_CLAIMED', { claimedBy });
+}
+function settingsChanged(details: Record<string, unknown>): AppError {
+  return AppError.conflict('The AI connection settings changed since this was proposed.', 'MCP_SETTINGS_CHANGED', details);
+}
+function badStep(index: number, reason: string): AppError {
+  return AppError.badRequest('A step of this change cannot be made by an AI connection.', 'MCP_BAD_STEP', { step: index, reason });
+}
+
+// ── Settings ─────────────────────────────────────────────────────────
+
+export interface McpSettings {
+  enabled: boolean;
+  read: boolean;
+  create: boolean;
+  edit: boolean;
+  deleteVoid: boolean;
+  sendPrint: boolean;
+  review: { create: boolean; edit: boolean; deleteVoid: boolean; sendPrint: boolean };
+  /** bigint as text; '0' before the first change. */
+  generation: string;
+  deleteVoidAvailable: boolean;
+}
+
+type SettingsRow = {
+  enabled: boolean; read_on: boolean; create_on: boolean; edit_on: boolean; delete_void_on: boolean; send_print_on: boolean;
+  review_create: boolean; review_edit: boolean; review_delete_void: boolean; review_send_print: boolean; generation: string;
+};
+
+/** No row: MCP off; Q-328 starting values for when it is first turned on (Read on, writes off, review on). */
+function settingsOf(row: SettingsRow | undefined): McpSettings {
+  if (!row) {
+    return {
+      enabled: false, read: true, create: false, edit: false, deleteVoid: false, sendPrint: false,
+      review: { create: true, edit: true, deleteVoid: true, sendPrint: true },
+      generation: '0', deleteVoidAvailable: reinstateAvailable(),
+    };
+  }
+  return {
+    enabled: row.enabled, read: row.read_on, create: row.create_on, edit: row.edit_on,
+    deleteVoid: row.delete_void_on, sendPrint: row.send_print_on,
+    review: { create: row.review_create, edit: row.review_edit, deleteVoid: row.review_delete_void, sendPrint: row.review_send_print },
+    generation: String(row.generation), deleteVoidAvailable: reinstateAvailable(),
+  };
+}
+
+export async function loadSettings(exec: DbOrTx, tenantId: string, companyId: string, lock?: 'share'): Promise<McpSettings> {
+  const r = await exec.execute<SettingsRow>(sql`
+    SELECT enabled, read_on, create_on, edit_on, delete_void_on, send_print_on,
+      review_create, review_edit, review_delete_void, review_send_print, generation::text AS generation
+    FROM mcp_settings WHERE company_id = ${companyId} AND tenant_id = ${tenantId}
+    ${lock === 'share' ? sql`FOR SHARE` : sql``}`);
+  return settingsOf(r.rows[0]);
+}
+
+/** Whether a class may run now (MCP on and its switch on). */
+export function classOn(s: McpSettings, cls: McpActionClass): boolean {
+  if (!s.enabled) return false;
+  if (cls === 'deleteVoid' && !s.deleteVoidAvailable) return false;
+  return s[cls];
+}
+
+function reviewOn(s: McpSettings, cls: McpActionClass): boolean {
+  return cls === 'read' ? false : s.review[cls];
+}
+
+/** Raises mcp_settings.generation (creating the row, MCP off, if none); returns the new value. */
+export async function bumpGeneration(tx: Tx, tenantId: string, companyId: string): Promise<string> {
+  const r = await tx.execute<{ generation: string }>(sql`
+    INSERT INTO mcp_settings (company_id, tenant_id, generation) VALUES (${companyId}, ${tenantId}, 1)
+    ON CONFLICT (company_id) DO UPDATE SET generation = mcp_settings.generation + 1, updated_at = now()
+    RETURNING generation::text AS generation`);
+  return r.rows[0]!.generation;
+}
+
+export interface SettingsInput {
+  enabled?: boolean; read?: boolean; create?: boolean; edit?: boolean; deleteVoid?: boolean; sendPrint?: boolean;
+  review?: Partial<McpSettings['review']>;
+}
+
+export async function updateSettings(tenantId: string, companyId: string, input: SettingsInput, userId: string): Promise<McpSettings> {
+  return db.transaction(async (tx) => {
+    const before = await loadSettings(tx, tenantId, companyId);
+    const next: McpSettings = {
+      ...before,
+      enabled: input.enabled ?? before.enabled,
+      read: input.read ?? before.read,
+      create: input.create ?? before.create,
+      edit: input.edit ?? before.edit,
+      deleteVoid: input.deleteVoid ?? before.deleteVoid,
+      sendPrint: input.sendPrint ?? before.sendPrint,
+      review: { ...before.review, ...(input.review ?? {}) },
+    };
+    if (next.deleteVoid && !before.deleteVoid && !reinstateAvailable()) {
+      throw AppError.conflict('Delete and void by an AI connection are not yet available.', 'MCP_NOT_AVAILABLE');
+    }
+    const r = await tx.execute<{ generation: string }>(sql`
+      INSERT INTO mcp_settings (company_id, tenant_id, enabled, read_on, create_on, edit_on, delete_void_on, send_print_on,
+        review_create, review_edit, review_delete_void, review_send_print, generation, updated_by, updated_at)
+      VALUES (${companyId}, ${tenantId}, ${next.enabled}, ${next.read}, ${next.create}, ${next.edit}, ${next.deleteVoid}, ${next.sendPrint},
+        ${next.review.create}, ${next.review.edit}, ${next.review.deleteVoid}, ${next.review.sendPrint}, 1, ${userId}, now())
+      ON CONFLICT (company_id) DO UPDATE SET
+        enabled = EXCLUDED.enabled, read_on = EXCLUDED.read_on, create_on = EXCLUDED.create_on, edit_on = EXCLUDED.edit_on,
+        delete_void_on = EXCLUDED.delete_void_on, send_print_on = EXCLUDED.send_print_on,
+        review_create = EXCLUDED.review_create, review_edit = EXCLUDED.review_edit,
+        review_delete_void = EXCLUDED.review_delete_void, review_send_print = EXCLUDED.review_send_print,
+        generation = mcp_settings.generation + 1, updated_by = EXCLUDED.updated_by, updated_at = now()
+      RETURNING generation::text AS generation`);
+    next.generation = r.rows[0]!.generation;
+    const strip = ({ generation: _g, deleteVoidAvailable: _d, ...rest }: McpSettings) => rest;
+    await auditLog(tenantId, 'update', 'mcp_settings', companyId, strip(before), strip(next), userId, tx);
+    return next;
+  });
+}
+
+// ── Connections ──────────────────────────────────────────────────────
+
+export interface ConnectionState {
+  id: string;
+  companyId: string;
+  needsConfirm: boolean;
+  revoking: boolean;
+}
+
+export async function loadConnection(exec: DbOrTx, tenantId: string, id: string, lock?: 'update' | 'share'): Promise<ConnectionState | null> {
+  const r = await exec.execute<{ id: string; company_id: string; needs_confirm: boolean; revoking_at: Date | null }>(sql`
+    SELECT id, company_id, needs_confirm, revoking_at FROM mcp_connections
+    WHERE id = ${id} AND tenant_id = ${tenantId}
+    ${lock === 'update' ? sql`FOR UPDATE` : lock === 'share' ? sql`FOR SHARE` : sql``}`);
+  const row = r.rows[0];
+  return row ? { id: row.id, companyId: row.company_id, needsConfirm: row.needs_confirm, revoking: row.revoking_at !== null } : null;
+}
+
+/**
+ * Turns the agent user, its access rows and keys off (the end of a revoke).
+ * Called in the transaction that took its last row out of `applying`.
+ */
+export async function deactivateAgent(tx: Tx, agentUserId: string, revokedBy: string | null): Promise<void> {
+  await tx.execute(sql`UPDATE api_keys SET is_active = false, revoked_at = now(), revoked_by = ${revokedBy}
+    WHERE user_id = ${agentUserId} AND is_active = true`);
+  await tx.execute(sql`UPDATE user_tenant_access SET is_active = false WHERE user_id = ${agentUserId}`);
+  await tx.execute(sql`UPDATE users SET is_active = false, updated_at = now() WHERE id = ${agentUserId}`);
+}
+
+/** After a row left `applying`: finishes a pending revoke once none of the connection's rows is applying. */
+async function finishPendingRevoke(tx: Tx, tenantId: string, connectionId: string): Promise<void> {
+  const conn = await loadConnection(tx, tenantId, connectionId, 'update');
+  if (!conn?.revoking) return;
+  const r = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM mcp_actions
+    WHERE connection_id = ${connectionId} AND tenant_id = ${tenantId} AND status = 'applying'`);
+  if ((r.rows[0]?.n ?? 0) > 0) return;
+  await deactivateAgent(tx, connectionId, null);
+  await auditLog(tenantId, 'update', 'mcp_connection', connectionId, { isActive: true }, { isActive: false, action: 'revoke_finished' }, undefined, tx);
+}
+
+/**
+ * Revoke (plan: waiting | claimed | accepted | interrupted -> rejected;
+ * `applying` finishes or compensates, then the key deactivates). Returns the
+ * number of rows still applying; 0 means the key is off now.
+ */
+export async function revokeConnectionActions(tx: Tx, tenantId: string, connectionId: string, userId: string): Promise<number> {
+  const rows = await tx.execute<{ id: string; status: string }>(sql`
+    SELECT id, status FROM mcp_actions WHERE connection_id = ${connectionId} AND tenant_id = ${tenantId}
+      AND status IN ('waiting', 'claimed', 'accepted', 'interrupted', 'applying') FOR UPDATE`);
+  let applying = 0;
+  for (const row of rows.rows) {
+    if (row.status === 'applying') { applying++; continue; }
+    await transition(tx, tenantId, row.id, row.status, 'rejected', userId, { reason: 'connection_removed' },
+      sql`, reason = 'The AI connection was removed.', claimed_by = NULL, claimed_at = NULL, claim_touched_at = NULL`);
+  }
+  if (applying > 0) {
+    await tx.execute(sql`UPDATE mcp_connections SET revoking_at = now() WHERE id = ${connectionId} AND tenant_id = ${tenantId}`);
+  }
+  return applying;
+}
+
+// ── Action rows ──────────────────────────────────────────────────────
+
+export interface StoredStep {
+  method: string;
+  path: string;
+  template: string;
+  cls: McpActionClass;
+  stepKind: McpStepKind;
+  contentType: 'json' | 'multipart' | 'none';
+  bodySha256: string;
+  body: string | null;
+  fileName: string | null;
+}
+
+type ActionRow = {
+  id: string; tenant_id: string; company_id: string; connection_id: string; status: McpStatus; classes: string[];
+  summary: string; steps: StoredStep[]; payload: string; payload_sha256: string; before_text: string | null;
+  account_ids: string[]; ref_ids: string[]; reason: string | null; refused_reason: string | null; next_step: number;
+  claimed_by: string | null; claimed_at: Date | null; claim_touched_at: Date | null; accepted_by: string | null; accepted_at: Date | null;
+  created_at: Date; updated_at: Date;
+};
+
+const iso = (d: Date | string | null): string | null => (d ? new Date(d).toISOString() : null);
+
+export interface ActionView {
+  id: string;
+  connectionId: string;
+  status: McpStatus;
+  classes: string[];
+  summary: string | null;
+  steps: Array<Omit<StoredStep, 'body'> & { body?: string | null }> | null;
+  payload?: string | null;
+  payloadSha256: string;
+  before?: string | null;
+  reason: string | null;
+  refusedReason: string | null;
+  nextStep: number;
+  stepsDone: Array<{ step: number; entityType: string | null; entityIds: string[] }>;
+  claimedBy: string | null;
+  claimedAt: string | null;
+  acceptedBy: string | null;
+  acceptedAt: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+  hidden: boolean;
+}
+
+async function stepsDoneOf(exec: DbOrTx, ids: string[]): Promise<Map<string, ActionView['stepsDone']>> {
+  const out = new Map<string, ActionView['stepsDone']>();
+  if (ids.length === 0) return out;
+  const r = await exec.execute<{ action_id: string; step: number; entity_type: string | null; entity_ids: string[] }>(sql`
+    SELECT action_id, step, entity_type, entity_ids::text[] AS entity_ids FROM mcp_action_steps
+    WHERE action_id = ANY(${sql`ARRAY[${sql.join(ids.map((id) => sql`${id}`), sql`, `)}]::uuid[]`}) ORDER BY action_id, step`);
+  for (const row of r.rows) {
+    const list = out.get(row.action_id) ?? [];
+    list.push({ step: row.step, entityType: row.entity_type, entityIds: row.entity_ids ?? [] });
+    out.set(row.action_id, list);
+  }
+  return out;
+}
+
+function viewOf(row: ActionRow, done: ActionView['stepsDone'], opts: { full: boolean; hidden: boolean }): ActionView {
+  const steps = opts.hidden ? null : row.steps.map((s) => {
+    const { body, ...rest } = s;
+    return opts.full ? { ...rest, body } : rest;
+  });
+  return {
+    id: row.id,
+    connectionId: row.connection_id,
+    status: row.status,
+    classes: row.classes,
+    summary: opts.hidden ? null : row.summary,
+    steps,
+    ...(opts.full ? { payload: opts.hidden ? null : row.payload, before: opts.hidden ? null : row.before_text } : {}),
+    payloadSha256: row.payload_sha256,
+    reason: row.reason,
+    refusedReason: row.refused_reason,
+    nextStep: row.next_step,
+    stepsDone: done,
+    claimedBy: row.claimed_by,
+    claimedAt: iso(row.claimed_at),
+    acceptedBy: row.accepted_by,
+    acceptedAt: iso(row.accepted_at),
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+    hidden: opts.hidden,
+  };
+}
+
+const ACTION_COLUMNS = sql.raw(`id, tenant_id, company_id, connection_id, status, classes, summary, steps, payload, payload_sha256,
+  before_text, account_ids::text[] AS account_ids, ref_ids::text[] AS ref_ids, reason, refused_reason, next_step,
+  claimed_by, claimed_at, claim_touched_at, accepted_by, accepted_at, created_at, updated_at`);
+
+export async function lockAction(tx: Tx, tenantId: string, companyId: string, id: string): Promise<ActionRow> {
+  if (!UUID_RE.test(id)) throw AppError.notFound('Change not found');
+  const r = await tx.execute<ActionRow>(sql`SELECT ${ACTION_COLUMNS} FROM mcp_actions
+    WHERE id = ${id} AND tenant_id = ${tenantId} AND company_id = ${companyId} FOR UPDATE`);
+  const row = r.rows[0];
+  if (!row) throw AppError.notFound('Change not found');
+  return row;
+}
+
+/**
+ * One state change: a CAS on (id, from) plus its audit row, in `tx`. `set`
+ * adds columns (a leading comma). Throws MCP_ACTION_STATE if the row moved.
+ */
+export async function transition(
+  tx: Tx, tenantId: string, id: string, from: string, to: McpStatus, userId: string | undefined,
+  detail: Record<string, unknown> = {}, set = sql``,
+): Promise<void> {
+  const r = await tx.execute(sql`UPDATE mcp_actions SET status = ${to}, updated_at = now() ${set}
+    WHERE id = ${id} AND tenant_id = ${tenantId} AND status = ${from}`);
+  if ((r.rowCount ?? 0) !== 1) throw actionState(from);
+  await auditLog(tenantId, 'update', 'mcp_action', id, { status: from }, { status: to, ...detail }, userId, tx);
+}
+
+/** Claims idle for 30 minutes go back to Waiting (each with its audit row). */
+export async function releaseIdleClaims(tx: Tx, tenantId: string, companyId: string): Promise<void> {
+  const r = await tx.execute<{ id: string }>(sql`SELECT id FROM mcp_actions
+    WHERE tenant_id = ${tenantId} AND company_id = ${companyId} AND status = 'claimed'
+      AND claim_touched_at < now() - make_interval(mins => ${MCP_CLAIM_IDLE_MINUTES})
+    FOR UPDATE SKIP LOCKED`);
+  for (const row of r.rows) {
+    await transition(tx, tenantId, row.id, 'claimed', 'waiting', undefined, { reason: 'claim_idle' },
+      sql`, claimed_by = NULL, claimed_at = NULL, claim_touched_at = NULL`);
+  }
+}
+
+// ── Viewer checks (S7, Q-A11d) ──────────────────────────────────────
+
+/** Ids in `ids` hidden from the viewer: hidden accounts, or transactions touching one. */
+async function hiddenRefs(req: Request, tenantId: string, ids: readonly string[]): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const hidden = await hiddenAccountIdsFor(req);
+  if (hidden.length === 0) return new Set();
+  const set = new Set(hidden);
+  const out = new Set(ids.filter((id) => set.has(id)));
+  for (const t of await transactionsTouchingHidden(tenantId, ids)) out.add(t);
+  return out;
+}
+
+async function assertViewerSeesAll(req: Request, row: Pick<ActionRow, 'tenant_id' | 'ref_ids'>): Promise<void> {
+  if ((await hiddenRefs(req, row.tenant_id, row.ref_ids)).size > 0) throw sensitiveAccountError();
+}
+
+/** A permission guard found on a route's middleware chain (middleware/permission.ts metadata). */
+export interface RouteGuard { resource: ResourceKey; action: PermissionAction | 'byMethod' }
+
+interface LayerLike {
+  match(path: string): boolean;
+  path?: string;
+  route?: { stack: Array<{ method?: string; handle: unknown }>; _handles_method(method: string): boolean };
+  handle?: unknown;
+}
+
+function guardOf(handle: unknown): RouteGuard | null {
+  const h = handle as { permission?: { resource: ResourceKey; action: PermissionAction }; resourceGuard?: ResourceKey } | null;
+  if (h?.permission) return { resource: h.permission.resource, action: h.permission.action };
+  if (h?.resourceGuard) return { resource: h.resourceGuard, action: 'byMethod' };
+  return null;
+}
+
+function walkGuards(stack: LayerLike[], method: string, path: string, out: RouteGuard[]): boolean {
+  for (const layer of stack) {
+    if (!layer.match(path)) continue;
+    if (layer.route) {
+      if (!layer.route._handles_method(method)) continue;
+      for (const l of layer.route.stack) {
+        if (l.method && l.method !== method.toLowerCase()) continue;
+        const g = guardOf(l.handle);
+        if (g) out.push(g);
+      }
+      return true;
+    }
+    const g = guardOf(layer.handle);
+    if (g) out.push(g);
+    const inner = (layer.handle as { stack?: LayerLike[] } | undefined)?.stack;
+    if (Array.isArray(inner)) {
+      const rest = path.slice((layer.path ?? '').length) || '/';
+      if (walkGuards(inner, method, rest.startsWith('/') ? rest : `/${rest}`, out)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * The permission guards a request of `method path` passes through in the
+ * mounted app (router-level requireResource and route-level
+ * requirePermission). null when no route answers it.
+ */
+export async function routeGuards(method: string, path: string): Promise<RouteGuard[] | null> {
+  const { app } = await import('../app.js');
+  const stack = (app as unknown as { _router?: { stack: LayerLike[] } })._router?.stack ?? [];
+  const out: RouteGuard[] = [];
+  const found = walkGuards(stack, method.toUpperCase(), path.split('?')[0]!, out);
+  return found ? out : null;
+}
+
+/** The person passes every target route's permission guards (Q-A11d); 403 MCP_ACCEPT_PERMISSION otherwise. */
+async function assertTargetPermissions(req: Request, steps: readonly StoredStep[]): Promise<void> {
+  const perms = await resolvePermissionsForRequest(req);
+  for (const [i, s] of steps.entries()) {
+    const guards = await routeGuards(s.method, s.path.replace(/\{step:\d+\}/g, '00000000-0000-4000-8000-000000000000'));
+    // Fail closed: a step whose route can't be found, or that no permission guards, is not accepted.
+    const ok = guards !== null && guards.length > 0 && guards.every((g) => can(perms, g.resource,
+      g.action === 'byMethod' ? (s.method === 'GET' ? 'read' : 'update') : g.action));
+    if (!ok) {
+      throw AppError.forbidden('You do not have permission to make this change.', 'MCP_ACCEPT_PERMISSION');
+    }
+    void i;
+  }
+}
+
+// ── Propose ──────────────────────────────────────────────────────────
+
+export interface ProposeStepInput {
+  method: string;
+  path: string;
+  body?: string | null;
+  file?: { sha256: string; name?: string | null } | null;
+}
+
+export interface ProposeInput {
+  summary: string;
+  steps: ProposeStepInput[];
+  before?: string | null;
+}
+
+const ACCOUNT_KEY_RE = /accountid$|account_id$/i;
+
+function collectIds(value: unknown, all: Set<string>, accounts: Set<string>, key = ''): void {
+  if (all.size > 5000) throw AppError.badRequest('This change names too many records.', 'MCP_BAD_STEP', { reason: 'too_many_ids' });
+  if (typeof value === 'string') {
+    if (UUID_RE.test(value)) {
+      const v = value.toLowerCase();
+      all.add(v);
+      if (ACCOUNT_KEY_RE.test(key) || /accountids$/i.test(key)) accounts.add(v);
+    }
+    return;
+  }
+  if (Array.isArray(value)) { for (const v of value) collectIds(v, all, accounts, key); return; }
+  if (value && typeof value === 'object') for (const [k, v] of Object.entries(value)) collectIds(v, all, accounts, k);
+}
+
+const PATH_RE = /^\/api\/v1\/[A-Za-z0-9._~\-/{}:%]*(\?[A-Za-z0-9._~\-=&%,:]*)?$/;
+const STEP_REF_RE = /^\{step:(\d+)\}$/;
+const DUMMY_ID = '00000000-0000-4000-8000-000000000000';
+
+/** Validates the steps and builds what is stored; no database access. */
+export function buildSteps(input: ProposeInput): { steps: StoredStep[]; classes: McpActionClass[]; refIds: string[]; accountIds: string[] } {
+  if (input.steps.length < 1 || input.steps.length > MCP_MAX_STEPS) throw badStep(0, 'step_count');
+  const all = new Set<string>();
+  const accounts = new Set<string>();
+  const steps = input.steps.map((s, i): StoredStep => {
+    const method = s.method.toUpperCase();
+    if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) throw badStep(i, 'method');
+    if (s.path.length > 2000 || !PATH_RE.test(s.path) || s.path.includes('..') || s.path.includes('//')) throw badStep(i, 'path');
+    const [rawPath, query] = s.path.split('?', 2) as [string, string | undefined];
+    const segs = rawPath.split('/').filter((x) => x.length > 0);
+    const concrete = segs.map((seg) => {
+      const m = STEP_REF_RE.exec(seg);
+      if (m) {
+        if (Number(m[1]) >= i) throw badStep(i, 'step_ref');
+        return DUMMY_ID;
+      }
+      if (seg.includes('{') || seg.includes('}')) throw badStep(i, 'path');
+      if (UUID_RE.test(seg)) all.add(seg.toLowerCase());
+      return seg;
+    });
+    if (query) for (const v of new URLSearchParams(query).values()) for (const p of v.split(',')) if (UUID_RE.test(p)) all.add(p.toLowerCase());
+    const rule = mcpAgentRuleOf(method, `/${concrete.join('/')}${query ? `?${query}` : ''}`);
+    if (!rule) throw badStep(i, 'route');
+    if (rule.cls === 'read') throw badStep(i, 'read');
+    if (rule.pattern.includes('/mcp-actions')) throw badStep(i, 'route');
+    let contentType: StoredStep['contentType'] = 'none';
+    let bodySha256 = EMPTY_SHA256;
+    let body: string | null = null;
+    let fileName: string | null = null;
+    if (s.file) {
+      if (s.body != null) throw badStep(i, 'body_and_file');
+      if (!SHA_RE.test(s.file.sha256)) throw badStep(i, 'file_sha');
+      contentType = 'multipart';
+      bodySha256 = s.file.sha256;
+      fileName = s.file.name ?? null;
+    } else if (s.body != null && s.body.length > 0) {
+      let parsed: unknown;
+      try { parsed = JSON.parse(s.body); } catch { throw badStep(i, 'body_not_json'); }
+      collectIds(parsed, all, accounts);
+      contentType = 'json';
+      body = s.body;
+      bodySha256 = sha256Hex(Buffer.from(s.body, 'utf8'));
+    }
+    return { method, path: s.path, template: rule.pattern, cls: rule.cls, stepKind: rule.stepKind, contentType, bodySha256, body, fileName };
+  });
+  const classes = [...new Set(steps.map((s) => s.cls))];
+  return { steps, classes, refIds: [...all], accountIds: [...accounts] };
+}
+
+/** The engine-built payload text and its SHA-256: exactly what Accept binds to. */
+export function payloadOf(summary: string, steps: readonly StoredStep[], before: string | null): { text: string; sha: string } {
+  const text = JSON.stringify({
+    summary,
+    steps: steps.map((s) => ({ method: s.method, path: s.path, body: s.body, file: s.contentType === 'multipart' ? { sha256: s.bodySha256, name: s.fileName } : null })),
+    before,
+  });
+  return { text, sha: sha256Hex(Buffer.from(text, 'utf8')) };
+}
+
+function uuidArraySql(ids: readonly string[]) {
+  return ids.length === 0 ? sql`'{}'::uuid[]` : sql`ARRAY[${sql.join(ids.map((id) => sql`${id}`), sql`, `)}]::uuid[]`;
+}
+
+export async function propose(req: Request, input: ProposeInput): Promise<ActionView> {
+  const tenantId = req.tenantId;
+  const companyId = req.agentCompanyId ?? req.companyId;
+  const connectionId = req.userId;
+  const built = buildSteps(input);
+  const before = input.before ?? null;
+  const summary = input.summary.trim();
+  const payload = payloadOf(summary, built.steps, before);
+  return db.transaction(async (tx) => {
+    const conn = await loadConnection(tx, tenantId, connectionId, 'update');
+    if (!conn || conn.needsConfirm || conn.revoking) throw AppError.forbidden('This AI connection cannot act now.', 'MCP_OFF');
+    const settings = await loadSettings(tx, tenantId, companyId, 'share');
+    let status: McpStatus;
+    let refusedReason: string | null = null;
+    if (built.classes.includes('deleteVoid') && !reinstateAvailable()) {
+      status = 'refused';
+      refusedReason = 'not_available';
+    } else if (built.classes.some((c) => !classOn(settings, c))) {
+      status = 'refused';
+      refusedReason = 'switched_off';
+    } else {
+      status = built.classes.some((c) => reviewOn(settings, c)) ? 'waiting' : 'accepted';
+    }
+    if (status === 'waiting') {
+      const n = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM mcp_actions
+        WHERE connection_id = ${connectionId} AND tenant_id = ${tenantId} AND status IN ('waiting', 'claimed')`);
+      if ((n.rows[0]?.n ?? 0) >= MCP_MAX_WAITING_PER_CONNECTION) {
+        throw new AppError(429, 'Too many changes are waiting for review. Review some first.', 'MCP_TOO_MANY_WAITING');
+      }
+    }
+    const r = await tx.execute<ActionRow>(sql`INSERT INTO mcp_actions (tenant_id, company_id, connection_id, status, classes, summary,
+        steps, payload, payload_sha256, before_text, account_ids, ref_ids, refused_reason)
+      VALUES (${tenantId}, ${companyId}, ${connectionId}, ${status},
+        ${sql`ARRAY[${sql.join(built.classes.map((c) => sql`${c}`), sql`, `)}]::text[]`}, ${summary},
+        ${JSON.stringify(built.steps)}::jsonb, ${payload.text}, ${payload.sha}, ${before},
+        ${uuidArraySql(built.accountIds)}, ${uuidArraySql(built.refIds)}, ${refusedReason})
+      RETURNING ${ACTION_COLUMNS}`);
+    const row = r.rows[0]!;
+    await auditLog(tenantId, 'create', 'mcp_action', row.id, null,
+      { status, classes: built.classes, steps: built.steps.length, refusedReason, payloadSha256: payload.sha }, connectionId, tx);
+    return viewOf(row, [], { full: true, hidden: false });
+  });
+}
+
+// ── Reads ────────────────────────────────────────────────────────────
+
+export async function listActions(req: Request, opts: { tab?: string; page?: number; connectionId?: string; agent: boolean }): Promise<{ actions: ActionView[]; page: number; total: number }> {
+  const tenantId = req.tenantId;
+  const companyId = req.agentCompanyId ?? req.companyId;
+  const page = Math.max(1, Math.floor(opts.page ?? 1));
+  const statuses = opts.tab && opts.tab !== 'all' ? MCP_TABS[opts.tab] : null;
+  if (opts.tab && opts.tab !== 'all' && !statuses) throw AppError.badRequest('Unknown tab', 'VALIDATION_ERROR');
+  if (!opts.agent) await db.transaction((tx) => releaseIdleClaims(tx, tenantId, companyId));
+  const connection = opts.agent ? req.userId : opts.connectionId ?? null;
+  const where = sql`tenant_id = ${tenantId} AND company_id = ${companyId}
+    ${connection ? sql`AND connection_id = ${connection}` : sql``}
+    ${statuses ? sql`AND status IN (${sql.join(statuses.map((s) => sql`${s}`), sql`, `)})` : sql``}`;
+  const total = (await db.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM mcp_actions WHERE ${where}`)).rows[0]?.n ?? 0;
+  const rows = (await db.execute<ActionRow>(sql`SELECT ${ACTION_COLUMNS} FROM mcp_actions WHERE ${where}
+    ORDER BY created_at DESC, id DESC LIMIT ${MCP_PAGE_SIZE} OFFSET ${(page - 1) * MCP_PAGE_SIZE}`)).rows;
+  const hidden = await hiddenRefs(req, tenantId, [...new Set(rows.flatMap((r) => r.ref_ids))]);
+  const done = await stepsDoneOf(db, rows.map((r) => r.id));
+  return {
+    actions: rows.map((r) => viewOf(r, done.get(r.id) ?? [], { full: false, hidden: r.ref_ids.some((id) => hidden.has(id)) })),
+    page,
+    total,
+  };
+}
+
+export async function getAction(req: Request, id: string, agent: boolean): Promise<ActionView> {
+  if (!UUID_RE.test(id)) throw AppError.notFound('Change not found');
+  const companyId = req.agentCompanyId ?? req.companyId;
+  const r = await db.execute<ActionRow>(sql`SELECT ${ACTION_COLUMNS} FROM mcp_actions
+    WHERE id = ${id} AND tenant_id = ${req.tenantId} AND company_id = ${companyId}
+    ${agent ? sql`AND connection_id = ${req.userId}` : sql``}`);
+  const row = r.rows[0];
+  if (!row) throw AppError.notFound('Change not found');
+  const hidden = (await hiddenRefs(req, req.tenantId, row.ref_ids)).size > 0;
+  const done = await stepsDoneOf(db, [row.id]);
+  return viewOf(row, done.get(row.id) ?? [], { full: true, hidden });
+}
+
+async function reread(tx: Tx, req: Request, id: string): Promise<ActionView> {
+  const row = await lockAction(tx, req.tenantId, req.agentCompanyId ?? req.companyId, id);
+  const done = await stepsDoneOf(tx, [id]);
+  return viewOf(row, done.get(id) ?? [], { full: true, hidden: false });
+}
+
+// ── Human transitions ────────────────────────────────────────────────
+
+export async function claimAction(req: Request, id: string): Promise<ActionView> {
+  return db.transaction(async (tx) => {
+    await releaseIdleClaims(tx, req.tenantId, req.companyId);
+    const row = await lockAction(tx, req.tenantId, req.companyId, id);
+    await assertViewerSeesAll(req, row);
+    if (row.status === 'claimed') {
+      if (row.claimed_by !== req.userId) throw claimedError(row.claimed_by);
+      await tx.execute(sql`UPDATE mcp_actions SET claim_touched_at = now() WHERE id = ${id}`);
+      return reread(tx, req, id);
+    }
+    if (row.status !== 'waiting') throw actionState(row.status);
+    await assertTargetPermissions(req, row.steps);
+    await transition(tx, req.tenantId, id, 'waiting', 'claimed', req.userId, {},
+      sql`, claimed_by = ${req.userId}, claimed_at = now(), claim_touched_at = now()`);
+    return reread(tx, req, id);
+  });
+}
+
+export async function releaseAction(req: Request, id: string): Promise<ActionView> {
+  return db.transaction(async (tx) => {
+    const row = await lockAction(tx, req.tenantId, req.companyId, id);
+    if (row.status !== 'claimed') throw actionState(row.status);
+    if (row.claimed_by !== req.userId) throw claimedError(row.claimed_by);
+    await transition(tx, req.tenantId, id, 'claimed', 'waiting', req.userId, { reason: 'released' },
+      sql`, claimed_by = NULL, claimed_at = NULL, claim_touched_at = NULL`);
+    return reread(tx, req, id);
+  });
+}
+
+/** Switches, Delete/Void availability and the connection, re-read FOR SHARE in `tx`. */
+async function assertStillAllowed(tx: Tx, row: ActionRow): Promise<void> {
+  const settings = await loadSettings(tx, row.tenant_id, row.company_id, 'share');
+  for (const c of row.classes as McpActionClass[]) {
+    if (c === 'deleteVoid' && !reinstateAvailable()) throw settingsChanged({ class: c, reason: 'not_available' });
+    if (!classOn(settings, c)) throw settingsChanged({ class: c, reason: 'switched_off' });
+  }
+  const conn = await loadConnection(tx, row.tenant_id, row.connection_id, 'share');
+  if (!conn || conn.needsConfirm || conn.revoking) throw settingsChanged({ reason: 'connection' });
+  const live = await tx.execute<{ ok: boolean }>(sql`SELECT (u.is_active AND EXISTS (
+      SELECT 1 FROM api_keys k WHERE k.user_id = u.id AND k.is_active = true)) AS ok
+    FROM users u WHERE u.id = ${row.connection_id}`);
+  if (live.rows[0]?.ok !== true) throw settingsChanged({ reason: 'connection' });
+}
+
+export async function acceptAction(req: Request, id: string, payloadSha256: string): Promise<ActionView> {
+  return db.transaction(async (tx) => {
+    await releaseIdleClaims(tx, req.tenantId, req.companyId);
+    const row = await lockAction(tx, req.tenantId, req.companyId, id);
+    if (row.status === 'claimed') throw claimedError(row.claimed_by);
+    if (row.status !== 'waiting' && row.status !== 'interrupted') throw actionState(row.status);
+    if (payloadSha256.toLowerCase() !== row.payload_sha256) {
+      throw AppError.conflict('This change is not the one shown. Open it again.', 'MCP_PAYLOAD_CHANGED');
+    }
+    await assertStillAllowed(tx, row);
+    await assertViewerSeesAll(req, row);
+    await assertTargetPermissions(req, row.steps);
+    await transition(tx, req.tenantId, id, row.status, 'accepted', req.userId, { payloadSha256: row.payload_sha256 },
+      sql`, accepted_by = ${req.userId}, accepted_at = now(), reason = NULL`);
+    return reread(tx, req, id);
+  });
+}
+
+export async function rejectAction(req: Request, id: string, reason: string | null): Promise<ActionView> {
+  return db.transaction(async (tx) => {
+    await releaseIdleClaims(tx, req.tenantId, req.companyId);
+    const row = await lockAction(tx, req.tenantId, req.companyId, id);
+    if (row.status === 'claimed') throw claimedError(row.claimed_by);
+    if (!['waiting', 'interrupted', 'accepted'].includes(row.status)) throw actionState(row.status);
+    await assertViewerSeesAll(req, row);
+    await assertTargetPermissions(req, row.steps);
+    await transition(tx, req.tenantId, id, row.status, 'rejected', req.userId, { reason: reason ? 'given' : null },
+      sql`, reason = ${reason}`);
+    return reread(tx, req, id);
+  });
+}
+
+// ── Agent transitions ────────────────────────────────────────────────
+
+async function lockOwn(tx: Tx, req: Request, id: string): Promise<ActionRow> {
+  const row = await lockAction(tx, req.tenantId, req.agentCompanyId ?? req.companyId, id);
+  if (row.connection_id !== req.userId) throw AppError.notFound('Change not found');
+  return row;
+}
+
+export async function applyAction(req: Request, id: string): Promise<ActionView> {
+  return db.transaction(async (tx) => {
+    const row = await lockOwn(tx, req, id);
+    if (row.status !== 'accepted') throw actionState(row.status);
+    await assertStillAllowed(tx, row);
+    await transition(tx, req.tenantId, id, 'accepted', 'applying', req.userId);
+    return reread(tx, req, id);
+  });
+}
+
+export async function failAction(req: Request, id: string, reason: string): Promise<ActionView> {
+  return db.transaction(async (tx) => {
+    const row = await lockOwn(tx, req, id);
+    if (row.status !== 'applying') throw actionState(row.status);
+    const steps = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM mcp_action_steps WHERE action_id = ${id}`);
+    const nothingDone = row.next_step === 0 && (steps.rows[0]?.n ?? 0) === 0;
+    const conn = await loadConnection(tx, req.tenantId, row.connection_id);
+    // Q-A11e: nothing committed -> back to Waiting with the reason (Rejected when the connection is being removed).
+    const to: McpStatus = nothingDone ? (conn?.revoking ? 'rejected' : 'waiting') : 'failed';
+    await transition(tx, req.tenantId, id, 'applying', to, req.userId, { reason: 'failed' },
+      sql`, reason = ${reason}, accepted_by = ${nothingDone ? null : row.accepted_by}, accepted_at = ${nothingDone ? null : row.accepted_at}`);
+    await finishPendingRevoke(tx, req.tenantId, row.connection_id);
+    return reread(tx, req, id);
+  });
+}
+
+// ── Restore ──────────────────────────────────────────────────────────
+
+/** Q-A11k: accepted | applying -> interrupted; every connection must be confirmed again (which re-mints its key). */
+export async function afterRestore(req: Request): Promise<{ interrupted: number; connectionsToConfirm: number; generation: string }> {
+  return db.transaction(async (tx) => {
+    const rows = await tx.execute<{ id: string; status: string; connection_id: string }>(sql`SELECT id, status, connection_id FROM mcp_actions
+      WHERE tenant_id = ${req.tenantId} AND company_id = ${req.companyId} AND status IN ('accepted', 'applying') FOR UPDATE`);
+    for (const row of rows.rows) {
+      await transition(tx, req.tenantId, row.id, row.status, 'interrupted', req.userId, { reason: 'restore' });
+    }
+    for (const c of new Set(rows.rows.map((r) => r.connection_id))) await finishPendingRevoke(tx, req.tenantId, c);
+    const conns = await tx.execute<{ id: string }>(sql`UPDATE mcp_connections SET needs_confirm = true
+      WHERE tenant_id = ${req.tenantId} AND company_id = ${req.companyId} AND revoking_at IS NULL RETURNING id`);
+    for (const c of conns.rows) {
+      await auditLog(req.tenantId, 'update', 'mcp_connection', c.id, null, { needsConfirm: true, reason: 'restore' }, req.userId, tx);
+    }
+    const generation = await bumpGeneration(tx, req.tenantId, req.companyId);
+    return { interrupted: rows.rows.length, connectionsToConfirm: conns.rows.length, generation };
+  });
+}
+
+export { WRITE_CLASSES };
