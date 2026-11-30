@@ -86,9 +86,10 @@ function mismatch(reason: string, extra: Record<string, unknown> = {}): AppError
 
 export type Family =
   | 'void' | 'feedUndo' | 'reconCancel' | 'reconUndo' | 'inactivate' | 'listDelete' | 'attachDelete'
-  | 'detach' | 'queueDelete' | 'ruleDelete' | 'draftDiscard' | 'reinstate' | 'reactivate' | 'edit';
+  | 'detach' | 'queueDelete' | 'ruleDelete' | 'draftDiscard' | 'reinstate' | 'reactivate' | 'edit' | 'salesDraftDelete';
 
-interface RouteDef { pattern: string; family: Family; agent: boolean; target: 'path' | 'undoGroupId' }
+/** `compensationOnly`: the agent's own compensation may use it; a person's undo may not (409 MCP_ACTION_MISMATCH path). */
+interface RouteDef { pattern: string; family: Family; agent: boolean; target: 'path' | 'undoGroupId'; compensationOnly?: boolean }
 
 const SALES_TAX_LISTS = ['agencies', 'codes', 'exemptions', 'items'];
 const RECON_START = `POST ${A}/banking/reconciliations`;
@@ -102,6 +103,10 @@ export const REVERSAL_ROUTES: readonly RouteDef[] = [
   ...['transactions', 'bills', 'bill-payments', 'vendor-credits', 'invoices', 'payments', 'inventory/adjustments', 'daily-sales/entries']
     .map((b): RouteDef => ({ pattern: `POST ${A}/${b}/{id}/void`, family: 'void', agent: true, target: 'path' })),
   { pattern: `DELETE ${A}/transactions/{id}`, family: 'void', agent: true, target: 'path' },
+  // A11 review: a daily-sales draft the change created (two-step: create, then post) cannot be voided (void refuses
+  // unposted entries) and agents may not DELETE; as a compensation only, the agent deletes its own draft (the
+  // route refuses a posted entry: that one is voided).
+  { pattern: `DELETE ${A}/daily-sales/entries/{id}`, family: 'salesDraftDelete', agent: true, target: 'path', compensationOnly: true },
   { pattern: `POST ${A}/banking/feed/undo`, family: 'feedUndo', agent: true, target: 'undoGroupId' },
   { pattern: `POST ${A}/banking/reconciliations/{id}/cancel`, family: 'reconCancel', agent: true, target: 'path' },
   { pattern: `POST ${A}/banking/reconciliations/{id}/undo`, family: 'reconUndo', agent: false, target: 'path' },
@@ -152,6 +157,7 @@ export function routeReverses(route: RouteDef, step: StepLike): boolean {
     case 'draftDiscard': return t === `POST ${A}/document-drafts`;
     case 'reinstate': return step.cls === 'deleteVoid' && step.stepKind === 'ledger';
     case 'reactivate': return t === `POST ${baseOf(route.pattern)}/{id}/deactivate`;
+    case 'salesDraftDelete': return t === `POST ${A}/daily-sales/entries`;
     case 'edit': return t === route.pattern || (route.pattern.startsWith('PUT ') && t === `DELETE ${baseOf(route.pattern)}/{id}`);
   }
 }
@@ -348,7 +354,7 @@ export async function bindHumanReversal(req: Request): Promise<void> {
   if (typeof company === 'string' && company.toLowerCase() !== row.company_id.toLowerCase()) throw mismatch('not_found');
   if (row.status !== 'undoing') throw mismatch('state', { status: row.status });
   const route = reversalRouteOf(req.method, req.originalUrl || req.url);
-  if (!route) throw mismatch('path');
+  if (!route || route.def.compensationOnly) throw mismatch('path');
   const target = targetOf(req, route.def, route.pathId);
   if (!target) throw mismatch('path');
   const { marks, already, email } = await marksFor(row, route.def, target, 'undo');

@@ -729,4 +729,25 @@ describe('every ledger rule records a step', () => {
     const stale = Object.keys(NOT_YET).filter((p) => run.has(p) || !ledger.includes(p));
     expect(stale, 'listed but run, or no longer a ledger rule').toEqual([]);
   });
+
+  it('a failed two-step daily-sales change: the agent deletes its own draft as compensation; nothing else may (A11 review)', async () => {
+    const create = { method: 'POST', path: '/api/v1/daily-sales/entries', body: JSON.stringify({ templateId: await templateId(), businessDate: '2026-05-24' }) };
+    const id = await seed([create, { method: 'POST', path: '/api/v1/daily-sales/entries/{step:0}/post', body: null }]);
+    const r = await send(ag, 'POST', create.path, create.body, hdr(id, 0));
+    expect(r.status, JSON.stringify(r.json)).toBeLessThan(300);
+    const entry = (await stepRows(id))[0]!.entity_ids[0]!;
+    const comp = { 'x-cl-action': id, 'idempotency-key': `${id.replace(/-/g, '')}_c0_0` };
+    // Not as a plain agent write, and not by a person's undo.
+    expect((await send(ag, 'DELETE', `/api/v1/daily-sales/entries/${entry}`, undefined, hdr(id, 1))).status).toBeGreaterThanOrEqual(400);
+    const human = await fetch(`http://127.0.0.1:${port}/api/v1/daily-sales/entries/${entry}`, {
+      method: 'DELETE', headers: { 'x-cl-token': TOKEN, 'x-company-id': companyId, authorization: `Bearer ${ownerJwt}`, 'x-cl-action': id },
+    });
+    expect(human.status).toBe(409);
+    const del = await send(ag, 'DELETE', `/api/v1/daily-sales/entries/${entry}`, undefined, comp);
+    expect(del.status, JSON.stringify(del.json)).toBe(200);
+    expect((await q<{ n: number }>('SELECT count(*)::int AS n FROM daily_sales_entries WHERE id = $1', [entry]))[0]!.n).toBe(0);
+    const f = await send(ag, 'POST', `/api/v1/mcp-actions/${id}/fail`, JSON.stringify({ reason: 'post failed' }), {});
+    expect(f.status, JSON.stringify(f.json)).toBe(200);
+    expect(f.json['compensated']).toEqual([0]);
+  });
 });
