@@ -39,7 +39,7 @@ describe('A11 review: compensation in office-network mode', () => {
     const hostJwt = await e.signIn(H);
     const s = await e.call(H, '/api/v1/mcp-settings', { method: 'PUT', jwt: hostJwt, body: { enabled: true, read: true, create: true, edit: true, review: { create: false, edit: false } } });
     expect(s.status, JSON.stringify(s.json)).toBe(200);
-    const m = await e.call(H, '/api/v1/mcp-connections', { method: 'POST', jwt: hostJwt, body: { name: 'LAN comp', role: 'owner' } });
+    const m = await e.call(H, '/api/v1/mcp-connections', { method: 'POST', jwt: hostJwt, body: { name: 'LAN comp', role: 'accountant' } });
     expect(m.status, JSON.stringify(m.json)).toBe(201);
     const key = m.json.apiKey as string;
     const agent = (p: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}) =>

@@ -78,7 +78,7 @@ async function propose(agent: { key: string }, steps: unknown[], summary = 'Add 
 }
 
 async function mintAgent(name: string): Promise<{ id: string; key: string }> {
-  const m = await call('POST', '/api/v1/mcp-connections', { name, role: 'owner' });
+  const m = await call('POST', '/api/v1/mcp-connections', { name, role: 'accountant' });
   expect(m.status, JSON.stringify(m.json)).toBe(201);
   const a = { id: m.json['connection'].id as string, key: m.json['apiKey'] as string };
   agents.push(a);

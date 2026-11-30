@@ -96,7 +96,7 @@ beforeAll(async () => {
   // A second company in the same file: the connection must never reach it.
   otherCompanyId = (await q<{ id: string }>(`INSERT INTO companies (tenant_id, business_name) VALUES ($1, 'Other Co') RETURNING id`, [tenantId]))[0]!.id;
   ownerJwt = jwt.sign({ userId: ownerId, tenantId, role: 'owner', isSuperAdmin: true }, env.JWT_SECRET, { expiresIn: '30m' });
-  const m = await call('POST', '/api/v1/mcp-connections', { name: 'Claude', role: 'owner' });
+  const m = await call('POST', '/api/v1/mcp-connections', { name: 'Claude', role: 'accountant' });
   expect(m.status, JSON.stringify(m.json)).toBe(201);
   agent = { id: m.json['connection'].id, key: m.json['apiKey'] };
   // U-300 (mcp-store-v1): MCP starts off; these tests run with every switch on and no review.

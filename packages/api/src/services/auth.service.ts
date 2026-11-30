@@ -1403,6 +1403,10 @@ export async function updateUser(
     if (actorUserId && userId === actorUserId) {
       throw AppError.badRequest('You cannot change your own role', 'CANNOT_CHANGE_OWN_ROLE');
     }
+    // A11 security review 2 (M6): an AI connection is never an owner.
+    if (input.role === 'owner' && target.userType === 'agent') {
+      throw AppError.badRequest('An AI connection cannot be an owner. Choose Accountant, Bookkeeper or View only.', 'AGENT_ROLE_OWNER');
+    }
 
     const effectiveRole = access.role || target.role;
     if (effectiveRole !== input.role) {
