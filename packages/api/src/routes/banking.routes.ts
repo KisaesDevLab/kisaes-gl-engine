@@ -1492,7 +1492,7 @@ bankingRouter.post('/reconciliations/:id/complete', closingPasswordLimiter, lock
 
 // Undo is a company-admin act (U-190): the tenant role owner, or a super
 // admin (the tb.routes.ts gate).
-function requireReconcileAdmin(req: Request, _res: Response, next: NextFunction) {
+export function requireReconcileAdmin(req: Request, _res: Response, next: NextFunction) {
   // U-297 / Q-334: undoing a reconciliation is a human act.
   if (isAgentPrincipal(req)) {
     next(agentNotAllowed());

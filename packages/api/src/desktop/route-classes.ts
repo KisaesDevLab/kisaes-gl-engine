@@ -473,6 +473,13 @@ export function routeClassExtensions(method: string, path: string): Record<`x-${
   const ext: Record<`x-${string}`, string> = { 'x-lan': lanClassOf(method, path) };
   const stale = staleClassOf(method, path);
   if (stale) ext['x-stale'] = stale;
+  // U-299 (agent-allow-list-v1): the MCP action class and step kind of an
+  // operation an agent may call; absent means refused for agents.
+  const agent = mcpAgentRuleOf(method, path, { template: true });
+  if (agent) {
+    ext['x-mcp'] = agent.cls;
+    ext['x-mcp-step'] = agent.stepKind;
+  }
   return ext;
 }
 
@@ -499,4 +506,432 @@ export function unusedRules(ops: ReadonlyArray<{ method: string; path: string }>
     for (const [key, rule] of all) if (matches(rule, m, segs)) used.add(key);
   }
   return all.map(([k]) => k).filter((k) => !used.has(k));
+}
+
+// ── MCP agent allow-list (U-299, agent-allow-list-v1) ────────────────
+
+/**
+ * What an agent principal (an AI connection, agent-principal-v1) may call.
+ * Default refuse: an agent request whose route matches no rule here, of any
+ * method including GET, is 403 MCP_OFF_LIMITS (services/agent-gate.ts, run
+ * from apiKeyAuth). The action class of a request is read from its rule,
+ * never from the caller.
+ *
+ * - `read`: a GET, or a POST that changes nothing (`n-a`: previews, report runs).
+ * - `create`: makes new records (a posting, a list entry, an accepted feed line).
+ * - `edit`: changes one existing record; only on stale-stamped routes (S11),
+ *   apart from MCP_EDIT_UNSTAMPED.
+ * - `deleteVoid`: void, delete or inactivate one record.
+ * - `sendPrint`: email a form now or queue it to send or print later.
+ *
+ * `stepKind` (U-300's step ledger): `ledger` writes record the entity they
+ * made or changed (a resend must find it); `setIdem` writes state a set
+ * (ticks, inactive) and are safe to repeat; `none` for reads and email.
+ *
+ * Patterns: `METHOD /path`. In the path, `{id}` is one segment that must be a
+ * UUID in a request (so `PUT /accounts/{id}` never takes `PUT /accounts/bulk`)
+ * and `{*}` is any one segment; both stand only for a route parameter when an
+ * OpenAPI template is classified. There are no wildcards across segments, so
+ * a route added later is refused until it is listed here on purpose
+ * (route-classes.test.ts walks every mounted route).
+ */
+export type McpActionClass = 'read' | 'create' | 'edit' | 'deleteVoid' | 'sendPrint';
+export type McpStepKind = 'ledger' | 'setIdem' | 'none';
+export const MCP_ACTION_CLASSES: readonly McpActionClass[] = ['read', 'create', 'edit', 'deleteVoid', 'sendPrint'];
+
+const RD = 'read' as const;
+const CR = 'create' as const;
+const ED = 'edit' as const;
+const DV = 'deleteVoid' as const;
+const SP = 'sendPrint' as const;
+
+export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, McpStepKind]> = [
+  // Accounts (a list), registers. DELETE on accounts, contacts and items makes the record inactive (never a hard delete).
+  ['GET /api/v1/accounts', RD, 'none'], ['GET /api/v1/accounts/{id}', RD, 'none'],
+  ['GET /api/v1/accounts/{id}/ledger', RD, 'none'], ['GET /api/v1/accounts/{id}/register', RD, 'none'],
+  ['GET /api/v1/accounts/{id}/register/summary', RD, 'none'],
+  ['POST /api/v1/accounts', CR, 'ledger'], ['PUT /api/v1/accounts/{id}', ED, 'ledger'], ['DELETE /api/v1/accounts/{id}', DV, 'setIdem'],
+  // Contacts (customers, vendors).
+  ['GET /api/v1/contacts', RD, 'none'], ['GET /api/v1/contacts/{id}', RD, 'none'],
+  ['GET /api/v1/contacts/{id}/transactions', RD, 'none'], ['GET /api/v1/contacts/{id}/suggest-account', RD, 'none'],
+  ['POST /api/v1/contacts', CR, 'ledger'], ['PUT /api/v1/contacts/{id}', ED, 'ledger'], ['DELETE /api/v1/contacts/{id}', DV, 'setIdem'],
+  // Items, price levels, units of measure, payment terms.
+  ['GET /api/v1/items', RD, 'none'], ['GET /api/v1/items/{id}', RD, 'none'], ['GET /api/v1/items/reorder-alerts', RD, 'none'],
+  ['POST /api/v1/items', CR, 'ledger'], ['PUT /api/v1/items/{id}', ED, 'ledger'], ['DELETE /api/v1/items/{id}', DV, 'setIdem'],
+  ['GET /api/v1/price-levels', RD, 'none'], ['GET /api/v1/price-levels/{id}', RD, 'none'],
+  ['POST /api/v1/price-levels', CR, 'ledger'], ['PUT /api/v1/price-levels/{id}', ED, 'ledger'],
+  ['GET /api/v1/unit-sets', RD, 'none'], ['GET /api/v1/unit-sets/{id}', RD, 'none'],
+  ['POST /api/v1/unit-sets', CR, 'ledger'], ['PUT /api/v1/unit-sets/{id}', ED, 'ledger'],
+  ['GET /api/v1/payment-terms', RD, 'none'],
+  // Tags.
+  ['GET /api/v1/tags', RD, 'none'], ['GET /api/v1/tags/{id}', RD, 'none'], ['GET /api/v1/tags/{id}/usage', RD, 'none'],
+  ['GET /api/v1/tags/groups/list', RD, 'none'], ['GET /api/v1/tags/usage-summary', RD, 'none'],
+  ['POST /api/v1/tags', CR, 'ledger'], ['PUT /api/v1/tags/{id}', ED, 'ledger'],
+  ['PUT /api/v1/tags/transactions/{id}', ED, 'ledger'],
+  // Transactions: journal entries, transfers, deposits, expenses, card charges, owner money, loan payments.
+  ['GET /api/v1/transactions', RD, 'none'], ['GET /api/v1/transactions/{id}', RD, 'none'],
+  ['GET /api/v1/transactions/{id}/activity', RD, 'none'], ['GET /api/v1/transactions/{id}/related', RD, 'none'],
+  ['GET /api/v1/journal-entries/next-number', RD, 'none'],
+  ['POST /api/v1/transactions', CR, 'ledger'], ['PUT /api/v1/transactions/{id}', ED, 'ledger'],
+  ['POST /api/v1/transactions/{id}/void', DV, 'ledger'], ['DELETE /api/v1/transactions/{id}', DV, 'ledger'],
+  // Checks.
+  ['GET /api/v1/checks', RD, 'none'], ['GET /api/v1/checks/print-queue', RD, 'none'], ['GET /api/v1/checks/spoiled', RD, 'none'],
+  ['POST /api/v1/checks', CR, 'ledger'], ['PUT /api/v1/checks/{id}', ED, 'ledger'], ['PATCH /api/v1/checks/{id}/memo', ED, 'ledger'],
+  // Bills, bill payments (pay bills), vendor credits.
+  ['GET /api/v1/bills', RD, 'none'], ['GET /api/v1/bills/{id}', RD, 'none'], ['GET /api/v1/bills/payable', RD, 'none'],
+  ['GET /api/v1/bills/terms-dates', RD, 'none'], ['GET /api/v1/bills/vendor-summary', RD, 'none'],
+  ['POST /api/v1/bills', CR, 'ledger'], ['PUT /api/v1/bills/{id}', ED, 'ledger'], ['POST /api/v1/bills/{id}/void', DV, 'ledger'],
+  ['GET /api/v1/bill-payments', RD, 'none'], ['GET /api/v1/bill-payments/{id}', RD, 'none'],
+  ['POST /api/v1/bill-payments', CR, 'ledger'], ['POST /api/v1/bill-payments/{id}/void', DV, 'ledger'],
+  ['GET /api/v1/vendor-credits', RD, 'none'], ['GET /api/v1/vendor-credits/{id}', RD, 'none'],
+  ['GET /api/v1/vendor-credits/available/{id}', RD, 'none'],
+  ['POST /api/v1/vendor-credits', CR, 'ledger'], ['PUT /api/v1/vendor-credits/{id}', ED, 'ledger'],
+  ['POST /api/v1/vendor-credits/{id}/void', DV, 'ledger'],
+  // Invoices.
+  ['GET /api/v1/invoices', RD, 'none'], ['GET /api/v1/invoices/{id}', RD, 'none'], ['POST /api/v1/invoices/preview', RD, 'none'],
+  ['POST /api/v1/invoices', CR, 'ledger'], ['PUT /api/v1/invoices/{id}', ED, 'ledger'], ['POST /api/v1/invoices/{id}/void', DV, 'ledger'],
+  ['POST /api/v1/invoices/{id}/email', SP, 'none'], ['POST /api/v1/invoices/{id}/email-later', SP, 'none'],
+  // Receive payment, bad-debt recovery.
+  ['GET /api/v1/payments', RD, 'none'], ['GET /api/v1/payments/{id}', RD, 'none'], ['GET /api/v1/payments/credits', RD, 'none'],
+  ['GET /api/v1/payments/deposits-on-hand', RD, 'none'], ['GET /api/v1/payments/pending-deposits', RD, 'none'],
+  ['GET /api/v1/payments/for-invoice/{id}', RD, 'none'], ['GET /api/v1/payments/open-invoices/{id}', RD, 'none'],
+  ['GET /api/v1/payments/write-offs', RD, 'none'], ['GET /api/v1/payments/write-off-recoveries/{id}', RD, 'none'],
+  ['POST /api/v1/payments/preview', RD, 'none'],
+  ['POST /api/v1/payments/receive', CR, 'ledger'], ['PUT /api/v1/payments/{id}', ED, 'ledger'],
+  ['POST /api/v1/payments/{id}/void', DV, 'ledger'], ['POST /api/v1/payments/write-off-recoveries', CR, 'ledger'],
+  // Credit memos, refunds, sales receipts.
+  ['GET /api/v1/credit-memos/{id}', RD, 'none'], ['POST /api/v1/credit-memos/preview', RD, 'none'],
+  ['POST /api/v1/credit-memos', CR, 'ledger'], ['PUT /api/v1/credit-memos/{id}', ED, 'ledger'],
+  ['POST /api/v1/credit-memos/{id}/email', SP, 'none'], ['POST /api/v1/credit-memos/{id}/email-later', SP, 'none'],
+  ['GET /api/v1/customer-refunds/{id}', RD, 'none'], ['POST /api/v1/customer-refunds', CR, 'ledger'],
+  ['GET /api/v1/sales-receipts/{id}', RD, 'none'], ['POST /api/v1/sales-receipts/preview', RD, 'none'],
+  ['POST /api/v1/sales-receipts', CR, 'ledger'], ['PUT /api/v1/sales-receipts/{id}', ED, 'ledger'],
+  ['POST /api/v1/sales-receipts/{id}/email', SP, 'none'], ['POST /api/v1/sales-receipts/{id}/email-later', SP, 'none'],
+  // Sales tax: the lists, what is owed, pay sales tax.
+  ...['agencies', 'codes', 'exemptions', 'items'].flatMap((l) => [
+    [`GET /api/v1/sales-tax/${l}`, RD, 'none'], [`GET /api/v1/sales-tax/${l}/{id}`, RD, 'none'],
+    [`POST /api/v1/sales-tax/${l}`, CR, 'ledger'], [`PUT /api/v1/sales-tax/${l}/{id}`, ED, 'ledger'],
+    [`POST /api/v1/sales-tax/${l}/{id}/deactivate`, DV, 'setIdem'],
+  ] as Array<readonly [string, McpActionClass, McpStepKind]>),
+  ['GET /api/v1/sales-tax/owed', RD, 'none'], ['GET /api/v1/sales-tax/payments', RD, 'none'],
+  ['GET /api/v1/sales-tax/payments/{id}', RD, 'none'], ['POST /api/v1/sales-tax/payments/preview', RD, 'none'],
+  ['POST /api/v1/sales-tax/payments', CR, 'ledger'],
+  // Inventory adjust and count.
+  ['GET /api/v1/inventory/adjustments/{id}', RD, 'none'], ['GET /api/v1/inventory/count-sheet', RD, 'none'],
+  ['POST /api/v1/inventory/adjustments', CR, 'ledger'], ['PUT /api/v1/inventory/adjustments/{id}', ED, 'ledger'],
+  ['POST /api/v1/inventory/adjustments/{id}/void', DV, 'ledger'], ['DELETE /api/v1/inventory/adjustments/{id}', DV, 'ledger'],
+  ['POST /api/v1/inventory/counts', CR, 'ledger'],
+  // Finance charges.
+  ['GET /api/v1/finance-charges', RD, 'none'], ['POST /api/v1/finance-charges/preview', RD, 'none'],
+  ['POST /api/v1/finance-charges/assess', CR, 'ledger'],
+  // Daily sales: create, then post.
+  ['GET /api/v1/daily-sales/entries', RD, 'none'], ['GET /api/v1/daily-sales/entries/{id}', RD, 'none'],
+  ['GET /api/v1/daily-sales/templates', RD, 'none'], ['GET /api/v1/daily-sales/templates/{id}', RD, 'none'],
+  ['POST /api/v1/daily-sales/entries/preview', RD, 'none'],
+  ['POST /api/v1/daily-sales/entries', CR, 'ledger'], ['POST /api/v1/daily-sales/entries/{id}/post', CR, 'ledger'],
+  ['PUT /api/v1/daily-sales/entries/{id}', ED, 'ledger'],
+  ['POST /api/v1/daily-sales/entries/{id}/void', DV, 'ledger'],
+  // Bank feed: lines, accept (and split), bank rules.
+  ['GET /api/v1/banking/feed', RD, 'none'], ['GET /api/v1/banking/feed/counts', RD, 'none'],
+  ['GET /api/v1/banking/feed/suggest-account', RD, 'none'], ['GET /api/v1/banking/feed/accept-groups/{id}', RD, 'none'],
+  ['GET /api/v1/banking/feed/{id}/match-candidates', RD, 'none'], ['GET /api/v1/banking/feed/{id}/transfer-candidates', RD, 'none'],
+  ['GET /api/v1/banking/feed/{id}/deposit-groupings', RD, 'none'],
+  ['POST /api/v1/banking/feed/accept', CR, 'ledger'],
+  ['GET /api/v1/practice/conditional-rules', RD, 'none'], ['GET /api/v1/practice/conditional-rules/{id}', RD, 'none'],
+  ['GET /api/v1/practice/conditional-rules/bank-source-accounts', RD, 'none'],
+  ['POST /api/v1/practice/conditional-rules', CR, 'ledger'], ['PUT /api/v1/practice/conditional-rules/{id}', ED, 'ledger'],
+  // Reconciliation: status, start (with charges), ticks, finish; statements.
+  ['GET /api/v1/banking/reconciliations', RD, 'none'], ['GET /api/v1/banking/reconciliations/{id}', RD, 'none'],
+  ['GET /api/v1/banking/reconciliations/{id}/proof', RD, 'none'],
+  ['GET /api/v1/banking/reconciliations/{id}/statement-matches', RD, 'none'],
+  ['GET /api/v1/banking/statements', RD, 'none'],
+  ['POST /api/v1/banking/reconciliations', CR, 'ledger'],
+  ['PUT /api/v1/banking/reconciliations/{id}/lines', ED, 'setIdem'],
+  ['POST /api/v1/banking/reconciliations/{id}/complete', ED, 'ledger'],
+  // Documents: drafts, bill capture, attachments.
+  ['GET /api/v1/document-drafts', RD, 'none'], ['GET /api/v1/document-drafts/{id}', RD, 'none'],
+  ['GET /api/v1/document-drafts/{id}/duplicates', RD, 'none'],
+  ['POST /api/v1/document-drafts', CR, 'ledger'], ['PUT /api/v1/document-drafts/{id}', ED, 'ledger'],
+  ['POST /api/v1/document-drafts/{id}/convert', CR, 'ledger'],
+  ['GET /api/v1/bill-captures', RD, 'none'], ['GET /api/v1/bill-captures/{id}', RD, 'none'],
+  ['GET /api/v1/bill-captures/{id}/file', RD, 'none'], ['POST /api/v1/bill-captures/{id}/enter', CR, 'ledger'],
+  ['GET /api/v1/attachments', RD, 'none'], ['GET /api/v1/attachments/{id}', RD, 'none'],
+  ['GET /api/v1/attachments/{id}/download', RD, 'none'], ['GET /api/v1/attachments/library', RD, 'none'],
+  ['GET /api/v1/attachments/unlinked', RD, 'none'],
+  ['POST /api/v1/attachments', CR, 'ledger'], ['POST /api/v1/attachments/{id}/link', CR, 'ledger'],
+  // Customer statements: preview and email.
+  ['GET /api/v1/customer-statements', RD, 'none'], ['GET /api/v1/customer-statements/{id}', RD, 'none'],
+  ['POST /api/v1/customer-statement-runs', CR, 'ledger'],
+  ['POST /api/v1/customer-statements/{id}/email', SP, 'none'], ['POST /api/v1/customer-statements/{id}/email-later', SP, 'none'],
+  // Print and email queues.
+  ['GET /api/v1/forms/print-queue', RD, 'none'], ['GET /api/v1/forms/email-queue', RD, 'none'],
+  // Reports (the owner's reports; report packs and TB working papers are firm tools).
+  ...[
+    'account-activity-summary', 'account-report', 'ap-1099-prep', 'ap-aging-detail', 'ap-aging-summary', 'ar-aging-detail',
+    'ar-aging-summary', 'assets-by-account', 'balance-sheet', 'bank-balances', 'bank-reconciliation-summary',
+    'bill-payment-history', 'cash-flow', 'catalog', 'check-register', 'closing-date-exceptions', 'customer-balance-detail',
+    'customer-balance-summary', 'customer-statement', 'customer-statements', 'deposit-detail', 'equity-by-account',
+    'exemptions-expiring', 'expense-by-category', 'expense-by-vendor', 'general-ledger', 'inventory-stock-status',
+    'inventory-valuation', 'inventory-valuation-detail', 'invoice-list', 'journal-entry-report', 'liabilities-by-account',
+    'profit-loss', 'reconciliation-detail', 'reconciliation-discrepancy', 'reorder', 'revenue-by-category',
+    'sales-by-customer', 'sales-by-item', 'sales-tax-liability', 'sales-tax-payments', 'taxable-sales-summary',
+    'transaction-list', 'transaction-list-by-vendor', 'trial-balance', 'unpaid-bills', 'vendor-1099-summary',
+    'vendor-balance-detail', 'vendor-balance-summary', 'vendor-statement',
+  ].map((r) => [`GET /api/v1/reports/${r}`, RD, 'none'] as const),
+  ['POST /api/v1/reports/general-ledger', RD, 'none'], ['POST /api/v1/reports/transaction-list', RD, 'none'],
+  ['GET /api/v1/report-builder/definitions', RD, 'none'], ['GET /api/v1/report-builder/definitions/{id}', RD, 'none'],
+  ['GET /api/v1/report-builder/definition-groups', RD, 'none'], ['GET /api/v1/report-builder/fields', RD, 'none'],
+  ['GET /api/v1/report-builder/starters', RD, 'none'],
+  ['POST /api/v1/report-builder/run', RD, 'none'], ['POST /api/v1/report-builder/run/detail', RD, 'none'],
+  // The audit trail; the next form numbers.
+  ['GET /api/v1/audit-log', RD, 'none'],
+  ['GET /api/v1/document-numbers', RD, 'none'], ['GET /api/v1/document-numbers/next', RD, 'none'],
+];
+
+/**
+ * `edit` rules on routes that take no stale stamp yet, with the reason
+ * (route-classes.test.ts allows no other). Each must gain its stamp in U-300.
+ */
+export const MCP_EDIT_UNSTAMPED: Readonly<Record<string, string>> = {
+  'PUT /api/v1/banking/reconciliations/{id}/lines': 'ticks are set-semantics under the worksheet lock; U-300 sends the stamps GET /reconciliations/preview reports',
+  'POST /api/v1/banking/reconciliations/{id}/complete': 'finish is state-guarded (in progress, difference exactly 0); the worksheet ticks carry the stamps',
+};
+
+/**
+ * Routes an agent may never call, with the reason; matched with the x-lan
+ * pattern language (`*`, `bulk-*`, a trailing `/**`, `WRITE`). Checked before
+ * MCP_AGENT_RULES, and route-classes.test.ts requires that no mounted route
+ * is on both lists and that every mounted route is on one of them. Q-332
+ * (users, roles, MCP settings and connections, the closing date and its
+ * password, backup, restore, company delete) plus Q-A11f (bank file import,
+ * imports, payroll import, bulk entry, templates, company information and
+ * settings, export and transfer, verify data, LAN, sign-in).
+ */
+export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
+  // Q-332: users, roles, MCP connections and keys; company settings, the closing date and its password; company delete.
+  '* /api/v1/users/**': 'users and the signed-in user (Q-332, Q-A11f my sign-in)',
+  '* /api/v1/company/**': 'company information, settings, users, roles, closing date and password, company delete (Q-332, Q-A11f)',
+  '* /api/v1/mcp-connections/**': 'MCP connections (Q-332)',
+  '* /api/v1/api-keys/**': 'API keys (Q-332)',
+  '* /api/v1/tenant-settings/**': 'company settings (Q-A11f)',
+  '* /api/v1/settings/**': 'settings (Q-A11f)',
+  '* /api/v1/tb/**': 'trial balance: the closing date and firm working papers (Q-332)',
+  '* /api/v1/auth/**': 'sign-in (Q-A11f)',
+  '* /api/v1/desktop/**': 'desktop host: first run, recovery, secrets, LAN (Q-A11f)',
+  '* /api/v1/admin/**': 'install administration (Q-332)',
+  '* /api/v1/firms/**': 'firm administration (Q-332)',
+  '* /api/v1/firm-invites/**': 'firm administration (Q-332)',
+  // Q-332: backup, restore, company files; Q-A11f export and transfer.
+  '* /api/v1/backup/**': 'backup and restore (Q-332)',
+  '* /api/v1/remote-backup/**': 'backup (Q-332)',
+  '* /api/v1/tenant-export/**': 'export and transfer (Q-332, Q-A11f)',
+  '* /api/v1/tenant-archives/**': 'archives, restore (Q-332)',
+  '* /api/v1/tenants/**': 'company files, archives, delete (Q-332)',
+  '* /api/v1/export/**': 'export (Q-A11f)',
+  '* /api/v1/integrity/**': 'Verify Data (Q-A11f)',
+  // Q-A11f: imports, bulk entry, templates.
+  '* /api/v1/imports/**': 'imports (Q-A11f)',
+  '* /api/v1/payroll-import/**': 'payroll import (Q-A11f)',
+  '* /api/v1/batch/**': 'bulk entry (Q-A11f)',
+  '* /api/v1/templates/**': 'transaction templates (Q-A11f)',
+  '* /api/v1/je-templates/**': 'journal entry templates (Q-A11f)',
+  '* /api/v1/recurring/**': 'recurring schedules post without a person (templates, Q-A11f)',
+  '* /api/v1/duplicates/**': 'duplicate merge is a bulk change',
+  '* /api/v1/budgets/**': 'not an MCP tool',
+  '* /api/v1/check-signatures/**': 'check signatures',
+  '* /api/v1/sensitive-doors/**': 'who sees which accounts (Q-332)',
+  '* /api/v1/vendor-layout-templates/**': 'learned document layouts (templates, Q-A11f)',
+  '* /api/v1/extractions/**': 'statement reading jobs (bank file import, Q-A11f)',
+  '* /api/v1/document-reading/**': 'document reading runs on the desktop host',
+  '* /api/v1/downloads/**': 'download tokens are session-only',
+  '* /api/v1/ai/**': 'the engine AI features',
+  '* /api/v1/chat/**': 'the engine assistant chat',
+  '* /api/v1/knowledge/**': 'the engine assistant knowledge',
+  '* /api/v1/plaid/**': 'bank connections',
+  '* /api/v1/stripe/**': 'payments setup',
+  '* /api/v1/share/**': 'share links',
+  '* /api/v1/tax-estimator/**': 'firm tool',
+  '* /api/v1/coa-templates/**': 'company setup',
+  '* /api/v1/fs-fonts/**': 'firm statements',
+  '* /api/v1/csp-report': 'browser report',
+  '* /api/v1/public/**': 'public pages (no API key)',
+  // Practice: firm tools; only the bank rules are listed above.
+  '* /api/v1/practice/1099/**': 'firm tool',
+  '* /api/v1/practice/accruals/**': 'firm tool',
+  '* /api/v1/practice/bank-connections/**': 'firm tool',
+  '* /api/v1/practice/checks/**': 'firm tool',
+  '* /api/v1/practice/classification/**': 'firm tool',
+  '* /api/v1/practice/client-rules-overview/**': 'firm tool',
+  '* /api/v1/practice/contacts/**': 'firm tool',
+  '* /api/v1/practice/document-requests/**': 'firm tool',
+  '* /api/v1/practice/portal-receipts/**': 'firm tool',
+  '* /api/v1/practice/portal/**': 'firm tool',
+  '* /api/v1/practice/receipts/**': 'firm tool',
+  '* /api/v1/practice/recurring-doc-requests/**': 'firm tool',
+  '* /api/v1/practice/reports/**': 'firm tool',
+  '* /api/v1/practice/settings/**': 'firm tool',
+  '* /api/v1/practice/uncategorized/**': 'firm tool',
+  'WRITE /api/v1/practice/conditional-rules/import': 'rules import (imports, Q-A11f)',
+  '* /api/v1/practice/conditional-rules/export.csv': 'export (Q-A11f)',
+  '* /api/v1/practice/conditional-rules/export.json': 'export (Q-A11f)',
+  '* /api/v1/practice/conditional-rules/reorder': 'reorders every rule (bulk)',
+  '* /api/v1/practice/conditional-rules/evaluate': 'firm rule tester',
+  '* /api/v1/practice/conditional-rules/sandbox/**': 'firm rule tester',
+  '* /api/v1/practice/conditional-rules/suggestions/**': 'rule suggestions',
+  'WRITE /api/v1/practice/conditional-rules/*/*': 'promote, demote, fork: firm rule library',
+  'GET /api/v1/practice/conditional-rules/*/audit': 'firm rule library',
+  'GET /api/v1/practice/conditional-rules/*/tenant-overrides': 'firm rule library',
+  // Bulk, import and export routes inside the book families (Q-A11f).
+  'PUT /api/v1/accounts/bulk': 'bulk change', 'POST /api/v1/accounts/import': 'import (Q-A11f)',
+  'POST /api/v1/accounts/merge': 'bulk change', 'GET /api/v1/accounts/export': 'export (Q-A11f)',
+  'PUT /api/v1/accounts/*/sensitive': 'who sees which accounts (Q-332)',
+  'POST /api/v1/contacts/bulk-type': 'bulk change', 'POST /api/v1/contacts/import': 'import (Q-A11f)',
+  'POST /api/v1/contacts/merge': 'bulk change', 'GET /api/v1/contacts/export': 'export (Q-A11f)',
+  'GET /api/v1/contacts/*/envelope': 'printing runs on the desktop',
+  'POST /api/v1/items/import': 'import (Q-A11f)', 'GET /api/v1/items/export': 'export (Q-A11f)',
+  'POST /api/v1/tags/bulk-*': 'bulk change', 'POST /api/v1/tags/merge': 'bulk change',
+  '* /api/v1/tags/groups': 'tag groups are company setup', 'WRITE /api/v1/tags/groups/*': 'tag groups are company setup',
+  '* /api/v1/tags/saved-filters/**': "a person's saved filters", 'POST /api/v1/tags/transactions/*/*': 'use PUT /tags/transactions/{id} (stamped)',
+  'POST /api/v1/transactions/bulk-update': 'bulk change', 'GET /api/v1/transactions/export': 'export (Q-A11f)',
+  'GET /api/v1/transactions/report-plan': 'printing runs on the desktop', 'GET /api/v1/transactions/report.pdf': 'printing runs on the desktop',
+  'GET /api/v1/transactions/*/pdf': 'printing runs on the desktop', 'GET /api/v1/transactions/*/report.pdf': 'printing runs on the desktop',
+  'POST /api/v1/transactions/*/duplicate': 'not an MCP tool',
+  'POST /api/v1/checks/envelopes': 'printing runs on the desktop', 'POST /api/v1/checks/render': 'printing runs on the desktop',
+  'POST /api/v1/checks/test-print': 'printing runs on the desktop', 'POST /api/v1/checks/print': 'printing runs on the desktop',
+  'POST /api/v1/checks/reprint/*': 'printing runs on the desktop', 'POST /api/v1/checks/requeue': 'printing runs on the desktop',
+  '* /api/v1/checks/settings': 'check settings (company settings, Q-A11f)',
+  'POST /api/v1/bills/extract-from-attachment/*': 'document reading runs on the desktop host',
+  'POST /api/v1/bills/*/attach-draft': 'use the document draft tools',
+  'GET /api/v1/invoices/*/pdf': 'printing runs on the desktop', 'POST /api/v1/invoices/*/duplicate': 'not an MCP tool',
+  'POST /api/v1/invoices/*/mark-sent': 'not an MCP tool', 'POST /api/v1/invoices/*/sent': 'not an MCP tool',
+  'POST /api/v1/invoices/*/payment': 'use receive payment', 'POST /api/v1/invoices/*/remind': 'not an MCP tool',
+  'POST /api/v1/invoices/*/send': 'use the email tool', '* /api/v1/invoices/*/share-link': 'share links',
+  'POST /api/v1/payments/unapply': 'not an MCP tool', 'POST /api/v1/payments/*/apply': 'not an MCP tool',
+  'POST /api/v1/payments/*/bounce': 'not an MCP tool',
+  'POST /api/v1/credit-memos/*/apply': 'not an MCP tool', 'POST /api/v1/credit-memos/*/unapply': 'not an MCP tool',
+  'POST /api/v1/sales-tax/*/*/reactivate': 'not an MCP tool', 'GET /api/v1/sales-tax/diagnostics/**': 'firm diagnostics',
+  'POST /api/v1/sales-tax/payments/link': 'not an MCP tool', 'POST /api/v1/sales-tax/payments/*/unlink': 'not an MCP tool',
+  '* /api/v1/sales-tax/payments/mark-paid-through': 'marks many periods paid (bulk)',
+  'POST /api/v1/sales-tax/payments/mark-paid-through/*/undo': 'bulk undo',
+  'WRITE /api/v1/daily-sales/templates/**': 'daily sales templates (templates, Q-A11f)',
+  '* /api/v1/banking/connections/**': 'bank connections',
+  'POST /api/v1/banking/feed/import': 'bank file import (Q-A11f)', 'POST /api/v1/banking/feed/import-batch': 'bank file import (Q-A11f)',
+  '* /api/v1/banking/feed/import-batches': 'bank file import (Q-A11f)', '* /api/v1/banking/feed/import-batches/*': 'bank file import (Q-A11f)',
+  'POST /api/v1/banking/feed/bulk-*': 'bulk change', 'POST /api/v1/banking/feed/undo': 'not an MCP tool',
+  'POST /api/v1/banking/feed/backfill-check-payees': 'maintenance', 'POST /api/v1/banking/check-payees/backfill': 'maintenance',
+  'PUT /api/v1/banking/feed/*': 'use POST /banking/feed/accept', 'WRITE /api/v1/banking/feed/*/*': 'use POST /banking/feed/accept',
+  'GET /api/v1/banking/feed/*/payroll-overlap': 'payroll import (Q-A11f)',
+  'PATCH /api/v1/banking/reconciliations/*': 'not an MCP tool (U-300 adds a preview)',
+  'POST /api/v1/banking/reconciliations/*/cancel': 'a person discards a worksheet',
+  'POST /api/v1/banking/reconciliations/*/refresh': 'not an MCP tool (U-300 adds a preview)',
+  'POST /api/v1/banking/reconciliations/*/undo': 'reconciliation undo is a person (Q-334)',
+  'POST /api/v1/banking/reconciliations/*/auto-clear-statement': 'bank file import (Q-A11f)',
+  'POST /api/v1/banking/reconciliations/*/match-statement': 'bank file import (Q-A11f)',
+  '* /api/v1/banking/reconciliations/*/signoffs': 'sign-offs are a person', '* /api/v1/banking/reconciliations/*/signoffs/*': 'sign-offs are a person',
+  'WRITE /api/v1/banking/statement-lines/**': 'bank file import (Q-A11f)',
+  'WRITE /api/v1/banking/statements/**': 'bank file import (Q-A11f)', 'GET /api/v1/banking/statements/suggest-account': 'bank file import (Q-A11f)',
+  'POST /api/v1/document-drafts/*/attach': 'use POST /attachments/{id}/link', 'POST /api/v1/document-drafts/*/discard': 'not an MCP tool',
+  'POST /api/v1/bill-captures': 'bill capture uploads run on the desktop host', 'POST /api/v1/bill-captures/*/discard': 'not an MCP tool',
+  'POST /api/v1/bill-captures/*/reprocess': 'document reading runs on the desktop host',
+  'POST /api/v1/attachments/bulk-download': 'export (Q-A11f)', 'DELETE /api/v1/attachments/*': 'not an MCP tool',
+  'POST /api/v1/attachments/*/ocr': 'document reading runs on the desktop host',
+  'POST /api/v1/customer-statements/*/sent': 'not an MCP tool',
+  'DELETE /api/v1/forms/email-queue/*': 'not an MCP tool', 'POST /api/v1/forms/mark-printed': 'printing runs on the desktop',
+  'GET /api/v1/audit-log/export': 'export (Q-A11f)',
+  '* /api/v1/reports/packs/**': 'report packs (firm tool)',
+  '* /api/v1/reports/pack-templates/**': 'report packs (firm tool)',
+  'GET /api/v1/reports/tb-*': 'trial balance working papers (firm tool)', 'GET /api/v1/reports/letters': 'firm letters',
+  'GET /api/v1/reports/tax-estimate': 'firm tool', 'GET /api/v1/reports/tax-estimate/taxpayers': 'firm tool',
+  'POST /api/v1/reports/ask': 'the engine AI', 'POST /api/v1/reports/email': 'emails a report (not an MCP tool)',
+  'WRITE /api/v1/report-builder/definitions/**': 'saved reports are company setup',
+  'WRITE /api/v1/report-builder/definition-groups': 'saved reports are company setup',
+  'WRITE /api/v1/report-builder/definition-groups/*': 'saved reports are company setup',
+  'POST /api/v1/report-builder/draft': 'the engine AI',
+  'PUT /api/v1/document-numbers/*': 'numbering settings (company settings, Q-A11f)',
+  'POST /api/v1/document-numbers/claim': 'a claim records no entity for the U-300 step ledger; revisit with U-300',
+  'DELETE /api/v1/tags/*': 'deletes the tag (Lists: inactivate only)', 'DELETE /api/v1/price-levels/*': 'deletes the level (Lists: inactivate only)',
+  'DELETE /api/v1/unit-sets/*': 'deletes the set (Lists: inactivate only)', 'DELETE /api/v1/daily-sales/entries/*': 'daily sales: void only',
+  'DELETE /api/v1/practice/conditional-rules/*': 'bank rules: no delete in the tool matrix',
+  '* /api/v1/dashboard/**': 'not an MCP tool (reports are)', 'GET /api/v1/changes': 'the whole-file change feed (desktop host)',
+  'GET /api/v1/ledger-version': 'desktop host cache probe', 'GET /api/v1/feature-flags': 'desktop host',
+  '* /api/v1/estimates/**': 'estimates are not an MCP tool', 'GET /api/v1/billable-costs': 'not an MCP tool',
+  // Probes and routes that never take an API key.
+  '* /health': 'probe', '* /ping': 'probe', '* /api/health': 'probe', '* /api/ping': 'probe',
+  '* /api/v1/health': 'probe', '* /api/v1/ping': 'probe',
+  '* /api/v2/**': 'the public API v2 (its own key scopes)',
+  '* /mcp': "the engine's own MCP server (refuses agent keys)", '* /oauth/**': 'OAuth', '* /.well-known/**': 'OAuth discovery',
+  '* /api/portal/**': 'client portal', '* /api/setup/**': 'install setup', '* /api/peer/**': 'peer screen share',
+  '* /api/bank-connect/**': 'bank connect links', '* /api/sms/**': 'SMS webhooks', '* /api/reports/public/**': 'public reports',
+  '* /api/w9/**': 'W-9 forms',
+};
+
+/** Matches `{id}` (a UUID in a request) and `{*}` (any one segment) as well as literals. */
+interface AgentRule { method: string; segments: string[]; cls: McpActionClass; stepKind: McpStepKind; pattern: string }
+
+const UUID_SEG = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function compileAgentRule([pattern, cls, stepKind]: readonly [string, McpActionClass, McpStepKind]): AgentRule {
+  const space = pattern.indexOf(' ');
+  const method = pattern.slice(0, space).toUpperCase();
+  if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) throw new Error(`route-classes: bad agent rule "${pattern}"`);
+  const path = pattern.slice(space + 1);
+  if (path.includes('*') && !path.split('/').every((s) => !s.includes('*') || s === '{*}')) {
+    throw new Error(`route-classes: agent rule "${pattern}" may not use wildcards`);
+  }
+  // Template segments are kept as written ({id}, {*}); literals compare in lower case.
+  const segments = path.split('?')[0]!.split('/').filter((s) => s.length > 0).map((s) => (s.startsWith('{') ? s : s.toLowerCase()));
+  return { method, segments, cls, stepKind, pattern };
+}
+
+const AGENT = MCP_AGENT_RULES.map(compileAgentRule);
+const AGENT_REFUSED = Object.keys(MCP_AGENT_REFUSED).map(compile);
+
+/**
+ * `template`: `path` is an OpenAPI/Express template, where `{x}` is a route
+ * parameter; a rule's `{id}` / `{*}` then match only a parameter. Otherwise
+ * `path` is a request path: `{id}` needs a UUID, `{*}` any segment.
+ */
+function agentRuleMatches(rule: AgentRule, method: string, segs: string[], template: boolean): boolean {
+  // HEAD is answered by the GET route.
+  const m = method === 'HEAD' ? 'GET' : method;
+  if (rule.method !== m || rule.segments.length !== segs.length) return false;
+  return rule.segments.every((r, i) => {
+    const s = segs[i]!;
+    if (r === '{id}') return template ? s.startsWith('{') : UUID_SEG.test(s);
+    if (r === '{*}') return template ? s.startsWith('{') : s.length > 0;
+    return r === s;
+  });
+}
+
+/** Request-path segments, keeping `{param}` case for templates (Express params are written :x in recorders). */
+function agentSegments(path: string): string[] {
+  return path.split('?')[0]!.split('/').filter((s) => s.length > 0)
+    .map((s) => (s.startsWith(':') ? `{${s.slice(1)}}` : s.startsWith('{') ? s : s.toLowerCase()));
+}
+
+export interface McpAgentRoute { pattern: string; cls: McpActionClass; stepKind: McpStepKind }
+
+/**
+ * The agent rule for a request (or, with `template`, an OpenAPI path): null
+ * when the route is refused (MCP_AGENT_REFUSED wins) or unlisted.
+ */
+export function mcpAgentRuleOf(method: string, path: string, opts: { template?: boolean } = {}): McpAgentRoute | null {
+  const m = method.toUpperCase();
+  const segs = agentSegments(path);
+  const lower = splitPath(path);
+  if (AGENT_REFUSED.some((r) => matches(r, m === 'HEAD' ? 'GET' : m, lower))) return null;
+  const rule = AGENT.find((r) => agentRuleMatches(r, m, segs, opts.template === true));
+  return rule ? { pattern: rule.pattern, cls: rule.cls, stepKind: rule.stepKind } : null;
+}
+
+/** Test hooks: which allow / refused rules match a route template. */
+export function mcpAgentClassification(method: string, path: string): { allow: string[]; refused: string[] } {
+  const m = method.toUpperCase();
+  const segs = agentSegments(path);
+  const lower = splitPath(path);
+  const keys = Object.keys(MCP_AGENT_REFUSED);
+  return {
+    allow: AGENT.filter((r) => agentRuleMatches(r, m, segs, true)).map((r) => r.pattern),
+    refused: AGENT_REFUSED.map((r, i) => (matches(r, m, lower) ? keys[i]! : null)).filter((k): k is string => k !== null),
+  };
 }

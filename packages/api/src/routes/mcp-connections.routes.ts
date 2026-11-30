@@ -23,6 +23,7 @@ import { z } from 'zod';
 import { authenticate, requireSessionAuth } from '../middleware/auth.js';
 import { requireTenantCapability } from '../middleware/firm-capabilities.js';
 import { validate } from '../middleware/validate.js';
+import { companyContext } from '../middleware/company.js';
 import { describe } from '../middleware/describe.js';
 import { AppError } from '../utils/errors.js';
 import { refuseAgentPrincipal } from '../services/principal-context.js';
@@ -41,6 +42,7 @@ mcpConnectionsRouter.use(requireTenantCapability('team_management', 'Only the Ad
 const connectionView = z.object({
   id: z.string().uuid().describe('The connection id: the agent user id (audit origin mcp:<id>).'),
   name: z.string(),
+  companyId: z.string().uuid().nullable().describe('agent-allow-list-v1: the one company the connection works in (the X-Company-Id of the Admin who made it); null for one made before, which gets 403 MCP_OFF until made again.'),
   role: z.string(),
   templateId: z.string().uuid().nullable(),
   isActive: z.boolean(),
@@ -55,15 +57,16 @@ export const createConnectionSchema = z.object({
   templateId: z.string().uuid().nullable().optional().describe('A permission template of this company; needs role bookkeeper.'),
 }).strict();
 
-mcpConnectionsRouter.post('/', validate(createConnectionSchema), describe({
+mcpConnectionsRouter.post('/', companyContext, validate(createConnectionSchema), describe({
   summary: 'Create an AI connection: an agent user and its API key (agent-principal-v1)',
   description: 'Session only, team_management. The key (apiKey) is returned once and never again. The agent cannot sign in; '
-    + 'its role is read live on every request. 400 AGENT_TEMPLATE_ROLE when templateId is sent without role bookkeeper.',
+    + 'its role is read live on every request. 400 AGENT_TEMPLATE_ROLE when templateId is sent without role bookkeeper. '
+    + 'The connection is bound to the company named by X-Company-Id (agent-allow-list-v1): every request it makes runs there.',
   tags: ['mcp-connections'],
   response: z.object({ connection: connectionView, apiKey: z.string() }),
 }), async (req, res) => {
   const body = req.body as z.infer<typeof createConnectionSchema>;
-  const result = await mintAgentPrincipal(req.tenantId, { name: body.name, role: body.role, templateId: body.templateId ?? null }, req.userId);
+  const result = await mintAgentPrincipal(req.tenantId, { name: body.name, companyId: req.companyId, role: body.role, templateId: body.templateId ?? null }, req.userId);
   res.setHeader('Cache-Control', 'no-store');
   res.status(201).json(result);
 });

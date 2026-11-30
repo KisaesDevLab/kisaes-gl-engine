@@ -20,6 +20,12 @@ import {
   STALE_CLASSES,
   STALE_EXEMPT_RECORD_WRITES,
   unusedRules,
+  MCP_ACTION_CLASSES,
+  MCP_AGENT_REFUSED,
+  MCP_AGENT_RULES,
+  MCP_EDIT_UNSTAMPED,
+  mcpAgentClassification,
+  mcpAgentRuleOf,
 } from './route-classes.js';
 
 type Operation = { security?: unknown[]; 'x-lan'?: string; 'x-stale'?: string };
@@ -278,5 +284,102 @@ describe('stamp declarations (U-291, stale-all-v1)', () => {
 describe('the rule table', () => {
   it('has no rule that matches nothing', () => {
     expect(unusedRules([...ops, ...desktopOps])).toEqual([]);
+  });
+});
+
+describe('MCP agent rules (U-299, agent-allow-list-v1)', () => {
+  const all = () => {
+    const seen = new Map<string, { method: string; path: string }>();
+    for (const o of [...ops, ...desktopOps]) seen.set(key(o), { method: o.method.toUpperCase(), path: o.path });
+    return [...seen.values()];
+  };
+
+  it('every mounted route is allowed or refused for agents, never both (T1)', () => {
+    const routes = all();
+    expect(routes.length).toBeGreaterThan(1500);
+    const unclassified: string[] = [];
+    const both: string[] = [];
+    for (const r of routes) {
+      const c = mcpAgentClassification(r.method, r.path);
+      if (c.allow.length === 0 && c.refused.length === 0) unclassified.push(key(r));
+      if (c.allow.length > 0 && c.refused.length > 0) both.push(`${key(r)} allow ${c.allow.join(',')} refused ${c.refused.join(',')}`);
+      if (c.allow.length > 1) both.push(`${key(r)} matches several allow rules ${c.allow.join(',')}`);
+    }
+    expect(unclassified).toEqual([]);
+    expect(both).toEqual([]);
+  });
+
+  it('the request-time decision equals the classification of every mounted route', () => {
+    const wrong: string[] = [];
+    for (const r of all()) {
+      const allowed = mcpAgentClassification(r.method, r.path).allow.length > 0;
+      const atRequest = mcpAgentRuleOf(r.method, concrete(r.path)) !== null;
+      if (allowed !== atRequest) wrong.push(`${key(r)} classified ${allowed} at request ${atRequest}`);
+      expect(mcpAgentRuleOf(r.method, r.path, { template: true }) !== null, key(r)).toBe(allowed);
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it('the spec carries x-mcp / x-mcp-step on exactly the operations an agent may call', () => {
+    const wrong: string[] = [];
+    for (const o of ops) {
+      const rule = mcpAgentRuleOf(o.method, o.path, { template: true });
+      const ext = o.op as Operation & { 'x-mcp'?: string; 'x-mcp-step'?: string };
+      if ((ext['x-mcp'] ?? null) !== (rule?.cls ?? null) || (ext['x-mcp-step'] ?? null) !== (rule?.stepKind ?? null)) wrong.push(key(o));
+    }
+    expect(wrong).toEqual([]);
+    expect(ops.filter((o) => (o.op as { 'x-mcp'?: string })['x-mcp']).length).toBeGreaterThan(200);
+  });
+
+  it('is default refuse: an unknown route, any method, is refused; a literal sibling of {id} is not captured (T2)', () => {
+    for (const m of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
+      expect(mcpAgentRuleOf(m, '/api/v1/no-such-family'), m).toBeNull();
+      expect(mcpAgentRuleOf(m, `/api/v1/bills/${SAMPLE}/no-such-action`), m).toBeNull();
+    }
+    expect(mcpAgentRuleOf('PUT', '/api/v1/accounts/bulk')).toBeNull();
+    expect(mcpAgentRuleOf('PUT', '/api/v1/accounts/not-a-uuid')).toBeNull();
+    expect(mcpAgentRuleOf('PUT', `/api/v1/accounts/${SAMPLE}`)).toMatchObject({ cls: 'edit', stepKind: 'ledger' });
+    expect(mcpAgentRuleOf('HEAD', '/api/v1/accounts')).toMatchObject({ cls: 'read' });
+    expect(mcpAgentRuleOf('GET', '/API/V1/Accounts/?x=1')).toMatchObject({ cls: 'read' });
+    // Q-332 and Q-A11f spot checks.
+    for (const [m, p] of [
+      ['GET', '/api/v1/company/users'], ['PATCH', `/api/v1/company/users/${SAMPLE}`], ['PUT', '/api/v1/company/settings'],
+      ['PUT', '/api/v1/company/closing-password'], ['PUT', '/api/v1/tb/closing-date'], ['GET', '/api/v1/mcp-connections'],
+      ['POST', '/api/v1/mcp-connections'], ['GET', '/api/v1/api-keys'], ['POST', `/api/v1/tenants/${SAMPLE}/archives`],
+      ['POST', '/api/v1/tenant-archives/import'], ['DELETE', `/api/v1/company/${SAMPLE}`], ['POST', '/api/v1/banking/feed/import'],
+      ['POST', '/api/v1/imports/upload'], ['POST', '/api/v1/batch/save'], ['POST', '/api/v1/templates'],
+      ['GET', '/api/v1/company'], ['POST', '/api/v1/integrity/checks'], ['POST', '/api/v1/auth/login'], ['GET', '/api/v1/auth/me'],
+      ['POST', `/api/v1/banking/reconciliations/${SAMPLE}/undo`], ['PUT', `/api/v1/accounts/${SAMPLE}/sensitive`],
+      ['GET', '/api/v1/desktop/info'], ['GET', '/api/v2/accounts'],
+    ] as const) {
+      expect(mcpAgentRuleOf(m, p), `${m} ${p}`).toBeNull();
+    }
+  });
+
+  it('every rule is well formed and used; edit only on stamped routes; reads change nothing', () => {
+    const routes = all();
+    const used = new Set(routes.flatMap((r) => mcpAgentClassification(r.method, r.path).allow));
+    expect(MCP_AGENT_RULES.map(([p]) => p).filter((p) => !used.has(p))).toEqual([]);
+    const usedRefused = new Set(routes.flatMap((r) => mcpAgentClassification(r.method, r.path).refused));
+    expect(Object.keys(MCP_AGENT_REFUSED).filter((p) => !usedRefused.has(p))).toEqual([]);
+    expect(new Set(MCP_AGENT_RULES.map(([p]) => p)).size).toBe(MCP_AGENT_RULES.length);
+
+    const bad: string[] = [];
+    for (const [p, cls, step] of MCP_AGENT_RULES) {
+      const [m, path] = p.split(' ') as [string, string];
+      expect(MCP_ACTION_CLASSES, p).toContain(cls);
+      const stale = staleClassOf(m, path);
+      if (m === 'GET' && (cls !== 'read' || step !== 'none')) bad.push(`${p}: a GET is read/none`);
+      if (cls === 'read' && m !== 'GET' && stale !== 'n-a') bad.push(`${p}: a non-GET read must change nothing (x-stale n-a), is ${stale}`);
+      if (cls === 'read' && step !== 'none') bad.push(`${p}: a read records no step`);
+      if (cls === 'edit' && !(stale?.startsWith('stale(')) && !(p in MCP_EDIT_UNSTAMPED)) bad.push(`${p}: edit needs a stale stamp, is ${stale}`);
+      if (cls === 'sendPrint' && step !== 'none') bad.push(`${p}: email is never resent (stepKind none)`);
+      if (cls !== 'read' && cls !== 'sendPrint' && step === 'none') bad.push(`${p}: a write records a step`);
+      if (cls === 'create' && stale?.startsWith('stale(')) bad.push(`${p}: a create takes no stamp`);
+    }
+    expect(bad).toEqual([]);
+    for (const k of Object.keys(MCP_EDIT_UNSTAMPED)) {
+      expect(MCP_AGENT_RULES.find(([p]) => p === k)?.[1], k).toBe('edit');
+    }
   });
 });

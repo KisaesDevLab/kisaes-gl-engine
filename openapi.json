@@ -2733,7 +2733,9 @@
         "tags": [
           "accounts"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "operationId": "post_api_v1_accounts",
@@ -2841,6 +2843,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -3147,6 +3151,8 @@
           "accounts"
         ],
         "x-lan": "workstation",
+        "x-mcp": "deleteVoid",
+        "x-mcp-step": "setIdem",
         "x-stale": "stale(updatedAt)",
         "x-stamp": "expectedUpdatedAt"
       },
@@ -3178,7 +3184,9 @@
         "tags": [
           "accounts"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "description": "Response {account}. An account inventory needs (the inventory asset account, or an asset, COGS or expense account an inventory item names: an active item, or an inactive one with stock movements) can not be made inactive, deleted, merged away or change its type: 409 ACCOUNT_IN_USE (details.accountId or details.itemIds).",
@@ -3295,6 +3303,8 @@
           "accounts"
         ],
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)",
         "x-stamp": "expectedUpdatedAt"
       }
@@ -3328,7 +3338,9 @@
         "tags": [
           "accounts"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/accounts/{id}/register": {
@@ -3771,7 +3783,9 @@
         "tags": [
           "accounts"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/accounts/{id}/register/summary": {
@@ -3887,7 +3901,9 @@
         "tags": [
           "accounts"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/accounts/{id}/sensitive": {
@@ -12890,7 +12906,9 @@
         "tags": [
           "attachments"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "operationId": "post_api_v1_attachments",
@@ -12929,6 +12947,8 @@
           "attachments"
         ],
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -12974,7 +12994,9 @@
         "tags": [
           "attachments"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/attachments/unlinked": {
@@ -12996,7 +13018,9 @@
         "tags": [
           "attachments"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/attachments/{id}": {
@@ -13059,7 +13083,9 @@
         "tags": [
           "attachments"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/attachments/{id}/download": {
@@ -13091,7 +13117,9 @@
         "tags": [
           "attachments"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/attachments/{id}/link": {
@@ -13124,6 +13152,8 @@
           "attachments"
         ],
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "n-a"
       }
     },
@@ -13265,7 +13295,9 @@
         "tags": [
           "audit-log"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/audit-log/export": {
@@ -14877,7 +14909,9 @@
         "tags": [
           "banking"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/banking/feed/accept": {
@@ -15201,6 +15235,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "state-guarded"
       }
     },
@@ -15339,7 +15375,9 @@
         "tags": [
           "banking"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/banking/feed/backfill-check-payees": {
@@ -15985,7 +16023,9 @@
         "tags": [
           "banking"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/banking/feed/import": {
@@ -16827,7 +16867,9 @@
         "tags": [
           "banking"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/banking/feed/undo": {
@@ -17589,7 +17631,9 @@
         "tags": [
           "banking"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/banking/feed/{id}/duplicate": {
@@ -17797,7 +17841,9 @@
         "tags": [
           "banking"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/banking/feed/{id}/payroll-overlap": {
@@ -18047,7 +18093,9 @@
         "tags": [
           "banking"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/banking/feed/{id}/unexclude": {
@@ -18104,7 +18152,9 @@
         "tags": [
           "banking"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "description": "Manual (accountId, statementDate, statementEndingBalance) or from a stored statement (statementId). A liability's ending balance is typed as printed (positive = owed) and stored flipped. serviceCharge / interest {amount > 0 (2 places), date, accountId}: counted in the cleared balance at once, posted by complete; the account must be in the company, active and not the reconciled account (400 RECONCILE_CHARGE_ACCOUNT_INVALID {kind, reason}). includeLaterLines: the worksheet also holds uncleared lines dated after the statement date. precheck: bank_feed ticks a line when an accepted bank-file row names it (or, for rows from before line links, its entry and the reconciled account), the entry is not voided and the bank posted it on or before the statement date. 409 RECONCILIATION_IN_PROGRESS {reconciliationId} when the account already has one in progress (also for two starts at once). 409 RECONCILE_STATEMENT_DATE_ORDER {latestReconciliationId, latestStatementDate} when the statement date is on or before the latest completed reconciliation's (reconcile-hardening-v1); the beginning balance is that reconciliation's ending balance (latest statement date, then latest finish). Response 201 {reconciliation}: the summary view (no lines) plus statementId. The reconciliation: its stored columns (beginningBalance, statementEndingBalance as decimal strings in the account's books sign, a card or other liability negative when owed; serviceChargeAmount/Date/AccountId/TxnId, interestAmount/Date/AccountId/TxnId, includeLaterLines) plus clearedBalanceExact and differenceExact (decimal strings, 4 places; clearedBalance and difference are the same figures as JSON numbers, kept for older clients), clearedDeposits and clearedPayments {count, total} (ticked lines with amount > 0, and the rest; totals in books sign; pending charges included), pending {serviceCharge, interest} ({amount, date, accountId} not yet posted, else null; they count in the cleared balance: cleared = beginningBalance + interest - serviceCharge + the ticked line amounts), beginningBalanceDrift {reconciliationId, expected, actual, difference} or null (the prior completed reconciliation's stored ending balance against its beginning balance plus the lines it cleared that are still posted), postingLocked (a pending charge is dated on or before the closing date: complete needs closingPassword), statement, continuityWarning (numbers). The full view adds lines[]: journal_line_id, is_cleared, txn_date, txn_type, txn_number, check_number, contact_name, debit, credit, amount (debit - credit, string), afterStatementDate, fromBankFeed (an accepted bank-file row stands behind the line), source, sourceId, likely_duplicate, duplicate_of. view=summary leaves lines out.",
@@ -18225,6 +18275,8 @@
           "banking"
         ],
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -18271,7 +18323,9 @@
         "tags": [
           "banking"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "patch": {
         "description": "Any of statementEndingBalance (a liability's printed figure is flipped, as on start), statementDate, serviceCharge, interest ({amount, date, accountId} or null to remove). A charge complete already posted can't change: 409 RECONCILE_CHARGE_POSTED {kind, transactionId} (the same value again is accepted); once that entry is voided or deleted the charge is pending again and may change (sent again, even unchanged, the next complete posts it). A new statementDate on or before the latest completed reconciliation's: 409 RECONCILE_STATEMENT_DATE_ORDER {latestReconciliationId, latestStatementDate}. 409 RECONCILIATION_NOT_IN_PROGRESS {status}. Audited. Response {reconciliation} (view=summary: no lines). The reconciliation: its stored columns (beginningBalance, statementEndingBalance as decimal strings in the account's books sign, a card or other liability negative when owed; serviceChargeAmount/Date/AccountId/TxnId, interestAmount/Date/AccountId/TxnId, includeLaterLines) plus clearedBalanceExact and differenceExact (decimal strings, 4 places; clearedBalance and difference are the same figures as JSON numbers, kept for older clients), clearedDeposits and clearedPayments {count, total} (ticked lines with amount > 0, and the rest; totals in books sign; pending charges included), pending {serviceCharge, interest} ({amount, date, accountId} not yet posted, else null; they count in the cleared balance: cleared = beginningBalance + interest - serviceCharge + the ticked line amounts), beginningBalanceDrift {reconciliationId, expected, actual, difference} or null (the prior completed reconciliation's stored ending balance against its beginning balance plus the lines it cleared that are still posted), postingLocked (a pending charge is dated on or before the closing date: complete needs closingPassword), statement, continuityWarning (numbers). The full view adds lines[]: journal_line_id, is_cleared, txn_date, txn_type, txn_number, check_number, contact_name, debit, credit, amount (debit - credit, string), afterStatementDate, fromBankFeed (an accepted bank-file row stands behind the line), source, sourceId, likely_duplicate, duplicate_of. view=summary leaves lines out.",
@@ -18500,6 +18554,8 @@
           "banking"
         ],
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "state-guarded"
       }
     },
@@ -18584,6 +18640,8 @@
           "banking"
         ],
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "setIdem",
         "x-stale": "state-guarded"
       }
     },
@@ -18649,7 +18707,9 @@
         "tags": [
           "banking"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/banking/reconciliations/{id}/refresh": {
@@ -18865,7 +18925,9 @@
         "tags": [
           "banking"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/banking/reconciliations/{id}/undo": {
@@ -19237,7 +19299,9 @@
         "tags": [
           "banking"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/banking/statements/backfill": {
@@ -20148,7 +20212,9 @@
         "tags": [
           "bill-captures"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "operationId": "post_api_v1_bill_captures",
@@ -20201,7 +20267,9 @@
         "tags": [
           "bill-captures"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/bill-captures/{id}/discard": {
@@ -20564,6 +20632,8 @@
           "bill-captures"
         ],
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "state-guarded"
       }
     },
@@ -20596,7 +20666,9 @@
         "tags": [
           "bill-captures"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/bill-captures/{id}/reprocess": {
@@ -20651,7 +20723,9 @@
         "tags": [
           "bill-payments"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "description": "Response 201 {payments}: one payment per vendor, each with billsPaid, creditsApplied, netPayment (the cash) and discountTotal. A payment dated on or before the closing date needs closingPassword (or a staff overrideConfirmed): 423 TB_PERIOD_LOCKED, 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT (ap-closing-v1). Only posted bills and credits: otherwise 400 BILL_NOT_PAYABLE / CREDIT_NOT_AVAILABLE; a bill not marked received is 409 BILL_NOT_RECEIVED (bill-received-v1). Amounts are compared exactly (no tolerance). bills[].amount is the bill's coverage including the credits applied to it (cash = amount - credits). bills[].discountAmount (bill-discounts-v1): early-payment discount, a decimal string >= 0 with at most 2 places, on top of amount; amount + discountAmount must not exceed the balance due; amount may be 0 only with a discount. Discounts post to discountAccountId, default the company setting billDiscountAccountId (GET/PUT /company/settings): none -> 400 DISCOUNT_ACCOUNT_REQUIRED; an account of another company, inactive, A/P or the bank account -> 400 DISCOUNT_ACCOUNT_INVALID. Each vendor payment posts DR A/P (amounts + discounts), CR bank (cash), CR A/P (credits), CR discount account (discounts). checkNumber (bill-payment-check-number-v1): method check with printLater false only (else 400 VALIDATION_ERROR); each vendor payment that pays cash takes the next number in the order of the response (a payment of credits and discounts only takes none), printStatus hand_written; a number another non-deleted transaction on the bank account holds (a void check keeps its number) -> 409 CHECK_NUMBER_IN_USE (details.checkNumber); the bank account's check counter moves past the last number (never back). method check_handwritten takes the next number from the company's counter for the bank account inside the payment's transaction (Q-PR2b).",
@@ -20806,6 +20880,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -20841,7 +20917,9 @@
         "tags": [
           "bill-payments"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/bill-payments/{id}/void": {
@@ -20919,6 +20997,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "deleteVoid",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       }
     },
@@ -21303,7 +21383,9 @@
         "tags": [
           "bills"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "description": "Response 201 {bill}. Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. A bill dated on or before the closing date (for an edit, the old or the new date) needs closingPassword (or a staff overrideConfirmed): 423 TB_PERIOD_LOCKED, 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT; an allowed one writes a closing_date_override audit row (ap-closing-v1). Lines (bill-lines-v1): itemId?, quantity? (decimal string > 0, at most 4 places, below 100,000,000), unitPrice? (decimal string >= 0, at most 4 places), amount (decimal string, at most 4 places), accountId, description?, tagId?, contactId? (a customer of the company), isBillable? (needs contactId). quantity and unitPrice both: amount must equal round(quantity x unitPrice, 2, half away from zero), else 400 LINE_AMOUNT_MISMATCH (details.lineIndex, details.expected); unitPrice without quantity 400 LINE_QTY_RATE_INCOMPLETE (details.lineIndex); quantity with amount and no unitPrice is accepted. Terms (bill-terms-v1): paymentTerms is a code from GET /payment-terms; custom takes termsDays and optional discountPercent + discountDays (both or neither, days fewer than termsDays). The due date and discount date are computed by calendar arithmetic unless dueDate / discountDate is sent (the owner override, stored as dueDateOverridden / discountDateOverridden). billReceived (bill-received-v1): default true; false keeps the bill out of /bills/payable and Pay Bills. draftAttachmentId: the draft's attachments are relinked to the bill (attachable type \"bill\") in the same database transaction, one audit row each.",
@@ -21525,6 +21607,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -21920,7 +22004,9 @@
         "tags": [
           "bills"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/bills/terms-dates": {
@@ -22013,7 +22099,9 @@
         "tags": [
           "bills"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/bills/vendor-summary": {
@@ -22035,7 +22123,9 @@
         "tags": [
           "bills"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/bills/{id}": {
@@ -22069,7 +22159,9 @@
         "tags": [
           "bills"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "description": "Response 200 {bill} as committed (its updatedAt is the next expectedUpdatedAt). Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. A bill dated on or before the closing date (for an edit, the old or the new date) needs closingPassword (or a staff overrideConfirmed): 423 TB_PERIOD_LOCKED, 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT; an allowed one writes a closing_date_override audit row (ap-closing-v1). expectedUpdatedAt (ap-edit-v1): mismatch 409 STALE (details.updatedAt), nothing changes. With payments or credits applied the vendor, date and total stay (400), the terms stay, and billReceived can't become false (409 BILL_HAS_PAYMENTS). paymentTerms may also be the bill's stored free-text terms from before the table, sent back unchanged (its stored due date is kept unless dueDate is sent). A line sent back unchanged (same position, account, amount and description) that omits itemId, quantity, unitPrice, contactId and isBillable keeps its stored ones; null clears them. Lines (bill-lines-v1): itemId?, quantity? (decimal string > 0, at most 4 places, below 100,000,000), unitPrice? (decimal string >= 0, at most 4 places), amount (decimal string, at most 4 places), accountId, description?, tagId?, contactId? (a customer of the company), isBillable? (needs contactId). quantity and unitPrice both: amount must equal round(quantity x unitPrice, 2, half away from zero), else 400 LINE_AMOUNT_MISMATCH (details.lineIndex, details.expected); unitPrice without quantity 400 LINE_QTY_RATE_INCOMPLETE (details.lineIndex); quantity with amount and no unitPrice is accepted. Terms (bill-terms-v1): paymentTerms is a code from GET /payment-terms; custom takes termsDays and optional discountPercent + discountDays (both or neither, days fewer than termsDays). The due date and discount date are computed by calendar arithmetic unless dueDate / discountDate is sent (the owner override, stored as dueDateOverridden / discountDateOverridden). billReceived (bill-received-v1): default true; false keeps the bill out of /bills/payable and Pay Bills.",
@@ -22289,6 +22381,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       }
     },
@@ -22422,6 +22516,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "deleteVoid",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       }
     },
@@ -24193,7 +24289,9 @@
         "tags": [
           "checks"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "description": "Response 201 {check}. Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. On a check line: itemId, quantity and unitPrice (U-158); unitPrice without quantity is 400 LINE_QTY_RATE_INCOMPLETE, an amount that is not round2(quantity x unitPrice) 400 LINE_AMOUNT_MISMATCH.",
@@ -24394,6 +24492,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -24678,7 +24778,9 @@
         "tags": [
           "checks"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/checks/render": {
@@ -25385,7 +25487,9 @@
         "tags": [
           "checks"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/checks/test-print": {
@@ -25626,6 +25730,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)",
         "x-stamp": "expectedUpdatedAt"
       }
@@ -25687,6 +25793,8 @@
           "checks"
         ],
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)",
         "x-stamp": "expectedUpdatedAt"
       }
@@ -29850,7 +29958,9 @@
         "tags": [
           "contacts"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "operationId": "post_api_v1_contacts",
@@ -30270,6 +30380,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -30568,6 +30680,8 @@
           "contacts"
         ],
         "x-lan": "workstation",
+        "x-mcp": "deleteVoid",
+        "x-mcp-step": "setIdem",
         "x-stale": "stale(updatedAt)",
         "x-stamp": "expectedUpdatedAt"
       },
@@ -30602,7 +30716,9 @@
         "tags": [
           "contacts"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "operationId": "put_api_v1_contacts_by_id",
@@ -31005,6 +31121,8 @@
           "contacts"
         ],
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)",
         "x-stamp": "expectedUpdatedAt"
       }
@@ -31070,7 +31188,9 @@
         "tags": [
           "contacts"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/contacts/{id}/transactions": {
@@ -31102,7 +31222,9 @@
         "tags": [
           "contacts"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/credit-memos": {
@@ -31381,6 +31503,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -31644,6 +31768,8 @@
           "credit-memos"
         ],
         "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -31679,7 +31805,9 @@
         "tags": [
           "credit-memos"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "description": "Response {creditMemo: CreditMemoRecord, warnings}. Lines as invoice lines (itemId or accountId, quantity, unitPrice (at most 4 places), discountPercent, isTaxable, taxRate, tagId, serviceDate); billable-cost fields are 400 VALIDATION_ERROR. Line = round2(qty x rate) half away from zero; tax once per rate (P20). Posting: Dr each income line, Dr Sales Tax Payable the tax, Cr A/R the total. expectedUpdatedAt: mismatch 409 STALE. The closing date meets the old date, the new date and every live refund's date. 409 CREDIT_IN_USE {inUse} when the new total is below what is applied and refunded, or the client changes while an application or refund is live; 400 SOURCE_DATE_AFTER_USE {firstUsed} when the new date is after its first later use; 400 CREDIT_MEMO_TOTAL_NOT_POSITIVE. Live applications are kept; a non-empty applications list is 400 VALIDATION_ERROR on PUT (apply with /apply, take off with /unapply). A change dated on or before the closing date needs closingPassword (or a staff overrideConfirmed): without it 423 CLOSED_PERIOD; a wrong password 403; too many tries 429. Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. Lines: returnOf {transactionId} | null; on PUT, omitted keeps the stored link of the line at the same position with the same item. The record's lines carry returnOf and it has inventoryLines.",
@@ -31944,6 +32072,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       }
     },
@@ -32166,6 +32296,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "sendPrint",
+        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -32405,6 +32537,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "sendPrint",
+        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -32610,6 +32744,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -32645,7 +32781,9 @@
         "tags": [
           "customer-refunds"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/customer-statement-runs": {
@@ -32724,6 +32862,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -32759,7 +32899,9 @@
         "tags": [
           "customer-statements"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/customer-statements/{id}": {
@@ -32794,7 +32936,9 @@
         "tags": [
           "customer-statements"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/customer-statements/{id}/email": {
@@ -32909,6 +33053,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "sendPrint",
+        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -33009,6 +33155,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "sendPrint",
+        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -33201,7 +33349,9 @@
         "tags": [
           "daily-sales"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "operationId": "post_api_v1_daily_sales_entries",
@@ -33321,6 +33471,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -33398,6 +33550,8 @@
           "daily-sales"
         ],
         "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -33462,7 +33616,9 @@
         "tags": [
           "daily-sales"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "operationId": "put_api_v1_daily_sales_entries_by_id",
@@ -33566,6 +33722,8 @@
           "daily-sales"
         ],
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)",
         "x-stamp": "expectedUpdatedAt"
       }
@@ -33629,6 +33787,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "state-guarded"
       }
     },
@@ -33691,6 +33851,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "deleteVoid",
+        "x-mcp-step": "ledger",
         "x-stale": "state-guarded"
       }
     },
@@ -33713,7 +33875,9 @@
         "tags": [
           "daily-sales"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "operationId": "post_api_v1_daily_sales_templates",
@@ -33838,7 +34002,9 @@
         "tags": [
           "daily-sales"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "operationId": "put_api_v1_daily_sales_templates_by_id",
@@ -35186,7 +35352,9 @@
         "tags": [
           "document-drafts"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "description": "Response 201 `{draft}`. `attachmentId` names a draft attachment (attachable type `draft`) visible to the company (else 404; another type 422 ATTACHMENT_NOT_DRAFT). The engine hashes the stored file: a file this company already has as a draft that is not discarded is 409 DOCUMENT_ALREADY_CLAIMED (`details.draftId`); two concurrent claims of one file give one draft. The attachment is left a draft attachment and takes the company. Permission by kind: bill, unknown and statement need bills, check needs checks, card_charge and cash_expense need transactions (full access to change, view of any of the three to read). statement (document-drafts-statement-v1) is a vendor statement, a label only: it never converts or attaches. Idempotency list: idempotency-docs-v1.",
@@ -35254,6 +35422,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -35289,7 +35459,9 @@
         "tags": [
           "document-drafts"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "description": "Response 200 `{draft}`. `status` ready (a reading) or failed (`failureReason`). Omitted fields keep their value. `expectedUpdatedAt` is required: the draft's updatedAt as last read; a mismatch is 409 STALE (`details.updatedAt`). A converted or discarded draft is 409 DOCUMENT_DRAFT_CLOSED. `fields`, `lines`, `checks`: JSON with decimal-string amounts and integer numbers only (bounded). Permission by kind: bill, unknown and statement need bills, check needs checks, card_charge and cash_expense need transactions (full access to change, view of any of the three to read). statement (document-drafts-statement-v1) is a vendor statement, a label only: it never converts or attaches. Changing the kind also needs the new kind's permission.",
@@ -35450,6 +35622,8 @@
           "document-drafts"
         ],
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       }
     },
@@ -36260,6 +36434,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "state-guarded"
       }
     },
@@ -36331,7 +36507,9 @@
         "tags": [
           "document-drafts"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/document-numbers": {
@@ -36404,7 +36582,9 @@
         "tags": [
           "document-numbers"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/document-numbers/claim": {
@@ -36563,7 +36743,9 @@
         "tags": [
           "document-numbers"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/document-numbers/{type}": {
@@ -37722,7 +37904,9 @@
         "tags": [
           "finance-charges"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/finance-charges/assess": {
@@ -37809,6 +37993,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -37862,6 +38048,8 @@
           "finance-charges"
         ],
         "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -39772,7 +39960,9 @@
         "tags": [
           "forms"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/forms/email-queue/{id}": {
@@ -39986,7 +40176,9 @@
         "tags": [
           "forms"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/fs-fonts/{file}": {
@@ -44950,6 +45142,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -45018,6 +45212,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "deleteVoid",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       },
       "get": {
@@ -45051,7 +45247,9 @@
         "tags": [
           "inventory"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "description": "Response {adjustment}. The row is locked; expectedUpdatedAt (updatedAt as last read) that no longer matches is 409 STALE. A void adjustment is 400. inventory-adjust-v1: one line per inventory item {itemId, quantityChange?, valueChange?} (at least one): quantityChange a signed, non-zero decimal string (at most 4 places, |q| < 100,000,000) in the item's base unit; valueChange signed money (at most 2 places). Quantity only: the units go in or out at average cost (the walk writes the asset / adjustment account pair, inventoryLines). With a value: the asset account moves by it; a value-only line needs the item on hand at its date (400 INVENTORY_NO_STOCK, Q-P24s). adjustmentAccountId: an active account of the company that is not an inventory asset account (400 VALIDATION_ERROR). Inventory off: 400 INVENTORY_OFF. Dated on or before the closing date (for an edit, the old or the new date): 409 INVENTORY_PERIOD_CLOSED, closingPassword or not. 409 RETRY after a deadlock or lock timeout (nothing saved). The reply's warnings[] carries NEGATIVE_STOCK {code, itemId, date, onHand} when an item's on hand newly went below 0. Record: {id, date, adjustmentAccountId, memo, status, updatedAt, lines: [{itemId, quantityChange, valueChange, value (as costed), movementId}], inventoryLines: [{role, accountId, amount, movementId}]}. Units (units-of-measure-v1): a line may take unitId, the unit quantityChange is in (a unit of the item's set; null = base): stock moves by round4(quantityChange x factor) (400 UNIT_NOT_IN_SET, 400 UNIT_QUANTITY_TOO_SMALL); the record's lines add unitId and baseQuantityChange.",
@@ -45183,6 +45381,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       }
     },
@@ -45251,6 +45451,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "deleteVoid",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       }
     },
@@ -45286,7 +45488,9 @@
         "tags": [
           "inventory"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/inventory/counts": {
@@ -45395,6 +45599,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -45659,7 +45865,9 @@
         "tags": [
           "invoices"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "description": "Response 201 `{invoice, warnings}` (the invoice as GET /invoices/:id returns it). No txnNumber: the next free number from the company's invoice counter (numbers a live invoice already holds are skipped; a refused post takes no number). A typed txnNumber already used by an invoice of the company is 409 DOCUMENT_NUMBER_IN_USE (details {txnNumber, transactionId}), or posts with it listed in `warnings` when warnOnly is true (document-numbers-v1). An idempotent replay (same Idempotency-Key) returns only `{invoice}`, without `warnings`: treat it as absent-safe. Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. An invoice dated on or before the closing date (for an edit, the old or the new date) needs closingPassword (or a staff overrideConfirmed): 423 TB_PERIOD_LOCKED, 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT; an allowed one writes a closing_date_override audit row (invoice-edit-v1). Money (sales-cents-v1): each line amount is round2(quantity x unitPrice), half away from zero (quantity and unitPrice: decimal strings, at most 4 places, either may be negative); tax is round2(taxable base x rate) once per rate, allocated to the taxable lines by largest remainder so line taxAmounts sum to the tax; on a document whose subtotal is above 0.00 a rate whose taxable base is below 0.00 taxes 0.00 (its lines tax 0.00; the negative lines still lower the total; Q-P20ag), while a document whose subtotal is 0.00 or less (a return) reverses its tax (Q-P20aj). a taxable line without taxRate takes the request company's default rate; rates are rounded to 4 places. Totals and amounts are stored at 4 places, exact to the cent. Golden cases: packages/shared/fixtures/invoice-golden.json. Lines (invoice-fields-v1): itemId (an item of the company) supplies the income account when accountId is omitted and the taxable flag when isTaxable is omitted; serviceDate YYYY-MM-DD. Header: poNumber, customerMessage (printed; memo stays internal), tagIds (header tags), hideZeroLines. Terms (invoice-terms-v1): paymentTerms is a code from GET /payment-terms (custom takes termsDays), omitted the client's default, else the company's; dueDate sent wins (stored as overridden), else computed. A customer, item or tag of another company is 400 VALIDATION_ERROR. Pricing (invoice-pricing-v1, item-kinds-sales-v1, price-levels-v1): quantity omitted is 1; unitPrice omitted takes the client's price level (a fixed level price for the item, else round2(item price x (1 + level percent / 100)) half away from zero), else the item's price, else 400 VALIDATION_ERROR. A discount item's line is -round2(group x discountPercent / 100) (discountPercent sent, else the item's) or -|unitPrice| (sent, else the item's amount), where the group is the signed sum of the lines since the last subtotal line (a discount right under a subtotal takes that subtotal's lines; stacked discounts under it compound); a percent of a group at or below 0.00 is 0.00; sending both is 400. Discounts are taxable unless isTaxable is false: a taxable discount reduces the taxable base. A subtotal item's line shows the sum of the lines since the previous subtotal, is not part of the totals, is never taxed and posts $0. Lines read back with discountPercent and unitPriceSource (input | item | price_level | price_level_percent | none). On PUT a line without unitPrice is priced again: send the stored unitPrice to keep it. A PUT on an invoice with discount or subtotal lines that sends no itemId on any line is 409 INVOICE_LINES_MISSING and nothing changes (a client that does not know items would drop them): send every non-A/R, non-tax line back, a discount as {itemId, discountPercent} or {itemId, unitPrice}, a subtotal as {itemId}. pricingLinesComplete: true (PUT, invoice-pricing-lines-v1) says the lines sent are every line the invoice keeps, so a discount or subtotal left out was removed on purpose and the check is skipped. Golden cases: packages/shared/fixtures/invoice-golden.json pricingCases. Billable costs (billable-costs-v1, U-128): a line {billableSourceLineId (GET /billable-costs sourceLineId), accountId (required: the income account the cost credits), markupPercent? (a percent, \"10\" = 10 %, 0-1000)} bills that cost whole, once, to its own customer (the invoice contactId); itemId, quantity and unitPrice come from the cost (400 BILLABLE_FIELDS_READONLY). costAmount = round2(cost), markupAmount = round2(costAmount x markupPercent / 100), none on a negative cost; amount = cost + markup, one visible line, rate = amount / quantity (unitPriceSource billable_cost); isTaxable defaults to true. Journal: a billable_cost line on accountId and, when the markup is not 0, a billable_markup line on the company billableMarkupAccountId (400 MARKUP_ACCOUNT_REQUIRED without one; kept on edit). PUT must re-send every cost the invoice bills or name it in releaseBillableSourceLineIds (409 BILLABLE_LINES_MISSING {sourceLineIds}); a void or delete through any route releases them. Errors: 409 BILLABLE_ALREADY_BILLED (details.conflicts [{sourceLineId, invoiceId?, invoiceNumber?}], named only within the company), 409 BILLABLE_COST_UNAVAILABLE (stale id, not billable, source void / deleted / of another company: reload), 400 BILLABLE_CONTACT_MISMATCH, 400 BILLABLE_DUPLICATE_LINE, 400 BILLABLE_INCOME_ACCOUNT_REQUIRED, 409 INVOICE_TOTAL_BELOW_PAID (an edit below the amount paid), 409 RETRY (deadlock: retry). GET returns billableCosts [{sourceLineId, sourceTransactionId, sourceTxnType, sourceNumber, costAmount, markupPercent, markupAmount, amount, displayRate, quantity, incomeAccountId, markupAccountId, costLineId, markupLineId, billed}]; lines carry lineRole and billableSourceLineId. Golden: invoice-golden.json billableCases.",
@@ -45919,6 +46127,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -46165,6 +46375,8 @@
           "invoices"
         ],
         "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -46200,7 +46412,9 @@
         "tags": [
           "invoices"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "description": "Response 200 {invoice, warnings} as committed (its updatedAt is the next expectedUpdatedAt). expectedUpdatedAt (invoice-edit-v1): mismatch 409 STALE (details.updatedAt), nothing changes. A void or paid invoice is 400; one of another company 404. Terms: an omitted paymentTerms keeps the invoice's; the due date is recomputed when the date or the terms change (unless dueDate is sent), else kept. Omitted poNumber, customerMessage, hideZeroLines, internalNotes, tagIds and printLater keep their values. A finance-charge invoice (finance-charges-v1) keeps its client: a contactId change is 409 FINANCE_CHARGE_CLIENT_CHANGE (\"Void it and assess again for the right client\"); amount and date edits are allowed. Any other invoice with a live payment or credit applied keeps its client too: 409 INVOICE_HAS_PAYMENTS {payments, credits} (invoice-client-guard-v1); unapply first. An edit down to exactly the amount paid makes the invoice paid. Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. An invoice dated on or before the closing date (for an edit, the old or the new date) needs closingPassword (or a staff overrideConfirmed): 423 TB_PERIOD_LOCKED, 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT; an allowed one writes a closing_date_override audit row (invoice-edit-v1). Money (sales-cents-v1): each line amount is round2(quantity x unitPrice), half away from zero (quantity and unitPrice: decimal strings, at most 4 places, either may be negative); tax is round2(taxable base x rate) once per rate, allocated to the taxable lines by largest remainder so line taxAmounts sum to the tax; on a document whose subtotal is above 0.00 a rate whose taxable base is below 0.00 taxes 0.00 (its lines tax 0.00; the negative lines still lower the total; Q-P20ag), while a document whose subtotal is 0.00 or less (a return) reverses its tax (Q-P20aj). a taxable line without taxRate takes the request company's default rate; rates are rounded to 4 places. Totals and amounts are stored at 4 places, exact to the cent. Golden cases: packages/shared/fixtures/invoice-golden.json. Lines (invoice-fields-v1): itemId (an item of the company) supplies the income account when accountId is omitted and the taxable flag when isTaxable is omitted; serviceDate YYYY-MM-DD. Header: poNumber, customerMessage (printed; memo stays internal), tagIds (header tags), hideZeroLines. Terms (invoice-terms-v1): paymentTerms is a code from GET /payment-terms (custom takes termsDays), omitted the client's default, else the company's; dueDate sent wins (stored as overridden), else computed. A customer, item or tag of another company is 400 VALIDATION_ERROR. Pricing (invoice-pricing-v1, item-kinds-sales-v1, price-levels-v1): quantity omitted is 1; unitPrice omitted takes the client's price level (a fixed level price for the item, else round2(item price x (1 + level percent / 100)) half away from zero), else the item's price, else 400 VALIDATION_ERROR. A discount item's line is -round2(group x discountPercent / 100) (discountPercent sent, else the item's) or -|unitPrice| (sent, else the item's amount), where the group is the signed sum of the lines since the last subtotal line (a discount right under a subtotal takes that subtotal's lines; stacked discounts under it compound); a percent of a group at or below 0.00 is 0.00; sending both is 400. Discounts are taxable unless isTaxable is false: a taxable discount reduces the taxable base. A subtotal item's line shows the sum of the lines since the previous subtotal, is not part of the totals, is never taxed and posts $0. Lines read back with discountPercent and unitPriceSource (input | item | price_level | price_level_percent | none). On PUT a line without unitPrice is priced again: send the stored unitPrice to keep it. A PUT on an invoice with discount or subtotal lines that sends no itemId on any line is 409 INVOICE_LINES_MISSING and nothing changes (a client that does not know items would drop them): send every non-A/R, non-tax line back, a discount as {itemId, discountPercent} or {itemId, unitPrice}, a subtotal as {itemId}. pricingLinesComplete: true (PUT, invoice-pricing-lines-v1) says the lines sent are every line the invoice keeps, so a discount or subtotal left out was removed on purpose and the check is skipped. Golden cases: packages/shared/fixtures/invoice-golden.json pricingCases. Billable costs (billable-costs-v1, U-128): a line {billableSourceLineId (GET /billable-costs sourceLineId), accountId (required: the income account the cost credits), markupPercent? (a percent, \"10\" = 10 %, 0-1000)} bills that cost whole, once, to its own customer (the invoice contactId); itemId, quantity and unitPrice come from the cost (400 BILLABLE_FIELDS_READONLY). costAmount = round2(cost), markupAmount = round2(costAmount x markupPercent / 100), none on a negative cost; amount = cost + markup, one visible line, rate = amount / quantity (unitPriceSource billable_cost); isTaxable defaults to true. Journal: a billable_cost line on accountId and, when the markup is not 0, a billable_markup line on the company billableMarkupAccountId (400 MARKUP_ACCOUNT_REQUIRED without one; kept on edit). PUT must re-send every cost the invoice bills or name it in releaseBillableSourceLineIds (409 BILLABLE_LINES_MISSING {sourceLineIds}); a void or delete through any route releases them. Errors: 409 BILLABLE_ALREADY_BILLED (details.conflicts [{sourceLineId, invoiceId?, invoiceNumber?}], named only within the company), 409 BILLABLE_COST_UNAVAILABLE (stale id, not billable, source void / deleted / of another company: reload), 400 BILLABLE_CONTACT_MISMATCH, 400 BILLABLE_DUPLICATE_LINE, 400 BILLABLE_INCOME_ACCOUNT_REQUIRED, 409 INVOICE_TOTAL_BELOW_PAID (an edit below the amount paid), 409 RETRY (deadlock: retry). GET returns billableCosts [{sourceLineId, sourceTransactionId, sourceTxnType, sourceNumber, costAmount, markupPercent, markupAmount, amount, displayRate, quantity, incomeAccountId, markupAccountId, costLineId, markupLineId, billed}]; lines carry lineRole and billableSourceLineId. Golden: invoice-golden.json billableCases.",
@@ -46469,6 +46683,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       }
     },
@@ -46620,6 +46836,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "sendPrint",
+        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -46859,6 +47077,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "sendPrint",
+        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -47296,6 +47516,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "deleteVoid",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       }
     },
@@ -47409,7 +47631,9 @@
         "tags": [
           "items"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "description": "Response 201 {item}. A name already used is 409. Item kinds (item-kinds-sales-v1, item-types-v1): itemType service (default) | non_inventory | other_charge | discount | subtotal | inventory_part. A discount item takes discountPercent (0 < p <= 100, at most 4 places) or unitPrice (the amount off, 0 or more), not both, and is taxable unless isTaxable is false (a taxable discount reduces the taxable base); a subtotal item takes neither; other kinds take no discountPercent. Otherwise 400 VALIDATION_ERROR. Invoices price them per invoice-pricing-v1 (POST /invoices/preview). Purchase side on every kind (item-types-v1): purchaseDescription, purchaseCost (a string, 0 or more, at most 4 places), expenseAccountId, preferredVendorId (a vendor of the company). An inventory_part needs inventory on for the company (400 INVENTORY_OFF), assetAccountId (an active asset account, not bank or receivables) and cogsAccountId (an active cost of goods sold account), and may take reorderPoint (0 or more) and reorderQuantity (above 0), strings with at most 4 places; unitLabel (at most 10 characters) on any kind. Only parts take the asset / COGS accounts and reorder fields. A bad account or vendor is 400 VALIDATION_ERROR with details.field. Read-only on parts (null on other kinds): quantityOnHand (4 places), averageCost (6 places), assetValue (2 places), all strings. Units of measure (units-of-measure-v1): unitSetId (an active unit set of the company, GET /unit-sets), defaultPurchaseUnitId and defaultSaleUnitId (units of that set; null = the base unit), else 400 VALIDATION_ERROR; changing unitSetId while any transaction line names the item is 409 UNIT_IN_USE. Read-only unitPrices: null without a set, else [{unitId (null = base), name, abbreviation, factor, unitPrice = round4(unitPrice x factor)}], the default price of a line in each unit. Stock figures are in the base unit; unitLabel stays the display unit of an item without a set.",
@@ -47678,6 +47902,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -47797,7 +48023,9 @@
         "tags": [
           "items"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/items/{id}": {
@@ -47833,6 +48061,8 @@
           "items"
         ],
         "x-lan": "workstation",
+        "x-mcp": "deleteVoid",
+        "x-mcp-step": "setIdem",
         "x-stale": "stale(updatedAt)",
         "x-stamp": "expectedUpdatedAt"
       },
@@ -47867,7 +48097,9 @@
         "tags": [
           "items"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "description": "Response {item}; omitted fields keep their values and the kind rules apply to the result. The row is locked; expectedUpdatedAt (updatedAt as last read) that no longer matches is 409 STALE (details.updatedAt). Moving the kind to or from inventory_part while posted transactions name the item is 409 ITEM_IN_USE; changing a part's assetAccountId once it has stock movements is 409 ITEM_HAS_INVENTORY; moving away from inventory_part clears the part-only fields. A name already used is 409. Item kinds (item-kinds-sales-v1, item-types-v1): itemType service (default) | non_inventory | other_charge | discount | subtotal | inventory_part. A discount item takes discountPercent (0 < p <= 100, at most 4 places) or unitPrice (the amount off, 0 or more), not both, and is taxable unless isTaxable is false (a taxable discount reduces the taxable base); a subtotal item takes neither; other kinds take no discountPercent. Otherwise 400 VALIDATION_ERROR. Invoices price them per invoice-pricing-v1 (POST /invoices/preview). Purchase side on every kind (item-types-v1): purchaseDescription, purchaseCost (a string, 0 or more, at most 4 places), expenseAccountId, preferredVendorId (a vendor of the company). An inventory_part needs inventory on for the company (400 INVENTORY_OFF), assetAccountId (an active asset account, not bank or receivables) and cogsAccountId (an active cost of goods sold account), and may take reorderPoint (0 or more) and reorderQuantity (above 0), strings with at most 4 places; unitLabel (at most 10 characters) on any kind. Only parts take the asset / COGS accounts and reorder fields. A bad account or vendor is 400 VALIDATION_ERROR with details.field. Read-only on parts (null on other kinds): quantityOnHand (4 places), averageCost (6 places), assetValue (2 places), all strings. Units of measure (units-of-measure-v1): unitSetId (an active unit set of the company, GET /unit-sets), defaultPurchaseUnitId and defaultSaleUnitId (units of that set; null = the base unit), else 400 VALIDATION_ERROR; changing unitSetId while any transaction line names the item is 409 UNIT_IN_USE. Read-only unitPrices: null without a set, else [{unitId (null = base), name, abbreviation, factor, unitPrice = round4(unitPrice x factor)}], the default price of a line in each unit. Stock figures are in the base unit; unitLabel stays the display unit of an item without a set.",
@@ -48110,6 +48342,8 @@
           "items"
         ],
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       }
     },
@@ -48544,7 +48778,9 @@
         "tags": [
           "journal-entries"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/knowledge": {
@@ -48766,6 +49002,18 @@
                       "items": {
                         "additionalProperties": true,
                         "properties": {
+                          "companyId": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "agent-allow-list-v1: the one company the connection works in (the X-Company-Id of the Admin who made it); null for one made before, which gets 403 MCP_OFF until made again."
+                          },
                           "createdAt": {
                             "type": [
                               "string",
@@ -48813,6 +49061,7 @@
                         "required": [
                           "id",
                           "name",
+                          "companyId",
                           "role",
                           "templateId",
                           "isActive",
@@ -48853,7 +49102,7 @@
         "x-lan": "host"
       },
       "post": {
-        "description": "Session only, team_management. The key (apiKey) is returned once and never again. The agent cannot sign in; its role is read live on every request. 400 AGENT_TEMPLATE_ROLE when templateId is sent without role bookkeeper.",
+        "description": "Session only, team_management. The key (apiKey) is returned once and never again. The agent cannot sign in; its role is read live on every request. 400 AGENT_TEMPLATE_ROLE when templateId is sent without role bookkeeper. The connection is bound to the company named by X-Company-Id (agent-allow-list-v1): every request it makes runs there.",
         "operationId": "post_api_v1_mcp_connections",
         "requestBody": {
           "content": {
@@ -48911,6 +49160,18 @@
                     "connection": {
                       "additionalProperties": true,
                       "properties": {
+                        "companyId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "agent-allow-list-v1: the one company the connection works in (the X-Company-Id of the Admin who made it); null for one made before, which gets 403 MCP_OFF until made again."
+                        },
                         "createdAt": {
                           "type": [
                             "string",
@@ -48958,6 +49219,7 @@
                       "required": [
                         "id",
                         "name",
+                        "companyId",
                         "role",
                         "templateId",
                         "isActive",
@@ -49150,7 +49412,9 @@
         "tags": [
           "payment-terms"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/payments": {
@@ -49222,7 +49486,9 @@
         "tags": [
           "payments"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/payments/credits": {
@@ -49257,7 +49523,9 @@
         "tags": [
           "payments"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/payments/deposits-on-hand": {
@@ -49292,7 +49560,9 @@
         "tags": [
           "payments"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/payments/for-invoice/{invoiceId}": {
@@ -49327,7 +49597,9 @@
         "tags": [
           "payments"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/payments/open-invoices/{customerId}": {
@@ -49371,7 +49643,9 @@
         "tags": [
           "payments"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/payments/pending-deposits": {
@@ -49409,7 +49683,9 @@
         "tags": [
           "payments"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/payments/preview": {
@@ -49564,6 +49840,8 @@
           "payments"
         ],
         "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -49740,6 +50018,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -49893,6 +50173,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -49928,7 +50210,9 @@
         "tags": [
           "payments"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/payments/write-offs": {
@@ -49984,7 +50268,9 @@
         "tags": [
           "payments"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/payments/{id}": {
@@ -50019,7 +50305,9 @@
         "tags": [
           "payments"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "description": "Response {payment: PaymentRecord}. One database transaction: the closing date is checked for the old and the new date, the old applications are set aside and their invoices restored, the header and lines rewritten, the new applications validated and written. expectedBalanceDue is the invoice's balance with this payment's own share added back (POST /payments/preview with editingPaymentId returns it). expectedUpdatedAt: mismatch 409 STALE. A deposited payment takes memo and refNo only (still checked against the closing date): any other change is 409 TXN_DEPOSITED {depositIds}. A bounced payment is 409 PAYMENT_BOUNCED. 409 STALE also when the payment was deposited or changed while this waited for its locks. A body equal to the saved payment but for memo and refNo (applications with their amounts, discounts, write-offs and accounts, and creditApplications as PaymentRecord.creditApplications lists them) changes only the header: nothing is set aside and no invoice reopens. Leaving out a credit applied inside it gives it back to its source. 409 CREDIT_IN_USE also for another customerId while any of its credit is applied elsewhere or refunded. 400 NO_MONEY_RECEIVED for a 0.00 payment. Amounts are decimal strings in whole cents (at most 2 places; trailing zeros to 4 places accepted), compared exactly with no tolerance (Q-P21g): more places is 400 VALIDATION_ERROR. An invoice takes at most its cent balance, round2(balance_due) half away from zero; a legacy sub-cent residue is never posted (Q-P21t). applications[].expectedBalanceDue (optional) is the invoice's balanceDueExact as read, echoed unchanged: a different stored balance is 409 INVOICE_BALANCE_CHANGED {invoiceId, balanceDue, balanceDueExact} and nothing posts. 400 AMOUNT_REQUIRED (amount 0); 400 APPLICATIONS_EXCEED_AMOUNT (the applications add up to more than the amount; less is fine, the rest stays an A/R credit); 400 OVERAPPLIED {invoiceId, balanceDue} (more than the cent balance; a paid or void invoice takes 0.00); 400 INVOICE_NOT_FOR_CUSTOMER {invoiceId}; 400 DEPOSIT_ACCOUNT_INVALID (not an asset of this company, or A/R or Customer Deposits); 400 TOO_MANY_APPLICATIONS (more than 1,000); 404 for a customer or invoice of another company. payment-settle-v1 / payment-discounts-v1: applications may be empty (the whole amount stays a credit); applications[].writeOffAmount and .discountAmount settle more of the invoice (cash + discount + write-off + credits <= the cent balance, else OVERAPPLIED); amount may be 0.00 only with a write-off or discount (then no deposit line). Posting: Dr depositTo amount, Dr writeOffAccountId (default the company setting writeOffAccountId) the write-offs, Dr discountAccountId (default salesDiscountAccountId) the discounts, Cr A/R the sum. 400 WRITE_OFF_ACCOUNT_REQUIRED / WRITE_OFF_ACCOUNT_INVALID, DISCOUNT_ACCOUNT_REQUIRED / DISCOUNT_ACCOUNT_INVALID (A/R, A/P, Payments Clearing, Customer Deposits, depositTo, inactive, another company). creditApplications [{sourcePaymentId, invoiceId, amount, expectedBalanceDue?}] apply existing credits of the same client in the same transaction (no GL effect; the source is locked): over its remaining 409 CREDIT_NOT_AVAILABLE {sourcePaymentId, remaining}; a bounced source 409 PAYMENT_BOUNCED; another client 400 CREDIT_NOT_FOR_CUSTOMER. customer-deposits-v1: holdAsDeposit true holds the whole amount as a customer deposit (Dr depositTo, Cr the Customer Deposits liability, created on first use); applications or credits with it are 400 DEPOSIT_WITH_APPLICATIONS. A held deposit as a creditApplications source draws on it: one customer payment per deposit inside this one (Dr Customer Deposits, Cr A/R, fromDepositId, source_txn_id = this payment), voided with it; over its remaining 409 DEPOSIT_NOT_AVAILABLE. bankFeedItemId (feed-customer-payments-v1): the pending bank-feed line this payment is, matched in the same transaction; depositTo must be its bank account and amount exactly its amount (400 FEED_ITEM_MISMATCH); not pending 409 FEED_ITEM_NOT_PENDING; still flagged as a possible duplicate 409 FEED_ITEM_POSSIBLE_DUPLICATE {id, possibleDuplicateOf} (feed-guards-v1; keep or remove it first with POST /banking/feed/:id/duplicate). sales-tax-ssuta-v1 (U-153): while the company setting salesTaxSsuta is on, a discount D and a write-off W carry their share of the invoice's sales tax (d, w: the running total over cash + discount + write-off, split by largest remainder): Dr Sales Tax Payable d + w, the discount line D - d, the write-off line W - w; the shares are stored with the application (discount and bad-debt tax rows) and a bounce gives back exactly those. Off (the default): as before. 409 WRITE_OFF_RECOVERED on PUT, void and bounce while a write-off of the payment is recovered (U-154). A change dated on or before the closing date needs closingPassword (or a staff overrideConfirmed): 423 TB_PERIOD_LOCKED, 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT.",
@@ -50206,6 +50494,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       }
     },
@@ -50478,6 +50768,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "deleteVoid",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       }
     },
@@ -56453,7 +56745,9 @@
         "tags": [
           "practice"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "operationId": "post_api_v1_practice_conditional_rules",
@@ -56997,6 +57291,8 @@
           "practice"
         ],
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -57019,7 +57315,9 @@
         "tags": [
           "practice"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/practice/conditional-rules/evaluate": {
@@ -57482,7 +57780,9 @@
         "tags": [
           "practice"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "operationId": "put_api_v1_practice_conditional_rules_by_id",
@@ -58031,6 +58331,8 @@
           "practice"
         ],
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)",
         "x-stamp": "expectedUpdatedAt"
       }
@@ -64097,7 +64399,9 @@
         "tags": [
           "price-levels"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "description": "price-levels-v1: response 201 {priceLevel: {id, name, percent (signed, 4 places: \"-7.5000\" = 7.5 % down), isActive, companyId, createdAt, updatedAt, itemPrices: [{itemId, unitPrice}]}}. A name already used (case-insensitive) is 409 PRICE_LEVEL_NAME_IN_USE; an item listed twice, of another company, or a discount / subtotal item is 400 VALIDATION_ERROR. A level price is round2(item price x (1 + percent / 100)), half away from zero; a fixed item price wins (stored rounded to the cent). One level per client (contacts.priceLevelId); an inactive level prices nothing and can't be given to a client. Discount and subtotal items take no level price. Golden cases: packages/shared/fixtures/invoice-golden.json pricingCases.",
@@ -64169,6 +64473,8 @@
           "price-levels"
         ],
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -64239,7 +64545,9 @@
         "tags": [
           "price-levels"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "description": "price-levels-v1: omitted fields keep their values; itemPrices sent replaces the whole list. Response {priceLevel}. Errors as create; 404 for another company's. A level price is round2(item price x (1 + percent / 100)), half away from zero; a fixed item price wins (stored rounded to the cent). One level per client (contacts.priceLevelId); an inactive level prices nothing and can't be given to a client. Discount and subtotal items take no level price. Golden cases: packages/shared/fixtures/invoice-golden.json pricingCases.",
@@ -64320,6 +64628,8 @@
           "price-levels"
         ],
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)",
         "x-stamp": "expectedUpdatedAt"
       }
@@ -64983,7 +65293,9 @@
         "tags": [
           "report-builder"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "description": "Response 201: the group, `{id, name, sort, version, definitionCount, updatedAt}`. 409 NAME_TAKEN (unique per company, case-insensitive, among groups not deleted).",
@@ -65221,7 +65533,9 @@
         "tags": [
           "report-builder"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "description": "Body `{name, groupId?, kind?, definition: {schemaVersion: 1, kind: 'standard', reportKey, options}}`. Response 201: the row, `{id, groupId, name, kind, definition, version, createdBy, createdByName, canEdit, updatedAt, missing}`; canEdit is true for the author, an owner or a super admin (Q-310). missing (report-refs-v1, Q-PRA2c): `[{path, nodeId|null, field, kind: account|contact|item|tag|tagGroup|budget, ids, reason: deleted|merged, mergedInto?: {id, label}}]`: reason deleted, ids no longer rows of this company (a deleted tag, tag group or budget); reason merged, a contact or tag merged into another before report-refs-v1 (an inactive contact or deleted tag with a merge audit row), mergedInto the live row it went into (through later merges) when this company sees it. A deactivated row that was not merged still works. One entry per path, reason and survivor (path dotted from definition; field the builder filter field, groupBy.tagGroupId, or the standard option path such as filters.tagIds); [] when none. A contact or tag merge rewrites saved reports to the kept row (version + 1). sensitive-accounts-builder-v1 (U-33, Q-309): a report naming an account hidden from the caller has canEdit false, hiddenRefs: true and hidden: `[{path, nodeId|null, field, kind: account, ids}]` (as missing, no reason, no name); both keys are absent otherwise. It still runs, hidden. The caller is the author. 400 DEFINITION_INVALID {details.path} (shape, a uuid outside the id paths, or an id not in this company), VALIDATION_ERROR {details.field: groupId}; 409 NAME_TAKEN (names are unique per company, case-insensitive, among saved reports not deleted); 413 DEFINITION_TOO_LARGE {details.limit}.",
@@ -66157,7 +66471,9 @@
         "tags": [
           "report-builder"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "description": "Body `{version, name?, groupId?, kind?, definition?}` (groupId null moves it to no group; the kind cannot change: kind and definition.kind must equal it). Response: the row with the next version. 403 SENSITIVE_DEFINITION (the report names an account hidden from the caller, U-33), NOT_AUTHOR (only the author, an owner or a super admin, Q-310); 409 STALE_VERSION {details.current}, NAME_TAKEN; 400 DEFINITION_INVALID {details.path}; 413 DEFINITION_TOO_LARGE.",
@@ -66877,7 +67193,9 @@
         "tags": [
           "report-builder"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/report-builder/run": {
@@ -67092,6 +67410,8 @@
           "report-builder"
         ],
         "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -67316,6 +67636,8 @@
           "report-builder"
         ],
         "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -67340,7 +67662,9 @@
         "tags": [
           "report-builder"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/account-activity-summary": {
@@ -67431,7 +67755,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/account-report": {
@@ -67453,7 +67779,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/ap-1099-prep": {
@@ -67534,7 +67862,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/ap-aging-detail": {
@@ -67615,7 +67945,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/ap-aging-summary": {
@@ -67696,7 +68028,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/ar-aging-detail": {
@@ -67718,7 +68052,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/ar-aging-summary": {
@@ -67740,7 +68076,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/ask": {
@@ -67888,7 +68226,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/balance-sheet": {
@@ -68086,7 +68426,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/bank-balances": {
@@ -68167,7 +68509,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/bank-reconciliation-summary": {
@@ -68189,7 +68533,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/bill-payment-history": {
@@ -68280,7 +68626,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/cash-flow": {
@@ -68302,7 +68650,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/catalog": {
@@ -68324,7 +68674,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/check-register": {
@@ -68424,7 +68776,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/closing-date-exceptions": {
@@ -68477,7 +68831,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/customer-balance-detail": {
@@ -68559,7 +68915,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/customer-balance-summary": {
@@ -68641,7 +68999,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/customer-statement": {
@@ -68707,7 +69067,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/customer-statements": {
@@ -68783,7 +69145,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/deposit-detail": {
@@ -68874,7 +69238,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/email": {
@@ -69009,7 +69375,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/exemptions-expiring": {
@@ -69054,7 +69422,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/expense-by-category": {
@@ -69176,7 +69546,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/expense-by-vendor": {
@@ -69290,7 +69662,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/general-ledger": {
@@ -69538,7 +69912,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "description": "The exact General Ledger with the parameters as a JSON object body (strings; arrays are joined with commas), for an account_ids list too long for a URL. exact=1 is implied. Same response as GET /reports/general-ledger?exact=1. meta {exact: true, basis, cashBasisRules (plain-language Q-P23z note on cash basis, else null), from, to | asOf, reportSchemaVersion}. Every *Exact is the unrounded decimal string, same sign as its number field: 4 places from the journal; a cash-basis allocation share is whole cents (sub-cent places only when the document or settlement has them), the lines of one settlement footing to it (U-209). Totals are Decimal sums of the rows. Standard P&L, Balance Sheet and Trial Balance account rows carry parentAccountId, depth and (parents) rollupExact, in report order with zero-amount ancestors added so the tree is complete.",
@@ -69610,6 +69986,8 @@
           "reports"
         ],
         "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -69645,7 +70023,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/inventory-valuation": {
@@ -69680,7 +70060,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/inventory-valuation-detail": {
@@ -69752,7 +70134,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/invoice-list": {
@@ -69873,7 +70257,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/journal-entry-report": {
@@ -69977,7 +70363,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/letters": {
@@ -70021,7 +70409,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/pack-templates": {
@@ -71299,7 +71689,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/reconciliation-detail": {
@@ -71321,7 +71713,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/reconciliation-discrepancy": {
@@ -71356,7 +71750,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/reorder": {
@@ -71380,7 +71776,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/revenue-by-category": {
@@ -71502,7 +71900,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/sales-by-customer": {
@@ -71618,7 +72018,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/sales-by-item": {
@@ -71734,7 +72136,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/sales-tax-liability": {
@@ -71807,7 +72211,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/sales-tax-payments": {
@@ -71868,7 +72274,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/tax-estimate": {
@@ -71934,7 +72342,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/tb-aje-listing": {
@@ -72463,7 +72873,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "description": "The exact Transaction List with the parameters as a JSON object body (strings; arrays are joined with commas), for an account_ids list too long for a URL. exact=1 is implied. Same response as GET /reports/transaction-list?exact=1. meta {exact: true, basis, cashBasisRules (plain-language Q-P23z note on cash basis, else null), from, to | asOf, reportSchemaVersion}. Every *Exact is the unrounded decimal string, same sign as its number field: 4 places from the journal; a cash-basis allocation share is whole cents (sub-cent places only when the document or settlement has them), the lines of one settlement footing to it (U-209). Totals are Decimal sums of the rows. Standard P&L, Balance Sheet and Trial Balance account rows carry parentAccountId, depth and (parents) rollupExact, in report order with zero-amount ancestors added so the tree is complete.",
@@ -72535,6 +72947,8 @@
           "reports"
         ],
         "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -72635,7 +73049,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/trial-balance": {
@@ -72791,7 +73207,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/unpaid-bills": {
@@ -72897,7 +73315,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/vendor-1099-summary": {
@@ -72978,7 +73398,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/vendor-balance-detail": {
@@ -73060,7 +73482,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/vendor-balance-summary": {
@@ -73142,7 +73566,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/reports/vendor-statement": {
@@ -73242,7 +73668,9 @@
         "tags": [
           "reports"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/sales-receipts": {
@@ -73499,6 +73927,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -73740,6 +74170,8 @@
           "sales-receipts"
         ],
         "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -73775,7 +74207,9 @@
         "tags": [
           "sales-receipts"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "description": "Response {salesReceipt: SalesReceiptRecord, warnings}. Lines as invoice lines (itemId or accountId, quantity, unitPrice, discountPercent, isTaxable, taxRate, tagId, serviceDate); billable-cost fields are 400 VALIDATION_ERROR. Posting: Dr depositToAccountId (default Payments Clearing) the total, Cr each income line, Cr Sales Tax Payable the tax. A total below 0.00 (a return with money back) to Payments Clearing is 400 NEGATIVE_RECEIPT_NEEDS_BANK; a deposit account that is not an asset of this company (or is A/R / Customer Deposits) is 400 DEPOSIT_ACCOUNT_INVALID. expectedUpdatedAt: mismatch 409 STALE; the closing date meets the old and the new date; a receipt in a deposit can't change its deposit account or amount (409 TXN_DEPOSITED). depositToAccountId omitted keeps the current one. A change dated on or before the closing date needs closingPassword (or a staff overrideConfirmed): without it 423 CLOSED_PERIOD; a wrong password 403; too many tries 429. Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. The record has inventoryLines.",
@@ -74039,6 +74473,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       }
     },
@@ -74157,6 +74593,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "sendPrint",
+        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -74396,6 +74834,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "sendPrint",
+        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -74434,7 +74874,9 @@
         "tags": [
           "sales-tax"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "description": "Response 201 {id, vendorId, vendorName, isActive, updatedAt}. vendorId: a vendor (or both) contact of this company, else 400 VALIDATION_ERROR; one agency per vendor (409 AGENCY_EXISTS). Idempotency-Key.",
@@ -74490,6 +74932,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -74525,7 +74969,9 @@
         "tags": [
           "sales-tax"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "description": "Response {id, vendorId, vendorName, isActive, updatedAt}. 404; 409 AGENCY_EXISTS, STALE (expectedUpdatedAt differs). Idempotency-Key.",
@@ -74594,6 +75040,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       }
     },
@@ -74641,6 +75089,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "deleteVoid",
+        "x-mcp-step": "setIdem",
         "x-stale": "state-guarded"
       }
     },
@@ -74726,7 +75176,9 @@
         "tags": [
           "sales-tax"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "description": "Response 201 {id, code (at most 8 characters), name, taxable, isSystem, isActive, updatedAt}. Codes are unique, case-insensitive (409 CODE_IN_USE). Idempotency-Key. Every company has the system codes Tax (taxable) and Non (non-taxable). A line's code (Q-P23k): the line's, else the client's non-taxable code, else the item's code, else the item's taxable flag. Non-taxable lines are reported by code.",
@@ -74793,6 +75245,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -74828,7 +75282,9 @@
         "tags": [
           "sales-tax"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "description": "Response {id, code (at most 8 characters), name, taxable, isSystem, isActive, updatedAt}. A system code's code and taxable flag can't change (409 SYSTEM_CODE); its name can. 404; 409 CODE_IN_USE, STALE. Idempotency-Key.",
@@ -74903,6 +75359,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       }
     },
@@ -74950,6 +75408,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "deleteVoid",
+        "x-mcp-step": "setIdem",
         "x-stale": "state-guarded"
       }
     },
@@ -75068,7 +75528,9 @@
         "tags": [
           "sales-tax"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "description": "Response 201 {id, contactId, number, state, expiresOn, attachmentId, note, isActive, updatedAt}. A client (customer) of this company; number 1-50 characters; expiresOn null = does not expire; attachmentId: a file of this company filed on the same client (attachable_type contact), else 400 VALIDATION_ERROR. Audit rows carry ids, never numbers. Idempotency-Key.",
@@ -75174,6 +75636,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -75209,7 +75673,9 @@
         "tags": [
           "sales-tax"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "description": "Response {id, contactId, number, state, expiresOn, attachmentId, note, isActive, updatedAt}. A client (customer) of this company; number 1-50 characters; expiresOn null = does not expire; attachmentId: a file of this company filed on the same client (attachable_type contact), else 400 VALIDATION_ERROR. Audit rows carry ids, never numbers. 404; 409 STALE (expectedUpdatedAt differs). Idempotency-Key.",
@@ -75324,6 +75790,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       }
     },
@@ -75371,6 +75839,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "deleteVoid",
+        "x-mcp-step": "setIdem",
         "x-stale": "state-guarded"
       }
     },
@@ -75456,7 +75926,9 @@
         "tags": [
           "sales-tax"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "description": "Response 201 {id, kind: item|group, name, description, rate (6 places; a group: the sum of its members), agencyId, agencyName, members? [{id, name, rate, agencyId, isActive}] (groups), legacyRate (a legacy item: the stored line rate it stands for, else null), isActive, inUse, updatedAt}. An item needs rate and agencyId (400 AGENCY_REQUIRED; an inactive or other company's agency is 400 VALIDATION_ERROR); a group needs memberIds: 1-10 different (400 GROUP_SIZE) active items of this company, not groups (400 GROUP_MEMBER_NOT_ITEM), and no rate or agencyId. Names are unique, case-insensitive (409 NAME_IN_USE). Rates are fractions written as strings with at most 6 places (\"0.088750\" = 8.875 %), 0 <= rate < 1; numbers are refused (400 VALIDATION_ERROR). Idempotency-Key. One sales tax per document (Q-P23d): an item, or a group of 1-10 items charged together; tax = round2(taxable base x combined rate) once, allocated to the members by largest remainder. A legacy item (made for a rate saved on documents before sales tax setup, or sent by a line taxRate) has no agency until one is set; its rate can't change. A changed rate or agency applies to documents saved from now on (Q-P23v).",
@@ -75546,6 +76018,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -75581,7 +76055,9 @@
         "tags": [
           "sales-tax"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "description": "Response {id, kind: item|group, name, description, rate (6 places; a group: the sum of its members), agencyId, agencyName, members? [{id, name, rate, agencyId, isActive}] (groups), legacyRate (a legacy item: the stored line rate it stands for, else null), isActive, inUse, updatedAt}. Omitted fields keep their values; memberIds sent replaces a group's members. The kind can't change; a legacy item's rate can't change (400 VALIDATION_ERROR); a legacy item may get or lose an agency. 404; 409 NAME_IN_USE, STALE. Rates are fractions written as strings with at most 6 places (\"0.088750\" = 8.875 %), 0 <= rate < 1; numbers are refused (400 VALIDATION_ERROR). Idempotency-Key. One sales tax per document (Q-P23d): an item, or a group of 1-10 items charged together; tax = round2(taxable base x combined rate) once, allocated to the members by largest remainder. A legacy item (made for a rate saved on documents before sales tax setup, or sent by a line taxRate) has no agency until one is set; its rate can't change. A changed rate or agency applies to documents saved from now on (Q-P23v).",
@@ -75687,6 +76163,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       }
     },
@@ -75734,6 +76212,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "deleteVoid",
+        "x-mcp-step": "setIdem",
         "x-stale": "state-guarded"
       }
     },
@@ -75855,7 +76335,9 @@
         "tags": [
           "sales-tax"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/sales-tax/payments": {
@@ -75908,7 +76390,9 @@
         "tags": [
           "sales-tax"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "description": "Response 201 {id, number, checkNumber, printStatus, total}. Posts a sales_tax_payment: per tax item Dr Sales Tax Payable (amount - adjustment; a credit when negative), each adjustment on its account (negative = credit), Cr bankAccountId for the total; zero lines left out. Owed per tax item of the agency = its tax rows counted on the company basis dated on or before throughDate + every live adjustment - every live paid and opening line, whatever their date (S1). lines omitted: every item at owed + its adjustments; sent: those items at those amounts, a line with amount null or absent at owed + its adjustments (computed by the engine; when paying, under the agency lock), so preview and pay agree on untyped lines. adjustments: amount signed (negative lowers what is paid, e.g. a timely-filing discount), on an income or expense account (400 ADJUSTMENT_ACCOUNT_INVALID), with a reason. A tax item not paid to the agency is 400 TAX_ITEM_NOT_FOR_AGENCY. expectedOwed (required): the owed total of the payment's lines as previewed (and lines[].expectedOwed per item when sent); checked under a lock on the agency, else 409 SALES_TAX_OWED_CHANGED {owed, lines}. 400 VALIDATION_ERROR, PAYMENT_TOTAL_NOT_POSITIVE, CHECK_NO_OR_PRINT_LATER (printLater with a checkNumber; a check with no checkNumber is printed later); 409 CHECK_NUMBER_IN_USE, RETRY. printLater queues the check (GET /checks/print-queue). A date on or before the closing date needs closingPassword. Idempotency-Key: a replay returns the same payment. No edit: void with POST /transactions/:id/void (owed comes back, the check leaves the queue).",
@@ -76074,6 +76558,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -76500,6 +76986,8 @@
           "sales-tax"
         ],
         "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -76535,7 +77023,9 @@
         "tags": [
           "sales-tax"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/sales-tax/payments/{id}/unlink": {
@@ -77873,7 +78363,9 @@
         "tags": [
           "tags"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "description": "409 TAG_NUMBER_EXISTS when another tag of the tenant has this tagNumber; 409 without code for a duplicate name.",
@@ -78096,6 +78588,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -78300,7 +78794,9 @@
         "tags": [
           "tags"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/tags/groups/reorder": {
@@ -78639,6 +79135,8 @@
           "tags"
         ],
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)",
         "x-stamp": "expectedUpdatedAt"
       }
@@ -78776,7 +79274,9 @@
         "tags": [
           "tags"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/tags/{id}": {
@@ -78968,7 +79468,9 @@
         "tags": [
           "tags"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "description": "tagNumber omitted keeps the stored number; \"\" or null clears it. 409 TAG_NUMBER_EXISTS when another tag of the tenant has this tagNumber; 409 without code for a duplicate name.",
@@ -79191,6 +79693,8 @@
           "tags"
         ],
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)",
         "x-stamp": "expectedUpdatedAt"
       }
@@ -79224,7 +79728,9 @@
         "tags": [
           "tags"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/tax-estimator/adjustment-types": {
@@ -100601,7 +101107,9 @@
         "tags": [
           "transactions"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "description": "Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. Response 201 `{transaction}`; a deposit adds `clearingWouldGoNegative` (boolean): true when Payments Clearing holds a net credit after posting. A journal entry (je-names-v1, je-number-v1, je-adjusting-v1, je-reversing-v1): every A/R or A/P line needs contactId (400 JE_AR_AP_NAME_REQUIRED), any number of such lines is allowed; with reverseOn the response carries `reversalTransactionId` and `reverseOn` of the reversing entry posted with it. A cash sale or credit memo (document-numbers-v1) adds `warnings` (duplicate-number warnings of a warnOnly request, else []); an idempotent replay (same Idempotency-Key) returns only `{transaction}`, without `warnings`: treat it as absent-safe.",
@@ -101074,6 +101582,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -101341,6 +101851,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "deleteVoid",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       },
       "get": {
@@ -101371,7 +101883,9 @@
         "tags": [
           "transactions"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "description": "Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. Response 200 `{transaction}`; a deposit adds `clearingWouldGoNegative` (boolean). A deposit edit on a transaction that is not a deposit is 404. A journal entry edit: reverseOn omitted keeps the automatic reversal on its stored date (re-posted there when the edit changes it), null removes it, a date moves or creates it; replacing or removing a reversal changed since it was created is 409 REVERSAL_EDITED. ledger-guards-v1: a deposit edit that sends a linked line (payment or vendor refund) back without its sourceTransactionId while keeping an unlinked line on that account is 409 DEPOSIT_LINKS_DROPPED (details.sourceTransactionIds); an expense edit of a printed check that changes its printed face (amount, payee, memo line, bank account, date) is 409 CHECK_PRINTED (details.checkNumber, printedAt, changedFields), edit it with PUT /checks/:id; a check keeps its own header tags. A finance-charge invoice keeps its client: a contactId change is 409 FINANCE_CHARGE_CLIENT_CHANGE; another invoice with a live payment or credit applied: 409 INVOICE_HAS_PAYMENTS (invoice-client-guard-v1). An entry cleared in a completed reconciliation keeps its date and balance-sheet lines: a change to either is 409 RECONCILED_TRANSACTION (details.action update, field txnDate | lines, reconciliationId, statementDate; reconcile-qa-v1).",
@@ -101853,6 +102367,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)",
         "x-stamp": "expectedUpdatedAt"
       }
@@ -101886,7 +102402,9 @@
         "tags": [
           "transactions"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/transactions/{id}/duplicate": {
@@ -101983,7 +102501,9 @@
         "tags": [
           "transactions"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/transactions/{id}/report.pdf": {
@@ -102085,6 +102605,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "deleteVoid",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       }
     },
@@ -102109,7 +102631,9 @@
         "tags": [
           "unit-sets"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "description": "Response 201 {unitSet}. Body {name, baseUnitName, baseUnitAbbreviation?, units: [{name, abbreviation?, factor}]}. units-of-measure-v1 (Q-P24i): a set has a base unit and other units, each factor = base units per unit, a decimal string above 0 with at most 6 places, at most 1,000,000 (400 VALIDATION_ERROR otherwise); unit names are unique in the set, the base unit included (400 VALIDATION_ERROR); set names unique in the company (409 DUPLICATE_NAME). Lines in a unit store baseQuantity = round4(quantity x factor), half away from zero. Record: {id, name, baseUnitName, baseUnitAbbreviation, isActive, units: [{id, name, abbreviation, factor (6-place string, base units per unit)}], inUse (an item names the set or a line names one of its units), updatedAt}.",
@@ -102222,6 +102746,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -102292,7 +102818,9 @@
         "tags": [
           "unit-sets"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "description": "Response {unitSet}. The set and its units are locked; expectedUpdatedAt (updatedAt as last read) that no longer matches is 409 STALE. units, when sent, is the whole list: kept units by id (an id not in the set is 400 VALIDATION_ERROR), new ones without; a unit left out is removed. A unit named on any transaction line keeps its factor and can not be removed, and a unit an item uses as its default purchase or sale unit can not be removed: 409 UNIT_IN_USE (Q-P24w; add a new unit instead). Names, abbreviations and isActive may change. units-of-measure-v1 (Q-P24i): a set has a base unit and other units, each factor = base units per unit, a decimal string above 0 with at most 6 places, at most 1,000,000 (400 VALIDATION_ERROR otherwise); unit names are unique in the set, the base unit included (400 VALIDATION_ERROR); set names unique in the company (409 DUPLICATE_NAME). Lines in a unit store baseQuantity = round4(quantity x factor), half away from zero. Record: {id, name, baseUnitName, baseUnitAbbreviation, isActive, units: [{id, name, abbreviation, factor (6-place string, base units per unit)}], inUse (an item names the set or a line names one of its units), updatedAt}.",
@@ -102405,6 +102933,8 @@
           "unit-sets"
         ],
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       }
     },
@@ -102820,7 +103350,9 @@
         "tags": [
           "vendor-credits"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "post": {
         "description": "Response 201 {credit}. Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. A credit dated on or before the closing date (for an edit, the old or the new date) needs closingPassword (or a staff overrideConfirmed): 423 TB_PERIOD_LOCKED, 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT (ap-closing-v1). Lines take itemId, quantity, unitPrice, tagId and contactId as bill lines do (bill-lines-v1); isBillable may only be false or absent. draftAttachmentId: relinked (attachable type \"vendor_credit\") in the same database transaction.",
@@ -103000,6 +103532,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -103032,7 +103566,9 @@
         "tags": [
           "vendor-credits"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       }
     },
     "/api/v1/vendor-credits/{id}": {
@@ -103066,7 +103602,9 @@
         "tags": [
           "vendor-credits"
         ],
-        "x-lan": "workstation"
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
       },
       "put": {
         "description": "Response 200 {credit} as committed. Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. A credit dated on or before the closing date (for an edit, the old or the new date) needs closingPassword (or a staff overrideConfirmed): 423 TB_PERIOD_LOCKED, 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT (ap-closing-v1). Lines take itemId, quantity, unitPrice, tagId and contactId as bill lines do (bill-lines-v1); isBillable may only be false or absent. Refused while a bill payment applies it or a deposit refunds it: 409 CREDIT_APPLIED (details.applications, details.refundDepositIds). expectedUpdatedAt: mismatch 409 STALE (details.updatedAt). The open balance is recomputed.",
@@ -103255,6 +103793,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       }
     },
@@ -103333,6 +103873,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
+        "x-mcp": "deleteVoid",
+        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)"
       }
     },

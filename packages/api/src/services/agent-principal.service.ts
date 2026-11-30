@@ -34,6 +34,8 @@ export type AgentRole = typeof AGENT_ROLES[number];
 
 export interface MintAgentInput {
   name: string;
+  /** U-299 (S10): the one company the connection works in (the minting Admin's current company). */
+  companyId: string;
   role: AgentRole;
   /** A permission template of this company; needs role 'bookkeeper' (the template-driven role). */
   templateId?: string | null;
@@ -42,6 +44,8 @@ export interface MintAgentInput {
 export interface AgentConnection {
   id: string;
   name: string;
+  /** U-299: the company the connection is bound to; null for one minted before (403 MCP_OFF unbound). */
+  companyId: string | null;
   role: string;
   templateId: string | null;
   isActive: boolean;
@@ -113,6 +117,8 @@ export async function mintAgentPrincipal(
       // Never replayed for an agent (the role is read live); fail closed if anything ever does.
       role: 'readonly',
       scopes: 'read',
+      // U-299 (S10): every request of the connection runs in this company (services/agent-gate.ts).
+      allowedCompanies: input.companyId,
     }).returning();
     if (!key) throw AppError.internal('Failed to create the AI connection');
     await auditLog(tenantId, 'create', 'mcp_connection', user.id, null,
@@ -124,6 +130,7 @@ export async function mintAgentPrincipal(
     connection: {
       id: result.user.id,
       name: input.name,
+      companyId: input.companyId,
       role: input.role,
       templateId: input.templateId ?? null,
       isActive: true,
@@ -139,16 +146,16 @@ export async function mintAgentPrincipal(
 export async function listAgentConnections(tenantId: string): Promise<AgentConnection[]> {
   const rows = await db.execute<{
     id: string; name: string | null; role: string; template_id: string | null; is_active: boolean;
-    key_prefix: string | null; last_used_at: Date | null; created_at: Date | null;
+    key_prefix: string | null; last_used_at: Date | null; created_at: Date | null; company_id: string | null;
   }>(sql`
     SELECT u.id, u.display_name AS name, COALESCE(uta.role, u.role) AS role, up.template_id,
       (uta.is_active AND COALESCE(u.is_active, true) AND COALESCE(k.is_active, false)) AS is_active,
-      k.key_prefix, k.last_used_at, u.created_at
+      k.key_prefix, k.last_used_at, u.created_at, k.allowed_companies AS company_id
     FROM user_tenant_access uta
     JOIN users u ON u.id = uta.user_id AND u.user_type = 'agent'
     LEFT JOIN user_permissions up ON up.tenant_id = uta.tenant_id AND up.user_id = u.id
     LEFT JOIN LATERAL (
-      SELECT key_prefix, last_used_at, is_active FROM api_keys
+      SELECT key_prefix, last_used_at, is_active, allowed_companies FROM api_keys
       WHERE user_id = u.id AND tenant_id = uta.tenant_id ORDER BY created_at DESC LIMIT 1
     ) k ON true
     WHERE uta.tenant_id = ${tenantId}
@@ -156,6 +163,7 @@ export async function listAgentConnections(tenantId: string): Promise<AgentConne
   return rows.rows.map((r) => ({
     id: r.id,
     name: r.name ?? '',
+    companyId: r.company_id ?? null,
     role: r.role,
     templateId: r.template_id ?? null,
     isActive: r.is_active === true,
