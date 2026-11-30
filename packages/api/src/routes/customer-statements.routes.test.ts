@@ -185,6 +185,9 @@ describe('customer-statement-send-v1 (U-140)', () => {
     const gone = await db.execute(sql`SELECT to_regclass('public.customer_statements') AS t`);
     expect((gone.rows[0] as { t: string | null }).t).toBeNull();
     await run_('0250_customer_statements.sql');
+    // Later migrations that change these tables, so the shared test database stays at the current schema
+    // (0295: the Outbox origin / action_id columns, A11 security review 2).
+    await run_('0295_outbox_origin.sql');
     const back = await db.execute(sql`SELECT to_regclass('public.customer_statements') AS t`);
     expect((back.rows[0] as { t: string | null }).t).not.toBeNull();
   });
