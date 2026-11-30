@@ -227,14 +227,19 @@ export async function bindAgentWrite(req: Request, route: McpAgentRoute): Promis
 }
 
 /** After multer: a multipart step's file must be the one proposed (409 MCP_ACTION_MISMATCH body). */
-export function assertAgentFileStep(req: Request, file: Buffer | undefined): void {
+export function assertAgentFileStep(req: Request, file: Buffer | undefined, originalName?: string): void {
   if (!req.mcpStep || req.mcpExpectedFileSha256 === undefined) return;
   const sha = crypto.createHash('sha256').update(file ?? Buffer.alloc(0)).digest('hex');
-  // E2/S2: the form fields (where the file goes) are bound with the bytes.
+  // E2/S2: the form fields (where the file goes) are bound with the bytes. Security review 2 (M5): a repeated
+  // field (multer gives an array) is refused, and the file name is bound too.
   const fields: Record<string, string> = {};
   const body = (req.body ?? {}) as Record<string, unknown>;
-  for (const [k, v] of Object.entries(body)) fields[k] = typeof v === 'string' ? v : JSON.stringify(v);
-  if (multipartSha(fields, sha) !== req.mcpExpectedFileSha256) throw mismatch('body');
+  for (const [k, v] of Object.entries(body)) {
+    if (typeof v !== 'string') throw mismatch('body', { detail: 'field_not_single' });
+    fields[k] = v;
+  }
+  const name = originalName ?? (req as Request & { file?: { originalname?: string } }).file?.originalname ?? '';
+  if (multipartSha(fields, sha, name) !== req.mcpExpectedFileSha256) throw mismatch('body');
 }
 
 // ── Recording ────────────────────────────────────────────────────────

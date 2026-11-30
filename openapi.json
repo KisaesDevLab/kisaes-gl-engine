@@ -49984,7 +49984,8 @@
                                     {
                                       "type": "null"
                                     }
-                                  ]
+                                  ],
+                                  "description": "The upload's file name; required for an upload (400 MCP_BAD_STEP file_name) and bound with the bytes and fields: the upload must carry exactly this name (security review 2 M5)."
                                 },
                                 "sha256": {
                                   "description": "SHA-256 of the file bytes",

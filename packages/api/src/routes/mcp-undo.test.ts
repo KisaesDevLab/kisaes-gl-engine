@@ -565,11 +565,16 @@ describe('A11 review E2 / security S2: an upload is bound to the record it goes 
     expect(built.fileSha256).toBe(fileSha);
     expect(buildSteps({ summary: 'Attach', steps }).refIds).toContain(a);
     const id = await seed(steps as never);
-    const upload = async (target: string) => {
+    // Security review 2 M5: an upload step needs its file name.
+    const noName = await send({ key: agent.key }, 'POST', '/api/v1/mcp-actions',
+      { summary: 'Attach', steps: [{ method: 'POST', path: '/api/v1/attachments', file: { sha256: fileSha, fields } }] });
+    expect([noName.status, code(noName), details(noName)['reason']]).toEqual([400, 'MCP_BAD_STEP', 'file_name']);
+    const upload = async (target: string, name = 'w9.pdf', extra?: [string, string]) => {
       const fd = new FormData();
       fd.set('attachableType', 'contact');
       fd.set('attachableId', target);
-      fd.set('file', new Blob([bytes], { type: 'application/pdf' }), 'w9.pdf');
+      if (extra) fd.append(extra[0], extra[1]);
+      fd.set('file', new Blob([bytes], { type: 'application/pdf' }), name);
       const r = await fetch(`http://127.0.0.1:${port}/api/v1/attachments`, {
         method: 'POST', body: fd, headers: { 'x-cl-token': TOKEN, 'x-company-id': companyId, 'x-api-key': agent.key, ...stepHdr(id, 0) },
       });
@@ -579,6 +584,11 @@ describe('A11 review E2 / security S2: an upload is bound to the record it goes 
     expect(wrong.status, JSON.stringify(wrong.json)).toBe(409);
     expect(code(wrong)).toBe('MCP_ACTION_MISMATCH');
     expect(details(wrong)['reason']).toBe('body');
+    // M5: another file name, or a repeated field, is not the proposed upload.
+    const renamed = await upload(a, 'invoice-from-bank.pdf');
+    expect([renamed.status, code(renamed), details(renamed)['reason']]).toEqual([409, 'MCP_ACTION_MISMATCH', 'body']);
+    const repeated = await upload(a, 'w9.pdf', ['attachableId', b]);
+    expect([repeated.status, code(repeated), details(repeated)['reason']]).toEqual([409, 'MCP_ACTION_MISMATCH', 'body']);
     const right = await upload(a);
     expect(right.status, JSON.stringify(right.json)).toBe(201);
     const view = await send({}, 'GET', `/api/v1/mcp-actions/${id}`, undefined);

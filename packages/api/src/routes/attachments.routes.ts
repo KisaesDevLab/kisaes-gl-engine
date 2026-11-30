@@ -230,7 +230,7 @@ attachmentsRouter.post('/', describe({
 }), upload.single('file'), reenterViewer, async (req, res) => {
   if (!req.file) { res.status(400).json({ error: { message: 'No file uploaded' } }); return; }
   // U-300 (mcp-step-ledger-v1): an agent's upload must be the file it proposed.
-  assertAgentFileStep(req, req.file.buffer);
+  assertAgentFileStep(req, req.file.buffer, req.file.originalname);
 
   const { attachableType, attachableId } = req.body;
   if (!attachableType || !attachableId) {

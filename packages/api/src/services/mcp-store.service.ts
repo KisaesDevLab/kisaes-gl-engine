@@ -519,10 +519,15 @@ export interface ProposeStepInput {
  * attachableId, ...) together with the file bytes' hash. A step stored before
  * this (no fileSha256) can never match, so it is refused rather than applied
  * to a record chosen at apply time.
+ *
+ * Security review 2 (M5), version 2: the file name is bound too
+ * (`{"v":2,"fields":[...],"file":"<sha>","name":"<file name>"}`); the upload
+ * must carry exactly the proposed name. A step stored with version 1 no
+ * longer matches (409 MCP_ACTION_MISMATCH body; propose it again).
  */
-export function multipartSha(fields: Readonly<Record<string, string>>, fileSha256: string): string {
+export function multipartSha(fields: Readonly<Record<string, string>>, fileSha256: string, fileName: string): string {
   const sorted = Object.keys(fields).sort().map((k) => [k, fields[k]]);
-  return sha256Hex(Buffer.from(JSON.stringify({ v: 1, fields: sorted, file: fileSha256 }), 'utf8'));
+  return sha256Hex(Buffer.from(JSON.stringify({ v: 2, fields: sorted, file: fileSha256, name: fileName }), 'utf8'));
 }
 
 export interface ProposeInput {
@@ -586,13 +591,15 @@ export function buildSteps(input: ProposeInput): { steps: StoredStep[]; classes:
     if (s.file) {
       if (s.body != null) throw badStep(i, 'body_and_file');
       if (!SHA_RE.test(s.file.sha256)) throw badStep(i, 'file_sha');
+      // M5: the file name is bound with the bytes and the fields.
+      if (typeof s.file.name !== 'string' || s.file.name.length === 0) throw badStep(i, 'file_name');
       contentType = 'multipart';
       fileSha256 = s.file.sha256.toLowerCase();
       fileFields = { ...(s.file.fields ?? {}) };
       // The record the file lands on is part of what is accepted (and of the visibility check).
       collectIds(fileFields, all, accounts);
-      bodySha256 = multipartSha(fileFields, fileSha256);
-      fileName = s.file.name ?? null;
+      fileName = s.file.name;
+      bodySha256 = multipartSha(fileFields, fileSha256, fileName);
     } else if (s.body != null && s.body.length > 0) {
       // Security review 2 SF2: one value per key at every level (JSON.parse keeps the last; a review may show the first).
       const scan = scanJsonKeys(s.body);
