@@ -163,3 +163,44 @@ it('a customer with no email on record cannot be mailed by an AI connection', as
   const id = await makeDoc(FORMS[0]!);
   expect(await refusal(asAgent(() => queue(FORMS[0]!, id, msg())))).toEqual([400, 'MCP_EMAIL_RECIPIENTS', 'not_on_record']);
 });
+
+describe('A11 last gaps: an address an AI connection set is not mailed until a person reviews it', () => {
+  const contactsSvc = () => import('../services/contacts.service.js');
+  const setEmailAs = async (email: string, action: string | null) => {
+    const svc = await contactsSvc();
+    const run = () => svc.update(c.tenantId, c.customer, { email } as never, c.userId, c.companyId);
+    if (action === null) return run();
+    return runWithPrincipal({ kind: 'agent', userId: connectionId, origin: agentOrigin(connectionId), actionId: action, step: null }, run);
+  };
+  afterEach(async () => { await db.execute(sql`DELETE FROM mcp_actions WHERE connection_id = ${connectionId}`); });
+
+  it('refuses address_set_by_ai after an unreviewed agent edit; a person saving the contact clears it', async () => {
+    await setEmailAs('new@bluestem.example', crypto.randomUUID());
+    const id = await makeDoc(FORMS[0]!);
+    expect(await refusal(asAgent(() => queue(FORMS[0]!, id, msg({ to: ['new@bluestem.example'] })))))
+      .toEqual([400, 'MCP_EMAIL_RECIPIENTS', 'address_set_by_ai']);
+    // the statement path uses the same check
+    const sid = await makeDoc(FORMS[3]!);
+    expect(await refusal(asAgent(() => queue(FORMS[3]!, sid, msg({ to: ['new@bluestem.example'] })))))
+      .toEqual([400, 'MCP_EMAIL_RECIPIENTS', 'address_set_by_ai']);
+    // a person is unaffected
+    expect((await queue(FORMS[0]!, id, msg({ to: ['new@bluestem.example'] }))).queuedByAi).toBeNull();
+    // a person saves the contact (any change): the agent may mail it
+    const svc = await contactsSvc();
+    await svc.update(c.tenantId, c.customer, { phone: '555-0100' } as never, c.userId, c.companyId);
+    expect((await asAgent(() => queue(FORMS[0]!, id, msg({ to: ['new@bluestem.example'] })))).queuedByAi).toEqual({ connectionId, actionId });
+  });
+
+  it('an agent edit a person accepted is not refused; an agent edit that leaves the address alone does not count', async () => {
+    const accepted = crypto.randomUUID();
+    await db.execute(sql`INSERT INTO mcp_actions (id, tenant_id, company_id, connection_id, status, classes, summary, steps, payload, payload_sha256, accepted_by, accepted_at)
+      VALUES (${accepted}, ${c.tenantId}, ${c.companyId}, ${connectionId}, 'done', ARRAY['edit']::text[], 'Edit', '[]'::jsonb, '{}', ${'0'.repeat(64)}, ${c.userId}, now())`);
+    await setEmailAs('ok@bluestem.example', accepted);
+    // a later unreviewed agent edit that does not touch the address
+    const svc = await contactsSvc();
+    await runWithPrincipal({ kind: 'agent', userId: connectionId, origin: agentOrigin(connectionId), actionId: crypto.randomUUID(), step: null },
+      () => svc.update(c.tenantId, c.customer, { phone: '555-0101' } as never, c.userId, c.companyId));
+    const id = await makeDoc(FORMS[0]!);
+    expect((await asAgent(() => queue(FORMS[0]!, id, msg({ to: ['ok@bluestem.example'] })))).queuedByAi).toEqual({ connectionId, actionId });
+  });
+});

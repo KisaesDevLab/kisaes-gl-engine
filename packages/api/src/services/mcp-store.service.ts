@@ -810,6 +810,40 @@ async function readBefore(tx: Tx, tenantId: string, companyId: string, reader: B
   return JSON.stringify(out);
 }
 
+/**
+ * Contact routes an agent may write and the email address fields their body
+ * can carry (shared createContactSchema / updateContactSchema: `email` only;
+ * contacts have no billing or secondary address field, and no agent-reachable
+ * document route sets a per-document recipient).
+ */
+export const CONTACT_EMAIL_ROUTES: Readonly<Record<string, readonly string[]>> = {
+  'POST /api/v1/contacts': ['email'],
+  'PUT /api/v1/contacts/{id}': ['email'],
+};
+
+/** True when a step creates a contact with an email address or changes a contact's address. */
+export async function setsContactEmail(tx: Tx, tenantId: string, steps: readonly StoredStep[]): Promise<boolean> {
+  for (const s of steps) {
+    // The template is the agent rule's pattern, method included.
+    const fields = CONTACT_EMAIL_ROUTES[s.template];
+    if (!fields || !s.body) continue;
+    let body: Record<string, unknown>;
+    try { body = JSON.parse(s.body) as Record<string, unknown>; } catch { continue; }
+    const norm = (v: unknown) => (typeof v === 'string' ? v.trim().toLowerCase() : v == null ? '' : String(v));
+    for (const f of fields) {
+      if (!Object.prototype.hasOwnProperty.call(body, f)) continue;
+      const next = norm(body[f]);
+      if (s.method === 'POST') { if (next !== '') return true; continue; }
+      const id = s.path.split('?')[0]!.split('/').filter((x) => x.length > 0).pop() ?? '';
+      // A step-ref id ({stepN}) names a contact made earlier in this change.
+      if (!UUID_RE.test(id)) return true;
+      const r = await tx.execute<{ email: string | null }>(sql`SELECT email FROM contacts WHERE tenant_id = ${tenantId} AND id = ${id}`);
+      if (norm(r.rows[0]?.email ?? null) !== next) return true;
+    }
+  }
+  return false;
+}
+
 export async function propose(req: Request, input: ProposeInput): Promise<ActionView> {
   const tenantId = req.tenantId;
   const companyId = req.agentCompanyId ?? req.companyId;
@@ -836,7 +870,11 @@ export async function propose(req: Request, input: ProposeInput): Promise<Action
       status = 'refused';
       refusedReason = 'not_reversible';
     } else {
-      status = built.classes.some((c) => reviewOn(settings, c)) ? 'waiting' : 'accepted';
+      // A11 last gaps: a change to a contact's email address always waits for
+      // a person, whatever the review switches say (an address an agent set
+      // could then receive mail the agent queues).
+      status = built.classes.some((c) => reviewOn(settings, c)) || await setsContactEmail(tx, tenantId, built.steps)
+        ? 'waiting' : 'accepted';
     }
     if (status === 'waiting') {
       const n = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM mcp_actions

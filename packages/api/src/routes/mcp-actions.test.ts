@@ -423,3 +423,30 @@ describe('apply, fail, restore, revoke', () => {
     expect([code(after), details(after)['reason']]).toEqual(['MCP_OFF', 'revoked']);
   });
 });
+
+describe('A11 last gaps: a contact email change always waits for a person', () => {
+  it('with Create and Edit review off: an email on create or a changed email on edit waits; other changes are accepted', async () => {
+    const a = await mintAgent('Email agent');
+    await setSettings({ ...ALL_ON, review: { create: false, edit: false, sendPrint: false } });
+    const made = await call('POST', '/api/v1/contacts', { contactType: 'customer', displayName: `Cust ${crypto.randomUUID().slice(0, 6)}`, email: 'ap@cust.example' });
+    expect(made.status, JSON.stringify(made.json)).toBe(201);
+    const cid = String(made.json['contact']?.id ?? made.json['id']);
+    const status = async (steps: unknown[]) => {
+      const r = await propose(a, steps, 'Contact change');
+      expect(r.status, JSON.stringify(r.json)).toBe(201);
+      return r.json['action'].status as string;
+    };
+    const put = (body: Record<string, unknown>) => ({ method: 'PUT', path: `/api/v1/contacts/${cid}`, body: JSON.stringify(body) });
+    expect(await status([contactStep()])).toBe('accepted');
+    expect(await status([{ method: 'POST', path: '/api/v1/contacts', body: JSON.stringify({ contactType: 'customer', displayName: 'With mail', email: 'x@evil.example' }) }])).toBe('waiting');
+    expect(await status([{ method: 'POST', path: '/api/v1/contacts', body: JSON.stringify({ contactType: 'customer', displayName: 'Blank mail', email: '' }) }])).toBe('accepted');
+    expect(await status([put({ phone: '555-0100' })])).toBe('accepted');
+    expect(await status([put({ email: 'AP@cust.example ' })])).toBe('accepted');
+    expect(await status([put({ email: 'x@evil.example' })])).toBe('waiting');
+    expect(await status([put({ email: null })])).toBe('waiting');
+    // an edit of a contact made earlier in the same change
+    expect(await status([contactStep(), { method: 'PUT', path: '/api/v1/contacts/{step:0}', body: JSON.stringify({ email: 'y@evil.example' }) }])).toBe('waiting');
+    // reject what waits so later tests start clean
+    await q(`UPDATE mcp_actions SET status = 'rejected' WHERE connection_id = $1 AND status = 'waiting'`, [a.id]);
+  });
+});

@@ -2045,7 +2045,10 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * with the Q-328 starting values. The agent gate adds 403 MCP_OFF reasons switched_off ({class} for a class switch) and
    * unconfirmed. POST /mcp-actions (agent): {summary, steps:[{method, path, body?|file?}], before?} -> 201 {action}; the engine
    * picks refused (refusedReason switched_off | not_available), waiting (review on) or accepted; 256 KB, 50 steps, 200 waiting
-   * per connection (429 MCP_TOO_MANY_WAITING). action.payload is engine-built text and payloadSha256 its SHA-256; each step
+   * per connection (429 MCP_TOO_MANY_WAITING). A11 last gaps: a step that creates a contact with a non-blank `email` or
+   * changes a contact's `email` (POST /contacts, PUT /contacts/{id}; case and spaces ignored) always waits, whatever the review
+   * switches say; an agent-queued email to an address an AI connection last changed without a person's accept (and no later
+   * person save of the contact) is 400 MCP_EMAIL_RECIPIENTS reason address_set_by_ai. action.payload is engine-built text and payloadSha256 its SHA-256; each step
    * keeps its route template, class, stepKind and bodySha256. GET /mcp-actions (tabs waiting | attention | done | rejected,
    * 200 per page) and GET /mcp-actions/{id}: a person sees the company, an agent its own rows; rows touching an account hidden
    * from the viewer are hidden:true with no summary or steps. Session only: claim (waiting -> claimed, refresh; 30 min idle
