@@ -74,8 +74,6 @@ import { liveDepositsForSource, recomputeVendorCreditBalance } from './deposit-l
 const Decimal = DecimalLib.default || DecimalLib;
 type Dec = InstanceType<typeof Decimal>;
 
-export const TXN_REINSTATE_CAPABILITY = 'txn-reinstate-v1';
-
 export type ReinstateCode =
   | 'REINSTATE_CONFLICT' | 'REINSTATE_NUMBER_TAKEN' | 'REINSTATE_LINKED' | 'REINSTATE_UNSUPPORTED' | 'REINSTATE_TAX_PAID';
 

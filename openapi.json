@@ -105428,6 +105428,30 @@
         "x-lan": "workstation"
       }
     },
+    "/api/v1/transactions/reinstate-support": {
+      "get": {
+        "description": "Response {unsupportedTypes: [{txnType, reason}], conditions: [{code, reason, text}]}: the transaction types POST /transactions/{id}/reinstate always refuses (409 REINSTATE_UNSUPPORTED {reason: type}), and the refusals that depend on the transaction (code and details.reason). A type not listed can be reinstated unless a condition applies.",
+        "operationId": "get_api_v1_transactions_reinstate_support",
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "What reinstate refuses (txn-reinstate-v1)",
+        "tags": [
+          "transactions"
+        ],
+        "x-lan": "workstation"
+      }
+    },
     "/api/v1/transactions/report-plan": {
       "get": {
         "operationId": "get_api_v1_transactions_report_plan",
@@ -106191,6 +106215,81 @@
           "transactions"
         ],
         "x-lan": "workstation"
+      }
+    },
+    "/api/v1/transactions/{id}/reinstate": {
+      "post": {
+        "description": "Puts the transaction back exactly as it stood before its void or delete: status posted, its lines and balances, and what the void released (deposit links, bill payment applications, billable lines, a queued check, bank lines flagged Entry voided), or refuses with nothing changed: 409 REINSTATE_UNSUPPORTED {reason: type|inventory|finance_charge|sales_tax|deleted_void|no_record}, REINSTATE_LINKED {reason: applications|deposit|billed_costs|auto_reversal|drafts}, REINSTATE_TAX_PAID, REINSTATE_NUMBER_TAKEN {checkNumber|txnNumber, transactionId}, REINSTATE_CONFLICT {reason: changed|not_removed}. GET /transactions/reinstate-support lists the types always refused. Closing date as for void (423 TB_PERIOD_LOCKED, closingPassword). Session only. Response {transaction}.",
+        "operationId": "post_api_v1_transactions_by_id_reinstate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "closingPassword": {
+                    "description": "closing-date password (closing-password-v1); never stored or echoed",
+                    "type": "string"
+                  },
+                  "expectedUpdatedAt": {
+                    "description": "the transaction's updatedAt as last read (U-291); a mismatch is 409 STALE",
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "description": "why it is put back; kept in the audit row",
+                    "maxLength": 500,
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Reinstate a voided or deleted transaction (txn-reinstate-v1)",
+        "tags": [
+          "transactions"
+        ],
+        "x-idempotency": true,
+        "x-lan": "workstation",
+        "x-stale": "stale(updatedAt)",
+        "x-stamp": "expectedUpdatedAt"
       }
     },
     "/api/v1/transactions/{id}/related": {

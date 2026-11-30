@@ -2070,4 +2070,17 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * would make and the cleared balance / difference for a set of ticks, exact strings.
    */
   'mcp-step-ledger-v1',
+  /**
+   * U-301 (ClientLedger A11, Q-331; no migration: journal_lines.is_void_reversal is 0112). POST /transactions/{id}/reinstate
+   * (session only; agents refused; the void's permissions, or the delete's for a deleted entry; closing date as void;
+   * Idempotency-Key; expectedUpdatedAt) puts a voided or soft-deleted transaction back: status posted, a flagged
+   * (is_void_reversal) copy of each of its own lines and its balances, and what the void released (deposit links, bill
+   * payment applications, billable lines, a queued check, bank lines flagged Entry voided), or refuses with nothing changed:
+   * 409 REINSTATE_UNSUPPORTED | REINSTATE_LINKED | REINSTATE_TAX_PAID | REINSTATE_NUMBER_TAKEN | REINSTATE_CONFLICT
+   * {reason}. On a posted entry flagged lines net to zero by account; the register, its summary and the reconciliation
+   * worksheet leave them out; a later void reverses only the entry's own lines. GET /transactions/reinstate-support:
+   * {unsupportedTypes: [{txnType, reason}], conditions: [{code, reason, text}]}. With this capability MCP Delete/Void can
+   * be switched on (deleteVoidAvailable true) and Delete/Void proposals are no longer refused not_available.
+   */
+  'txn-reinstate-v1',
 ];

@@ -269,6 +269,8 @@ async function eligibleNewLineIds(
     JOIN transactions t ON t.id = jl.transaction_id
     WHERE jl.tenant_id = ${tenantId} AND jl.account_id = ${recon.accountId}
       AND t.status = 'posted'
+      -- A reinstated entry's flagged lines (U-301) net to zero; never worksheet rows.
+      AND jl.is_void_reversal = false
       AND (${recon.includeLaterLines === true} OR t.txn_date <= ${recon.statementDate})
       AND NOT EXISTS (
         SELECT 1 FROM reconciliation_lines rl
