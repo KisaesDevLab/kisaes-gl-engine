@@ -2048,7 +2048,11 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * per connection (429 MCP_TOO_MANY_WAITING). A11 last gaps: a step that creates a contact with a non-blank `email` or
    * changes a contact's `email` (POST /contacts, PUT /contacts/{id}; case and spaces ignored) always waits, whatever the review
    * switches say; an agent-queued email to an address an AI connection last changed without a person's accept (and no later
-   * person save of the contact) is 400 MCP_EMAIL_RECIPIENTS reason address_set_by_ai. action.payload is engine-built text and payloadSha256 its SHA-256; each step
+   * person save of the contact) is 400 MCP_EMAIL_RECIPIENTS reason address_set_by_ai. The engine-built `before` of a bill,
+   * vendor credit, invoice or credit memo edit holds its form lines only (no A/P, A/R, sales tax or derived costing lines),
+   * each with `amount` (its debit or credit), money as decimal strings of at least 2 places, quantities without trailing
+   * zeros. Agent reads also null whole-page text keys (fullText, pageText, extractedText, ...) and mask scalar bankAccount
+   * and iban as <field>Last4. action.payload is engine-built text and payloadSha256 its SHA-256; each step
    * keeps its route template, class, stepKind and bodySha256. GET /mcp-actions (tabs waiting | attention | done | rejected,
    * 200 per page) and GET /mcp-actions/{id}: a person sees the company, an agent its own rows; rows touching an account hidden
    * from the viewer are hidden:true with no summary or steps. Session only: claim (waiting -> claimed, refresh; 30 min idle

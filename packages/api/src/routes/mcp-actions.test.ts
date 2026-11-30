@@ -503,3 +503,47 @@ describe('A11 last gaps: document reads an agent may make carry no OCR text, tax
     expect(human.json['draft'].fields.fullText).toBe(SECRET);
   });
 });
+
+describe('A11 last gaps: the engine-built before of a bill or invoice edit holds the document lines only', () => {
+  it('bill line amount edit and invoice quantity edit: before lines match the edit body, no A/P, A/R or tax lines', async () => {
+    const a = await mintAgent('Doc editor');
+    await setSettings({ ...ALL_ON });
+    const acct = async (type: string) => (await q<{ id: string }>(`SELECT id FROM accounts WHERE tenant_id = $1 AND account_type = $2 AND is_active
+      ORDER BY account_number NULLS LAST LIMIT 1`, [tenantId, type]))[0]!.id;
+    const expense = await acct('expense');
+    const income = await acct('revenue').catch(async () => acct('income'));
+    const mk = async (contactType: string) => {
+      const r = await call('POST', '/api/v1/contacts', { contactType, displayName: `${contactType} ${crypto.randomUUID().slice(0, 6)}` });
+      expect(r.status, JSON.stringify(r.json)).toBe(201);
+      return String(r.json['contact']?.id ?? r.json['id']);
+    };
+    const vendor = await mk('vendor');
+    const customer = await mk('customer');
+    const bill = await call('POST', '/api/v1/bills', { contactId: vendor, txnDate: '2026-11-02', dueDate: '2026-12-02',
+      lines: [{ accountId: expense, amount: '100.00', description: 'Parts' }, { accountId: expense, amount: '25.50', description: 'Freight' }] });
+    expect(bill.status, JSON.stringify(bill.json)).toBe(201);
+    const billId = String((bill.json['bill'] ?? bill.json['transaction'] ?? bill.json)['id']);
+    const inv = await call('POST', '/api/v1/invoices', { contactId: customer, txnDate: '2026-11-02', dueDate: '2026-12-02',
+      lines: [{ accountId: income, description: 'Consulting', quantity: '2', unitPrice: '50.00' }, { accountId: income, description: 'Setup', quantity: '1', unitPrice: '10.00' }] });
+    expect(inv.status, JSON.stringify(inv.json)).toBe(201);
+    const invId = String((inv.json['invoice'] ?? inv.json['transaction'] ?? inv.json)['id']);
+
+    const beforeOf = async (steps: unknown[]) => {
+      const r = await propose(a, steps, 'Edit a document');
+      expect(r.status, JSON.stringify(r.json)).toBe(201);
+      const row = (await q<{ before_text: string | null }>('SELECT before_text FROM mcp_actions WHERE id = $1', [r.json['action'].id]))[0]!;
+      await q(`UPDATE mcp_actions SET status = 'rejected' WHERE id = $1`, [r.json['action'].id]);
+      return JSON.parse(row.before_text ?? 'null') as Record<string, any>;
+    };
+    const billBody = { contactId: vendor, txnDate: '2026-11-02', dueDate: '2026-12-02',
+      lines: [{ accountId: expense, amount: '120.00', description: 'Parts' }, { accountId: expense, amount: '25.50', description: 'Freight' }] };
+    const b = await beforeOf([{ method: 'PUT', path: `/api/v1/bills/${billId}`, body: JSON.stringify(billBody) }]);
+    expect(b['lines']).toEqual([{ accountId: expense, amount: '100.00', description: 'Parts' }, { accountId: expense, amount: '25.50', description: 'Freight' }]);
+    expect(b['contactId']).toBe(vendor);
+
+    const invBody = { contactId: customer, txnDate: '2026-11-02', dueDate: '2026-12-02',
+      lines: [{ accountId: income, description: 'Consulting', quantity: '3', unitPrice: '50.00' }, { accountId: income, description: 'Setup', quantity: '1', unitPrice: '10.00' }] };
+    const i = await beforeOf([{ method: 'PUT', path: `/api/v1/invoices/${invId}`, body: JSON.stringify(invBody) }]);
+    expect(i['lines']).toEqual([{ accountId: income, description: 'Consulting', quantity: '2', unitPrice: '50.00' }, { accountId: income, description: 'Setup', quantity: '1', unitPrice: '10.00' }]);
+  });
+});
