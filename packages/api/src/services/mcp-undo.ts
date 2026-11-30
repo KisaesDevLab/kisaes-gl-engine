@@ -57,6 +57,8 @@ export interface ReversalCtx {
   userId: string;
   kind: ReversalKind;
   route: string;
+  /** The reversal route's family (an edit reversal records only on its own write). */
+  family?: Family;
   marks: ReversalMark[];
   /** Record only after a 2xx whose body passes this (feed undo answers 200 with failures). */
   resultCheck?: (body: unknown) => boolean;
@@ -317,7 +319,7 @@ export async function bindAgentCompensation(req: Request): Promise<void> {
     throw mismatch('path');
   }
   bindReversal(req, {
-    actionId: row.id, tenantId: req.tenantId, userId: req.userId, kind: 'compensation', route: route.def.pattern, marks,
+    actionId: row.id, tenantId: req.tenantId, userId: req.userId, kind: 'compensation', route: route.def.pattern, family: route.def.family, marks,
     ...(route.def.family === 'feedUndo' ? { resultCheck: feedUndoOk } : {}),
   });
   setPrincipalActionId(req, row.id);
@@ -355,10 +357,46 @@ export async function bindHumanReversal(req: Request): Promise<void> {
     if (already) throw alreadyReversed();
     throw mismatch('path');
   }
+  if (route.def.family === 'edit') assertEditRestoreBody(req, row, marks);
   bindReversal(req, {
-    actionId: row.id, tenantId: req.tenantId, userId: req.userId, kind: 'undo', route: route.def.pattern, marks,
+    actionId: row.id, tenantId: req.tenantId, userId: req.userId, kind: 'undo', route: route.def.pattern, family: route.def.family, marks,
     ...(route.def.family === 'feedUndo' ? { resultCheck: feedUndoOk } : {}),
   });
+}
+
+/**
+ * A11 review B1: a person's undo of an edit is the edit route itself, sent
+ * with the record as it was before the change (`before`, the edit body's own
+ * shape) and the record's current stamp. The body must be a JSON object that
+ * carries `expectedUpdatedAt` and every field the change's edit step set
+ * (undoing an inactivate through PUT needs `isActive: true`). Fields the
+ * route does not take are refused by validate() (unknown_fields). Anything
+ * else is 400 MCP_UNDO_EDIT_BODY {missing}: a 200 that restored nothing is
+ * never recorded as an undo.
+ */
+function assertEditRestoreBody(req: Request, row: BindRow, marks: readonly ReversalMark[]): void {
+  const body = req.body as Record<string, unknown> | undefined;
+  const refuse = (missing: string[]) => AppError.badRequest(
+    'Send the record as it was before the change, with its current updatedAt as expectedUpdatedAt.', 'MCP_UNDO_EDIT_BODY', { missing });
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw refuse(['body']);
+  const missing = new Set<string>();
+  if (typeof body['expectedUpdatedAt'] !== 'string') missing.add('expectedUpdatedAt');
+  for (const m of marks) {
+    const s = row.steps[m.step];
+    if (!s) continue;
+    if (s.method === 'DELETE') {
+      if (body['isActive'] !== true) missing.add('isActive');
+      continue;
+    }
+    let edited: unknown = null;
+    try { edited = s.body ? JSON.parse(s.body) : null; } catch { edited = null; }
+    if (edited && typeof edited === 'object' && !Array.isArray(edited)) {
+      for (const k of Object.keys(edited as Record<string, unknown>)) {
+        if (k !== 'expectedUpdatedAt' && !(k in body)) missing.add(k);
+      }
+    }
+  }
+  if (missing.size > 0) throw refuse([...missing]);
 }
 
 // ── Recording ───────────────────────────────────────────────────────
@@ -371,6 +409,12 @@ function bindReversal(req: Request, ctx: ReversalCtx): void {
     if (res.statusCode < 200 || res.statusCode >= 300) return;
     // A result-checked reversal (feed undo) records only in its own transaction (recordResultReversal).
     if (ctx.resultCheck || ctx.recordedTx !== undefined) { ctx.recorded = ctx.recordedTx !== undefined; return; }
+    // A11 review B1: an edit reversal counts only when its own write recorded it (in the posting transaction);
+    // a 200 alone is not proof the record was put back.
+    if (ctx.family === 'edit') {
+      log.warn({ component: 'mcp', event: 'reversal_unrecorded', route: ctx.route });
+      return;
+    }
     void db.transaction(async (tx) => {
       ctx.recordedTx = tx;
       await writeReversal(tx, ctx);

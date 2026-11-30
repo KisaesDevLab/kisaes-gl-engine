@@ -431,6 +431,40 @@ describe('A11 review fix 1: a half-applied change never ends Rejected', () => {
   });
 });
 
+describe('A11 review fix 2: undo of an edit restores or fails, never a silent 200', () => {
+  it('the GET wrapper or a body without the stamp is refused; unknown fields are refused; the before body restores it', async () => {
+    const c = await send({}, 'POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `Before ${stamp}` });
+    expect(c.status, JSON.stringify(c.json)).toBe(201);
+    const cid = c.json['contact'].id as string;
+    const steps = [{ method: 'PUT', path: `/api/v1/contacts/${cid}`, body: JSON.stringify({ displayName: `After ${stamp}` }) }];
+    const id = await seed(steps);
+    await applyAll(id, steps);
+    expect(await status(id)).toBe('done');
+    const read = async () => (await send({}, 'GET', `/api/v1/contacts/${cid}`, undefined)).json['contact'] as Record<string, any>;
+    expect((await read())['displayName']).toBe(`After ${stamp}`);
+    expect((await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/start`, undefined)).status).toBe(200);
+    const cur = await read();
+    // The desktop's old shape: the GET wrapper plus `updatedAt`.
+    const wrapped = await send({}, 'PUT', `/api/v1/contacts/${cid}`, { contact: { displayName: `Before ${stamp}` }, updatedAt: cur['updatedAt'] }, { 'x-cl-action': id });
+    expect(wrapped.status).toBe(400);
+    expect(code(wrapped)).toBe('MCP_UNDO_EDIT_BODY');
+    expect(details(wrapped)['missing']).toEqual(expect.arrayContaining(['expectedUpdatedAt', 'displayName']));
+    // The right fields plus one the route does not take: refused, not stripped.
+    const extra = await send({}, 'PUT', `/api/v1/contacts/${cid}`, { displayName: `Before ${stamp}`, expectedUpdatedAt: cur['updatedAt'], contact: {} }, { 'x-cl-action': id });
+    expect(extra.status).toBe(400);
+    expect(details(extra)).toMatchObject({ reason: 'unknown_fields', fields: ['contact'] });
+    expect((await read())['displayName']).toBe(`After ${stamp}`);
+    const f0 = await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/finish`, undefined);
+    expect(f0.json['action'].status).toBe('undo_partial');
+    expect((await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/start`, undefined)).status).toBe(200);
+    const ok = await send({}, 'PUT', `/api/v1/contacts/${cid}`, { displayName: `Before ${stamp}`, expectedUpdatedAt: cur['updatedAt'] }, { 'x-cl-action': id });
+    expect(ok.status, JSON.stringify(ok.json)).toBe(200);
+    expect((await read())['displayName']).toBe(`Before ${stamp}`);
+    const f = await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/finish`, undefined);
+    expect(f.json['action'].status).toBe('undone');
+  });
+});
+
 describe('U-302 reinstated entries in line listings (item 6)', () => {
   it('void then reinstate a journal entry: the general ledger detail shows it once and its totals are unchanged', async () => {
     const { buildGeneralLedger } = await import('../services/report.service.js');
