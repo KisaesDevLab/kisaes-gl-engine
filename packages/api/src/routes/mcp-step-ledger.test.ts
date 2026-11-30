@@ -349,6 +349,242 @@ describe('mcp-step-ledger-v1', () => {
   });
 });
 
+// ── U-301 (txn-reinstate-v1): reinstate a voided or deleted transaction ──
+
+describe('txn-reinstate-v1', () => {
+  let rbank = '';
+  let customerId = '';
+  const ids: string[] = [];
+  const reinstate = (id: string, body: Record<string, unknown> = {}, extra: Hdrs = {}) => fetch(`http://127.0.0.1:${port}/api/v1/transactions/${id}/reinstate`, {
+    method: 'POST', headers: { 'x-cl-token': TOKEN, 'x-company-id': companyId, authorization: `Bearer ${ownerJwt}`, 'content-type': 'application/json', ...extra },
+    body: JSON.stringify(body),
+  }).then(async (r) => ({ status: r.status, replayed: r.headers.get('idempotent-replayed'), json: (await r.json()) as Record<string, any> }));
+  const voidIt = async (id: string) => {
+    const r = await call('POST', `/api/v1/transactions/${id}/void`, { reason: 'Test void' });
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+  };
+  const made = async (r: Promise<Res>, pick: (j: Record<string, any>) => string): Promise<string> => {
+    const res = await r;
+    expect(res.status, JSON.stringify(res.json)).toBeLessThan(300);
+    const id = pick(res.json);
+    ids.push(id);
+    return id;
+  };
+  const je = (date = '2026-07-01', amount = '10.00') => made(call('POST', '/api/v1/transactions', { txnType: 'journal_entry', txnDate: date,
+    lines: [{ accountId: expenseId, debit: amount, credit: '0' }, { accountId: rbank, debit: '0', credit: amount }] }), (j) => j['transaction'].id);
+  const deposit = (amount = '25.00') => made(call('POST', '/api/v1/transactions', { txnType: 'deposit', txnDate: '2026-07-03', depositToAccountId: rbank,
+    lines: [{ accountId: revenueId, amount }] }), (j) => j['transaction'].id);
+
+  /** Trial balance (each account's balance and its posted-line sum), documents, the register and the worksheet. */
+  async function books() {
+    const tb = await q(`SELECT a.id, a.balance::text AS balance, COALESCE((SELECT SUM(jl.debit - jl.credit) FROM journal_lines jl
+        JOIN transactions t ON t.id = jl.transaction_id WHERE jl.account_id = a.id AND t.status = 'posted'), 0)::text AS lines
+      FROM accounts a WHERE a.tenant_id = $1 ORDER BY a.id`, [tenantId]);
+    const docs = await q(`SELECT id, status, balance_due::text, bill_status, invoice_status, print_status, amount_paid::text, credits_applied::text
+      FROM transactions WHERE tenant_id = $1 ORDER BY id`, [tenantId]);
+    const reg = await call('GET', `/api/v1/accounts/${rbank}/register?startDate=2026-01-01&endDate=2026-12-31`);
+    expect(reg.status, JSON.stringify(reg.json)).toBe(200);
+    const pv = await call('GET', `/api/v1/banking/reconciliations/preview?accountId=${rbank}&statementDate=2026-12-31&statementEndingBalance=0.00&includeLaterLines=true`);
+    expect(pv.status, JSON.stringify(pv.json)).toBe(200);
+    return {
+      tb, docs, ending: reg.json['endingBalance'],
+      register: (reg.json['lines'] as Array<Record<string, unknown>>).map((l) => [l['lineId'], l['transactionId'], l['payment'], l['deposit'], l['runningBalance'], l['status'], l['hasSplits']]),
+      worksheet: (pv.json['preview'].lines as Array<Record<string, unknown>>).map((l) => [l['journalLineId'], l['amountExact']]).sort(),
+      cleared: pv.json['preview'].clearedBalanceExact,
+    };
+  }
+  async function roundTrip(id: string) {
+    const before = await books();
+    await voidIt(id);
+    expect(await books()).not.toEqual(before);
+    const r = await reinstate(id, { reason: 'Put back' });
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(r.json['transaction'].status).toBe('posted');
+    expect(await books()).toEqual(before);
+  }
+
+  beforeAll(async () => {
+    rbank = (await call('POST', '/api/v1/accounts', { name: `Reinstate bank ${stamp}`, accountType: 'asset', detailType: 'bank' })).json['account'].id;
+    customerId = (await call('POST', '/api/v1/contacts', { contactType: 'customer', displayName: `Reinstate client ${stamp}` })).json['contact'].id;
+  });
+
+  it('is advertised; reinstate-support lists the types never reinstated', async () => {
+    const info = await call('GET', '/api/v1/desktop/info');
+    expect(info.json['capabilities']).toEqual(expect.arrayContaining(['txn-reinstate-v1']));
+    expect((await call('GET', '/api/v1/mcp-settings')).json['settings'].deleteVoidAvailable).toBe(true);
+    const s = await call('GET', '/api/v1/transactions/reinstate-support');
+    expect(s.json['unsupportedTypes'].map((t: { txnType: string }) => t.txnType)).toEqual(
+      ['aje', 'bad_debt_recovery', 'customer_refund', 'daily_sales', 'inventory_adjustment', 'returned_payment', 'sales_tax_payment']);
+    expect(s.json['conditions'].map((c: { code: string }) => c.code)).toEqual(expect.arrayContaining(['REINSTATE_LINKED', 'REINSTATE_TAX_PAID']));
+  });
+
+  it('journal entry: void -> reinstate -> void -> reinstate, the books identical each time', async () => {
+    const id = await je();
+    await roundTrip(id);
+    await roundTrip(id);
+    // Each cycle: the own lines stay; flagged lines net to zero by account.
+    const lines = await q<{ n: number; flagged: number }>(`SELECT count(*) FILTER (WHERE NOT is_void_reversal)::int AS n,
+      count(*) FILTER (WHERE is_void_reversal)::int AS flagged FROM journal_lines WHERE transaction_id = $1`, [id]);
+    expect(lines[0]).toEqual({ n: 2, flagged: 8 });
+    const audit = await q<{ after_data: unknown }>(`SELECT after_data FROM audit_log WHERE entity_type = 'transaction' AND entity_id = $1 AND action = 'update'`, [id]);
+    expect(audit.length).toBe(2);
+  });
+
+  it('check (queued), deposit, bill and invoice round-trip', async () => {
+    const check = await made(call('POST', '/api/v1/checks', { bankAccountId: rbank, payeeNameOnCheck: 'Queue Co', txnDate: '2026-07-02', amount: '7.00',
+      printLater: true, lines: [{ accountId: expenseId, amount: '7.00' }] }), (j) => (j['check'] ?? j['transaction']).id);
+    await roundTrip(check);
+    expect((await q<{ print_status: string }>('SELECT print_status FROM transactions WHERE id = $1', [check]))[0]!.print_status).toBe('queue');
+    await roundTrip(await deposit());
+    await roundTrip(await made(call('POST', '/api/v1/bills', { txnDate: '2026-07-04', contactId: vendorId, lines: [{ accountId: expenseId, amount: '20.00' }] }),
+      (j) => (j['bill'] ?? j['transaction']).id));
+    await roundTrip(await made(call('POST', '/api/v1/invoices', { contactId: customerId, txnDate: '2026-07-05',
+      lines: [{ accountId: revenueId, description: 'Work', quantity: '1', unitPrice: '50.00' }] }), (j) => (j['invoice'] ?? j['transaction']).id));
+  });
+
+  it('bill payment: its applications come back; a bill paid since refuses REINSTATE_LINKED', async () => {
+    const bill = await made(call('POST', '/api/v1/bills', { txnDate: '2026-07-06', contactId: vendorId, lines: [{ accountId: expenseId, amount: '30.00' }] }),
+      (j) => (j['bill'] ?? j['transaction']).id);
+    const pay = async (amount: string) => {
+      const r = await call('POST', '/api/v1/bill-payments', { bankAccountId: rbank, txnDate: '2026-07-07', method: 'check', printLater: true, bills: [{ billId: bill, amount }] });
+      expect(r.status, JSON.stringify(r.json)).toBeLessThan(300);
+      return (await q<{ id: string }>(`SELECT payment_id AS id FROM bill_payment_applications WHERE bill_id = $1 ORDER BY created_at DESC LIMIT 1`, [bill]))[0]!.id;
+    };
+    const p1 = await pay('30.00');
+    await roundTrip(p1);
+    await voidIt(p1);
+    await pay('30.00');
+    const r = await reinstate(p1);
+    expect([r.status, r.json['error']?.code, r.json['error']?.details?.reason]).toEqual([409, 'REINSTATE_LINKED', 'applications']);
+  });
+
+  it('a voided customer payment that paid an invoice refuses REINSTATE_LINKED; a deleted deposit comes back', async () => {
+    const inv = await made(call('POST', '/api/v1/invoices', { contactId: customerId, txnDate: '2026-07-08',
+      lines: [{ accountId: revenueId, description: 'Work', quantity: '1', unitPrice: '40.00' }] }), (j) => (j['invoice'] ?? j['transaction']).id);
+    const p = await call('POST', '/api/v1/payments/receive', { customerId, date: '2026-07-09', amount: '40.00', depositTo: rbank, applications: [{ invoiceId: inv, amount: '40.00' }] });
+    expect(p.status, JSON.stringify(p.json)).toBeLessThan(300);
+    const pid = p.json['payment'].id as string;
+    await voidIt(pid);
+    const r = await reinstate(pid);
+    expect([r.status, r.json['error']?.code, r.json['error']?.details?.reason]).toEqual([409, 'REINSTATE_LINKED', 'applications']);
+
+    const dep = await deposit('12.00');
+    const before = await books();
+    const del = await call('DELETE', `/api/v1/transactions/${dep}`);
+    expect(del.status, JSON.stringify(del.json)).toBe(200);
+    const back = await reinstate(dep);
+    expect(back.status, JSON.stringify(back.json)).toBe(200);
+    expect(await books()).toEqual(before);
+  });
+
+  it('refuses by name: UNSUPPORTED, CONFLICT, NUMBER_TAKEN, TAX_PAID, not removed', async () => {
+    const err = (r: { json: Record<string, any> }) => [r.json['error']?.code, r.json['error']?.details?.reason];
+    const live = await je('2026-07-10');
+    expect(err(await reinstate(live))).toEqual(['REINSTATE_CONFLICT', 'not_removed']);
+
+    const typed = await je('2026-07-11');
+    await voidIt(typed);
+    await q(`UPDATE transactions SET txn_type = 'customer_refund' WHERE id = $1`, [typed]);
+    expect(err(await reinstate(typed))).toEqual(['REINSTATE_UNSUPPORTED', 'type']);
+    await q(`UPDATE transactions SET txn_type = 'journal_entry' WHERE id = $1`, [typed]);
+
+    const changed = await je('2026-07-12');
+    await voidIt(changed);
+    await q(`UPDATE journal_lines SET debit = debit + 1 WHERE transaction_id = $1 AND NOT is_void_reversal AND debit > 0`, [changed]);
+    expect(err(await reinstate(changed))).toEqual(['REINSTATE_CONFLICT', 'changed']);
+
+    const check = (n: number) => made(call('POST', '/api/v1/checks', { bankAccountId: rbank, payeeNameOnCheck: 'Number Co', txnDate: '2026-07-13', amount: '3.00',
+      printLater: false, checkNumber: n, lines: [{ accountId: expenseId, amount: '3.00' }] }), (j) => (j['check'] ?? j['transaction']).id);
+    const n = 70000 + Math.floor(Math.random() * 9999);
+    const first = await check(n);
+    expect((await call('DELETE', `/api/v1/transactions/${first}`)).status).toBe(200);
+    await check(n);
+    expect(err(await reinstate(first))[0]).toBe('REINSTATE_NUMBER_TAKEN');
+
+    const taxed = await deposit('9.00');
+    const filer = await deposit('1.00');
+    await voidIt(taxed);
+    await q(`INSERT INTO transaction_tax_lines (tenant_id, company_id, transaction_id, kind, event_date, tax) VALUES ($1, $2, $3, 'sale', '2026-07-03', '0.50')`, [tenantId, companyId, taxed]);
+    await q(`INSERT INTO sales_tax_payments (transaction_id, tenant_id, company_id, agency_id, through_date, method) VALUES ($1, $2, $3, $4, '2026-09-30', 'electronic')`,
+      [filer, tenantId, companyId, crypto.randomUUID()]);
+    try {
+      expect(err(await reinstate(taxed))).toEqual(['REINSTATE_TAX_PAID', 'tax_paid']);
+    } finally {
+      await q('DELETE FROM sales_tax_payments WHERE transaction_id = $1', [filer]);
+      await q('DELETE FROM transaction_tax_lines WHERE transaction_id = $1', [taxed]);
+    }
+  });
+
+  it('idempotent replay, closed period, agents refused', async () => {
+    const id = await je('2026-07-14');
+    await voidIt(id);
+    const key = { 'idempotency-key': crypto.randomUUID() };
+    const a = await reinstate(id, {}, key);
+    const b = await reinstate(id, {}, key);
+    expect([a.status, b.status, b.replayed]).toEqual([200, 200, 'true']);
+    expect((await q<{ n: number }>('SELECT count(*)::int AS n FROM journal_lines WHERE transaction_id = $1', [id]))[0]!.n).toBe(6);
+
+    const old = await je('2026-01-10');
+    await voidIt(old);
+    await q('UPDATE companies SET lock_date = $1 WHERE id = $2', ['2026-01-31', companyId]);
+    try {
+      const r = await reinstate(old);
+      expect([r.status, r.json['error']?.code]).toEqual([423, 'TB_PERIOD_LOCKED']);
+      expect((await q<{ status: string }>('SELECT status FROM transactions WHERE id = $1', [old]))[0]!.status).toBe('void');
+    } finally {
+      await q('UPDATE companies SET lock_date = NULL WHERE id = $1', [companyId]);
+    }
+
+    const r = await send(ag, 'POST', `/api/v1/transactions/${old}/reinstate`, '{}', {});
+    expect([r.status, code(r)]).toEqual([403, 'MCP_OFF_LIMITS']);
+  });
+
+  // Delete/Void rules as an agent, now that they are allowed: each answers 2xx and leaves its step row.
+  it('Delete/Void rules run as an agent and record their steps', async () => {
+    await setSettings({ ...ALL_ON, deleteVoid: true, review: { create: true, edit: true, deleteVoid: true, sendPrint: true } });
+    const voidBody = JSON.stringify({ reason: 'Agent void' });
+    const bill = () => made(call('POST', '/api/v1/bills', { txnDate: '2026-07-15', contactId: vendorId, lines: [{ accountId: expenseId, amount: '5.00' }] }),
+      (j) => (j['bill'] ?? j['transaction']).id);
+    const inv = () => made(call('POST', '/api/v1/invoices', { contactId: customerId, txnDate: '2026-07-15',
+      lines: [{ accountId: revenueId, description: 'Work', quantity: '1', unitPrice: '5.00' }] }), (j) => (j['invoice'] ?? j['transaction']).id);
+    const credit = () => made(call('POST', '/api/v1/vendor-credits', { txnDate: '2026-07-15', contactId: vendorId, lines: [{ accountId: expenseId, amount: '2.00' }] }),
+      (j) => (j['vendorCredit'] ?? j['credit'] ?? j['transaction']).id);
+    const billPay = async () => {
+      const b = await bill();
+      const r = await call('POST', '/api/v1/bill-payments', { bankAccountId: rbank, txnDate: '2026-07-15', method: 'check', printLater: true, bills: [{ billId: b, amount: '5.00' }] });
+      expect(r.status, JSON.stringify(r.json)).toBeLessThan(300);
+      return (await q<{ id: string }>('SELECT payment_id AS id FROM bill_payment_applications WHERE bill_id = $1', [b]))[0]!.id;
+    };
+    const custPay = async () => (await call('POST', '/api/v1/payments/receive', { customerId, date: '2026-07-15', amount: '4.00', depositTo: rbank, applications: [] })).json['payment'].id as string;
+    const contact = async () => (await call('POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `Gone ${crypto.randomUUID().slice(0, 6)}` })).json['contact'].id as string;
+    const item = async () => (await call('POST', '/api/v1/items', { name: `Gone ${crypto.randomUUID().slice(0, 6)}`, incomeAccountId: revenueId, unitPrice: '1.00' })).json['item'].id as string;
+    const account = async () => (await call('POST', '/api/v1/accounts', { name: `Gone ${crypto.randomUUID().slice(0, 6)}`, accountType: 'expense' })).json['account'].id as string;
+    const cases: Array<[string, string, () => Promise<string>, (id: string) => string, string | undefined]> = [
+      ['POST', 'ledger', () => je('2026-07-15'), (id) => `/api/v1/transactions/${id}/void`, voidBody],
+      ['DELETE', 'ledger', () => deposit('2.00'), (id) => `/api/v1/transactions/${id}`, undefined],
+      ['POST', 'ledger', bill, (id) => `/api/v1/bills/${id}/void`, voidBody],
+      ['POST', 'ledger', billPay, (id) => `/api/v1/bill-payments/${id}/void`, voidBody],
+      ['POST', 'ledger', credit, (id) => `/api/v1/vendor-credits/${id}/void`, voidBody],
+      ['POST', 'ledger', inv, (id) => `/api/v1/invoices/${id}/void`, voidBody],
+      ['POST', 'ledger', custPay, (id) => `/api/v1/payments/${id}/void`, voidBody],
+      ['DELETE', 'setIdem', contact, (id) => `/api/v1/contacts/${id}`, undefined],
+      ['DELETE', 'setIdem', item, (id) => `/api/v1/items/${id}`, undefined],
+      ['DELETE', 'setIdem', account, (id) => `/api/v1/accounts/${id}`, undefined],
+    ];
+    for (const [method, kind, make, pathOf, body] of cases) {
+      const p = pathOf(await make());
+      const id = await seed([{ method, path: p, body: body ?? null }]);
+      const r = await send(ag, method, p, body, hdr(id, 0));
+      expect(r.status, `${method} ${p} ${JSON.stringify(r.json)}`).toBeLessThan(300);
+      await vi.waitFor(async () => expect((await actionRow(id)).status, p).toBe('done'));
+      const rows = await stepRows(id);
+      expect(rows.length, p).toBe(1);
+      if (kind === 'ledger') expect(rows[0]!.entity_ids.length, p).toBeGreaterThan(0);
+    }
+    await setSettings({ deleteVoid: false });
+  });
+});
+
 // ── Every `ledger` rule records its step ─────────────────────────────
 
 describe('every ledger rule records a step', () => {
