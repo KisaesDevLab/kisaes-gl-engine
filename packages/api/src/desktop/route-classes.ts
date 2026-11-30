@@ -874,6 +874,7 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   'POST /api/v1/banking/statement-lines/*/reject': 'bank file import (Q-A11f)',
   'POST /api/v1/banking/statement-lines/*/exclude': 'bank file import (Q-A11f)',
   'POST /api/v1/banking/statement-lines/*/unexclude': 'bank file import (Q-A11f)',
+  'PATCH /api/v1/banking/statement-lines/*/*': 'bank file import corrections (Q-A11f)',
   'WRITE /api/v1/banking/statements/**': 'bank file import (Q-A11f)', 'GET /api/v1/banking/statements/suggest-account': 'bank file import (Q-A11f)',
   'POST /api/v1/document-drafts/*/attach': 'use POST /attachments/{id}/link', 'POST /api/v1/document-drafts/*/discard': 'not an MCP tool',
   'POST /api/v1/bill-captures': 'bill capture uploads run on the desktop host', 'POST /api/v1/bill-captures/*/discard': 'not an MCP tool',

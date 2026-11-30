@@ -124,6 +124,8 @@ export const IDEMPOTENCY_CUSTOMER_STATEMENTS_V1_ROUTES = [
 export const IDEMPOTENCY_MCP_STEP_LEDGER_V1_ROUTES = [
   'patch /api/v1/checks/{id}/memo',
   'post /api/v1/attachments/{id}/link',
+  // U-302 (mcp-undo-v1): detach.
+  'post /api/v1/attachments/{id}/unlink',
   'post /api/v1/banking/reconciliations',
   'post /api/v1/banking/reconciliations/{id}/complete',
   'post /api/v1/bill-captures/{id}/enter',
