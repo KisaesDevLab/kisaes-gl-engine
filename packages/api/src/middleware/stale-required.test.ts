@@ -33,6 +33,46 @@ afterAll(async () => {
   await e?.close();
 });
 
+describe('A11 review: compensation in office-network mode', () => {
+  it('an agent compensating its own step needs no stamp; a person with the same headers still gets 428', async () => {
+    const H = 'host' as const;
+    const hostJwt = await e.signIn(H);
+    const s = await e.call(H, '/api/v1/mcp-settings', { method: 'PUT', jwt: hostJwt, body: { enabled: true, read: true, create: true, edit: true, review: { create: false, edit: false } } });
+    expect(s.status, JSON.stringify(s.json)).toBe(200);
+    const m = await e.call(H, '/api/v1/mcp-connections', { method: 'POST', jwt: hostJwt, body: { name: 'LAN comp', role: 'owner' } });
+    expect(m.status, JSON.stringify(m.json)).toBe(201);
+    const key = m.json.apiKey as string;
+    const agent = (p: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}) =>
+      e.call(H, p, { ...init, headers: { 'x-api-key': key, ...(init.headers ?? {}) } });
+    const steps = [
+      { method: 'POST', path: '/api/v1/contacts', body: JSON.stringify({ contactType: 'vendor', displayName: 'LAN comp vendor' }) },
+      { method: 'POST', path: '/api/v1/transactions', body: JSON.stringify({ txnType: 'deposit' }) },
+    ];
+    const p = await agent('/api/v1/mcp-actions', { method: 'POST', body: { summary: 'Two', steps } });
+    expect(p.status, JSON.stringify(p.json)).toBe(201);
+    const id = p.json.action.id as string;
+    expect(p.json.action.status).toBe('accepted');
+    expect((await agent(`/api/v1/mcp-actions/${id}/apply`, { method: 'POST' })).status).toBe(200);
+    const hex = id.replace(/-/g, '');
+    const made = await agent('/api/v1/contacts', { method: 'POST', body: JSON.parse(steps[0]!.body), headers: { 'x-cl-action': id, 'idempotency-key': `${hex}_0` } });
+    expect(made.status, JSON.stringify(made.json)).toBe(201);
+    const cid = made.json.contact.id as string;
+    const comp = { 'x-cl-action': id, 'idempotency-key': `${hex}_c0_0` };
+    // A person with a compensation-shaped request and no stamp: still 428.
+    const person = await e.call(H, `/api/v1/contacts/${cid}`, { method: 'DELETE', jwt: hostJwt, headers: comp });
+    expect(person.status, JSON.stringify(person.json)).toBe(428);
+    const ok = await agent(`/api/v1/contacts/${cid}`, { method: 'DELETE', headers: comp });
+    expect(ok.status, JSON.stringify(ok.json)).toBe(200);
+    const f = await agent(`/api/v1/mcp-actions/${id}/fail`, { method: 'POST', body: { reason: 'step 2 failed' } });
+    expect(f.json.compensated).toEqual([0]);
+    // A plain agent step on a stamped route without a stamp: still 428.
+    const plain = await agent(`/api/v1/contacts/${cid}`, { method: 'PUT', body: { displayName: 'x' }, headers: { 'x-cl-action': id, 'idempotency-key': `${hex}_1` } });
+    expect(plain.status).toBe(428);
+    // The host sign-in above ended the workstation's session (one sign-in per user): sign it in again.
+    jwt = await e.signIn(A);
+  });
+});
+
 describe('stale-required (U-292)', () => {
   it('maps classes to fields', () => {
     expect(requiredStampField('PUT', '/api/v1/transactions/0b6c2a4e-6f6e-4c1d-8a37-6c1f4d8e9a01')).toBe('expectedUpdatedAt');
