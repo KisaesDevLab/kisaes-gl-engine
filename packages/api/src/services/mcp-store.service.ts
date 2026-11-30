@@ -239,12 +239,17 @@ export async function finishPendingRevoke(tx: Tx, tenantId: string, connectionId
  * number of rows still applying; 0 means the key is off now.
  */
 export async function revokeConnectionActions(tx: Tx, tenantId: string, connectionId: string, userId: string): Promise<number> {
-  const rows = await tx.execute<{ id: string; status: string }>(sql`
-    SELECT id, status FROM mcp_actions WHERE connection_id = ${connectionId} AND tenant_id = ${tenantId}
+  const rows = await tx.execute<{ id: string; status: string; steps: StoredStep[]; next_step: number }>(sql`
+    SELECT id, status, steps, next_step FROM mcp_actions WHERE connection_id = ${connectionId} AND tenant_id = ${tenantId}
       AND status IN ('waiting', 'claimed', 'accepted', 'interrupted', 'applying') FOR UPDATE`);
   let applying = 0;
   for (const row of rows.rows) {
     if (row.status === 'applying') { applying++; continue; }
+    if (await hasCommittedSteps(tx, row)) {
+      // Part of it is in the books: Needs attention (a person can undo it), never Rejected.
+      await failPartlyDone(tx, tenantId, row, userId, 'connection_removed', 'The AI connection was removed after part of this change was done.');
+      continue;
+    }
     await transition(tx, tenantId, row.id, row.status, 'rejected', userId, { reason: 'connection_removed' },
       sql`, reason = 'The AI connection was removed.', claimed_by = NULL, claimed_at = NULL, claim_touched_at = NULL`);
   }
@@ -252,6 +257,30 @@ export async function revokeConnectionActions(tx: Tx, tenantId: string, connecti
     await tx.execute(sql`UPDATE mcp_connections SET revoking_at = now() WHERE id = ${connectionId} AND tenant_id = ${tenantId}`);
   }
   return applying;
+}
+
+/** Whether any step of the row is committed (recorded in mcp_action_steps or counted by next_step). */
+export async function hasCommittedSteps(exec: DbOrTx, row: { id: string; next_step: number }): Promise<boolean> {
+  if (row.next_step > 0) return true;
+  const r = await exec.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM mcp_action_steps WHERE action_id = ${row.id}`);
+  return (r.rows[0]?.n ?? 0) > 0;
+}
+
+/**
+ * A row with committed steps that is being rejected, removed with its
+ * connection, or failed by a person: `failed` (Needs attention) with the
+ * compensation report, so the committed steps stay undoable (undo/start
+ * accepts failed rows). A row with committed steps never reaches `rejected`.
+ */
+async function failPartlyDone(
+  tx: Tx, tenantId: string, row: { id: string; status: string; steps: StoredStep[]; next_step: number },
+  userId: string, why: string, reason: string,
+): Promise<{ compensated: number[]; notReversed: number[] }> {
+  const { compensationOf } = await import('./mcp-undo.js');
+  const comp = await compensationOf(tx, row);
+  await transition(tx, tenantId, row.id, row.status, 'failed', userId, { reason: why, ...comp },
+    sql`, reason = ${reason}, claimed_by = NULL, claimed_at = NULL, claim_touched_at = NULL`);
+  return comp;
 }
 
 // ── Action rows ──────────────────────────────────────────────────────
@@ -772,6 +801,12 @@ export async function rejectAction(req: Request, id: string, reason: string | nu
     if (!['waiting', 'interrupted', 'accepted'].includes(row.status)) throw actionState(row.status);
     await assertViewerSeesAll(req, row);
     await assertTargetPermissions(req, row.steps);
+    if (await hasCommittedSteps(tx, row)) {
+      // An interrupted (or re-accepted) row with committed steps: Needs attention, undoable; never Rejected.
+      await failPartlyDone(tx, req.tenantId, row, req.userId, 'rejected_partly_done',
+        reason ?? 'Rejected after part of this change was done. Undo it to reverse what was done.');
+      return reread(tx, req, id);
+    }
     await transition(tx, req.tenantId, id, row.status, 'rejected', req.userId, { reason: reason ? 'given' : null },
       sql`, reason = ${reason}`);
     return reread(tx, req, id);
@@ -813,8 +848,7 @@ export async function failAction(req: Request, id: string, reason: string): Prom
   return db.transaction(async (tx) => {
     const row = await lockOwn(tx, req, id);
     if (row.status !== 'applying') throw actionState(row.status);
-    const steps = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM mcp_action_steps WHERE action_id = ${id}`);
-    const nothingDone = row.next_step === 0 && (steps.rows[0]?.n ?? 0) === 0;
+    const nothingDone = !(await hasCommittedSteps(tx, row));
     const conn = await loadConnection(tx, req.tenantId, row.connection_id);
     // Q-A11e: nothing committed -> back to Waiting with the reason (Rejected when the connection is being removed).
     const to: McpStatus = nothingDone ? (conn?.revoking ? 'rejected' : 'waiting') : 'failed';

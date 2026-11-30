@@ -212,10 +212,25 @@ export async function stepTargets(exec: DbOrTx, actionId: string, steps: readonl
   return out;
 }
 
+/**
+ * `step:entity` -> the kind that reversed it. Compensation sees only its own
+ * rows; an undo also counts what the agent already compensated (a failed or
+ * rejected-after-partial row a person then undoes: those entities are
+ * reversed, never reversed twice).
+ */
+async function reversedMap(exec: DbOrTx, actionId: string, kind: ReversalKind): Promise<Map<string, ReversalKind>> {
+  const r = await exec.execute<{ step: number; entity_id: string; kind: ReversalKind }>(sql`SELECT step, entity_id::text AS entity_id, kind
+    FROM mcp_action_reversals WHERE action_id = ${actionId} ${kind === 'compensation' ? sql`AND kind = 'compensation'` : sql``}
+    ORDER BY created_at`);
+  const out = new Map<string, ReversalKind>();
+  for (const x of r.rows) {
+    const k = `${x.step}:${x.entity_id.toLowerCase()}`;
+    if (!out.has(k)) out.set(k, x.kind);
+  }
+  return out;
+}
 async function reversedSet(exec: DbOrTx, actionId: string, kind: ReversalKind): Promise<Set<string>> {
-  const r = await exec.execute<{ step: number; entity_id: string }>(sql`SELECT step, entity_id::text AS entity_id
-    FROM mcp_action_reversals WHERE action_id = ${actionId} AND kind = ${kind}`);
-  return new Set(r.rows.map((x) => `${x.step}:${x.entity_id.toLowerCase()}`));
+  return new Set((await reversedMap(exec, actionId, kind)).keys());
 }
 
 type BindRow = { id: string; status: string; connection_id: string; company_id: string; steps: store.StoredStep[]; next_step: number };
@@ -428,23 +443,34 @@ export interface UndoView {
   cannotUndo: Array<{ step: number; code: string }>;
 }
 
-const UNDO_VIEW_STATES = new Set(['done', 'failed', 'undoing', 'undone', 'undo_partial']);
+const UNDO_VIEW_STATES = new Set(['done', 'failed', 'interrupted', 'undoing', 'undone', 'undo_partial']);
 
-/** The `undo` block of Activity rows in a done / failed / undo state (null for the others). */
+/**
+ * States a person may start an undo from. `failed` and `interrupted` rows
+ * carry committed steps a person must be able to reverse (a half-applied
+ * change never ends where nothing can put it back); undoStart refuses a row
+ * with nothing left to reverse (MCP_UNDO_NOTHING).
+ */
+const UNDO_START_STATES = new Set(['done', 'undo_partial', 'failed', 'interrupted']);
+
+/**
+ * The `undo` block of Activity rows in a done / failed / interrupted / undo
+ * state (null for the others). `entities[].kind` is the kind that reversed
+ * the entity (an agent's compensation or a person's undo).
+ */
 export async function undoViewsOf(exec: DbOrTx, rows: ReadonlyArray<{ id: string; status: string; steps: store.StoredStep[]; next_step: number }>): Promise<Map<string, UndoView>> {
   const out = new Map<string, UndoView>();
   for (const row of rows) {
     if (!UNDO_VIEW_STATES.has(row.status)) continue;
-    const kind: ReversalKind = row.status === 'failed' ? 'compensation' : 'undo';
     const targets = await stepTargets(exec, row.id, row.steps, row.next_step);
-    const done = await reversedSet(exec, row.id, kind);
+    const done = await reversedMap(exec, row.id, 'undo');
     const view: UndoView = { state: row.status, entities: [], cannotUndo: [] };
     for (const t of targets) {
-      const code = kind === 'undo' ? cannotUndo(t) : null;
+      const code = cannotUndo(t);
       if (code) { view.cannotUndo.push({ step: t.step, code }); continue; }
       for (const e of t.targets) {
-        const reversed = done.has(`${t.step}:${e}`);
-        view.entities.push({ step: t.step, entityId: e, reversed, kind: reversed ? kind : null });
+        const by = done.get(`${t.step}:${e}`) ?? null;
+        view.entities.push({ step: t.step, entityId: e, reversed: by !== null, kind: by });
       }
     }
     out.set(row.id, view);
@@ -474,9 +500,14 @@ function isReconAdmin(req: Request): boolean {
 export async function undoStart(req: Request, id: string): Promise<{ action: store.ActionView }> {
   return db.transaction(async (tx) => {
     const row = await store.lockAction(tx, req.tenantId, req.companyId, id);
-    if (row.status !== 'done' && row.status !== 'undo_partial') throw store.actionState(row.status);
+    if (!UNDO_START_STATES.has(row.status)) throw store.actionState(row.status);
     await store.assertViewerSeesAll(req, row);
     await store.assertTargetPermissions(req, row.steps);
+    const pending = (await undoViewsOf(tx, [row])).get(row.id)!.entities.filter((e) => !e.reversed);
+    if (pending.length === 0) {
+      // Nothing committed, or everything already reversed (or only a sent email): there is nothing to undo.
+      throw AppError.conflict('There is nothing left to undo in this change.', 'MCP_UNDO_NOTHING', { status: row.status });
+    }
     const targets = await stepTargets(tx, row.id, row.steps, row.next_step);
     const recon = targets.filter((t) => RECON_TPLS.has(t.template));
     if (recon.length > 0) {
@@ -503,7 +534,7 @@ export async function undoFinish(req: Request, id: string): Promise<{ action: st
     if (row.status !== 'undoing') throw store.actionState(row.status);
     await store.assertViewerSeesAll(req, row);
     const view = (await undoViewsOf(tx, [row])).get(row.id)!;
-    const all = view.entities.every((e) => e.reversed);
+    const all = view.entities.length > 0 && view.entities.every((e) => e.reversed);
     const to = all ? 'undone' : 'undo_partial';
     await store.transition(tx, req.tenantId, id, 'undoing', to, req.userId, {
       undo: 'finish', reversed: view.entities.filter((e) => e.reversed).length, remaining: view.entities.filter((e) => !e.reversed).length,

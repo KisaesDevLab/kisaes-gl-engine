@@ -366,6 +366,71 @@ describe('U-302 undo by a person (item 4)', () => {
   });
 });
 
+async function tb(): Promise<string> {
+  const { buildTrialBalance } = await import('../services/report.service.js');
+  return JSON.stringify(await buildTrialBalance(tenantId, '2026-01-01', '2026-12-31', companyId));
+}
+
+describe('A11 review fix 1: a half-applied change never ends Rejected', () => {
+  async function interruptedAfterStep0(a: { key: string; id: string }, amount: string): Promise<{ id: string; made: string }> {
+    const steps = [depositStep(amount), depositStep('1.00')];
+    const { seedApplying } = await import('./mcp.test-support.js');
+    const id = await seedApplying(dbm.db, { tenantId, companyId, connectionId: a.id }, steps, { status: 'applying', summary: 'U302' });
+    const r = await send({ key: a.key }, 'POST', steps[0]!.path, steps[0]!.body, stepHdr(id, 0));
+    expect(r.status, JSON.stringify(r.json)).toBe(201);
+    const i = await send({ key: a.key }, 'POST', `/api/v1/mcp-actions/${id}/interrupt`, { reason: 'outcome unknown' });
+    expect(i.json['action'].status).toBe('interrupted');
+    return { id, made: r.json['transaction'].id as string };
+  }
+
+  it('reject of an interrupted row with one committed step -> failed; a person undoes it and the trial balance is back', async () => {
+    const before = await tb();
+    const { id, made } = await interruptedAfterStep0(agent, '61.00');
+    expect(await tb()).not.toBe(before);
+    const rej = await send({}, 'POST', `/api/v1/mcp-actions/${id}/reject`, { reason: 'no' });
+    expect(rej.status, JSON.stringify(rej.json)).toBe(200);
+    expect(rej.json['action'].status).toBe('failed');
+    expect(rej.json['action'].undo.entities).toEqual([{ step: 0, entityId: made, reversed: false, kind: null }]);
+    const trail = await q<{ after_data: string }>(`SELECT after_data FROM audit_log WHERE entity_type = 'mcp_action' AND entity_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1`, [id]);
+    expect(JSON.parse(trail[0]!.after_data)).toMatchObject({ status: 'failed', reason: 'rejected_partly_done', notReversed: [0] });
+    const s = await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/start`, undefined);
+    expect(s.status, JSON.stringify(s.json)).toBe(200);
+    expect((await send({}, 'POST', `/api/v1/transactions/${made}/void`, { reason: 'Undo' }, { 'x-cl-action': id })).status).toBe(200);
+    const f = await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/finish`, undefined);
+    expect(f.json['action'].status).toBe('undone');
+    expect(await tb()).toBe(before);
+  });
+
+  it('revoking the connection moves its interrupted row with a committed step to failed (undoable), not rejected', async () => {
+    const before = await tb();
+    const other = await mintAgent('U302 revoke agent');
+    const { id, made } = await interruptedAfterStep0(other, '62.00');
+    const idle = await seed([contactStep()], 'waiting');
+    const rev = await send({}, 'DELETE', `/api/v1/mcp-connections/${other.id}`, undefined);
+    expect(rev.status, JSON.stringify(rev.json)).toBeLessThan(300);
+    expect(await status(id)).toBe('failed');
+    expect(await status(idle)).toBe('waiting'); // another connection's row is untouched
+    expect((await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/start`, undefined)).status).toBe(200);
+    expect((await send({}, 'POST', `/api/v1/transactions/${made}/void`, { reason: 'Undo' }, { 'x-cl-action': id })).status).toBe(200);
+    expect((await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/finish`, undefined)).json['action'].status).toBe('undone');
+    expect(await tb()).toBe(before);
+  });
+
+  it('a failed row whose step the agent compensated has nothing left to undo (MCP_UNDO_NOTHING); a row with nothing done rejects as before', async () => {
+    const steps = [depositStep('63.00'), depositStep('1.00')];
+    const id = await seed(steps);
+    const [made] = await applyAll(id, steps.slice(0, 1));
+    expect((await send({ key: agent.key }, 'POST', `/api/v1/transactions/${made}/void`, { reason: 'c' }, compHdr(id, 0))).status).toBe(200);
+    expect((await send({ key: agent.key }, 'POST', `/api/v1/mcp-actions/${id}/fail`, { reason: 'x' })).json['action'].status).toBe('failed');
+    const s = await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/start`, undefined);
+    expect(code(s)).toBe('MCP_UNDO_NOTHING');
+    const plain = await seed([contactStep()]);
+    await send({ key: agent.key }, 'POST', `/api/v1/mcp-actions/${plain}/interrupt`, { reason: 'x' });
+    const rej = await send({}, 'POST', `/api/v1/mcp-actions/${plain}/reject`, { reason: 'no' });
+    expect(rej.json['action'].status).toBe('rejected');
+  });
+});
+
 describe('U-302 reinstated entries in line listings (item 6)', () => {
   it('void then reinstate a journal entry: the general ledger detail shows it once and its totals are unchanged', async () => {
     const { buildGeneralLedger } = await import('../services/report.service.js');
