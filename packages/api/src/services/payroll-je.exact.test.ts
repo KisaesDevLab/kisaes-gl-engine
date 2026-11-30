@@ -333,3 +333,89 @@ describe('U-246 departments to tags', () => {
     expect(err.statusCode).toBe(400);
   });
 });
+
+describe('U-303 a fraction of a cent never posts (A11 last gaps)', () => {
+  const entryCount = async () =>
+    ((await db.execute(sql`SELECT count(*)::int AS c FROM transactions WHERE tenant_id = ${tenantId}`)).rows[0] as { c: number }).c;
+
+  it('Mode A: a 3-decimal cell is a blocking row error naming row and column; nothing posts', async () => {
+    const id = await mkSession([
+      row('A', '2026-07-10', '', '1000.00', '100.00', '900.00'),
+      row('B', '2026-07-10', '', '500.00', '50.00', '450.001'),
+    ]);
+    const summary = await mapAndValidate(id);
+    expect(summary.errorRows).toBe(1);
+    expect(summary.messages.find(m => m.code === 'AMOUNT_PRECISION')).toMatchObject({ field: 'net_pay', rowNumber: 2, severity: 'error' });
+    const err = await errorOf(je.postJE(tenantId, id, USER_ID, false, 'summary', companyId));
+    expect(err.code).toBe('PAYROLL_NOT_READY');
+    expect(await entryCount()).toBe(0);
+  });
+
+  it('Mode A: trailing zeros ("10.5000") are whole cents and post', async () => {
+    const id = await mkSession([row('A', '2026-07-10', '', '10.5000', '0.5000', '10.0000')]);
+    const summary = await mapAndValidate(id);
+    expect(summary.errorRows).toBe(0);
+    const { previews } = await je.generateJE(tenantId, id, { aggregationMode: 'summary' });
+    expect(previews[0]!.totalDebits).toBe('10.50');
+    await je.postJE(tenantId, id, USER_ID, false, 'summary', companyId);
+    expect(await entryCount()).toBe(1);
+  });
+
+  it('Mode A: a negative with a fraction of a cent is refused too', async () => {
+    const id = await mkSession([row('A', '2026-07-10', '', '1000.00', '(100.125)', '900.00')]);
+    const summary = await mapAndValidate(id);
+    expect(summary.messages.find(m => m.code === 'AMOUNT_PRECISION')).toMatchObject({ field: 'federal_income_tax', rowNumber: 1 });
+    expect(summary.errorRows).toBe(1);
+  });
+
+  it('Mode A: a row stored before U-250 as a JSON number with 3 places is refused, never rounded', async () => {
+    const id = await mkSession([row('A', '2026-07-10', '', '1000.00', '100.00', '900.00')]);
+    await mapAndValidate(id);
+    await db.execute(sql`UPDATE payroll_import_rows SET mapped_data = jsonb_set(mapped_data, '{net_pay}', '900.005'::jsonb) WHERE session_id = ${id}`);
+    const summary = await validation.validateSession(tenantId, id);
+    expect(summary.messages.find(m => m.code === 'AMOUNT_PRECISION')).toMatchObject({ field: 'net_pay', rowNumber: 1, severity: 'error' });
+    // the failed session cannot generate; even forced back to validated, the
+    // line builder refuses the amount rather than rounding it
+    expect((await errorOf(je.generateJE(tenantId, id, { aggregationMode: 'summary' }))).statusCode).toBe(400);
+    await db.execute(sql`UPDATE payroll_import_sessions SET status = 'validated' WHERE id = ${id}`);
+    await db.execute(sql`UPDATE payroll_import_rows SET validation_status = 'valid' WHERE session_id = ${id}`);
+    const err = await errorOf(je.generateJE(tenantId, id, { aggregationMode: 'summary' }));
+    expect(err.statusCode).toBe(422);
+    expect(err.code).toBe('IMPORT_AMOUNT_CENTS');
+    expect(await entryCount()).toBe(0);
+  });
+
+  it('Mode B: a 3-decimal debit is a blocking error naming the row; nothing posts', async () => {
+    const id = await mkSession([
+      { Date: '07/10/2026', Reference: 'PR1', Account: '', Description: 'Wages', Debit: '100.005', Credit: '', Memo: '' },
+      { Date: '07/10/2026', Reference: 'PR1', Account: '', Description: 'Net Payroll', Debit: '', Credit: '100.00', Memo: '' },
+    ], { mode: 'prebuilt_je', provider: 'payroll_relief_gl' });
+    const summary = await validation.validateModeBSession(tenantId, id);
+    expect(summary.messages.find(m => m.code === 'AMOUNT_PRECISION')).toMatchObject({ rowNumber: 1, severity: 'error' });
+    expect(summary.errorRows).toBeGreaterThan(0);
+    const err = await errorOf(modeB.generateModeBJE(tenantId, id));
+    expect(err.statusCode).toBe(422);
+    expect(await entryCount()).toBe(0);
+  });
+
+  it('department split of whole-cent rows posts whole-cent lines that sum to the total', async () => {
+    const [t1] = await db.insert(tags).values({ tenantId, name: 'D1' } as any).returning();
+    const [t2] = await db.insert(tags).values({ tenantId, name: 'D2' } as any).returning();
+    const [t3] = await db.insert(tags).values({ tenantId, name: 'D3' } as any).returning();
+    const id = await mkSession([
+      row('A', '2026-07-10', 'D1', '333.33', '0.00', '333.33'),
+      row('B', '2026-07-10', 'D2', '333.33', '0.00', '333.33'),
+      row('C', '2026-07-10', 'D3', '333.34', '0.00', '333.34'),
+    ]);
+    expect((await mapAndValidate(id)).errorRows).toBe(0);
+    const map = { D1: t1!.id, D2: t2!.id, D3: t3!.id };
+    const { previews } = await je.generateJE(tenantId, id, { aggregationMode: 'summary', departmentTagMap: map });
+    const wages = previews[0]!.lines.filter(l => l.lineType === 'gross_wages_expense');
+    expect(wages.map(l => l.debit).sort()).toEqual(['333.33', '333.33', '333.34']);
+    expect(previews[0]!.totalDebits).toBe('1000.00');
+    expect(previews[0]!.isBalanced).toBe(true);
+    await je.postJE(tenantId, id, USER_ID, false, 'summary', companyId, undefined, map);
+    const sum = await db.execute(sql`SELECT sum(debit)::text AS d, bool_and(debit = round(debit, 2)) AS whole FROM journal_lines WHERE tenant_id = ${tenantId} AND account_id = ${acct.wages}`);
+    expect(sum.rows[0]).toMatchObject({ d: '1000.0000', whole: true });
+  });
+});

@@ -22,9 +22,18 @@ import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
 import * as ledger from './ledger.service.js';
 import * as importService from './payroll-import.service.js';
-import { getChecks, parseAndStoreChecks } from './payroll-modeb.service.js';
+import { getChecks, parseAndStoreChecks, CHECK_AMOUNT_ERRORS_KEY } from './payroll-modeb.service.js';
 import { stampPayrollHeaderTags } from './payroll-je.service.js';
 import { assertTagsInTenant } from './tags.service.js';
+import DecimalLib from 'decimal.js';
+
+const Decimal = DecimalLib.default || DecimalLib;
+
+/** The checks-file rows whose amount did not parse (U-303). */
+export function checkAmountErrorsOf(metadata: unknown): Array<{ rowNumber: number; field: string; code: string }> {
+  const v = (metadata as Record<string, unknown> | null)?.[CHECK_AMOUNT_ERRORS_KEY];
+  return Array.isArray(v) ? (v as Array<{ rowNumber: number; field: string; code: string }>) : [];
+}
 
 type AccountRef = { id: string; name: string; accountNumber: string | null; isActive: boolean | null };
 
@@ -66,11 +75,14 @@ function summarizeCodes(
 /** Store the uploaded checks file's rows and remember how many $0 (voided)
  *  rows were dropped, for the review screen. */
 export async function storeCheckRegisterFile(tenantId: string, sessionId: string, buffer: Buffer, filename: string) {
+  const { stored, skippedZero, amountErrors } = await parseAndStoreChecks(tenantId, sessionId, buffer, filename);
+  // Read after parsing: parseAndStoreChecks records the amount errors there.
   const session = await importService.getSession(tenantId, sessionId);
-  const { stored, skippedZero } = await parseAndStoreChecks(tenantId, sessionId, buffer, filename);
   await db.update(payrollImportSessions)
     .set({
-      status: 'validated',
+      // A fraction of a cent or a non-number blocks the import (U-303).
+      status: amountErrors.length > 0 ? 'failed' : 'validated',
+      errorCount: amountErrors.length,
       metadata: { ...((session.metadata as Record<string, unknown>) ?? {}), skippedZeroChecks: skippedZero },
       updatedAt: new Date(),
     })
@@ -101,6 +113,14 @@ export async function postCheckRegister(
   const session = await importService.getSession(tenantId, sessionId);
   if (session.importMode !== 'check_register') throw AppError.badRequest('This import is not a check register');
   if (session.status === 'posted') throw AppError.badRequest('Session already posted');
+  const amountErrors = checkAmountErrorsOf(session.metadata);
+  if (amountErrors.length > 0) {
+    throw AppError.unprocessableEntity(
+      'Some check amounts are not whole cents or not numbers. Fix the file and upload it again.',
+      'IMPORT_AMOUNT_CENTS',
+      { rows: amountErrors },
+    );
+  }
   await importService.checkDuplicateFileHash(tenantId, session);
 
   const accts = await loadAccounts(tenantId);
@@ -145,10 +165,18 @@ export async function postCheckRegister(
   const postedIds: string[] = [];
   await db.transaction(async (tx) => {
     for (const { check, cashAccountId, offsetAccountId } of plan) {
-      const amount = Number(check.amount);
-      const abs = Math.abs(amount).toFixed(2);
+      // Exact (U-303): stored amounts are whole cents; never through a float.
+      const amount = new Decimal(String(check.amount));
+      if (amount.decimalPlaces() > 2) {
+        throw AppError.unprocessableEntity(
+          `The amount of check row ${check.rowNumber} is not whole cents.`,
+          'IMPORT_AMOUNT_CENTS',
+          { rows: [{ rowNumber: check.rowNumber, field: 'amount', code: 'AMOUNT_PRECISION' }] },
+        );
+      }
+      const abs = amount.abs().toFixed(2);
       // A negative row is a returned/voided payment: money back into the bank.
-      const outflow = amount > 0;
+      const outflow = amount.gt(0);
       const txn = await ledger.postTransaction(tenantId, {
         // A written check is an expense paid by check (what Write Check
         // posts); there is no separate 'check' transaction type.

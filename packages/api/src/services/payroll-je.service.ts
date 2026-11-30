@@ -159,6 +159,15 @@ function buildJELines(
     split?: { department: string | null; tagId: string | null },
   ) => {
     if (debit.isZero() && credit.isZero()) return;
+    // Lines are sums of whole-cent file amounts; a fraction of a cent here is
+    // a stored amount validation missed, and is refused, never rounded (U-303).
+    if (debit.decimalPlaces() > 2 || credit.decimalPlaces() > 2) {
+      throw AppError.unprocessableEntity(
+        `The ${desc} amount is not whole cents. Validate the import again.`,
+        'IMPORT_AMOUNT_CENTS',
+        { lineType },
+      );
+    }
     const acct = accountMap.get(lineType);
     const line: PayrollJEPreviewLine = {
       lineType,

@@ -1549,7 +1549,11 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * U-250, U-242, U-243, U-246 (ClientLedger P30; no migration). Payroll import money is exact: every money cell is
    * parsed with decimal.js (`$`, commas, spaces, `(x)`, trailing `-`, bare `-` = 0); more than 2 places is row error
    * AMOUNT_PRECISION, anything else non-numeric AMOUNT_INVALID (validation messages carry {field, code, rowNumber}, no
-   * cell text; Mode B generate-je answers 422 PAYROLL_AMOUNT_INVALID {rows[{rowNumber, code}]}). Mapped money is stored
+   * cell text; Mode B generate-je answers 422 PAYROLL_AMOUNT_INVALID {rows[{rowNumber, code}]}). Since U-303 (A11) the
+   * same holds for a stored JSON-number amount (rows mapped before U-250) and for the check-register / Mode B companion
+   * checks file: a check amount that is not whole cents is a validation message {field:'amount', code, rowNumber}, the
+   * session is 'failed', and POST check-register/post answers 422 IMPORT_AMOUNT_CENTS {rows[{rowNumber, field, code}]};
+   * a preview line is never rounded (422 IMPORT_AMOUNT_CENTS {lineType}). Trailing zeros ("10.5000") are whole cents. Mapped money is stored
    * as decimal strings ("1234.50"). Sums are exact; previews gain `difference` (totalDebits − totalCredits, "0.00" when
    * balanced) and `isBalanced` is exact equality. The < $0.10 plug is gone: POST /post refuses 422 PAYROLL_UNBALANCED
    * {date, totalDebits, totalCredits, difference} and 422 PAYROLL_UNMAPPED {lineTypes[]} before anything posts.

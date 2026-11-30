@@ -17,7 +17,7 @@ import {
 import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
 import DecimalLib from 'decimal.js';
-import { parseCurrency, parseDate, parseFile, detectHeaderRow, detectProvider, parsePayrollMoney, type PayrollMoneyErrorCode } from './payroll-parse.service.js';
+import { parseDate, parseFile, detectHeaderRow, detectProvider, parsePayrollMoney, type PayrollMoneyErrorCode } from './payroll-parse.service.js';
 import * as ledger from './ledger.service.js';
 import * as importService from './payroll-import.service.js';
 import {
@@ -29,6 +29,10 @@ import {
 import type { DbOrTx } from '../db/index.js';
 
 const Decimal = DecimalLib.default || DecimalLib;
+
+/** Session metadata key: the checks-file rows whose amount did not parse,
+ *  `[{ rowNumber, field: 'amount', code }]` (U-303). */
+export const CHECK_AMOUNT_ERRORS_KEY = 'checkAmountErrors';
 
 // ── Default column config (Payroll Relief backward compat) ──
 
@@ -224,13 +228,18 @@ export async function parseAndStoreChecks(
   const headers = rows[headerRow] || [];
   const dataRows = rows.slice(headerRow + 1);
 
+  // Exact amounts (U-250, U-303): a cell that is not a whole-cent number is
+  // a row error by row number and code, never rounded and never the cell text.
+  const amountErrors: Array<{ rowNumber: number; field: string; code: PayrollMoneyErrorCode }> = [];
   const checkRows = dataRows
     .filter(r => r.some(c => c.trim() !== ''))
     .map((row, i) => {
       const raw: Record<string, string> = {};
       headers.forEach((h, j) => { raw[h] = row[j] || ''; });
 
-      const amount = parseCurrency(raw['Amount'] || raw['amount'] || '0');
+      const parsedAmount = parsePayrollMoney(raw['Amount'] || raw['amount'] || '0');
+      if (!parsedAmount.ok) amountErrors.push({ rowNumber: i + 1, field: 'amount', code: parsedAmount.code });
+      const amount = parsedAmount.ok ? parsedAmount.value : null;
       const payeeName = (raw['Payee Name'] || raw['payee_name'] || '').trim();
       const memo = (raw['Memo'] || raw['memo'] || '').trim();
       const checkNumber = (raw['Check Number'] || raw['check_number'] || '').trim();
@@ -244,7 +253,7 @@ export async function parseAndStoreChecks(
         checkNumber: checkNumber || null,
         checkDate,
         payeeName,
-        amount: Math.round(amount * 100) / 100 + '',
+        amount,
         memo: memo || null,
         checkType: classifyCheck(payeeName, memo),
         cashAccountCode: cashAccountCode || null,
@@ -253,15 +262,24 @@ export async function parseAndStoreChecks(
       };
     })
     .filter(r => r.payeeName && r.checkDate);
-  // $0 rows are voided checks — nothing to post.
-  const nonZero = checkRows.filter(r => Number(r.amount) !== 0);
-  const skippedZero = checkRows.length - nonZero.length;
+  // $0 rows are voided checks — nothing to post. A row whose amount did not
+  // parse is not stored; its error blocks the session (checkAmountErrors).
+  const valid = checkRows.filter(r => r.amount !== null);
+  const nonZero = valid.filter(r => !new Decimal(r.amount!).isZero());
+  const skippedZero = valid.length - nonZero.length;
 
   for (let i = 0; i < nonZero.length; i += 500) {
     await db.insert(payrollCheckRegisterRows).values(nonZero.slice(i, i + 500) as any);
   }
 
-  return { stored: nonZero.length, skippedZero };
+  // Remembered on the session so validation reports them and posting refuses.
+  const session = await importService.getSession(tenantId, sessionId);
+  const meta = (session.metadata as Record<string, unknown> | null) ?? {};
+  await db.update(payrollImportSessions)
+    .set({ metadata: { ...meta, [CHECK_AMOUNT_ERRORS_KEY]: amountErrors }, updatedAt: new Date() })
+    .where(and(eq(payrollImportSessions.tenantId, tenantId), eq(payrollImportSessions.id, sessionId)));
+
+  return { stored: nonZero.length, skippedZero, amountErrors };
 }
 
 // ── Get Checks ──

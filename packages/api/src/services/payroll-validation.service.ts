@@ -8,7 +8,8 @@ import { MODE_B_COLUMN_CONFIGS } from '@kis-books/shared';
 import { db } from '../db/index.js';
 import { payrollImportSessions, payrollImportRows, payrollImportErrors, accounts } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
-import { readPayrollMoney, parseDate, PAYROLL_AMOUNT_ERRORS_KEY } from './payroll-parse.service.js';
+import { readPayrollMoney, parsePayrollMoney, parseDate, PAYROLL_AMOUNT_ERRORS_KEY, PAYROLL_MONEY_FIELDS } from './payroll-parse.service.js';
+import { checkAmountErrorsOf } from './payroll-check-register.service.js';
 import * as importService from './payroll-import.service.js';
 import { grossOf, rowPayDate, departmentOf } from './payroll-je.service.js';
 import { glRowAmounts } from './payroll-modeb.service.js';
@@ -34,6 +35,27 @@ const AMOUNT_ERROR_TEXT: Record<string, string> = {
   AMOUNT_PRECISION: 'has more than 2 decimal places',
 };
 
+/** True when a stored money value is a number with a non-zero third or later
+ *  decimal place ("10.5000" is whole cents). Text that does not parse is
+ *  reported by the parser's own amount errors. */
+export function hasSubCent(v: unknown): boolean {
+  if (v === null || v === undefined || v === '') return false;
+  if (typeof v === 'number') return Number.isFinite(v) && new Decimal(String(v)).decimalPlaces() > 2;
+  const parsed = parsePayrollMoney(v);
+  return !parsed.ok && parsed.code === 'AMOUNT_PRECISION';
+}
+
+/** Validation messages for the checks-file rows whose amount did not parse. */
+function checkAmountMessages(metadata: unknown): PayrollValidationMessage[] {
+  return checkAmountErrorsOf(metadata).map(e => ({
+    field: e.field,
+    code: e.code,
+    message: `The amount on check row ${e.rowNumber} ${AMOUNT_ERROR_TEXT[e.code] ?? 'is not valid'}`,
+    severity: 'error' as const,
+    rowNumber: e.rowNumber,
+  }));
+}
+
 function validateRow(mapped: Record<string, any>, rowNumber: number, sessionCheckDate?: string | null): PayrollValidationMessage[] {
   const r = mapped as any;
   const msgs: PayrollValidationMessage[] = [];
@@ -50,6 +72,22 @@ function validateRow(mapped: Record<string, any>, rowNumber: number, sessionChec
     });
   }
   const badAmount = new Set(amountErrors.map(e => e.field));
+
+  // A stored amount with a fraction of a cent (U-303): rows mapped before
+  // U-250 hold JSON numbers that never went through parsePayrollMoney. Such
+  // an amount never posts and is never rounded; trailing zeros are whole cents.
+  for (const field of PAYROLL_MONEY_FIELDS) {
+    if (badAmount.has(field)) continue;
+    if (hasSubCent(mapped[field])) {
+      badAmount.add(field);
+      msgs.push({
+        field,
+        code: 'AMOUNT_PRECISION',
+        message: `The amount in "${field}" ${AMOUNT_ERROR_TEXT['AMOUNT_PRECISION']} (row ${rowNumber})`,
+        severity: 'error',
+      });
+    }
+  }
 
   // A row without its own check date takes the date given at upload (U-242).
   const checkDate = rowPayDate(r, sessionCheckDate);
@@ -148,8 +186,16 @@ export async function dispatchValidation(tenantId: string, sessionId: string): P
   }
   if (session.importMode === 'check_register') {
     // Checks are parsed at upload and their accounts resolved at post time;
-    // there is no employee-level mapping to validate.
-    return { totalRows: session.rowCount ?? 0, validRows: session.rowCount ?? 0, warningRows: 0, errorRows: 0, messages: [] };
+    // there is no employee-level mapping to validate. Only an amount that is
+    // not whole cents (or not a number) is a row error here (U-303).
+    const messages = checkAmountMessages(session.metadata);
+    return {
+      totalRows: session.rowCount ?? 0,
+      validRows: Math.max(0, (session.rowCount ?? 0) - messages.length),
+      warningRows: 0,
+      errorRows: messages.length,
+      messages,
+    };
   }
   return validateSession(tenantId, sessionId);
 }
@@ -458,6 +504,10 @@ export async function validateModeBSession(tenantId: string, sessionId: string):
   if (rows.length < 2) errorCount++;
   errorCount += amountErrors;
   errorCount += dateErrors;
+  // The companion checks file's amounts (U-303): never rounded, never posted.
+  const checkMsgs = checkAmountMessages(session.metadata);
+  messages.push(...checkMsgs);
+  errorCount += checkMsgs.length;
 
   // Balance check per date group — exact (U-250)
   let balanceErrors = 0;
