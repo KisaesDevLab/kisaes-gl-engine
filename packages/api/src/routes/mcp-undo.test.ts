@@ -1,0 +1,391 @@
+// Copyright 2026 Kisaes LLC
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
+
+// U-302 (mcp-undo-v1, ClientLedger A11) over HTTP in desktop mode: Delete/Void of a type reinstate cannot put back is
+// refused at propose; interrupt; the agent compensating its own committed step (and nothing else); a person's undo
+// (start, reversals with X-CL-Action, finish), partial then retried; a sent email cannot be undone; agents refused on
+// every undo route; a reinstated entry shows once in the general ledger detail.
+
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { AddressInfo } from 'node:net';
+import type { Express } from 'express';
+import jwt from 'jsonwebtoken';
+
+const TOKEN = 'mcpundo_' + 'a'.repeat(40);
+let dataDir = '';
+let app: Express;
+let server: http.Server;
+let port = 0;
+let workspaceId = '';
+let ownerId = '';
+let tenantId = '';
+let companyId = '';
+let ownerJwt = '';
+let readonlyId = '';
+let readonlyJwt = '';
+let secondId = '';
+let secondJwt = '';
+const agents: Array<{ id: string; key: string }> = [];
+const stamp = crypto.randomUUID().slice(0, 8);
+
+type Db = typeof import('../db/index.js');
+let dbm: Db;
+type Res = { status: number; json: Record<string, any> };
+
+async function call(method: string, p: string, body?: unknown, auth: { jwt?: string; key?: string } = { jwt: ownerJwt }): Promise<Res> {
+  const headers: Record<string, string> = { 'x-cl-token': TOKEN, 'x-company-id': companyId };
+  if (auth.key) headers['x-api-key'] = auth.key;
+  else if (auth.jwt) headers['authorization'] = `Bearer ${auth.jwt}`;
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  const r = await fetch(`http://127.0.0.1:${port}${p}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const ct = r.headers.get('content-type') ?? '';
+  return { status: r.status, json: ct.includes('application/json') ? (await r.json()) as Record<string, any> : {} };
+}
+const code = (r: Res): string | undefined => r.json['error']?.code ?? r.json['code'];
+const details = (r: Res): Record<string, any> => r.json['error']?.details ?? {};
+const as = (a: { key: string }) => ({ key: a.key });
+
+async function q<T>(text: string, params: unknown[] = []): Promise<T[]> {
+  const { sql } = await import('drizzle-orm');
+  const chunks = text.split(/\$(\d+)/);
+  let query = sql.raw(chunks[0]!);
+  for (let i = 1; i < chunks.length; i += 2) query = sql`${query}${params[Number(chunks[i]) - 1]}${sql.raw(chunks[i + 1]!)}`;
+  return (await dbm.db.execute(query)).rows as T[];
+}
+
+async function setSettings(s: Record<string, unknown>): Promise<Res> {
+  const r = await call('PUT', '/api/v1/mcp-settings', s);
+  expect(r.status, JSON.stringify(r.json)).toBe(200);
+  return r;
+}
+const ALL_ON = { enabled: true, read: true, create: true, edit: true, sendPrint: true, review: { create: true, edit: true, sendPrint: true } };
+
+const sha = (s: string) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
+const contactStep = (name = `Vendor ${crypto.randomUUID().slice(0, 6)}`) =>
+  ({ method: 'POST', path: '/api/v1/contacts', body: JSON.stringify({ contactType: 'vendor', displayName: name }) });
+
+async function propose(agent: { key: string }, steps: unknown[], summary = 'Add a vendor'): Promise<Res> {
+  return call('POST', '/api/v1/mcp-actions', { summary, steps }, as(agent));
+}
+
+async function mintAgent(name: string): Promise<{ id: string; key: string }> {
+  const m = await call('POST', '/api/v1/mcp-connections', { name, role: 'owner' });
+  expect(m.status, JSON.stringify(m.json)).toBe(201);
+  const a = { id: m.json['connection'].id as string, key: m.json['apiKey'] as string };
+  agents.push(a);
+  return a;
+}
+
+async function humanUser(role: string): Promise<{ id: string; jwt: string }> {
+  const { env } = await import('../config/env.js');
+  const [u] = await q<{ id: string }>(`INSERT INTO users (tenant_id, email, password_hash, display_name, role, user_type)
+    VALUES ($1, $2, 'x', $3, $4, 'staff') RETURNING id`, [workspaceId, `u300-${role}-${crypto.randomUUID().slice(0, 6)}@example.test`, role, role]);
+  await q('INSERT INTO user_tenant_access (user_id, tenant_id, role) VALUES ($1, $2, $3)', [u!.id, tenantId, role]);
+  return { id: u!.id, jwt: jwt.sign({ userId: u!.id, tenantId, role, isSuperAdmin: false }, env.JWT_SECRET, { expiresIn: '30m' }) };
+}
+
+beforeAll(async () => {
+  dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cl-mcp-undo-'));
+  vi.resetModules();
+  const profile = await import('../desktop/profile.js');
+  profile.loadDesktopProfile({ CL_MODE: 'desktop', CL_TOKEN: TOKEN, CL_BIND: '127.0.0.1:0', CL_DATA_DIR: dataDir });
+  ({ app } = await import('../app.js'));
+  dbm = await import('../db/index.js');
+  server = http.createServer(app);
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  port = (server.address() as AddressInfo).port;
+  const { setDesktopBoundAddress } = await import('../middleware/desktop-gate.js');
+  setDesktopBoundAddress('127.0.0.1', port);
+  const ws = await import('../desktop/workspace.js');
+  ws._resetWorkspaceCacheForTests();
+  const created = await ws.createWorkspaceWithOwner({ email: `u302-owner-${stamp}@example.test`, displayName: 'Owner', password: 'owner password 1234' });
+  workspaceId = created.workspaceTenantId;
+  ownerId = created.userId;
+  const { env } = await import('../config/env.js');
+  const wsJwt = jwt.sign({ userId: ownerId, tenantId: workspaceId, role: 'owner', isSuperAdmin: true }, env.JWT_SECRET, { expiresIn: '30m' });
+  const r = await fetch(`http://127.0.0.1:${port}/api/v1/tenants`, {
+    method: 'POST', headers: { 'x-cl-token': TOKEN, authorization: `Bearer ${wsJwt}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ name: `U302 Co ${stamp}`, businessType: 'default' }),
+  });
+  expect(r.status).toBe(201);
+  tenantId = ((await r.json()) as { id: string }).id;
+  companyId = (await q<{ id: string }>('SELECT id FROM companies WHERE tenant_id = $1 LIMIT 1', [tenantId]))[0]!.id;
+  ownerJwt = jwt.sign({ userId: ownerId, tenantId, role: 'owner', isSuperAdmin: true }, env.JWT_SECRET, { expiresIn: '30m' });
+  ({ id: readonlyId, jwt: readonlyJwt } = await humanUser('readonly'));
+  ({ id: secondId, jwt: secondJwt } = await humanUser('owner'));
+}, 300_000);
+
+afterAll(async () => {
+  server?.closeAllConnections();
+  if (!dbm) return;
+  await new Promise<void>((r) => (server ? server.close(() => r()) : r()));
+  const { sql } = await import('drizzle-orm');
+  const { buildPortabilityPlan, scopeSql } = await import('../services/tenant-portability/plan.js');
+  const plan = await buildPortabilityPlan(dbm.db);
+  if (tenantId) {
+    await dbm.db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL session_replication_role = replica`);
+      for (const t of [...plan.scoped].reverse()) {
+        const where = scopeSql(plan, t, 'a').replace('$1', `'${tenantId}'::uuid`);
+        await tx.execute(sql.raw(`DELETE FROM "${t}" a WHERE ${where}`));
+      }
+      await tx.execute(sql`DELETE FROM api_keys WHERE tenant_id = ${tenantId}`);
+      await tx.execute(sql`DELETE FROM user_tenant_access WHERE tenant_id = ${tenantId}`);
+      await tx.execute(sql`DELETE FROM tenants WHERE id = ${tenantId}`);
+    }).catch(() => undefined);
+  }
+  for (const u of [...agents.map((a) => a.id), ownerId, readonlyId, secondId].filter(Boolean)) {
+    await dbm.db.execute(sql`DELETE FROM api_keys WHERE user_id = ${u}`);
+    await dbm.db.execute(sql`DELETE FROM sessions WHERE user_id = ${u}`);
+    await dbm.db.execute(sql`DELETE FROM user_permissions WHERE user_id = ${u}`);
+    await dbm.db.execute(sql`DELETE FROM user_tenant_access WHERE user_id = ${u}`);
+    await dbm.db.execute(sql`DELETE FROM users WHERE id = ${u}`);
+  }
+  await dbm.db.execute(sql`DELETE FROM audit_log WHERE tenant_id = ${workspaceId}`);
+  await dbm.db.execute(sql`DELETE FROM users WHERE tenant_id = ${workspaceId}`);
+  await dbm.db.execute(sql`DELETE FROM tenants WHERE id = ${workspaceId}`);
+  (await import('../desktop/workspace.js'))._resetWorkspaceCacheForTests();
+  (await import('../desktop/profile.js'))._resetDesktopProfileForTests();
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+// ── U-302 ────────────────────────────────────────────────────────────
+
+type Hdrs = Record<string, string>;
+async function send(auth: { key?: string; jwt?: string }, method: string, p: string, body: unknown, extra: Hdrs = {}): Promise<Res> {
+  const headers: Hdrs = { 'x-cl-token': TOKEN, 'x-company-id': companyId, ...extra };
+  if (auth.key) headers['x-api-key'] = auth.key; else headers['authorization'] = `Bearer ${auth.jwt ?? ownerJwt}`;
+  const text = body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body);
+  if (text !== undefined) headers['content-type'] = 'application/json';
+  const r = await fetch(`http://127.0.0.1:${port}${p}`, { method, headers, body: text });
+  const t = r.headers.get('content-type') ?? '';
+  return { status: r.status, json: t.includes('application/json') ? (await r.json()) as Record<string, any> : {} };
+}
+const hex = (id: string) => id.replace(/-/g, '');
+const stepHdr = (id: string, step: number): Hdrs => ({ 'x-cl-action': id, 'idempotency-key': `${hex(id)}_${step}` });
+const compHdr = (id: string, step: number, n = 0): Hdrs => ({ 'x-cl-action': id, 'idempotency-key': `${hex(id)}_c${step}_${n}` });
+const status = async (id: string) => (await q<{ status: string }>('SELECT status FROM mcp_actions WHERE id = $1', [id]))[0]!.status;
+
+let bankId = '';
+let revenueId = '';
+let expenseId = '';
+let agent: { id: string; key: string };
+
+beforeAll(async () => {
+  bankId = (await q<{ id: string }>(`SELECT id FROM accounts WHERE tenant_id = $1 AND detail_type = 'bank' AND is_active ORDER BY account_number LIMIT 1`, [tenantId]))[0]!.id;
+  revenueId = (await q<{ id: string }>(`SELECT id FROM accounts WHERE tenant_id = $1 AND account_type = 'revenue' AND is_active LIMIT 1`, [tenantId]))[0]!.id;
+  expenseId = (await q<{ id: string }>(`SELECT id FROM accounts WHERE tenant_id = $1 AND account_type = 'expense' AND is_active LIMIT 1`, [tenantId]))[0]!.id;
+  await setSettings({ ...ALL_ON, deleteVoid: true, review: { create: false, edit: false, deleteVoid: false, sendPrint: false } });
+  agent = await mintAgent('U302 agent');
+}, 120_000);
+
+const depositBody = (amount: string) => JSON.stringify({ txnType: 'deposit', txnDate: '2026-08-10', depositToAccountId: bankId, lines: [{ accountId: revenueId, amount }] });
+const depositStep = (amount: string) => ({ method: 'POST', path: '/api/v1/transactions', body: depositBody(amount) });
+async function seed(steps: Array<{ method: string; path: string; body?: string | null }>, st = 'applying'): Promise<string> {
+  const { seedApplying } = await import('./mcp.test-support.js');
+  return seedApplying(dbm.db, { tenantId, companyId, connectionId: agent.id }, steps, { status: st, summary: 'U302' });
+}
+/** Applies every step of a seeded applying row as the agent; returns the entity id of each step. */
+async function applyAll(id: string, steps: Array<{ method: string; path: string; body?: string | null }>): Promise<string[]> {
+  const out: string[] = [];
+  for (const [i, s] of steps.entries()) {
+    const r = await send({ key: agent.key }, s.method, s.path, s.body ?? undefined, stepHdr(id, i));
+    expect(r.status, JSON.stringify(r.json)).toBeLessThan(300);
+    out.push(r.json['transaction']?.id);
+  }
+  return out;
+}
+async function txnStatus(id: string): Promise<string> {
+  return (await q<{ status: string }>('SELECT status FROM transactions WHERE id = $1', [id]))[0]!.status;
+}
+
+describe('U-302 refuse at propose (item 1)', () => {
+  it('a Delete/Void of a type reinstate does not support is refused not_reversible; a supported one is not', async () => {
+    const dep = await send({}, 'POST', '/api/v1/transactions', JSON.parse(depositBody('7.00')));
+    expect(dep.status, JSON.stringify(dep.json)).toBe(201);
+    const odd = dep.json['transaction'].id as string;
+    const ok = await send({}, 'POST', '/api/v1/transactions', JSON.parse(depositBody('8.00')));
+    const good = ok.json['transaction'].id as string;
+    await q(`UPDATE transactions SET txn_type = 'customer_refund' WHERE id = $1`, [odd]);
+    const r = await propose(agent, [{ method: 'POST', path: `/api/v1/transactions/${odd}/void`, body: JSON.stringify({ reason: 'x' }) }], 'Void');
+    expect(r.status, JSON.stringify(r.json)).toBe(201);
+    expect(r.json['action'].status).toBe('refused');
+    expect(r.json['action'].refusedReason).toBe('not_reversible');
+    const daily = await propose(agent, [{ method: 'POST', path: `/api/v1/daily-sales/entries/${crypto.randomUUID()}/void` }], 'Void daily');
+    expect(daily.json['action'].refusedReason).toBe('not_reversible');
+    const fine = await propose(agent, [{ method: 'POST', path: `/api/v1/transactions/${good}/void`, body: JSON.stringify({ reason: 'x' }) }], 'Void');
+    expect(fine.json['action'].status).toBe('accepted');
+    await q(`UPDATE transactions SET txn_type = 'deposit' WHERE id = $1`, [odd]);
+  });
+});
+
+describe('U-302 interrupt (item 2)', () => {
+  it('applying -> interrupted by the agent; a person re-accepts; a second interrupt is 409', async () => {
+    const id = await seed([contactStep()]);
+    const r = await send({ key: agent.key }, 'POST', `/api/v1/mcp-actions/${id}/interrupt`, { reason: 'email outcome unknown' });
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(r.json['action'].status).toBe('interrupted');
+    expect(r.json['action'].reason).toBe('email outcome unknown');
+    const again = await send({ key: agent.key }, 'POST', `/api/v1/mcp-actions/${id}/interrupt`, { reason: 'x' });
+    expect(code(again)).toBe('MCP_ACTION_STATE');
+    const human = await send({}, 'POST', `/api/v1/mcp-actions/${id}/interrupt`, { reason: 'x' });
+    expect(code(human)).toBe('MCP_AGENT_ONLY');
+    const got = await send({}, 'GET', `/api/v1/mcp-actions/${id}`, undefined);
+    const acc = await send({}, 'POST', `/api/v1/mcp-actions/${id}/accept`, { payloadSha256: got.json['action'].payloadSha256 });
+    expect(acc.status, JSON.stringify(acc.json)).toBe(200);
+    expect(acc.json['action'].status).toBe('accepted');
+  });
+});
+
+describe('U-302 compensation (item 3)', () => {
+  it('a two-step change failing at step 2: the agent voids its own step 1 (Delete/Void off), fail reports it compensated', async () => {
+    await setSettings({ deleteVoid: false });
+    const steps = [depositStep('11.00'), { method: 'POST', path: '/api/v1/transactions', body: JSON.stringify({ txnType: 'deposit' }) }];
+    const id = await seed(steps);
+    const [made] = await applyAll(id, steps.slice(0, 1));
+    const bad = await send({ key: agent.key }, 'POST', '/api/v1/transactions', steps[1]!.body, stepHdr(id, 1));
+    expect(bad.status).toBeGreaterThanOrEqual(400);
+    // Someone else's entry, or the agent's own entry under the wrong step key: refused.
+    const other = (await send({}, 'POST', '/api/v1/transactions', JSON.parse(depositBody('3.00')))).json['transaction'].id as string;
+    const notOwn = await send({ key: agent.key }, 'POST', `/api/v1/transactions/${other}/void`, { reason: 'undo' }, compHdr(id, 0));
+    expect(code(notOwn)).toBe('MCP_ACTION_MISMATCH');
+    expect(await txnStatus(other)).toBe('posted');
+    const wrongStep = await send({ key: agent.key }, 'POST', `/api/v1/transactions/${made}/void`, { reason: 'undo' }, compHdr(id, 1));
+    expect(code(wrongStep)).toBe('MCP_ACTION_MISMATCH');
+    const v = await send({ key: agent.key }, 'POST', `/api/v1/transactions/${made}/void`, { reason: 'Compensate' }, compHdr(id, 0));
+    expect(v.status, JSON.stringify(v.json)).toBe(200);
+    expect(await txnStatus(made!)).toBe('void');
+    const again = await send({ key: agent.key }, 'POST', `/api/v1/transactions/${made}/void`, { reason: 'Compensate' }, { 'x-cl-action': id, 'idempotency-key': `${hex(id)}_c0_0x` });
+    expect(again.status).toBeGreaterThanOrEqual(400);
+    const f = await send({ key: agent.key }, 'POST', `/api/v1/mcp-actions/${id}/fail`, { reason: 'step 2 failed' });
+    expect(f.status, JSON.stringify(f.json)).toBe(200);
+    expect(f.json['action'].status).toBe('failed');
+    expect(f.json['compensated']).toEqual([0]);
+    expect(f.json['notReversed']).toEqual([]);
+    expect(f.json['action'].undo.entities).toEqual([{ step: 0, entityId: made, reversed: true, kind: 'compensation' }]);
+    const rows = await q<{ kind: string }>('SELECT kind FROM mcp_action_reversals WHERE action_id = $1', [id]);
+    expect(rows.map((r) => r.kind)).toEqual(['compensation']);
+    // The row is no longer applying: a further compensation is refused.
+    const late = await send({ key: agent.key }, 'POST', `/api/v1/transactions/${made}/void`, { reason: 'x' }, compHdr(id, 0));
+    expect(code(late)).toBe('MCP_ACTION_MISMATCH');
+    await setSettings({ deleteVoid: true });
+  });
+
+  it('fail without compensating lists the committed steps as notReversed', async () => {
+    const steps = [depositStep('12.00'), depositStep('13.00'), depositStep('14.00')];
+    const id = await seed(steps);
+    await applyAll(id, steps.slice(0, 2));
+    const f = await send({ key: agent.key }, 'POST', `/api/v1/mcp-actions/${id}/fail`, { reason: 'stopped' });
+    expect(f.json['compensated']).toEqual([]);
+    expect(f.json['notReversed']).toEqual([0, 1]);
+  });
+});
+
+describe('U-302 undo by a person (item 4)', () => {
+  it('start, one reversal, finish = undo_partial; start again, the rest, finish = undone', async () => {
+    const steps = [depositStep('21.00'), depositStep('22.00')];
+    const id = await seed(steps);
+    const [a, b] = await applyAll(id, steps);
+    expect(await status(id)).toBe('done');
+    const s = await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/start`, undefined);
+    expect(s.status, JSON.stringify(s.json)).toBe(200);
+    expect(s.json['action'].status).toBe('undoing');
+    expect(s.json['action'].stepsDone.map((x: { entityIds: string[] }) => x.entityIds[0])).toEqual([a, b]);
+    const v1 = await send({}, 'POST', `/api/v1/transactions/${a}/void`, { reason: 'Undo' }, { 'x-cl-action': id });
+    expect(v1.status, JSON.stringify(v1.json)).toBe(200);
+    const audit = await q<{ action_id: string | null }>(`SELECT action_id FROM audit_log WHERE entity_type = 'transaction' AND entity_id = $1 AND action = 'void'`, [a]);
+    expect(audit.some((r) => r.action_id === id)).toBe(true);
+    // The same reversal again: already reversed.
+    const dup = await send({}, 'POST', `/api/v1/transactions/${a}/void`, { reason: 'Undo' }, { 'x-cl-action': id });
+    expect(dup.status).toBe(409);
+    const f1 = await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/finish`, undefined);
+    expect(f1.json['action'].status).toBe('undo_partial');
+    expect(f1.json['action'].undo.entities).toEqual([
+      { step: 0, entityId: a, reversed: true, kind: 'undo' }, { step: 1, entityId: b, reversed: false, kind: null }]);
+    // undo_partial: a reversal before start again is refused (not undoing).
+    const early = await send({}, 'POST', `/api/v1/transactions/${b}/void`, { reason: 'Undo' }, { 'x-cl-action': id });
+    expect(code(early)).toBe('MCP_ACTION_MISMATCH');
+    expect(details(early)['reason']).toBe('state');
+    expect(await txnStatus(b!)).toBe('posted');
+    expect((await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/start`, undefined)).status).toBe(200);
+    const v2 = await send({}, 'POST', `/api/v1/transactions/${b}/void`, { reason: 'Undo' }, { 'x-cl-action': id });
+    expect(v2.status, JSON.stringify(v2.json)).toBe(200);
+    const f2 = await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/finish`, undefined);
+    expect(f2.json['action'].status).toBe('undone');
+    const trail = await q<{ after_data: string }>(`SELECT after_data FROM audit_log WHERE entity_type = 'mcp_action' AND entity_id = $1 ORDER BY created_at, id`, [id]);
+    expect(trail.map((t) => JSON.parse(t.after_data).status).slice(-4)).toEqual(['undoing', 'undo_partial', 'undoing', 'undone']);
+  });
+
+  it('a human X-CL-Action on a row that is not undoing, or on an entity it did not record, is refused', async () => {
+    const steps = [depositStep('31.00')];
+    const id = await seed(steps);
+    const [a] = await applyAll(id, steps);
+    const r = await send({}, 'POST', `/api/v1/transactions/${a}/void`, { reason: 'Undo' }, { 'x-cl-action': id });
+    expect(code(r)).toBe('MCP_ACTION_MISMATCH');
+    expect(details(r)).toMatchObject({ reason: 'state', status: 'done' });
+    expect(await txnStatus(a!)).toBe('posted');
+    await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/start`, undefined);
+    const other = (await send({}, 'POST', '/api/v1/transactions', JSON.parse(depositBody('4.00')))).json['transaction'].id as string;
+    const notOwn = await send({}, 'POST', `/api/v1/transactions/${other}/void`, { reason: 'Undo' }, { 'x-cl-action': id });
+    expect(code(notOwn)).toBe('MCP_ACTION_MISMATCH');
+    expect(await txnStatus(other)).toBe('posted');
+    const contact = await send({}, 'POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `U302 ${stamp}` }, { 'x-cl-action': id });
+    expect(code(contact)).toBe('MCP_ACTION_MISMATCH');
+  });
+
+  it('agents are refused on every undo route', async () => {
+    const id = await seed([depositStep('41.00')], 'done');
+    for (const p of ['start', 'finish']) {
+      const r = await send({ key: agent.key }, 'POST', `/api/v1/mcp-actions/${id}/undo/${p}`, undefined);
+      expect(r.status).toBe(403);
+    }
+    expect(await status(id)).toBe('done');
+  });
+
+  it('a sent email cannot be undone (MCP_UNDO_EMAIL); the rest is, and the row ends undone', async () => {
+    const invoiceId = crypto.randomUUID();
+    const steps = [depositStep('51.00'), { method: 'POST', path: `/api/v1/invoices/${invoiceId}/email`, body: JSON.stringify({}) }];
+    const id = await seed(steps.slice(0, 1).concat(steps.slice(1)));
+    const [a] = await applyAll(id, steps.slice(0, 1));
+    await q(`INSERT INTO mcp_action_steps (action_id, tenant_id, step, entity_ids) VALUES ($1, $2, 1, '{}')`, [id, tenantId]);
+    await q(`UPDATE mcp_actions SET status = 'done', next_step = 2 WHERE id = $1`, [id]);
+    const s = await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/start`, undefined);
+    expect(s.json['action'].undo.cannotUndo).toEqual([{ step: 1, code: 'MCP_UNDO_EMAIL' }]);
+    const e = await send({}, 'POST', `/api/v1/invoices/${invoiceId}/void`, { reason: 'Undo' }, { 'x-cl-action': id });
+    expect(code(e)).toBe('MCP_UNDO_EMAIL');
+    expect((await send({}, 'POST', `/api/v1/transactions/${a}/void`, { reason: 'Undo' }, { 'x-cl-action': id })).status).toBe(200);
+    const f = await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/finish`, undefined);
+    expect(f.json['action'].status).toBe('undone');
+  });
+});
+
+describe('U-302 reinstated entries in line listings (item 6)', () => {
+  it('void then reinstate a journal entry: the general ledger detail shows it once and its totals are unchanged', async () => {
+    const { buildGeneralLedger } = await import('../services/report.service.js');
+    const created = await send({}, 'POST', '/api/v1/transactions', { txnType: 'journal_entry', txnDate: '2026-09-15',
+      lines: [{ accountId: expenseId, debit: '17.25', credit: '0' }, { accountId: bankId, debit: '0', credit: '17.25' }] });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    const je = created.json['transaction'].id as string;
+    const gl = async () => {
+      const r = await buildGeneralLedger(tenantId, '2026-09-01', '2026-09-30', companyId);
+      const acct = (r.accounts as Array<{ id: string; lines: Array<{ transactionId: string }>; periodDebits: number; periodCredits: number; endingBalance: number }>)
+        .find((x) => x.id === expenseId)!;
+      return { count: acct.lines.filter((l) => l.transactionId === je).length, debits: acct.periodDebits, credits: acct.periodCredits, ending: acct.endingBalance, total: r.totalDebits };
+    };
+    const before = await gl();
+    expect(before.count).toBe(1);
+    expect((await send({}, 'POST', `/api/v1/transactions/${je}/void`, { reason: 'Test' })).status).toBe(200);
+    const re = await send({}, 'POST', `/api/v1/transactions/${je}/reinstate`, { reason: 'Back' }, { 'idempotency-key': crypto.randomUUID() });
+    expect(re.status, JSON.stringify(re.json)).toBe(200);
+    const flagged = await q<{ n: number }>('SELECT count(*)::int AS n FROM journal_lines WHERE transaction_id = $1 AND is_void_reversal', [je]);
+    expect(flagged[0]!.n).toBeGreaterThan(0);
+    expect(await gl()).toEqual(before);
+  });
+});
