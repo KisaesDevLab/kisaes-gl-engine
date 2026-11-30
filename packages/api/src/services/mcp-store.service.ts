@@ -24,7 +24,8 @@
 
 import crypto from 'node:crypto';
 import type { Request } from 'express';
-import { sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, getTableName, is, sql } from 'drizzle-orm';
+import { PgTable } from 'drizzle-orm/pg-core';
 import { can, type PermissionAction, type ResourceKey } from '@kis-books/shared';
 import { db, type DbOrTx, type Tx } from '../db/index.js';
 import { auditLog } from '../middleware/audit.js';
@@ -630,15 +631,67 @@ async function hasNotReversibleStep(tx: Tx, tenantId: string, steps: readonly St
   return r.rows.some((x) => unsupported(x.txn_type));
 }
 
+/** Fields shown as `before` of a step with no JSON body (a void, an inactivate). */
+const HEADER_FIELDS = ['txnType', 'txnNumber', 'txnDate', 'status', 'total', 'contactId', 'memo', 'name', 'displayName', 'accountNumber', 'isActive'];
+const NEVER_BEFORE = new Set(['id', 'tenantId', 'companyId', 'updatedAt', 'createdAt', 'expectedUpdatedAt']);
+
+/** The Drizzle table whose SQL name is `name` (null when the schema has none). */
+async function tableNamed(name: string): Promise<PgTable | null> {
+  const schema = await import('../db/schema/index.js');
+  for (const t of Object.values(schema)) if (is(t, PgTable) && getTableName(t) === name) return t;
+  return null;
+}
+
+/**
+ * A11 security review S3: `before` is built by the engine, never taken from
+ * the agent. For the change's first edit or Delete/Void step that names an
+ * existing record, the record is read now (in `tx`): the table named by the
+ * route (`/a/b-c/{id}` -> `a_b_c`), else `transactions`. Its value is a flat
+ * JSON object in the edit body's own shape: the fields the step's body sets
+ * (as stored, camelCase), or for a Delete/Void step (void, inactivate) a
+ * few header fields. Null when no step names an existing record. A person's
+ * undo of an edit PUTs exactly these fields back (plus expectedUpdatedAt).
+ */
+export async function engineBefore(tx: Tx, tenantId: string, steps: readonly StoredStep[]): Promise<string | null> {
+  for (const s of steps) {
+    if (s.cls !== 'edit' && s.cls !== 'deleteVoid') continue;
+    const segs = s.path.split('?')[0]!.split('/').filter(Boolean);
+    const at = segs.findIndex((seg) => UUID_RE.test(seg));
+    if (at < 0 || segs.slice(0, at).some((seg) => seg.includes('{'))) continue;
+    const id = segs[at]!.toLowerCase();
+    const derived = segs.slice(2, at).join('_').replace(/-/g, '_');
+    let row: Record<string, unknown> | undefined;
+    for (const name of [derived, 'transactions']) {
+      const t = await tableNamed(name);
+      const cols = t ? getTableColumns(t) : null;
+      if (!t || !cols || !('id' in cols) || !('tenantId' in cols)) continue;
+      const found = await tx.select().from(t)
+        .where(and(eq(cols['id']!, id), eq(cols['tenantId']!, tenantId))).limit(1);
+      row = found[0] as Record<string, unknown> | undefined;
+      if (row) break;
+    }
+    if (!row) continue;
+    let edited: unknown = null;
+    try { edited = s.cls === 'edit' && s.body ? JSON.parse(s.body) : null; } catch { edited = null; }
+    const keys = edited && typeof edited === 'object' && !Array.isArray(edited)
+      ? Object.keys(edited as Record<string, unknown>) : HEADER_FIELDS;
+    const out: Record<string, unknown> = {};
+    for (const k of keys) if (!NEVER_BEFORE.has(k) && k in row) out[k] = row[k] ?? null;
+    return JSON.stringify(out);
+  }
+  return null;
+}
+
 export async function propose(req: Request, input: ProposeInput): Promise<ActionView> {
   const tenantId = req.tenantId;
   const companyId = req.agentCompanyId ?? req.companyId;
   const connectionId = req.userId;
   const built = buildSteps(input);
-  const before = input.before ?? null;
   const summary = input.summary.trim();
-  const payload = payloadOf(summary, built.steps, before);
   return db.transaction(async (tx) => {
+    // S3: whatever `before` the agent sent is ignored.
+    const before = await engineBefore(tx, tenantId, built.steps);
+    const payload = payloadOf(summary, built.steps, before);
     const conn = await loadConnection(tx, tenantId, connectionId, 'update');
     if (!conn || conn.needsConfirm || conn.revoking) throw AppError.forbidden('This AI connection cannot act now.', 'MCP_OFF');
     const settings = await loadSettings(tx, tenantId, companyId, 'share');

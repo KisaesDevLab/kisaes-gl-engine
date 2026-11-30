@@ -54,9 +54,24 @@ export function redactForAgent(value: unknown, parent: string | null = null, dep
       out[suffix(k)] = last4(v);
       continue;
     }
-    out[k] = redactForAgent(v, k, depth + 1);
+    out[k] = JSON_TEXT_FIELDS.has(k) && typeof v === 'string' ? redactJsonText(v, depth) : redactForAgent(v, k, depth + 1);
   }
   return out;
+}
+
+/**
+ * MCP action views carry JSON *text*: `before` (the record as the engine read
+ * it, stored in full for a person's undo) and `payload` (which embeds
+ * `before`). Agents get them redacted too. Step `body` text is left as the
+ * agent sent it: the applier sends it byte for byte.
+ */
+const JSON_TEXT_FIELDS: ReadonlySet<string> = new Set(['before', 'payload']);
+
+function redactJsonText(text: string, depth: number): string {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { return text; }
+  if (parsed === null || typeof parsed !== 'object') return text;
+  return JSON.stringify(redactForAgent(parsed, null, depth + 1));
 }
 
 /** Wraps `res.json` so every JSON answer to this (agent) request is redacted. */

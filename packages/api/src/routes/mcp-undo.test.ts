@@ -501,6 +501,32 @@ describe('A11 security S1: no full tax ID or bank number reaches an agent', () =
   });
 });
 
+describe('A11 security S3: the engine builds before', () => {
+  it('a forged before is ignored; the stored before is the record as read, in the edit body shape; the agent sees it masked', async () => {
+    const c = await send({}, 'POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `Real ${stamp}`, taxId: '98-7654321' });
+    const cid = c.json['contact'].id as string;
+    const body = JSON.stringify({ displayName: `New ${stamp}`, taxId: '11-1111111' });
+    const r = await call('POST', '/api/v1/mcp-actions', {
+      summary: 'Rename', steps: [{ method: 'PUT', path: `/api/v1/contacts/${cid}`, body }],
+      before: JSON.stringify({ displayName: `New ${stamp}`, taxId: '11-1111111' }),
+    }, as(agent));
+    expect(r.status, JSON.stringify(r.json)).toBe(201);
+    const id = r.json['action'].id as string;
+    const stored = (await q<{ before_text: string; payload: string }>('SELECT before_text, payload FROM mcp_actions WHERE id = $1', [id]))[0]!;
+    expect(JSON.parse(stored.before_text)).toEqual({ displayName: `Real ${stamp}`, taxId: '98-7654321' });
+    expect(JSON.parse(stored.payload).before).toBe(stored.before_text);
+    // The agent's own view: masked; a person's view: in full (what the Waiting diff and an undo use).
+    expect(JSON.parse(r.json['action'].before)).toEqual({ displayName: `Real ${stamp}`, taxIdLast4: '4321' });
+    expect(r.json['action'].payload).not.toContain('7654321');
+    const human = await send({}, 'GET', `/api/v1/mcp-actions/${id}`, undefined);
+    expect(human.json['action'].before).toBe(stored.before_text);
+    // A void step's before is the entry's header as read.
+    const dep = (await send({}, 'POST', '/api/v1/transactions', JSON.parse(depositBody('9.00')))).json['transaction'].id as string;
+    const v = await call('POST', '/api/v1/mcp-actions', { summary: 'Void', steps: [{ method: 'POST', path: `/api/v1/transactions/${dep}/void`, body: JSON.stringify({ reason: 'x' }) }], before: '{"status":"void"}' }, as(agent));
+    expect(JSON.parse(v.json['action'].before)).toMatchObject({ txnType: 'deposit', status: 'posted', txnDate: '2026-08-10' });
+  });
+});
+
 describe('U-302 reinstated entries in line listings (item 6)', () => {
   it('void then reinstate a journal entry: the general ledger detail shows it once and its totals are unchanged', async () => {
     const { buildGeneralLedger } = await import('../services/report.service.js');

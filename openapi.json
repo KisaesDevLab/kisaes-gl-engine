@@ -49396,6 +49396,7 @@
                             ]
                           },
                           "before": {
+                            "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                             "type": [
                               "string",
                               "null"
@@ -49774,7 +49775,7 @@
                         "type": "null"
                       }
                     ],
-                    "description": "For an edit: the record as the agent read it (shown as a diff)."
+                    "description": "Ignored (S3): the engine reads the record itself and stores that as before. Kept so older clients still validate."
                   },
                   "steps": {
                     "items": {
@@ -49888,6 +49889,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
@@ -50333,6 +50335,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
@@ -50746,6 +50749,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
@@ -51138,6 +51142,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
@@ -51532,6 +51537,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
@@ -51945,6 +51951,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
@@ -52374,6 +52381,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
@@ -52791,6 +52799,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
@@ -53182,6 +53191,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
@@ -53574,6 +53584,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
@@ -53966,6 +53977,7 @@
                           ]
                         },
                         "before": {
+                          "description": "Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.",
                           "type": [
                             "string",
                             "null"
