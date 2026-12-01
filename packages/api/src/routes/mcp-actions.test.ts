@@ -553,16 +553,8 @@ describe('the accept check finds a permission guard on every route an agent may 
     const { MCP_AGENT_RULES } = await import('../desktop/route-classes.js');
     const { routeGuards } = await import('../services/mcp-store.service.js');
     // Steps are never read-class (propose refuses them: MCP_BAD_STEP read), so only the other rules are checked.
-    // A route here has a guard no single resource tag can state without being looser than the route itself; its
-    // steps stay refused at accept (fail closed) until the accept check reads the step body. A new unguarded route,
-    // or one of these fixed, fails this test until the list is updated.
-    const KNOWN: Record<string, string> = {
-      'POST /api/v1/practice/conditional-rules': 'requirePracticeAccess (not a client, not read-only) plus the author-scope check',
-      'PUT /api/v1/practice/conditional-rules/{id}': 'requirePracticeAccess plus the rule-scope author check',
-      'POST /api/v1/document-drafts': 'the right of the draft kind named in the body',
-      'PUT /api/v1/document-drafts/{id}': 'the right of the stored and the new draft kind',
-      'POST /api/v1/document-drafts/{id}/convert': 'the right of the kind converted to (body)',
-    };
+    // Since mcp-accept-guard-v2 the routes whose rule reads the body (bank rules, document drafts) carry it as an
+    // accept check, so none is left that no person can accept, reject, claim or stop.
     const missing: string[] = [];
     for (const [pattern, cls] of MCP_AGENT_RULES) {
       if (cls === 'read') continue;
@@ -573,7 +565,7 @@ describe('the accept check finds a permission guard on every route an agent may 
     }
     // A wrapper that hid requireResource's tag (banking.routes.ts before security scope 2) made every /banking step
     // un-acceptable, un-rejectable and un-stoppable by any person.
-    expect(missing.sort()).toEqual(Object.keys(KNOWN).sort());
+    expect(missing).toEqual([]);
   });
 
   it('a person accepts and rejects a waiting reconciliation start; one without the banking right is refused', async () => {
@@ -596,6 +588,81 @@ describe('the accept check finds a permission guard on every route an agent may 
     const acc = await call('POST', `/api/v1/mcp-actions/${w2.id}/accept`, { payloadSha256: w2.payloadSha256 });
     expect([acc.status, acc.json['action']?.status], JSON.stringify(acc.json)).toEqual([200, 'accepted']);
     await q(`UPDATE mcp_actions SET status = 'rejected' WHERE id = $1`, [w2.id]);
+  });
+
+  // mcp-accept-guard-v2: the bank-rule and document-draft routes decide who may act from the body or the stored row.
+  async function acceptAndReject(steps: unknown[], summary: string) {
+    const w1 = (await propose(agents[0]!, steps, summary)).json['action'];
+    expect(w1.status, JSON.stringify(w1)).toBe('waiting');
+    const rej = await call('POST', `/api/v1/mcp-actions/${w1.id}/reject`, { reason: 'Not now' });
+    expect([rej.status, rej.json['action']?.status], `${summary} ${JSON.stringify(rej.json)}`).toEqual([200, 'rejected']);
+    const w2 = (await propose(agents[0]!, steps, summary)).json['action'];
+    const acc = await call('POST', `/api/v1/mcp-actions/${w2.id}/accept`, { payloadSha256: w2.payloadSha256 });
+    expect([acc.status, acc.json['action']?.status], `${summary} ${JSON.stringify(acc.json)}`).toEqual([200, 'accepted']);
+    await q(`UPDATE mcp_actions SET status = 'rejected' WHERE id = $1`, [w2.id]);
+  }
+  async function refusedFor(jwtOf: string, steps: unknown[], summary: string) {
+    const w = (await propose(agents[0]!, steps, summary)).json['action'];
+    for (const op of ['accept', 'reject', 'claim']) {
+      const r = await call('POST', `/api/v1/mcp-actions/${w.id}/${op}`, op === 'accept' ? { payloadSha256: w.payloadSha256 } : {}, { jwt: jwtOf });
+      expect([r.status, code(r)], `${op} ${summary}`).toEqual([403, 'MCP_ACCEPT_PERMISSION']);
+    }
+    expect((await q<{ status: string }>('SELECT status FROM mcp_actions WHERE id = $1', [w.id]))[0]!.status).toBe('waiting');
+    await q(`UPDATE mcp_actions SET status = 'rejected' WHERE id = $1`, [w.id]);
+  }
+
+  it('a person accepts and rejects a proposed bank rule (create and edit); a read-only person is refused', async () => {
+    await setSettings(ALL_ON);
+    const [fee] = await q<{ id: string }>(`SELECT id FROM accounts WHERE tenant_id = $1 AND account_type = 'expense' LIMIT 1`, [tenantId]);
+    const body = (name: string) => ({ name, conditions: { type: 'leaf', field: 'descriptor', operator: 'contains', value: 'acme' },
+      actions: [{ type: 'set_account', accountId: fee!.id }] });
+    const create = { method: 'POST', path: '/api/v1/practice/conditional-rules', body: JSON.stringify(body(`Rule ${stamp}`)) };
+    const made = await call('POST', '/api/v1/practice/conditional-rules', body(`Existing rule ${stamp}`));
+    expect(made.status, JSON.stringify(made.json)).toBe(201);
+    const edit = { method: 'PUT', path: `/api/v1/practice/conditional-rules/${made.json['id']}`,
+      body: JSON.stringify({ name: `Edited ${stamp}`, expectedUpdatedAt: made.json['updatedAt'] ?? null }) };
+    await acceptAndReject([create], 'Add a bank rule');
+    await acceptAndReject([edit], 'Edit a bank rule');
+    await acceptAndReject([create, { method: 'PUT', path: '/api/v1/practice/conditional-rules/{step:0}',
+      body: JSON.stringify({ name: 'Then renamed', expectedUpdatedAt: null }) }], 'Add then edit');
+    await refusedFor(readonlyJwt, [create], 'read-only, create');
+    await refusedFor(readonlyJwt, [edit], 'read-only, edit');
+  });
+
+  it('a person accepts and rejects a proposed document draft by the right of its kind; without that right they are refused', async () => {
+    await setSettings(ALL_ON);
+    const [att] = await q<{ id: string }>(`INSERT INTO attachments (tenant_id, company_id, file_name, file_path, attachable_type, attachable_id)
+      VALUES ($1, $2, 'doc.pdf', '/x/doc.pdf', 'draft', $3) RETURNING id`, [tenantId, companyId, crypto.randomUUID()]);
+    const create = (kindHint: string) => ({ method: 'POST', path: '/api/v1/document-drafts', body: JSON.stringify({ attachmentId: att!.id, kindHint }) });
+    const thenEdit = { method: 'PUT', path: '/api/v1/document-drafts/{step:0}', body: JSON.stringify({ status: 'ready', expectedUpdatedAt: null }) };
+    const convert = (kind: string) => ({ method: 'POST', path: `/api/v1/document-drafts/${crypto.randomUUID()}/convert`, body: JSON.stringify({ kind }) });
+    await acceptAndReject([create('check')], 'Read a check');
+    await acceptAndReject([create('bill'), thenEdit], 'Read a bill');
+    await acceptAndReject([convert('check')], 'Convert to a check');
+    // A bookkeeper whose checks right is view only: bills pass, checks are refused (create, an edit of a check draft
+    // made in the same change, a convert to a check); a read-only person is refused all of them.
+    const limited = await humanUser('bookkeeper');
+    await q(`INSERT INTO user_permissions (tenant_id, user_id, overrides)
+      VALUES ($1, $2, '{"bills": "full", "checks": "view", "transactions": "full", "banking": "full"}'::jsonb)
+      ON CONFLICT (tenant_id, user_id) DO UPDATE SET overrides = EXCLUDED.overrides`, [tenantId, limited.id]);
+    const ok = (await propose(agents[0]!, [create('bill')], 'Read a bill')).json['action'];
+    const accBill = await call('POST', `/api/v1/mcp-actions/${ok.id}/accept`, { payloadSha256: ok.payloadSha256 }, { jwt: limited.jwt });
+    expect([accBill.status, accBill.json['action']?.status], JSON.stringify(accBill.json)).toEqual([200, 'accepted']);
+    await q(`UPDATE mcp_actions SET status = 'rejected' WHERE id = $1`, [ok.id]);
+    await refusedFor(limited.jwt, [create('check')], 'checks view, create a check');
+    await refusedFor(limited.jwt, [create('check'), thenEdit], 'checks view, edit a check draft of the change');
+    await refusedFor(limited.jwt, [convert('check')], 'checks view, convert to a check');
+    await refusedFor(readonlyJwt, [create('bill')], 'read-only, create a bill');
+    // A body the route would refuse decides nothing: a convert to an unknown kind is never accepted.
+    await refusedFor(ownerJwt, [convert('no_such_kind')], 'unknown convert kind');
+
+    // Bank-feed accept filing a check draft: the route also needs the draft kind's right (requireFeedAcceptDraftPermission).
+    const [draft] = await q<{ id: string }>(`INSERT INTO document_drafts (tenant_id, company_id, attachment_id, content_sha256, kind, status)
+      VALUES ($1, $2, $3, $4, 'check', 'ready') RETURNING id`, [tenantId, companyId, att!.id, crypto.randomBytes(32).toString('hex')]);
+    const feedAccept = { method: 'POST', path: '/api/v1/banking/feed/accept',
+      body: JSON.stringify({ items: [{ feedItemId: crypto.randomUUID(), documentDraft: { id: draft!.id } }] }) };
+    await refusedFor(limited.jwt, [feedAccept], 'checks view, feed accept with a check draft');
+    await acceptAndReject([feedAccept], 'Accept a bank line with its check');
   });
 });
 

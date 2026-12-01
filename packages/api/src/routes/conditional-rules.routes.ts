@@ -24,6 +24,7 @@ import { accounts, contacts } from '../db/schema/index.js';
 import * as applyService from '../services/conditional-rules-apply.service.js';
 import { assertContactsInScope } from '../services/line-contacts.service.js';
 import { companyContext } from '../middleware/company.js';
+import { withAcceptCheck, bodyObject, referencedCreateBody, isStepRef } from '../middleware/accept-check.js';
 import { auditLog } from '../middleware/audit.js';
 import { requirePracticeAccess } from '../middleware/practice-access.js';
 import { AppError } from '../utils/errors.js';
@@ -466,7 +467,35 @@ conditionalRulesRouter.post('/import', async (req, res) => {
   res.status(201).json(report);
 });
 
-conditionalRulesRouter.post('/', idempotent({ successStatus: 201 }), validate(createConditionalRuleSchema), async (req, res) => {
+/** The tier a create asks for: the body's scope with tiers on, else tenant_user (the handler's rule). */
+function createScopeOf(body: unknown, ctx: { tieredEnabled: boolean }): RuleScope {
+  const s = (body as { scope?: unknown } | null | undefined)?.scope;
+  return ctx.tieredEnabled && typeof s === 'string' && s ? s as RuleScope : 'tenant_user';
+}
+
+function canAuthorScope(scope: RuleScope, ctx: { firmId: string | null; firmRole: FirmRole | null }): boolean {
+  try {
+    assertCanAuthorScope(scope, ctx);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The create's authoring-scope check ahead of idempotent() (the handler checks again), tagged with the same rule for
+// a person accepting an AI connection's proposed rule (mcp-accept-guard-v2).
+const requireRuleCreateScope = withAcceptCheck(async (req: Request, _res: unknown, next: () => void) => {
+  const ctx = await resolveFirmContext(req);
+  assertCanAuthorScope(createScopeOf(req.body, ctx), ctx);
+  next();
+}, async (req, step) => {
+  const ctx = await resolveFirmContext(req);
+  if (!ctx.tieredEnabled) return true; // always tenant_user: practice access (the router guard) decides
+  const body = bodyObject(step);
+  return body !== null && canAuthorScope(createScopeOf(body, ctx), ctx);
+});
+
+conditionalRulesRouter.post('/', requireRuleCreateScope, idempotent({ successStatus: 201 }), validate(createConditionalRuleSchema), async (req, res) => {
   const ctx = await resolveFirmContext(req);
   // Default scope is 'tenant_user' — preserves the Phase-1 wire
   // contract for clients that pre-date scope. Server-side gate
@@ -498,16 +527,34 @@ conditionalRulesRouter.post('/', idempotent({ successStatus: 201 }), validate(cr
 
 // Authoring-scope check of an edit, as middleware ahead of idempotent() so a
 // replay is checked too (the handler checks again).
-async function requireRuleEditScope(req: Request, _res: unknown, next: () => void) {
-  const ctx = await resolveFirmContext(req);
+async function visibleRule(req: Request, id: string, ctx: { firmId: string | null }) {
   // A rule the caller can't see is left to validation and the handler (400 before 404, as before).
-  const before = await crudService.getById(req.tenantId, req.params['id']!, { firmId: ctx.firmId }).catch((err: unknown) => {
+  return crudService.getById(req.tenantId, id, { firmId: ctx.firmId }).catch((err: unknown) => {
     if (err instanceof AppError && err.statusCode === 404) return null;
     throw err;
   });
+}
+
+const RULE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const requireRuleEditScope = withAcceptCheck(async (req: Request, _res: unknown, next: () => void) => {
+  const ctx = await resolveFirmContext(req);
+  const before = await visibleRule(req, req.params['id']!, ctx);
   if (before) assertCanAuthorScope(before.scope, ctx);
   next();
-}
+}, async (req, step) => {
+  // mcp-accept-guard-v2: the same rule for a person accepting a proposed edit. An edit of a rule made earlier in the
+  // same change takes that create's tier; a rule not found is left to the route (404, nothing changes).
+  const ctx = await resolveFirmContext(req);
+  if (isStepRef(step)) {
+    const created = referencedCreateBody(step, 'POST /api/v1/practice/conditional-rules');
+    return created !== null && canAuthorScope(createScopeOf(created, ctx), ctx);
+  }
+  const id = step.params['id'] ?? '';
+  if (!RULE_ID.test(id)) return false;
+  const before = await visibleRule(req, id, ctx);
+  return !before || canAuthorScope(before.scope, ctx);
+});
 
 // Idempotency-Key (U-300): the edit and its audit row commit in one
 // transaction with the key.
