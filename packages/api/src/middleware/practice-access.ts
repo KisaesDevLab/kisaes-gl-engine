@@ -8,6 +8,7 @@ import { AppError } from '../utils/errors.js';
 import * as featureFlagsService from '../services/feature-flags.service.js';
 import { resolveReviewMode } from '../services/suggestion-review-mode.service.js';
 import { isDesktop } from '../desktop/profile.js';
+import { withAcceptCheck } from './accept-check.js';
 
 /**
  * Flags the desktop deployment does not check (feed-accept-v1, U-170,
@@ -31,7 +32,7 @@ const DESKTOP_ALWAYS_ON: readonly PracticeFeatureFlagKey[] = ['CONDITIONAL_RULES
 // Mount AFTER `authenticate` so req.userType / req.userRole / req.tenantId
 // are populated.
 export function requirePracticeAccess(flag: PracticeFeatureFlagKey) {
-  return async (req: Request, _res: Response, next: NextFunction) => {
+  const guard = async (req: Request, _res: Response, next: NextFunction) => {
     if (req.userType === 'client') {
       // Pretend the surface doesn't exist rather than 403 — clients
       // shouldn't even know Practice routes exist.
@@ -40,13 +41,23 @@ export function requirePracticeAccess(flag: PracticeFeatureFlagKey) {
     if (req.userRole === 'readonly') {
       throw AppError.forbidden('Insufficient role');
     }
-    const enabled = (isDesktop() && DESKTOP_ALWAYS_ON.includes(flag))
-      || await featureFlagsService.isEnabled(req.tenantId, flag);
-    if (!enabled) {
+    if (!(await practiceFlagOn(req, flag))) {
       throw AppError.notFound('Feature not available');
     }
     next();
   };
+  // mcp-accept-guard-v2: the same three checks for a person accepting a proposal step on a Practice route.
+  return withAcceptCheck(guard, async (req) => practiceAccessAllowed(req, flag));
+}
+
+async function practiceFlagOn(req: Request, flag: PracticeFeatureFlagKey): Promise<boolean> {
+  return (isDesktop() && DESKTOP_ALWAYS_ON.includes(flag)) || featureFlagsService.isEnabled(req.tenantId, flag);
+}
+
+/** requirePracticeAccess's rule as a yes/no (not a client, not read-only, the flag on). */
+export async function practiceAccessAllowed(req: Request, flag: PracticeFeatureFlagKey): Promise<boolean> {
+  if (req.userType === 'client' || req.userRole === 'readonly') return false;
+  return practiceFlagOn(req, flag);
 }
 
 // Suggestion REVIEW gate for /practice/uncategorized. Tenant users who are

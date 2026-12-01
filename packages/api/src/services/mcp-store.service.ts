@@ -30,6 +30,7 @@ import { can, type PermissionAction, type ResourceKey } from '@kis-books/shared'
 import { db, type DbOrTx, type Tx } from '../db/index.js';
 import { auditLog } from '../middleware/audit.js';
 import { resolvePermissionsForRequest } from '../middleware/permission.js';
+import type { AcceptCheck } from '../middleware/accept-check.js';
 import { AppError } from '../utils/errors.js';
 import { scanJsonKeys } from '../utils/json-dup-keys.js';
 import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
@@ -444,41 +445,51 @@ export async function assertViewerSeesAll(req: Request, row: Pick<ActionRow, 'te
   if ((await hiddenRefs(req, row.tenant_id, row.ref_ids)).size > 0) throw sensitiveAccountError();
 }
 
-/** A permission guard found on a route's middleware chain (middleware/permission.ts metadata). */
-export interface RouteGuard { resource: ResourceKey; action: PermissionAction | 'byMethod' }
+/**
+ * A permission guard found on a route's middleware chain: a resource right
+ * (middleware/permission.ts metadata), or a rule that reads the step
+ * (mcp-accept-guard-v2, middleware/accept-check.ts) with the route's path
+ * params.
+ */
+export type RouteGuard =
+  | { resource: ResourceKey; action: PermissionAction | 'byMethod' }
+  | { check: AcceptCheck; params: Record<string, string> };
 
 interface LayerLike {
   match(path: string): boolean;
   path?: string;
+  params?: Record<string, string>;
   route?: { stack: Array<{ method?: string; handle: unknown }>; _handles_method(method: string): boolean };
   handle?: unknown;
 }
 
-function guardOf(handle: unknown): RouteGuard | null {
-  const h = handle as { permission?: { resource: ResourceKey; action: PermissionAction }; resourceGuard?: ResourceKey } | null;
-  if (h?.permission) return { resource: h.permission.resource, action: h.permission.action };
-  if (h?.resourceGuard) return { resource: h.resourceGuard, action: 'byMethod' };
-  return null;
+function guardsOf(handle: unknown, params: Record<string, string>): RouteGuard[] {
+  const h = handle as { permission?: { resource: ResourceKey; action: PermissionAction }; resourceGuard?: ResourceKey; acceptCheck?: AcceptCheck } | null;
+  const out: RouteGuard[] = [];
+  if (h?.permission) out.push({ resource: h.permission.resource, action: h.permission.action });
+  if (h?.resourceGuard) out.push({ resource: h.resourceGuard, action: 'byMethod' });
+  if (typeof h?.acceptCheck === 'function') out.push({ check: h.acceptCheck, params });
+  return out;
 }
 
-function walkGuards(stack: LayerLike[], method: string, path: string, out: RouteGuard[]): boolean {
+function walkGuards(stack: LayerLike[], method: string, path: string, out: RouteGuard[], params: Record<string, string> = {}): boolean {
   for (const layer of stack) {
     if (!layer.match(path)) continue;
+    // Express sets the matched layer's params in match(); a mounted router's are carried down.
+    const here = { ...params, ...(layer.params ?? {}) };
     if (layer.route) {
       if (!layer.route._handles_method(method)) continue;
       for (const l of layer.route.stack) {
         if (l.method && l.method !== method.toLowerCase()) continue;
-        const g = guardOf(l.handle);
-        if (g) out.push(g);
+        out.push(...guardsOf(l.handle, here));
       }
       return true;
     }
-    const g = guardOf(layer.handle);
-    if (g) out.push(g);
+    out.push(...guardsOf(layer.handle, here));
     const inner = (layer.handle as { stack?: LayerLike[] } | undefined)?.stack;
     if (Array.isArray(inner)) {
       const rest = path.slice((layer.path ?? '').length) || '/';
-      if (walkGuards(inner, method, rest.startsWith('/') ? rest : `/${rest}`, out)) return true;
+      if (walkGuards(inner, method, rest.startsWith('/') ? rest : `/${rest}`, out, here)) return true;
     }
   }
   return false;
@@ -500,15 +511,27 @@ export async function routeGuards(method: string, path: string): Promise<RouteGu
 /** The person passes every target route's permission guards (Q-A11d); 403 MCP_ACCEPT_PERMISSION otherwise. */
 export async function assertTargetPermissions(req: Request, steps: readonly StoredStep[]): Promise<void> {
   const perms = await resolvePermissionsForRequest(req);
-  for (const [i, s] of steps.entries()) {
+  for (const s of steps) {
     const guards = await routeGuards(s.method, s.path.replace(/\{step:\d+\}/g, '00000000-0000-4000-8000-000000000000'));
     // Fail closed: a step whose route can't be found, or that no permission guards, is not accepted.
-    const ok = guards !== null && guards.length > 0 && guards.every((g) => can(perms, g.resource,
-      g.action === 'byMethod' ? (s.method === 'GET' ? 'read' : 'update') : g.action));
+    let ok = guards !== null && guards.length > 0;
+    for (const g of guards ?? []) {
+      if (!ok) break;
+      if ('check' in g) {
+        // mcp-accept-guard-v2: the route's own rule, against the stored (hash-checked) body.
+        let body: unknown;
+        let bodyOk = true;
+        if (s.body !== null) {
+          try { body = s.contentType === 'json' ? JSON.parse(s.body) : undefined; bodyOk = s.contentType === 'json'; } catch { bodyOk = false; }
+        }
+        ok = await g.check(req, { method: s.method.toUpperCase(), path: s.path, params: g.params, body, bodyOk, steps });
+      } else {
+        ok = can(perms, g.resource, g.action === 'byMethod' ? (s.method === 'GET' ? 'read' : 'update') : g.action);
+      }
+    }
     if (!ok) {
       throw AppError.forbidden('You do not have permission to make this change.', 'MCP_ACCEPT_PERMISSION');
     }
-    void i;
   }
 }
 

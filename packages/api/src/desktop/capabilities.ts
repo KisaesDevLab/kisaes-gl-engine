@@ -2166,4 +2166,16 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * stop of /banking steps).
    */
   'company-scope-v2',
+  /**
+   * ClientLedger security scope 3 (no migration). The MCP accept check reads the step where the route's own rule does:
+   * a person may accept, reject, claim or stop a proposed bank rule (POST, PUT /practice/conditional-rules: not a
+   * client, not read-only, the rules flag on, and the right to author the rule's tier) or document draft (POST, PUT,
+   * convert: the right of the draft kind in the body or stored, an edit of a draft made earlier in the same change by
+   * its create's kind hint) exactly when they could make that request themselves; a bank-feed accept that files a
+   * document draft also needs that draft kind's right and the entry's (as the route). A body that does not decide the
+   * rule is refused (fail closed). Bank rules keep to the company: one stamped with another company of the tenant is
+   * 404 on edit, delete, promote, demote and fork for every caller, before any 409 STALE, and on reads by id for an AI
+   * connection, whose rule list holds its company's and shared rules.
+   */
+  'mcp-accept-guard-v2',
 ];
