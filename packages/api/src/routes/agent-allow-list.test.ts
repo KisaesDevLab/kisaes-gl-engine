@@ -252,6 +252,76 @@ describe('the agent allow-list (U-299)', () => {
     expect((await call('DELETE', `/api/v1/contacts/${sid}`, undefined, person(otherCompanyId))).status).toBe(200);
   });
 
+  describe('security PR after A11: the other writes by id keep to the request\'s company', () => {
+    const person = (company: string | null) => ({ jwt: ownerJwt, company });
+    const STALE = '2000-01-01T00:00:00.000Z';
+    let income = '';
+    beforeAll(async () => {
+      income = (await q<{ id: string }>(`INSERT INTO accounts (tenant_id, company_id, name, account_type) VALUES ($1, $2, $3, 'revenue') RETURNING id`,
+        [tenantId, companyId, `Scope Income ${stamp}`]))[0]!.id;
+    });
+    const account = async (company: string | null, tag: string) => (await q<{ id: string }>(
+      `INSERT INTO accounts (tenant_id, company_id, name, account_type) VALUES ($1, $2, $3, 'expense') RETURNING id`,
+      [tenantId, company, `Scope ${tag} ${stamp} ${crypto.randomUUID().slice(0, 6)}`]))[0]!.id;
+    const item = async (company: string | null, tag: string) => (await q<{ id: string }>(
+      'INSERT INTO items (tenant_id, company_id, name, income_account_id) VALUES ($1, $2, $3, $4) RETURNING id',
+      [tenantId, company, `Scope ${tag} ${stamp} ${crypto.randomUUID().slice(0, 6)}`, income]))[0]!.id;
+    const contact = async (company: string | null, tag: string) => (await q<{ id: string }>(
+      `INSERT INTO contacts (tenant_id, company_id, contact_type, display_name) VALUES ($1, $2, 'vendor', $3) RETURNING id`,
+      [tenantId, company, `Scope ${tag} ${stamp} ${crypto.randomUUID().slice(0, 6)}`]))[0]!.id;
+    const row = async (table: string, id: string) =>
+      (await q<Record<string, unknown>>(`SELECT * FROM ${table} WHERE id = $1`, [id]))[0]!;
+
+    // [label, table, make, method, path, body, stale variant (path, body)]
+    type Case = {
+      label: string; table: 'accounts' | 'items' | 'contacts'; make: (c: string | null, tag: string) => Promise<string>;
+      method: 'PUT' | 'DELETE'; path: (id: string) => string; body?: Record<string, unknown>;
+      stale: (id: string) => { path: string; body?: Record<string, unknown> };
+    };
+    const cases: Case[] = [
+      { label: 'PUT /contacts/{id}', table: 'contacts', make: contact, method: 'PUT', path: (id) => `/api/v1/contacts/${id}`,
+        body: { phone: '555-0100' }, stale: (id) => ({ path: `/api/v1/contacts/${id}`, body: { phone: '555-0100', expectedUpdatedAt: STALE } }) },
+      { label: 'PUT /accounts/{id}', table: 'accounts', make: account, method: 'PUT', path: (id) => `/api/v1/accounts/${id}`,
+        body: { description: 'changed' }, stale: (id) => ({ path: `/api/v1/accounts/${id}`, body: { description: 'changed', expectedUpdatedAt: STALE } }) },
+      { label: 'DELETE /accounts/{id}', table: 'accounts', make: account, method: 'DELETE', path: (id) => `/api/v1/accounts/${id}`,
+        stale: (id) => ({ path: `/api/v1/accounts/${id}?expectedUpdatedAt=${encodeURIComponent(STALE)}` }) },
+      { label: 'PUT /accounts/{id}/sensitive', table: 'accounts', make: account, method: 'PUT', path: (id) => `/api/v1/accounts/${id}/sensitive`,
+        body: { isSensitive: true }, stale: (id) => ({ path: `/api/v1/accounts/${id}/sensitive`, body: { isSensitive: true, expectedUpdatedAt: STALE } }) },
+      { label: 'PUT /items/{id}', table: 'items', make: item, method: 'PUT', path: (id) => `/api/v1/items/${id}`,
+        body: { description: 'changed' }, stale: (id) => ({ path: `/api/v1/items/${id}`, body: { description: 'changed', expectedUpdatedAt: STALE } }) },
+      { label: 'DELETE /items/{id}', table: 'items', make: item, method: 'DELETE', path: (id) => `/api/v1/items/${id}`,
+        stale: (id) => ({ path: `/api/v1/items/${id}?expectedUpdatedAt=${encodeURIComponent(STALE)}` }) },
+    ];
+
+    for (const c of cases) {
+      it(`${c.label}: another company's record is 404 (also with a stale stamp) and unchanged; its own company and a shared record work`, async () => {
+        const theirs = await c.make(otherCompanyId, 'Theirs');
+        const before = await row(c.table, theirs);
+        // The request's company is the header's, else the first company of the file (companyId).
+        for (const company of [companyId, null]) {
+          const r = await call(c.method, c.path(theirs), c.body, person(company));
+          expect(r.status, `${String(company)} ${JSON.stringify(r.json)}`).toBe(404);
+          const s = c.stale(theirs);
+          const rs = await call(c.method, s.path, s.body, person(company));
+          expect(rs.status, `stale ${String(company)} ${JSON.stringify(rs.json)}`).toBe(404);
+        }
+        expect(await row(c.table, theirs)).toEqual(before);
+        // Its own company still writes it.
+        const own = await call(c.method, c.path(theirs), c.body, person(otherCompanyId));
+        expect(own.status, JSON.stringify(own.json)).toBe(200);
+        // A record with no company is shared: either company writes it.
+        for (const company of [companyId, otherCompanyId]) {
+          const shared = await c.make(null, 'Shared');
+          const r = await call(c.method, c.path(shared), c.body, person(company));
+          expect(r.status, `${company} ${JSON.stringify(r.json)}`).toBe(200);
+        }
+        // And the request's own company's record.
+        const mine = await c.make(companyId, 'Mine');
+        expect((await call(c.method, c.path(mine), c.body, person(companyId))).status).toBe(200);
+      });
+    }
+  });
+
   it('a connection with no company is 403 MCP_OFF (unbound); a removed one is 403 MCP_OFF (revoked)', async () => {
     await q('UPDATE api_keys SET allowed_companies = NULL WHERE user_id = $1', [agent.id]);
     const unbound = await call('GET', '/api/v1/accounts', undefined, asAgent());

@@ -201,6 +201,7 @@ const PART_ONLY_FIELDS = ['assetAccountId', 'cogsAccountId', 'reorderPoint', 're
  */
 export async function update(tenantId: string, id: string, input: UpdateItemInput, userId?: string, companyId?: string) {
   const { expectedUpdatedAt, ...changes } = input;
+  await assertItemInCompany(tenantId, id, companyId);
   return await db.transaction(async (tx) => {
     // U-161: a unit set change first locks the old set's units (a posting naming one finishes first), before the item row.
     const setMoves = changes.unitSetId !== undefined;
@@ -268,8 +269,21 @@ export async function update(tenantId: string, id: string, input: UpdateItemInpu
   });
 }
 
-export async function deactivate(tenantId: string, id: string, userId?: string) {
-  return update(tenantId, id, { isActive: false }, userId);
+export async function deactivate(tenantId: string, id: string, userId?: string, companyId?: string) {
+  return update(tenantId, id, { isActive: false }, userId, companyId);
+}
+
+/**
+ * The writes by id keep to the request's company (security PR after A11):
+ * an item stamped with another company of the tenant is 404, checked before
+ * any stamp (DELETE prechecks its stamp in middleware). An item with no
+ * company is shared and allowed; no `companyId` skips the check.
+ */
+export async function assertItemInCompany(tenantId: string, id: string, companyId?: string | null) {
+  if (!companyId) return;
+  const [row] = await db.select({ companyId: items.companyId }).from(items)
+    .where(and(eq(items.tenantId, tenantId), eq(items.id, id))).limit(1);
+  if (row?.companyId && row.companyId !== companyId) throw AppError.notFound('Item not found');
 }
 
 export async function importFromCsv(tenantId: string, csvData: Array<{ name: string; description?: string; unitPrice?: string; incomeAccountId: string; isTaxable?: boolean }>) {

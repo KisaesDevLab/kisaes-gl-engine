@@ -190,9 +190,11 @@ export async function create(tenantId: string, input: CreateContactInput, userId
 }
 
 export async function update(tenantId: string, id: string, input: UpdateContactInput, userId?: string, companyId?: string) {
+  const existing = await getById(tenantId, id);
+  // Security PR after A11: as deactivate (PR-A3), a contact of another company in the tenant is 404, before any stamp.
+  if (companyId && existing.companyId && existing.companyId !== companyId) throw AppError.notFound('Contact not found');
   const expectedStamp = takeExpectedStamp('contacts', id);
   if (expectedStamp !== undefined) await assertCurrentStamp('contacts', id, expectedStamp, 'This contact', tenantId); // U-291
-  const existing = await getById(tenantId, id);
   if (input.priceLevelId && input.priceLevelId !== existing.priceLevelId) {
     await priceLevels.assertAssignable(db, tenantId, input.priceLevelId, companyId);
   }
