@@ -386,7 +386,13 @@ describe('U-302 undo by a person (item 4)', () => {
     // Its own company (by query, no header): bound and recorded.
     const ok = await raw({}, `?_company=${other}`);
     expect(ok.status, await ok.text()).toBe(200);
-    expect((await q<{ kind: string }>('SELECT kind FROM mcp_action_reversals WHERE action_id = $1', [id])).map((r) => r.kind)).toEqual(['undo']);
+    // An inactivate posts nothing: the reversal is recorded just after the response.
+    let kinds: string[] = [];
+    for (let i = 0; i < 50 && kinds.length === 0; i++) {
+      kinds = (await q<{ kind: string }>('SELECT kind FROM mcp_action_reversals WHERE action_id = $1', [id])).map((r) => r.kind);
+      if (kinds.length === 0) await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(kinds).toEqual(['undo']);
   });
 
   it('PR-A3 (SF-2): contact and account reads say an AI connection created the record and whether a person saved it since', async () => {
@@ -434,12 +440,12 @@ describe('U-302 undo by a person (item 4)', () => {
       expect(r.status, JSON.stringify(r.json)).toBe(201);
       expect(r.json['action']).toMatchObject({ status: 'waiting', reviewForced: 'ai_created_contact' });
     }
-    // A change that creates the vendor and pays it in one go waits too.
+    // A check to it inside a change that also adds another vendor waits too.
     const both = await propose(agent, [contactStep(`PR-A3 New ${stamp}`),
       { method: 'POST', path: '/api/v1/checks', body: JSON.stringify({ bankAccountId: bankId, contactId: vid }) }], 'New vendor and check');
     expect(both.json['action']).toMatchObject({ status: 'waiting', reviewForced: 'ai_created_contact' });
-    // Not money to the contact: no forced review.
-    const plain = await propose(agent, [depositStep('9.00')], 'Deposit');
+    // Not money to that contact (a new vendor plus a deposit): no forced review.
+    const plain = await propose(agent, [contactStep(`PR-A3 Other ${stamp}`), depositStep('9.00')], 'Deposit');
     expect(plain.json['action']).toMatchObject({ status: 'accepted', reviewForced: null });
     // A person saves the vendor: auto-accepted as before.
     const cur = (await send({}, 'GET', `/api/v1/contacts/${vid}`, undefined)).json['contact'];

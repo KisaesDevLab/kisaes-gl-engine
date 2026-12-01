@@ -921,16 +921,15 @@ export const PAYS_CONTACT_TEMPLATES: ReadonlySet<string> = new Set([
 /**
  * True when a PAYS_CONTACT_TEMPLATES step names (in its body or path) a
  * contact an AI connection created that no person has saved since, or a
- * transaction of such a contact (a bill a payment pays), or a contact made
- * earlier in this same change.
+ * transaction of such a contact (a bill a payment pays). A change that creates
+ * a contact and pays someone else is not held by this rule.
  */
 export async function paysAiCreatedContact(tx: Tx, tenantId: string, steps: readonly StoredStep[]): Promise<boolean> {
   const ids = new Set<string>();
-  const madeHere = steps.some((s) => s.template === 'POST /api/v1/contacts');
   for (const s of steps) {
     if (!PAYS_CONTACT_TEMPLATES.has(s.template)) continue;
-    // A contact this change creates is AI-created by definition.
-    if (madeHere) return true;
+    // A contact made earlier in this change can be named only in a path ({step:N}): a body cannot know its id.
+    if (/\{step:\d+\}/.test(s.path) && steps.some((x) => x.template === 'POST /api/v1/contacts')) return true;
     for (const seg of s.path.split('?')[0]!.split('/')) if (UUID_RE.test(seg)) ids.add(seg.toLowerCase());
     if (s.body) {
       try { collectIds(JSON.parse(s.body), ids, new Set()); } catch { /* not JSON: buildSteps refused it */ }

@@ -2136,7 +2136,7 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * tenant is 404 and the contact stays active. (10) Owner 2026-11-30, migration 0296: a proposal with a step that pays, or records a
    * payable or refund to, a contact an AI connection created and no person has saved since (checks, bills, bill payments, vendor
    * credits, /transactions expenses and card charges, customer refunds, bank feed accepts, bill capture enter, document convert, sales
-   * tax payments; also a bill such a payment pays, or a contact the same change creates) always waits for a person, whatever the
+   * tax payments; also a bill such a payment names, or {step:N} in the path of a change that creates a contact) always waits for a person, whatever the
    * review switches say. Actions carry reviewForced: 'contact_email' | 'ai_created_contact' | null (the email rule of mcp-store-v1
    * now names itself too).
    */
