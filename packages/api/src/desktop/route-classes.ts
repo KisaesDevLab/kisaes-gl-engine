@@ -541,7 +541,8 @@ export function unusedRules(ops: ReadonlyArray<{ method: string; path: string }>
  * Default refuse: an agent request whose route matches no rule here, of any
  * method including GET, is 403 MCP_OFF_LIMITS (services/agent-gate.ts, run
  * from apiKeyAuth). The action class of a request is read from its rule,
- * never from the caller.
+ * never from the caller; only a rule in MCP_CREATE_IF_BODY becomes `create`
+ * when its body has one of the listed fields (mcp-classes-v2).
  *
  * - `read`: a GET, or a POST that changes nothing (`n-a`: previews, report runs).
  * - `create`: makes new records (a posting, a list entry, an accepted feed line).

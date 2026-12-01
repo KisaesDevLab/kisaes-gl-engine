@@ -794,6 +794,9 @@ export function beforeReaderOf(template: string): BeforeReader | null {
 
 const LINE_NEVER = new Set([...NEVER_BEFORE, 'transactionId', 'priceLevelId', 'unitSetId', 'entryId', 'reconciliationId']);
 
+/** mcp-classes-v2: an Edit step that changes no field of a record (no `before`, no `beforeUnavailable`). */
+const ATTACH_LINK = 'POST /api/v1/attachments/{id}/link';
+
 /**
  * A11 security review S3: `before` is built by the engine, never taken from
  * the agent. For the change's first edit or Delete/Void step that names an
@@ -807,8 +810,6 @@ const LINE_NEVER = new Set([...NEVER_BEFORE, 'transactionId', 'priceLevelId', 'u
  * review can say its old values are not shown. A person's undo of an edit
  * PUTs these fields back (plus expectedUpdatedAt).
  */
-const ATTACH_LINK = 'POST /api/v1/attachments/{id}/link';
-
 export async function engineBefore(tx: Tx, tenantId: string, companyId: string, steps: StoredStep[]): Promise<string | null> {
   let before: string | null = null;
   for (const s of steps) {

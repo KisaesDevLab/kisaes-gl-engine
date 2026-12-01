@@ -675,6 +675,22 @@ describe('security review 2 M8: before through an explicit reader per template',
     expect(problems).toEqual([]);
   });
 
+  it('mcp-classes-v2: an attach (Edit) is undone by detach only, and has no before', async () => {
+    const LINK = 'POST /api/v1/attachments/{id}/link';
+    const { REVERSAL_ROUTES, routeReverses, cannotUndo } = await import('../services/mcp-undo.js');
+    const { buildSteps, engineBefore } = await import('../services/mcp-store.service.js');
+    expect(REVERSAL_ROUTES.filter((r) => r.pattern === LINK)).toEqual([]);
+    const linkStep = { template: LINK, cls: 'edit' as const, stepKind: 'ledger' as const };
+    expect(cannotUndo(linkStep)).toBeNull();
+    expect(REVERSAL_ROUTES.filter((r) => routeReverses(r, linkStep)).map((r) => r.pattern)).toEqual(['POST /api/v1/attachments/{id}/unlink']);
+    const built = buildSteps({ summary: 'Attach', steps: [{ method: 'POST', path: `/api/v1/attachments/${crypto.randomUUID()}/link`,
+      body: JSON.stringify({ attachableType: 'transaction', attachableId: crypto.randomUUID() }) }] });
+    expect(built.classes).toEqual(['edit']);
+    const before = await dbm.db.transaction((tx) => engineBefore(tx as never, tenantId, companyId, built.steps));
+    expect(before).toBeNull();
+    expect(built.steps[0]!.beforeUnavailable).toBeUndefined();
+  });
+
   it('a bank rule edit stores the rule\'s old values; a line edit stores the old lines', async () => {
     const [rule] = await q<{ id: string }>(`INSERT INTO conditional_rules (tenant_id, company_id, name, conditions, actions, owner_user_id)
       VALUES ($1, $2, $3, '{}'::jsonb, '[]'::jsonb, $4) RETURNING id`, [tenantId, companyId, `Old rule ${stamp}`, ownerId]);
