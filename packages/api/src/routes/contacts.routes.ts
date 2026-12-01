@@ -19,6 +19,7 @@ import { parseLimit, parseOffset } from '../utils/pagination.js';
 import { describe } from '../middleware/describe.js';
 import { closingPasswordLimiter } from '../middleware/closing-password-limiter.js';
 import { lockContextMiddleware } from '../services/lock-context.js';
+import { agentReadCompany } from '../services/principal-context.js';
 
 export const contactsRouter = Router();
 contactsRouter.use(authenticate);
@@ -34,7 +35,8 @@ contactsRouter.get('/', companyContext, describe({
   query: contactFiltersSchema,
 }), async (req, res) => {
   const filters = contactFiltersSchema.parse(req.query);
-  const result = await contactsService.list(req.tenantId, filters, req.companyId);
+  // company-scope-v2: an AI connection lists its company's and shared contacts; people the whole file.
+  const result = await contactsService.list(req.tenantId, filters, req.companyId, agentReadCompany(req));
   res.json(result);
 });
 
@@ -97,7 +99,7 @@ contactsRouter.get('/:id', companyContext, describe({
     + 'and no person has saved it since), from the audit trail.',
   params: z.object({ id: z.string().uuid() }),
 }), async (req, res) => {
-  const contact = await contactsService.getWithBalance(req.tenantId, req.params['id']!, req.companyId);
+  const contact = await contactsService.getWithBalance(req.tenantId, req.params['id']!, req.companyId, agentReadCompany(req));
   res.json({ contact: { ...contact, ...(await aiOriginOf(req.tenantId, 'contact', req.params['id']!)) } });
 });
 
@@ -122,6 +124,7 @@ contactsRouter.delete('/:id', companyContext, expectStamp('contacts'), async (re
 // surfaces. Read-only; rides the `contacts` permission. Returns
 // { accountId: string | null, source: 'default' | 'recent' | null }.
 contactsRouter.get('/:id/suggest-account', async (req, res) => {
+  await contactsService.assertContactReadable(req.tenantId, req.params['id']!, agentReadCompany(req));
   const result = await batchService.suggestAccountForContact(req.tenantId, req.params['id']!);
   res.json(result);
 });
@@ -139,6 +142,7 @@ contactsRouter.get('/:id/envelope', async (req, res) => {
 // companyContext scopes the history to the active company (X-Company-Id),
 // matching what the Transactions page shows for the same payee.
 contactsRouter.get('/:id/transactions', companyContext, async (req, res) => {
+  await contactsService.assertContactReadable(req.tenantId, req.params['id']!, agentReadCompany(req));
   const result = await contactsService.getTransactionHistory(req.tenantId, req.params['id']!, {
     limit: parseLimit(req.query['limit']),
     offset: parseOffset(req.query['offset']),

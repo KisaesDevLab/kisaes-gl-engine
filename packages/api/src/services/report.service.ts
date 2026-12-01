@@ -2678,6 +2678,8 @@ export async function buildBankReconciliationSummary(
   const bankDetailList = sql.join(BANK_ACCOUNT_DETAIL_TYPES.map((d) => sql`${d}`), sql`, `);
   const creditDetailList = sql.join(RECONCILABLE_LIABILITY_DETAIL_TYPES.map((d) => sql`${d}`), sql`, `);
   const accountCond = accountId ? sql`AND a.id = ${accountId}` : sql``;
+  // company-scope-v2: a company's report leaves out bank accounts stamped with another company (shared ones stay).
+  const companyCond = companyId ? sql`AND (a.company_id IS NULL OR a.company_id = ${companyId})` : sql``;
 
   // Reconcilable accounts: asset bank/checking/savings accounts and liability
   // credit-card / line-of-credit accounts (reconciled the same way).
@@ -2690,9 +2692,10 @@ export async function buildBankReconciliationSummary(
         OR (a.account_type = 'liability' AND a.detail_type IN (${creditDetailList}))
       )
       ${accountCond}
+      ${companyCond}
     ORDER BY a.account_number, a.name
   `);
-  const bankAccounts = accountRows.rows as Array<{ id: string; account_number: string | null; name: string }>;
+  const bankAccounts =accountRows.rows as Array<{ id: string; account_number: string | null; name: string }>;
   if (bankAccounts.length === 0) {
     return {
       title: 'Bank Reconciliation Summary', accounts: [] as ReconSummaryAccountRow[],

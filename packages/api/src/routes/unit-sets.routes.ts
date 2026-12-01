@@ -7,7 +7,7 @@
 // items). Idempotency-Key on create and edit, as items (edit: U-300).
 
 import { expectStamp } from '../services/stale-context.js';
-import { Router } from 'express';
+import { Router, type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
 import { createUnitSetSchema, updateUnitSetSchema } from '@kis-books/shared';
 import { authenticate } from '../middleware/auth.js';
@@ -29,6 +29,12 @@ const idOr404 = (id: string | undefined) => {
   if (!id || !z.string().uuid().safeParse(id).success) throw AppError.notFound('Unit set not found');
   return id;
 };
+
+// company-scope-v2: another company's set is 404 before the stamp precheck (a stale stamp tells nothing either).
+async function setInCompany(req: Request, _res: Response, next: NextFunction) {
+  await units.getUnitSet(req.tenantId, idOr404(req.params['id']), req.companyId);
+  next();
+}
 
 const record = 'Record: {id, name, baseUnitName, baseUnitAbbreviation, isActive, units: [{id, name, abbreviation, factor (6-place string, base '
   + 'units per unit)}], inUse (an item names the set or a line names one of its units), updatedAt}.';
@@ -79,7 +85,7 @@ unitSetsRouter.put('/:id', idempotent({
   res.json({ unitSet: await units.updateUnitSet(req.tenantId, idOr404(req.params['id']), req.body, req.userId, req.companyId) });
 });
 
-unitSetsRouter.delete('/:id', expectStamp('unit_sets', 'id', { precheck: true }), describe({
+unitSetsRouter.delete('/:id', setInCompany, expectStamp('unit_sets', 'id', { precheck: true }), describe({
   summary: 'Delete a unit set',
   description: 'Response {id, deleted: true}. Only while no item names the set and no transaction line names its units; otherwise 409 '
     + 'UNIT_IN_USE (make it inactive with PUT isActive false instead). Of another company: 404.',

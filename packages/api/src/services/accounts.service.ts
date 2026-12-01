@@ -19,8 +19,14 @@ import { assertAccountNotInventory } from './inventory.service.js';
 import { isBankDetailType } from './bank-account-types.js';
 import { hiddenAccountIds, isHiddenAccount, visibleAccount } from './visibility.js';
 
-export async function list(tenantId: string, filters: AccountFilters) {
+/**
+ * `companyId` (company-scope-v2, an AI connection's company): only that
+ * company's accounts and the shared ones (no company). People list the whole
+ * chart (none passed).
+ */
+export async function list(tenantId: string, filters: AccountFilters, companyId?: string | null) {
   const conditions = [eq(accounts.tenantId, tenantId)];
+  if (companyId) conditions.push(sql`(${accounts.companyId} IS NULL OR ${accounts.companyId} = ${companyId})`);
   // Sensitive accounts (U-33): left out for a viewer without the right.
   const hidden = visibleAccount(await hiddenAccountIds(), accounts.id);
   if (hidden) conditions.push(hidden);
@@ -73,12 +79,12 @@ export async function list(tenantId: string, filters: AccountFilters) {
   return { data, total: total[0]?.count ?? 0 };
 }
 
-export async function getById(tenantId: string, id: string) {
+export async function getById(tenantId: string, id: string, companyId?: string | null) {
   const account = await db.query.accounts.findFirst({
     where: and(eq(accounts.tenantId, tenantId), eq(accounts.id, id)),
   });
-  // A hidden account (U-33) is not found, with no existence hint.
-  if (!account || (await isHiddenAccount(account.id))) {
+  // A hidden account (U-33) is not found, with no existence hint; with `companyId` (company-scope-v2) so is another company's.
+  if (!account || (await isHiddenAccount(account.id)) || (companyId && account.companyId && account.companyId !== companyId)) {
     throw AppError.notFound('Account not found');
   }
   return account;
@@ -713,8 +719,8 @@ export async function merge(tenantId: string, sourceId: string, targetId: string
   return target;
 }
 
-export async function getAccountLedger(tenantId: string, accountId: string, filters: { limit?: number; offset?: number }) {
+export async function getAccountLedger(tenantId: string, accountId: string, filters: { limit?: number; offset?: number }, companyId?: string | null) {
   // Journal lines table doesn't exist yet (Phase 4), return empty for now
-  await getById(tenantId, accountId); // validate account exists
+  await getById(tenantId, accountId, companyId); // validate account exists (and its company, company-scope-v2)
   return { data: [], total: 0 };
 }

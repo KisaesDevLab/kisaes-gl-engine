@@ -322,6 +322,249 @@ describe('the agent allow-list (U-299)', () => {
     }
   });
 
+  describe('company-scope-v2: reconciliations and AI reads keep to the company (security scope 2)', () => {
+    const person = (company: string | null) => ({ jwt: ownerJwt, company });
+    const STALE = '2000-01-01T00:00:00.000Z';
+    const tag = () => crypto.randomUUID().slice(0, 6);
+    const acct = async (company: string | null, type: string, detail: string | null, name: string) => (await q<{ id: string }>(
+      'INSERT INTO accounts (tenant_id, company_id, name, account_type, detail_type) VALUES ($1, $2, $3, $4, $5) RETURNING id',
+      [tenantId, company, `${name} ${stamp} ${tag()}`, type, detail]))[0]!.id;
+    const recon = async (id: string) => (await q<{ status: string; cleared: number }>(
+      `SELECT r.status, (SELECT count(*)::int FROM reconciliation_lines rl WHERE rl.reconciliation_id = r.id AND rl.is_cleared) AS cleared
+       FROM reconciliations r WHERE r.id = $1`, [id]))[0];
+    const txnCount = async () => (await q<{ n: number }>('SELECT count(*)::int AS n FROM transactions WHERE tenant_id = $1', [tenantId]))[0]!.n;
+    const je = (debit: string, credit: string, amount: string, memo: string) => ({
+      txnType: 'journal_entry', txnDate: '2026-09-15', memo,
+      lines: [{ accountId: debit, debit: amount, credit: '0' }, { accountId: credit, debit: '0', credit: amount }],
+    });
+
+    it('finding 1: another company\'s reconciliation is 404 for its AI connection and its people, nothing changes; its own company works', async () => {
+      const theirBank = await acct(otherCompanyId, 'asset', 'bank', 'Their Bank');
+      const theirFee = await acct(otherCompanyId, 'expense', null, 'Their Fees');
+      const theirCash = await acct(otherCompanyId, 'asset', 'bank', 'Their Cash');
+      // A posted line on their bank account, so the worksheet has something to tick.
+      const posted = await call('POST', '/api/v1/transactions', je(theirBank, theirFee, '25.00', `Their deposit ${stamp}`), person(otherCompanyId));
+      expect(posted.status, JSON.stringify(posted.json)).toBe(201);
+      const started = await call('POST', '/api/v1/banking/reconciliations', {
+        accountId: theirBank, statementDate: '2026-10-31', statementEndingBalance: '15.00',
+        serviceCharge: { amount: '10.00', date: '2026-10-31', accountId: theirFee },
+      }, person(otherCompanyId));
+      expect(started.status, JSON.stringify(started.json)).toBe(201);
+      const rid = started.json['reconciliation'].id as string;
+      const line = (await call('GET', `/api/v1/banking/reconciliations/${rid}`, undefined, person(otherCompanyId))).json['reconciliation'].lines[0];
+      expect(line).toBeTruthy();
+      const before = await txnCount();
+
+      for (const who of [asAgent(), person(companyId), person(null)]) {
+        const label = JSON.stringify({ agent: 'key' in who, company: who.company });
+        const reads = [
+          `/api/v1/banking/reconciliations/${rid}`, `/api/v1/banking/reconciliations/${rid}?view=summary`,
+          `/api/v1/banking/reconciliations/${rid}/proof`, `/api/v1/banking/reconciliations/${rid}/statement-matches`,
+          `/api/v1/banking/reconciliations?account_id=${theirBank}`,
+          `/api/v1/banking/reconciliations/preview?accountId=${theirBank}&statementDate=2026-11-30&statementEndingBalance=0.00`,
+          `/api/v1/reports/reconciliation-detail?reconciliation_id=${rid}`,
+          `/api/v1/reports/bank-reconciliation-summary?reconciliation_id=${rid}`,
+          `/api/v1/reports/bank-reconciliation-summary?account_id=${theirBank}`,
+          `/api/v1/reports/reconciliation-discrepancy?account_id=${theirBank}`,
+        ];
+        for (const p of reads) expect((await call('GET', p, undefined, who)).status, `${label} ${p}`).toBe(404);
+        const tick = await call('PUT', `/api/v1/banking/reconciliations/${rid}/lines`, { lines: [{ journalLineId: line.journal_line_id, isCleared: true }] }, who);
+        expect(tick.status, `${label} tick ${JSON.stringify(tick.json)}`).toBe(404);
+        const done = await call('POST', `/api/v1/banking/reconciliations/${rid}/complete`, {}, who);
+        expect(done.status, `${label} complete ${JSON.stringify(done.json)}`).toBe(404);
+        // A second start on the same account: 404, not the 409 that would name their reconciliation.
+        const again = await call('POST', '/api/v1/banking/reconciliations', { accountId: theirBank, statementDate: '2026-11-30', statementEndingBalance: '0.00' }, who);
+        expect(again.status, `${label} start ${JSON.stringify(again.json)}`).toBe(404);
+        // And a fresh start on another of their accounts.
+        const fresh = await call('POST', '/api/v1/banking/reconciliations', { accountId: theirCash, statementDate: '2026-10-31', statementEndingBalance: '0.00' }, who);
+        expect(fresh.status, `${label} fresh ${JSON.stringify(fresh.json)}`).toBe(404);
+        if (!('key' in who)) {
+          for (const p of [`/api/v1/banking/reconciliations/${rid}/cancel`, `/api/v1/banking/reconciliations/${rid}/refresh`]) {
+            expect((await call('POST', p, {}, who)).status, `${label} ${p}`).toBe(404);
+          }
+          expect((await call('PATCH', `/api/v1/banking/reconciliations/${rid}`, { statementEndingBalance: '1.00' }, who)).status, label).toBe(404);
+        }
+      }
+      // The service checks on its own too (api-v2 and the engine's MCP tools reach it without the router guard).
+      const svc = await import('../services/reconciliation.service.js');
+      await expect(svc.getReconciliation(tenantId, rid, companyId)).rejects.toMatchObject({ statusCode: 404 });
+      await expect(svc.complete(tenantId, rid, ownerId, companyId)).rejects.toMatchObject({ statusCode: 404 });
+      await expect(svc.applyLineUpdates(tenantId, rid, [{ journalLineId: line.journal_line_id, isCleared: true }], companyId))
+        .rejects.toMatchObject({ statusCode: 404 });
+      // The summary report without an account leaves their bank account out for this company.
+      const summary = await call('GET', '/api/v1/reports/bank-reconciliation-summary', undefined, asAgent());
+      expect(summary.status, JSON.stringify(summary.json).slice(0, 300)).toBe(200);
+      expect(JSON.stringify(summary.json)).not.toContain(theirBank);
+      expect(await recon(rid)).toEqual({ status: 'in_progress', cleared: 0 });
+      expect(await txnCount()).toBe(before);
+      expect((await q('SELECT 1 FROM reconciliations WHERE account_id = $1', [theirCash])).length).toBe(0);
+
+      // Their own company: tick and finish work (the service charge posts).
+      const ok = await call('PUT', `/api/v1/banking/reconciliations/${rid}/lines`, { lines: [{ journalLineId: line.journal_line_id, isCleared: true }] }, person(otherCompanyId));
+      expect(ok.status, JSON.stringify(ok.json)).toBe(200);
+      const fin = await call('POST', `/api/v1/banking/reconciliations/${rid}/complete`, {}, person(otherCompanyId));
+      expect(fin.status, JSON.stringify(fin.json)).toBe(200);
+      expect(await txnCount()).toBe(before + 1);
+    });
+
+    it('finding 1: confirming a statement line of another company\'s statement is 404; its own company\'s reaches the handler', async () => {
+      const stmts: Record<string, string> = {};
+      const line = async (company: string) => {
+        const bank = await acct(company, 'asset', 'bank', 'Stmt Bank');
+        const [s] = await q<{ id: string }>(`INSERT INTO bank_statements (tenant_id, company_id, account_id, period_end, closing_balance)
+          VALUES ($1, $2, $3, '2026-10-31', '0') RETURNING id`, [tenantId, company, bank]);
+        stmts[company] = s!.id;
+        return (await q<{ id: string }>(`INSERT INTO bank_statement_lines (tenant_id, statement_id, line_date, amount)
+          VALUES ($1, $2, '2026-10-15', '5.00') RETURNING id`, [tenantId, s!.id]))[0]!.id;
+      };
+      const theirs = await line(otherCompanyId);
+      const mine = await line(companyId);
+      // The statements list: an AI connection sees its company's, people the whole file.
+      const listed = async (who: ReturnType<typeof asAgent> | ReturnType<typeof person>) =>
+        ((await call('GET', '/api/v1/banking/statements?limit=200', undefined, who)).json['statements'] as Array<{ id: string }>).map((s) => s.id);
+      expect(await listed(asAgent())).toEqual(expect.arrayContaining([stmts[companyId]]));
+      expect(await listed(asAgent())).not.toContain(stmts[otherCompanyId]);
+      expect(await listed(person(companyId))).toEqual(expect.arrayContaining([stmts[companyId], stmts[otherCompanyId]]));
+      // A start from another company's statement is 404 (before the statement-link answer); from its own it starts.
+      for (const who of [asAgent(), person(companyId)]) {
+        const r = await call('POST', '/api/v1/banking/reconciliations', { statementId: stmts[otherCompanyId] }, who);
+        expect([r.status, r.json['error']?.message], JSON.stringify(r.json)).toEqual([404, 'Bank statement not found']);
+      }
+      expect((await q('SELECT 1 FROM bank_statements WHERE id = $1 AND reconciliation_id IS NOT NULL', [stmts[otherCompanyId]])).length).toBe(0);
+      const body = { journalLineId: crypto.randomUUID() };
+      for (const who of [asAgent(), person(companyId)]) {
+        const r = await call('POST', `/api/v1/banking/statement-lines/${theirs}/confirm`, body, who);
+        expect([r.status, r.json['error']?.message], JSON.stringify(r.json)).toEqual([404, 'Statement line not found']);
+        // Own company: past the guard (the handler refuses an unlinked line in its own words).
+        const own = await call('POST', `/api/v1/banking/statement-lines/${mine}/confirm`, body, who);
+        expect(own.json['error']?.message, JSON.stringify(own.json)).not.toBe('Statement line not found');
+      }
+      const ownStart = await call('POST', '/api/v1/banking/reconciliations', { statementId: stmts[companyId] }, asAgent());
+      expect(ownStart.status, JSON.stringify(ownStart.json)).toBe(201);
+    });
+
+    it('finding 1: the AI connection reconciles its own company\'s and a shared bank account; a charge on another company\'s account is refused', async () => {
+      for (const company of [companyId, null]) {
+        const bank = await acct(company, 'asset', 'bank', 'Own Bank');
+        const s = await call('POST', '/api/v1/banking/reconciliations', { accountId: bank, statementDate: '2026-10-31', statementEndingBalance: '0.00' }, asAgent());
+        expect(s.status, `${String(company)} ${JSON.stringify(s.json)}`).toBe(201);
+        const rid = s.json['reconciliation'].id as string;
+        expect((await call('GET', `/api/v1/banking/reconciliations/${rid}`, undefined, asAgent())).status).toBe(200);
+        expect((await call('GET', `/api/v1/banking/reconciliations?account_id=${bank}`, undefined, asAgent())).json['reconciliations'].length).toBe(1);
+        const done = await call('POST', `/api/v1/banking/reconciliations/${rid}/complete`, {}, asAgent());
+        expect(done.status, JSON.stringify(done.json)).toBe(200);
+      }
+      // A shared bank account: its charge account must be the request company's or shared.
+      const shared = await acct(null, 'asset', 'bank', 'Shared Bank');
+      const theirFee = await acct(otherCompanyId, 'expense', null, 'Their Fee');
+      const bad = await call('POST', '/api/v1/banking/reconciliations', {
+        accountId: shared, statementDate: '2026-10-31', statementEndingBalance: '-5.00',
+        serviceCharge: { amount: '5.00', date: '2026-10-31', accountId: theirFee },
+      }, asAgent());
+      expect([bad.status, bad.json['error']?.code], JSON.stringify(bad.json)).toEqual([400, 'RECONCILE_CHARGE_ACCOUNT_INVALID']);
+    });
+
+    it('finding 2: an AI connection reads only its company\'s and shared accounts, contacts and items; people read the whole file', async () => {
+      const mine = await acct(companyId, 'expense', null, 'Scope2 Mine');
+      const theirs = await acct(otherCompanyId, 'expense', null, 'Scope2 Theirs');
+      const shared = await acct(null, 'expense', null, 'Scope2 Shared');
+      const ids = (r: Res) => (r.json['data'] as Array<{ id: string }>).map((x) => x.id);
+      const listA = await call('GET', `/api/v1/accounts?search=${encodeURIComponent(`Scope2`)}&limit=100`, undefined, asAgent());
+      expect(listA.status).toBe(200);
+      expect(ids(listA)).toEqual(expect.arrayContaining([mine, shared]));
+      expect(ids(listA)).not.toContain(theirs);
+      expect(ids(await call('GET', `/api/v1/accounts?search=Scope2&limit=100`, undefined, person(companyId)))).toEqual(expect.arrayContaining([mine, shared, theirs]));
+      for (const p of ['', '/ledger', '/register', '/register/summary']) {
+        expect((await call('GET', `/api/v1/accounts/${theirs}${p}`, undefined, asAgent())).status, p).toBe(404);
+        expect((await call('GET', `/api/v1/accounts/${shared}${p}`, undefined, asAgent())).status, p).toBe(200);
+        expect((await call('GET', `/api/v1/accounts/${theirs}${p}`, undefined, person(companyId))).status, `person ${p}`).toBe(200);
+      }
+
+      const contact = async (company: string | null, name: string) => (await q<{ id: string }>(
+        `INSERT INTO contacts (tenant_id, company_id, contact_type, display_name) VALUES ($1, $2, 'vendor', $3) RETURNING id`,
+        [tenantId, company, `Scope2C ${name} ${stamp} ${tag()}`]))[0]!.id;
+      const [cMine, cTheirs, cShared] = [await contact(companyId, 'Mine'), await contact(otherCompanyId, 'Theirs'), await contact(null, 'Shared')];
+      const cl = await call('GET', `/api/v1/contacts?search=Scope2C&limit=100`, undefined, asAgent());
+      expect(ids(cl)).toEqual(expect.arrayContaining([cMine, cShared]));
+      expect(ids(cl)).not.toContain(cTheirs);
+      expect(ids(await call('GET', `/api/v1/contacts?search=Scope2C&limit=100`, undefined, person(companyId)))).toContain(cTheirs);
+      for (const p of ['', '/transactions', '/suggest-account']) {
+        expect((await call('GET', `/api/v1/contacts/${cTheirs}${p}`, undefined, asAgent())).status, p).toBe(404);
+        expect((await call('GET', `/api/v1/contacts/${cShared}${p}`, undefined, asAgent())).status, p).toBe(200);
+      }
+      expect((await call('GET', `/api/v1/contacts/${cTheirs}`, undefined, person(companyId))).status).toBe(200);
+
+      const income = await acct(null, 'revenue', null, 'Scope2 Income');
+      const item = async (company: string | null, name: string) => (await q<{ id: string }>(
+        'INSERT INTO items (tenant_id, company_id, name, income_account_id) VALUES ($1, $2, $3, $4) RETURNING id',
+        [tenantId, company, `Scope2I ${name} ${stamp} ${tag()}`, income]))[0]!.id;
+      const [iMine, iTheirs, iShared] = [await item(companyId, 'Mine'), await item(otherCompanyId, 'Theirs'), await item(null, 'Shared')];
+      const il = await call('GET', `/api/v1/items?search=Scope2I&limit=100`, undefined, asAgent());
+      expect(ids(il)).toEqual(expect.arrayContaining([iMine, iShared]));
+      expect(ids(il)).not.toContain(iTheirs);
+      expect((await call('GET', `/api/v1/items/${iTheirs}`, undefined, asAgent())).status).toBe(404);
+      expect((await call('GET', `/api/v1/items/${iShared}`, undefined, asAgent())).status).toBe(200);
+      expect((await call('GET', `/api/v1/items/${iTheirs}`, undefined, person(companyId))).status).toBe(200);
+    });
+
+    it('finding 2: a shared account\'s register shows an AI connection its company\'s and company-less entries only', async () => {
+      const bank = await acct(null, 'asset', 'bank', 'Scope2 Shared Bank');
+      const fee = await acct(null, 'expense', null, 'Scope2 Shared Fee');
+      for (const [company, amount] of [[companyId, '11.00'], [otherCompanyId, '22.00']] as const) {
+        const r = await call('POST', '/api/v1/transactions', je(fee, bank, amount, `Scope2 ${amount}`), person(company));
+        expect(r.status, JSON.stringify(r.json)).toBe(201);
+      }
+      const stamped = await q<{ company_id: string | null }>(`SELECT DISTINCT t.company_id FROM transactions t JOIN journal_lines jl ON jl.transaction_id = t.id WHERE jl.account_id = $1`, [bank]);
+      expect(stamped.map((r) => r.company_id).sort()).toEqual([companyId, otherCompanyId].sort());
+      const reg = (who: ReturnType<typeof asAgent> | ReturnType<typeof person>) =>
+        call('GET', `/api/v1/accounts/${bank}/register?start_date=2026-01-01&end_date=2026-12-31&exact=1`, undefined, who);
+      const agentReg = await reg(asAgent());
+      expect(agentReg.status, JSON.stringify(agentReg.json)).toBe(200);
+      expect(agentReg.json['lines'].map((l: { payment: string }) => l.payment)).toEqual(['11.0000']);
+      expect(agentReg.json['endingBalance']).toBe('-11.0000');
+      const personReg = await reg(person(companyId));
+      expect(personReg.json['lines'].map((l: { payment: string }) => l.payment).sort()).toEqual(['11.0000', '22.0000']);
+      const sum = await call('GET', `/api/v1/accounts/${bank}/register/summary?exact=1`, undefined, asAgent());
+      expect([sum.json['endingBalance'], sum.json['unclearedCount']]).toEqual(['-11.0000', 1]);
+    });
+
+    it('finding 3: PUT and DELETE of another company\'s price level, and DELETE of its unit set, are 404 before a stale stamp', async () => {
+      const level = (await q<{ id: string }>(`INSERT INTO price_levels (tenant_id, company_id, name, percent) VALUES ($1, $2, $3, '5') RETURNING id`,
+        [tenantId, otherCompanyId, `Scope2 Level ${stamp}`]))[0]!.id;
+      const set = await call('POST', '/api/v1/unit-sets', { name: `Scope2 Set ${stamp}`, baseUnitName: 'each', units: [] }, person(otherCompanyId));
+      expect(set.status, JSON.stringify(set.json)).toBe(201);
+      const setId = (set.json['unitSet'] ?? set.json)['id'] as string;
+      for (const company of [companyId, null]) {
+        const put = await call('PUT', `/api/v1/price-levels/${level}`, { name: 'x', expectedUpdatedAt: STALE }, person(company));
+        expect(put.status, `${String(company)} ${JSON.stringify(put.json)}`).toBe(404);
+        const del = await call('DELETE', `/api/v1/price-levels/${level}?expectedUpdatedAt=${encodeURIComponent(STALE)}`, undefined, person(company));
+        expect(del.status, JSON.stringify(del.json)).toBe(404);
+        const delSet = await call('DELETE', `/api/v1/unit-sets/${setId}?expectedUpdatedAt=${encodeURIComponent(STALE)}`, undefined, person(company));
+        expect(delSet.status, JSON.stringify(delSet.json)).toBe(404);
+      }
+      const agentPut = await call('PUT', `/api/v1/price-levels/${level}`, { name: 'x', expectedUpdatedAt: STALE }, asAgent());
+      expect(agentPut.status, JSON.stringify(agentPut.json)).toBe(404);
+      // Its own company still gets the stale answer, then the change.
+      const own = await call('PUT', `/api/v1/price-levels/${level}`, { name: 'x', expectedUpdatedAt: STALE }, person(otherCompanyId));
+      expect([own.status, own.json['error']?.code]).toEqual([409, 'STALE']);
+      expect((await call('DELETE', `/api/v1/unit-sets/${setId}`, undefined, person(otherCompanyId))).status).toBe(200);
+    });
+
+    it('an AI connection can\'t run a report over every company of the file (scope=consolidated is 403)', async () => {
+      for (const p of ['/api/v1/reports/profit-loss?start_date=2026-01-01&end_date=2026-12-31&scope=consolidated',
+        '/api/v1/reports/bank-reconciliation-summary?scope=Consolidated', '/api/v1/reports/balance-sheet?as_of_date=2026-12-31&scope=consolidated&scope=x']) {
+        const r = await call('GET', p, undefined, asAgent());
+        expect([r.status, code(r), reason(r)], p).toEqual([403, 'MCP_OFF_LIMITS', 'company']);
+      }
+      expect((await call('GET', '/api/v1/reports/profit-loss?start_date=2026-01-01&end_date=2026-12-31', undefined, asAgent())).status).toBe(200);
+      expect((await call('GET', '/api/v1/reports/profit-loss?start_date=2026-01-01&end_date=2026-12-31&scope=consolidated', undefined, person(companyId))).status).toBe(200);
+    });
+
+    it('advertises company-scope-v2', async () => {
+      expect((await call('GET', '/api/v1/desktop/info')).json['capabilities']).toEqual(expect.arrayContaining(['company-scope-v2']));
+    });
+  });
+
   it('a connection with no company is 403 MCP_OFF (unbound); a removed one is 403 MCP_OFF (revoked)', async () => {
     await q('UPDATE api_keys SET allowed_companies = NULL WHERE user_id = $1', [agent.id]);
     const unbound = await call('GET', '/api/v1/accounts', undefined, asAgent());

@@ -17,8 +17,10 @@ import { escapeLike } from '../utils/sql-like.js';
 import { assertNotStale } from './ledger.service.js';
 import { checkExpectedStamp } from './stale-context.js';
 
-export async function list(tenantId: string, filters?: ItemFilters, companyId?: string | null) {
+/** `ownOrShared` (company-scope-v2, an AI connection's company): only that company's items and the shared ones. */
+export async function list(tenantId: string, filters?: ItemFilters, companyId?: string | null, ownOrShared?: string) {
   const conditions = [eq(items.tenantId, tenantId)];
+  if (ownOrShared) conditions.push(sql`(${items.companyId} IS NULL OR ${items.companyId} = ${ownOrShared})`);
   if (filters?.isActive !== undefined) conditions.push(eq(items.isActive, filters.isActive));
   if (filters?.isTaxable !== undefined) conditions.push(eq(items.isTaxable, filters.isTaxable));
   if (filters?.itemType) conditions.push(eq(items.itemType, filters.itemType));

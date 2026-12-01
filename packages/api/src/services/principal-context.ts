@@ -88,7 +88,19 @@ export function isAgentPrincipal(req?: { principalKind?: PrincipalKind }): boole
   return req?.principalKind === 'agent' || storage.getStore()?.kind === 'agent';
 }
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/**
+ * company-scope-v2: the company an AI connection's reads keep to (the one
+ * its key is bound to, set by the agent gate); undefined for people, whose
+ * reads of shared lists (the chart, contacts, items) stay the whole file.
+ */
+export function agentReadCompany(req: { principalKind?: PrincipalKind; agentCompanyId?: string }): string | undefined {
+  if (!isAgentPrincipal(req)) return undefined;
+  // Fail closed: the gate refuses an unbound connection before this; never read unscoped as an agent.
+  if (!req.agentCompanyId) throw agentNotAllowed();
+  return req.agentCompanyId;
+}
+
+const UUID_RE =/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Runs the rest of the request in the agent's store. A person's request runs

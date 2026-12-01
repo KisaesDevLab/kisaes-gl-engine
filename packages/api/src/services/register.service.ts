@@ -127,21 +127,32 @@ type RegisterResultOf<M extends RegisterMoney> =
 
 // Overloads keep the money type precise for callers: numbers by default,
 // strings when `exact: true`.
-export function getRegister(tenantId: string, accountId: string, filters: RegisterFilters & { exact: true }): Promise<RegisterResultOf<string>>;
-export function getRegister(tenantId: string, accountId: string, filters: RegisterFilters & { exact?: false | undefined }): Promise<RegisterResultOf<number>>;
-export function getRegister(tenantId: string, accountId: string, filters: RegisterFilters): Promise<RegisterResultOf<RegisterMoney>>;
-export function getRegister(tenantId: string, accountId: string, filters: RegisterFilters) {
-  return buildRegister(tenantId, accountId, filters);
+// companyId (company-scope-v2, an AI connection's company): an account stamped with another company is not found, and
+// the rows, balances and counts are of the company's and company-less entries only (a shared account carries every
+// company's). Without it, the whole file as before.
+export function getRegister(tenantId: string, accountId: string, filters: RegisterFilters & { exact: true }, companyId?: string | null): Promise<RegisterResultOf<string>>;
+export function getRegister(tenantId: string, accountId: string, filters: RegisterFilters & { exact?: false | undefined }, companyId?: string | null): Promise<RegisterResultOf<number>>;
+export function getRegister(tenantId: string, accountId: string, filters: RegisterFilters, companyId?: string | null): Promise<RegisterResultOf<RegisterMoney>>;
+export function getRegister(tenantId: string, accountId: string, filters: RegisterFilters, companyId?: string | null) {
+  return buildRegister(tenantId, accountId, filters, companyId);
 }
 
-async function buildRegister(tenantId: string, accountId: string, filters: RegisterFilters) {
+/** company-scope-v2: the entries of `companyId` and company-less ones; no condition without a company. */
+function companyEntries(companyId?: string | null) {
+  return companyId ? sql`AND (t.company_id IS NULL OR t.company_id = ${companyId})` : sql``;
+}
+
+async function buildRegister(tenantId: string, accountId: string, filters: RegisterFilters, companyId?: string | null) {
   // Validate account
   const account = await db.query.accounts.findFirst({
     where: and(eq(accounts.tenantId, tenantId), eq(accounts.id, accountId)),
   });
-  // Sensitive accounts (U-33): a hidden account's register is not found.
+  // Sensitive accounts (U-33): a hidden account's register is not found; so is another company's (company-scope-v2).
   const hidden = await hiddenAccountIds();
-  if (!account || hidden.includes(account.id)) throw AppError.notFound('Account not found');
+  if (!account || hidden.includes(account.id) || (companyId && account.companyId && account.companyId !== companyId)) {
+    throw AppError.notFound('Account not found');
+  }
+  const scope = companyEntries(companyId);
 
   const debitNormal = isDebitNormal(account.accountType);
   const money = moneyFormatter(filters.exact);
@@ -174,6 +185,7 @@ async function buildRegister(tenantId: string, accountId: string, filters: Regis
     WHERE jl.tenant_id = ${tenantId}
       AND jl.account_id = ${accountId}
       AND t.txn_date <= ${endDate}
+      ${scope}
   `);
   const bfRow = (bfResult.rows as Array<{ balance_forward?: string; ending_balance?: string }>)[0] ?? {};
   const balanceForward = new Decimal(bfRow.balance_forward ?? '0');
@@ -266,6 +278,7 @@ async function buildRegister(tenantId: string, accountId: string, filters: Regis
         AND t.status <> 'deleted'
         -- A reinstated entry (U-301) shows once: its flagged lines net to zero.
         AND NOT (jl.is_void_reversal AND t.status = 'posted')
+        ${scope}
     )
   `;
 
@@ -478,11 +491,16 @@ export async function getRegisterSummary(
   tenantId: string,
   accountId: string,
   opts: { exact?: boolean; endDate?: string } = {},
+  companyId?: string | null,
 ) {
   const account = await db.query.accounts.findFirst({
     where: and(eq(accounts.tenantId, tenantId), eq(accounts.id, accountId)),
   });
-  if (!account || (await isHiddenAccount(account.id))) throw AppError.notFound('Account not found');
+  if (!account || (await isHiddenAccount(account.id)) || (companyId && account.companyId && account.companyId !== companyId)) {
+    throw AppError.notFound('Account not found');
+  }
+  // company-scope-v2: the footer figures of the company's and company-less entries (currentBalance stays the stored one).
+  const scope = companyEntries(companyId);
 
   // Current balance (the stored accounts.balance, as before)
   const currentBalanceDec = new Decimal(account.balance ?? '0');
@@ -508,6 +526,7 @@ export async function getRegisterSummary(
       AND jl.account_id = ${accountId}
       AND t.status = 'posted'
       ${opts.endDate ? sql`AND t.txn_date <= ${opts.endDate}` : sql``}
+      ${scope}
   `);
   const footerRow = (footer.rows as Array<{ ending_balance?: string; cleared_balance?: string }>)[0] ?? {};
   const money = moneyFormatter(opts.exact);
@@ -521,6 +540,7 @@ export async function getRegisterSummary(
     JOIN transactions t ON t.id = jl.transaction_id
     WHERE jl.tenant_id = ${tenantId} AND jl.account_id = ${accountId} AND t.status = 'posted'
       AND jl.is_void_reversal = false
+      ${scope}
       AND jl.id NOT IN (
         SELECT rl.journal_line_id FROM reconciliation_lines rl
         JOIN reconciliations r ON r.id = rl.reconciliation_id
@@ -552,6 +572,7 @@ export async function getRegisterSummary(
     JOIN transactions t ON t.id = jl.transaction_id
     WHERE jl.tenant_id = ${tenantId} AND jl.account_id = ${accountId}
       AND t.status = 'posted' AND t.txn_date >= ${monthStart} AND jl.is_void_reversal = false
+      ${scope}
   `);
 
   return {
