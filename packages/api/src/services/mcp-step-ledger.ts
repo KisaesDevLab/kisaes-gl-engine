@@ -38,7 +38,7 @@ import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Request, Response } from 'express';
 import { sql } from 'drizzle-orm';
-import { db, type Tx } from '../db/index.js';
+import { db, type DbOrTx, type Tx } from '../db/index.js';
 import { auditLog } from '../middleware/audit.js';
 import { AppError } from '../utils/errors.js';
 import { log } from '../utils/logger.js';
@@ -101,8 +101,21 @@ const isTest = () => process.env['NODE_ENV'] === 'test';
 
 // ── Errors ───────────────────────────────────────────────────────────
 
-export function mismatch(reason: 'not_found' | 'state' | 'step' | 'path' | 'body' | 'key' | 'method', extra: Record<string, unknown> = {}): AppError {
+export function mismatch(
+  reason: 'not_found' | 'state' | 'step' | 'path' | 'body' | 'key' | 'method' | 'compensating', extra: Record<string, unknown> = {},
+): AppError {
   return AppError.conflict('This request does not match the approved change.', 'MCP_ACTION_MISMATCH', { reason, ...extra });
+}
+
+/**
+ * PR-A3 (B1 backstop): once the agent has started reversing a change (any
+ * `compensation` reversal row), no forward step of it runs again; only more
+ * compensation (bound by bindAgentCompensation, never here).
+ */
+async function assertNotCompensating(exec: DbOrTx, actionId: string): Promise<void> {
+  const r = await exec.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM mcp_action_reversals
+    WHERE action_id = ${actionId} AND kind = 'compensation'`);
+  if ((r.rows[0]?.n ?? 0) > 0) throw mismatch('compensating');
 }
 function noAction(): AppError {
   return AppError.forbidden('An AI connection changes the books only through an approved change.', 'MCP_NO_ACTION');
@@ -187,6 +200,7 @@ export async function bindAgentWrite(req: Request, route: McpAgentRoute): Promis
     throw AppError.conflict('This step of the change is already done.', 'MCP_STEP_DONE', { step, entityIds: done.rows[0]?.entity_ids ?? [] });
   }
   if (row.status !== 'applying') throw mismatch('state', { status: row.status });
+  await assertNotCompensating(db, actionId);
   if (step !== row.next_step) throw mismatch('step');
   if (s.method !== req.method.toUpperCase()) throw mismatch('method');
   if (s.template !== route.pattern) throw mismatch('path');
@@ -254,6 +268,8 @@ async function writeStep(tx: Tx, s: McpStepCtx, entity: { type: string; id: stri
     WHERE id = ${s.actionId} AND tenant_id = ${s.tenantId} FOR UPDATE`);
   const row = r.rows[0];
   if (!row || row.status !== 'applying') throw mismatch('state', { status: row?.status ?? null, at: 'commit' });
+  // Under the row lock writeReversal also takes: a compensation that started meanwhile wins.
+  await assertNotCompensating(tx, s.actionId);
   if (row.next_step !== s.step) throw mismatch('step');
   await tx.execute(sql`INSERT INTO mcp_action_steps (action_id, tenant_id, step, entity_type, entity_ids)
     VALUES (${s.actionId}, ${s.tenantId}, ${s.step}, ${entity?.type ?? null},

@@ -286,6 +286,27 @@ describe('U-302 compensation (item 3)', () => {
     expect(f.json['compensated']).toEqual([]);
     expect(f.json['notReversed']).toEqual([0, 1]);
   });
+
+  it('PR-A3 (B1 backstop): once compensation started, no forward step runs again; more compensation still does', async () => {
+    const steps = [depositStep('15.00'), depositStep('16.00'), depositStep('17.00')];
+    const id = await seed(steps);
+    const [a, b] = await applyAll(id, steps.slice(0, 2));
+    const v1 = await send({ key: agent.key }, 'POST', `/api/v1/transactions/${b}/void`, { reason: 'Compensate' }, compHdr(id, 1));
+    expect(v1.status, JSON.stringify(v1.json)).toBe(200);
+    const n0 = (await q<{ n: number }>('SELECT count(*)::int AS n FROM transactions WHERE tenant_id = $1', [tenantId]))[0]!.n;
+    const fwd = await send({ key: agent.key }, 'POST', '/api/v1/transactions', steps[2]!.body, stepHdr(id, 2));
+    expect([fwd.status, code(fwd), details(fwd)['reason']]).toEqual([409, 'MCP_ACTION_MISMATCH', 'compensating']);
+    expect((await q<{ n: number }>('SELECT count(*)::int AS n FROM transactions WHERE tenant_id = $1', [tenantId]))[0]!.n).toBe(n0);
+    // A resend of a step already done still learns its entity (MCP_STEP_DONE comes first).
+    const done = await send({ key: agent.key }, 'POST', '/api/v1/transactions', steps[0]!.body, stepHdr(id, 0));
+    expect([done.status, code(done)]).toEqual([409, 'MCP_STEP_DONE']);
+    const v0 = await send({ key: agent.key }, 'POST', `/api/v1/transactions/${a}/void`, { reason: 'Compensate' }, compHdr(id, 0));
+    expect(v0.status, JSON.stringify(v0.json)).toBe(200);
+    const f = await send({ key: agent.key }, 'POST', `/api/v1/mcp-actions/${id}/fail`, { reason: 'stopped' });
+    expect(f.json['action'].status).toBe('failed');
+    expect(f.json['compensated']).toEqual([0, 1]);
+    expect(await status(id)).toBe('failed');
+  });
 });
 
 describe('U-302 undo by a person (item 4)', () => {
