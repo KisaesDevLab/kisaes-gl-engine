@@ -362,6 +362,10 @@ describe('the agent allow-list (U-299)', () => {
           `/api/v1/banking/reconciliations/${rid}/proof`, `/api/v1/banking/reconciliations/${rid}/statement-matches`,
           `/api/v1/banking/reconciliations?account_id=${theirBank}`,
           `/api/v1/banking/reconciliations/preview?accountId=${theirBank}&statementDate=2026-11-30&statementEndingBalance=0.00`,
+          `/api/v1/reports/reconciliation-detail?reconciliation_id=${rid}`,
+          `/api/v1/reports/bank-reconciliation-summary?reconciliation_id=${rid}`,
+          `/api/v1/reports/bank-reconciliation-summary?account_id=${theirBank}`,
+          `/api/v1/reports/reconciliation-discrepancy?account_id=${theirBank}`,
         ];
         for (const p of reads) expect((await call('GET', p, undefined, who)).status, `${label} ${p}`).toBe(404);
         const tick = await call('PUT', `/api/v1/banking/reconciliations/${rid}/lines`, { lines: [{ journalLineId: line.journal_line_id, isCleared: true }] }, who);
@@ -381,6 +385,16 @@ describe('the agent allow-list (U-299)', () => {
           expect((await call('PATCH', `/api/v1/banking/reconciliations/${rid}`, { statementEndingBalance: '1.00' }, who)).status, label).toBe(404);
         }
       }
+      // The service checks on its own too (api-v2 and the engine's MCP tools reach it without the router guard).
+      const svc = await import('../services/reconciliation.service.js');
+      await expect(svc.getReconciliation(tenantId, rid, companyId)).rejects.toMatchObject({ statusCode: 404 });
+      await expect(svc.complete(tenantId, rid, ownerId, companyId)).rejects.toMatchObject({ statusCode: 404 });
+      await expect(svc.applyLineUpdates(tenantId, rid, [{ journalLineId: line.journal_line_id, isCleared: true }], companyId))
+        .rejects.toMatchObject({ statusCode: 404 });
+      // The summary report without an account leaves their bank account out for this company.
+      const summary = await call('GET', '/api/v1/reports/bank-reconciliation-summary', undefined, asAgent());
+      expect(summary.status, JSON.stringify(summary.json).slice(0, 300)).toBe(200);
+      expect(JSON.stringify(summary.json)).not.toContain(theirBank);
       expect(await recon(rid)).toEqual({ status: 'in_progress', cleared: 0 });
       expect(await txnCount()).toBe(before);
       expect((await q('SELECT 1 FROM reconciliations WHERE account_id = $1', [theirCash])).length).toBe(0);
@@ -394,15 +408,29 @@ describe('the agent allow-list (U-299)', () => {
     });
 
     it('finding 1: confirming a statement line of another company\'s statement is 404; its own company\'s reaches the handler', async () => {
+      const stmts: Record<string, string> = {};
       const line = async (company: string) => {
         const bank = await acct(company, 'asset', 'bank', 'Stmt Bank');
         const [s] = await q<{ id: string }>(`INSERT INTO bank_statements (tenant_id, company_id, account_id, period_end, closing_balance)
           VALUES ($1, $2, $3, '2026-10-31', '0') RETURNING id`, [tenantId, company, bank]);
+        stmts[company] = s!.id;
         return (await q<{ id: string }>(`INSERT INTO bank_statement_lines (tenant_id, statement_id, line_date, amount)
           VALUES ($1, $2, '2026-10-15', '5.00') RETURNING id`, [tenantId, s!.id]))[0]!.id;
       };
       const theirs = await line(otherCompanyId);
       const mine = await line(companyId);
+      // The statements list: an AI connection sees its company's, people the whole file.
+      const listed = async (who: ReturnType<typeof asAgent> | ReturnType<typeof person>) =>
+        ((await call('GET', '/api/v1/banking/statements?limit=200', undefined, who)).json['statements'] as Array<{ id: string }>).map((s) => s.id);
+      expect(await listed(asAgent())).toEqual(expect.arrayContaining([stmts[companyId]]));
+      expect(await listed(asAgent())).not.toContain(stmts[otherCompanyId]);
+      expect(await listed(person(companyId))).toEqual(expect.arrayContaining([stmts[companyId], stmts[otherCompanyId]]));
+      // A start from another company's statement is 404 (before the statement-link answer); from its own it starts.
+      for (const who of [asAgent(), person(companyId)]) {
+        const r = await call('POST', '/api/v1/banking/reconciliations', { statementId: stmts[otherCompanyId] }, who);
+        expect([r.status, r.json['error']?.message], JSON.stringify(r.json)).toEqual([404, 'Bank statement not found']);
+      }
+      expect((await q('SELECT 1 FROM bank_statements WHERE id = $1 AND reconciliation_id IS NOT NULL', [stmts[otherCompanyId]])).length).toBe(0);
       const body = { journalLineId: crypto.randomUUID() };
       for (const who of [asAgent(), person(companyId)]) {
         const r = await call('POST', `/api/v1/banking/statement-lines/${theirs}/confirm`, body, who);
@@ -411,6 +439,8 @@ describe('the agent allow-list (U-299)', () => {
         const own = await call('POST', `/api/v1/banking/statement-lines/${mine}/confirm`, body, who);
         expect(own.json['error']?.message, JSON.stringify(own.json)).not.toBe('Statement line not found');
       }
+      const ownStart = await call('POST', '/api/v1/banking/reconciliations', { statementId: stmts[companyId] }, asAgent());
+      expect(ownStart.status, JSON.stringify(ownStart.json)).toBe(201);
     });
 
     it('finding 1: the AI connection reconciles its own company\'s and a shared bank account; a charge on another company\'s account is refused', async () => {
@@ -518,6 +548,16 @@ describe('the agent allow-list (U-299)', () => {
       const own = await call('PUT', `/api/v1/price-levels/${level}`, { name: 'x', expectedUpdatedAt: STALE }, person(otherCompanyId));
       expect([own.status, own.json['error']?.code]).toEqual([409, 'STALE']);
       expect((await call('DELETE', `/api/v1/unit-sets/${setId}`, undefined, person(otherCompanyId))).status).toBe(200);
+    });
+
+    it('an AI connection can\'t run a report over every company of the file (scope=consolidated is 403)', async () => {
+      for (const p of ['/api/v1/reports/profit-loss?start_date=2026-01-01&end_date=2026-12-31&scope=consolidated',
+        '/api/v1/reports/bank-reconciliation-summary?scope=Consolidated', '/api/v1/reports/balance-sheet?as_of_date=2026-12-31&scope=consolidated&scope=x']) {
+        const r = await call('GET', p, undefined, asAgent());
+        expect([r.status, code(r), reason(r)], p).toEqual([403, 'MCP_OFF_LIMITS', 'company']);
+      }
+      expect((await call('GET', '/api/v1/reports/profit-loss?start_date=2026-01-01&end_date=2026-12-31', undefined, asAgent())).status).toBe(200);
+      expect((await call('GET', '/api/v1/reports/profit-loss?start_date=2026-01-01&end_date=2026-12-31&scope=consolidated', undefined, person(companyId))).status).toBe(200);
     });
 
     it('advertises company-scope-v2', async () => {

@@ -2154,12 +2154,14 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * ClientLedger security scope 2 (no migration). Reconciliations keep to the request's company for every caller: one
    * stamped with another company of the tenant, or on a bank account stamped with one, is 404 on start (also from a
    * statementId), read, ticks, header edit, refresh, finish, discard, undo, history, preview, proof, statement matches,
-   * sign-offs and the statement-line routes, before any status answer or side effect; a shared bank account (no company)
+   * sign-offs, the statement-line routes and the reconciliation reports (detail, bank reconciliation summary, which also
+   * leaves out bank accounts of other companies, and discrepancy), before any status answer or side effect; a shared bank account (no company)
    * works as before and its charges take the request's company for the charge-account check. AI connections read only
    * their company's and shared records: GET /accounts, /contacts, /items and /banking/statements list those; another
    * company's account, contact or item is 404 by id (also ledger, register, register summary, contact transactions and
    * suggest-account); a register's rows and footer figures are the company's and company-less entries. People's reads
-   * are unchanged. PUT/DELETE /price-levels/{id} and DELETE /unit-sets/{id} answer 404 for another company's before the
+   * are unchanged, and an AI connection's scope=consolidated (a report over every company) is 403 MCP_OFF_LIMITS
+   * {reason: company}. PUT/DELETE /price-levels/{id} and DELETE /unit-sets/{id} answer 404 for another company's before the
    * stamp precheck (409 STALE). The MCP accept check sees the banking permission guard again (accept, reject, claim and
    * stop of /banking steps).
    */

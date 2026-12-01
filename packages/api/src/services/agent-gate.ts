@@ -148,6 +148,11 @@ export function bindAgentCompany(req: Request, companyId: string): void {
     if (key === 'company' && v === 'current') continue;
     if (v.toLowerCase() !== companyId.toLowerCase()) throw mcpOffLimits('company');
   }
+  // company-scope-v2: a report run over every company of the file (scope=consolidated) reads other companies too.
+  const scope = query['scope'];
+  if ((Array.isArray(scope) ? scope : [scope]).some((v) => typeof v === 'string' && v.trim().toLowerCase() === 'consolidated')) {
+    throw mcpOffLimits('company');
+  }
   // A top-level body companyId (e.g. a bank rule's scope) must be this
   // company too; null (every company of the file) is refused as well.
   const body = req.body as Record<string, unknown> | undefined;

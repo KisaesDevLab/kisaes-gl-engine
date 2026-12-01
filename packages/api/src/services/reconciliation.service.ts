@@ -152,6 +152,11 @@ export async function assertStatementLineInCompany(tenantId: string, statementLi
   if (row.reconciliation_id) await assertReconciliationInCompany(tenantId, row.reconciliation_id, companyId);
 }
 
+/** For the reconciliation reports by account: 404 for an account stamped with another company (company-scope-v2). */
+export async function assertReconAccountInCompany(tenantId: string, accountId: string, companyId?: string | null): Promise<void> {
+  await assertAccountOfCompany(db, tenantId, accountId, companyId);
+}
+
 /** 404 for an account stamped with another company (company-scope-v2). */
 async function assertAccountOfCompany(executor: DbOrTx, tenantId: string, accountId: string, companyId?: string | null): Promise<void> {
   if (!companyId) return;

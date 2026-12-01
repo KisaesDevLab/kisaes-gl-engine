@@ -15,6 +15,7 @@ import { describe } from '../middleware/describe.js';
 import { registerExactReportRoutes } from './reports-exact.routes.js';
 import { registerControlReportRoutes } from './reports-controls.routes.js';
 import { buildReconciliationDiscrepancy } from '../services/reconciliation-discrepancy.service.js';
+import { assertReconciliationInCompany, assertReconAccountInCompany } from '../services/reconciliation.service.js';
 import * as apReportService from '../services/ap-report.service.js';
 import { tinLast4 } from '../services/vendor-1099-summary.service.js';
 import * as exportService from '../services/report-export.service.js';
@@ -63,6 +64,14 @@ registerExactReportRoutes(reportsRouter, {
 });
 // Closing Date Exceptions (U-204) and report email (U-207).
 registerControlReportRoutes(reportsRouter);
+
+// company-scope-v2: the reconciliation reports keep to the request's company, as the reconciliation routes do (404 for
+// another company's reconciliation or bank account). Ids that are not uuids are left to the report's own answer.
+const UUID_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+async function reconReportInCompany(req: Request, ids: { reconciliationId?: string; accountId?: string }): Promise<void> {
+  if (ids.reconciliationId && UUID_ID.test(ids.reconciliationId)) await assertReconciliationInCompany(req.tenantId, ids.reconciliationId, req.companyId);
+  if (ids.accountId && UUID_ID.test(ids.accountId)) await assertReconAccountInCompany(req.tenantId, ids.accountId, req.companyId);
+}
 
 function resolveCompanyScope(req: Request): string | null {
   const scope = req.query['scope'] as string | undefined;
@@ -1538,6 +1547,7 @@ reportsRouter.get('/bank-balances', async (req, res) => {
 reportsRouter.get('/bank-reconciliation-summary', async (req, res) => {
   const reconciliationId = (req.query['reconciliation_id'] as string | undefined) || undefined;
   const format = req.query['format'] as string | undefined;
+  await reconReportInCompany(req, { reconciliationId, accountId: (req.query['account_id'] as string) || undefined });
   const data = await reportService.buildBankReconciliationSummary(
     req.tenantId, (req.query['account_id'] as string) || '', resolveCompanyScope(req), { reconciliationId },
   );
@@ -1630,6 +1640,7 @@ reportsRouter.get('/reconciliation-discrepancy', requirePermission('banking', 'r
 }), async (req, res) => {
   const parsed = discrepancyQuerySchema.safeParse(req.query);
   if (!parsed.success) throw AppError.badRequest('account_id is required', 'VALIDATION_ERROR');
+  await reconReportInCompany(req, { accountId: parsed.data.account_id });
   res.json(await buildReconciliationDiscrepancy(req.tenantId, parsed.data.account_id));
 });
 
@@ -1640,6 +1651,7 @@ reportsRouter.get('/reconciliation-detail', async (req, res) => {
     return;
   }
   const format = req.query['format'] as string | undefined;
+  await reconReportInCompany(req, { reconciliationId });
   const data = await reportService.buildReconciliationDetail(req.tenantId, reconciliationId);
   const renderOpts = {
     mode: 'detail' as const,
