@@ -33,7 +33,7 @@ import { resolvePermissionsForRequest } from '../middleware/permission.js';
 import { AppError } from '../utils/errors.js';
 import { scanJsonKeys } from '../utils/json-dup-keys.js';
 import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
-import { mcpAgentRuleOf, type McpActionClass, type McpStepKind } from '../desktop/route-classes.js';
+import { mcpAgentRuleOf, mcpClassForBody, type McpActionClass, type McpStepKind } from '../desktop/route-classes.js';
 import { hiddenAccountIdsFor, sensitiveAccountError, transactionsTouchingHidden } from './visibility.js';
 
 // ── Constants ────────────────────────────────────────────────────────
@@ -597,6 +597,7 @@ export function buildSteps(input: ProposeInput): { steps: StoredStep[]; classes:
     let fileName: string | null = null;
     let fileSha256: string | null = null;
     let fileFields: Record<string, string> | null = null;
+    let parsedBody: unknown = null;
     if (s.file) {
       if (s.body != null) throw badStep(i, 'body_and_file');
       if (!SHA_RE.test(s.file.sha256)) throw badStep(i, 'file_sha');
@@ -618,12 +619,14 @@ export function buildSteps(input: ProposeInput): { steps: StoredStep[]; classes:
       let parsed: unknown;
       try { parsed = JSON.parse(s.body); } catch { throw badStep(i, 'body_not_json'); }
       collectIds(parsed, all, accounts);
+      parsedBody = parsed;
       contentType = 'json';
       body = s.body;
       bodySha256 = sha256Hex(Buffer.from(s.body, 'utf8'));
     }
     return {
-      method, path: s.path, template: rule.pattern, cls: rule.cls, stepKind: rule.stepKind, contentType, bodySha256, body, fileName,
+      // mcp-classes-v2: the class the gate will see for this body (a reconciliation start with charges is Create).
+      method, path: s.path, template: rule.pattern, cls: mcpClassForBody(rule, parsedBody), stepKind: rule.stepKind, contentType, bodySha256, body, fileName,
       ...(contentType === 'multipart' ? { fileSha256, fileFields } : {}),
     };
   });
@@ -791,6 +794,9 @@ export function beforeReaderOf(template: string): BeforeReader | null {
 
 const LINE_NEVER = new Set([...NEVER_BEFORE, 'transactionId', 'priceLevelId', 'unitSetId', 'entryId', 'reconciliationId']);
 
+/** mcp-classes-v2: an Edit step that changes no field of a record (no `before`, no `beforeUnavailable`). */
+const ATTACH_LINK = 'POST /api/v1/attachments/{id}/link';
+
 /**
  * A11 security review S3: `before` is built by the engine, never taken from
  * the agent. For the change's first edit or Delete/Void step that names an
@@ -808,6 +814,8 @@ export async function engineBefore(tx: Tx, tenantId: string, companyId: string, 
   let before: string | null = null;
   for (const s of steps) {
     if (s.cls !== 'edit' && s.cls !== 'deleteVoid') continue;
+    // mcp-classes-v2 (Q-333): linking a document changes no field of a record; it has no old values to show.
+    if (s.template === ATTACH_LINK) continue;
     const segs = s.path.split('?')[0]!.split('/').filter(Boolean);
     const at = segs.findIndex((seg) => UUID_RE.test(seg));
     if (at < 0 || segs.slice(0, at).some((seg) => seg.includes('{'))) continue;

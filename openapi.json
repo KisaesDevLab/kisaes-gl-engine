@@ -13174,7 +13174,7 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
-        "x-mcp": "create",
+        "x-mcp": "edit",
         "x-mcp-step": "ledger",
         "x-stale": "n-a"
       }
@@ -18359,7 +18359,8 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
-        "x-mcp": "create",
+        "x-mcp": "edit",
+        "x-mcp-create-if": "serviceCharge,interest",
         "x-mcp-step": "ledger",
         "x-stale": "create"
       }

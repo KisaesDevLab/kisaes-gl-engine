@@ -84,6 +84,19 @@ export async function getById(tenantId: string, id: string) {
   return account;
 }
 
+/**
+ * The writes by id keep to the request's company (security PR after A11):
+ * an account stamped with another company of the tenant is 404, checked
+ * before any stamp so a stale stamp tells nothing either. An account with no
+ * company is shared and allowed; no `companyId` skips the check.
+ */
+async function assertAccountInCompany(tenantId: string, id: string, companyId?: string) {
+  if (!companyId) return;
+  const [row] = await db.select({ companyId: accounts.companyId }).from(accounts)
+    .where(and(eq(accounts.tenantId, tenantId), eq(accounts.id, id))).limit(1);
+  if (row?.companyId && row.companyId !== companyId) throw AppError.notFound('Account not found');
+}
+
 export async function create(tenantId: string, input: CreateAccountInput, userId?: string) {
   // Check unique account number
   if (input.accountNumber) {
@@ -123,7 +136,8 @@ export async function create(tenantId: string, input: CreateAccountInput, userId
   });
 }
 
-export async function update(tenantId: string, id: string, input: UpdateAccountInput, userId?: string) {
+export async function update(tenantId: string, id: string, input: UpdateAccountInput, userId?: string, companyId?: string) {
+  await assertAccountInCompany(tenantId, id, companyId);
   const expectedStamp = takeExpectedStamp('accounts', id);
   if (expectedStamp !== undefined) await assertCurrentStamp('accounts', id, expectedStamp, 'This account', tenantId); // U-291
   const existing = await getById(tenantId, id);
@@ -326,7 +340,8 @@ export async function bulkUpdate(tenantId: string, input: BulkUpdateAccountsInpu
   });
 }
 
-export async function deactivate(tenantId: string, id: string, userId?: string) {
+export async function deactivate(tenantId: string, id: string, userId?: string, companyId?: string) {
+  await assertAccountInCompany(tenantId, id, companyId);
   const expectedStamp = takeExpectedStamp('accounts', id);
   if (expectedStamp !== undefined) await assertCurrentStamp('accounts', id, expectedStamp, 'This account', tenantId); // U-291
   const existing = await getById(tenantId, id);
@@ -615,7 +630,8 @@ export function sensitiveRefusal(a: { accountType: string; detailType: string | 
  * {isSensitive}. Unmarking is always allowed; marking a bank, credit card or
  * named built-in account is 422 SENSITIVE_NOT_ALLOWED.
  */
-export async function setSensitive(tenantId: string, id: string, isSensitive: boolean, userId?: string) {
+export async function setSensitive(tenantId: string, id: string, isSensitive: boolean, userId?: string, companyId?: string) {
+  await assertAccountInCompany(tenantId, id, companyId);
   const expectedStamp = takeExpectedStamp('accounts', id);
   if (expectedStamp !== undefined) await assertCurrentStamp('accounts', id, expectedStamp, 'This account', tenantId); // U-291
   return db.transaction(async (tx) => {

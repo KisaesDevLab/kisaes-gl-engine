@@ -11,6 +11,7 @@ import { createAccountSchema, updateAccountSchema, accountFiltersSchema, mergeAc
 import { authenticate } from '../middleware/auth.js';
 import { requireResource, resolvePermissionsForRequest } from '../middleware/permission.js';
 import { requireTenantCapability } from '../middleware/firm-capabilities.js';
+import { companyContext } from '../middleware/company.js';
 import { db } from '../db/index.js';
 import { firms, firmUsers, tenantFirmAssignments } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
@@ -105,7 +106,8 @@ accountsRouter.put('/bulk', expectItemStamps('accounts', 'drop'), validate(bulkU
 // Sensitive accounts (U-33, sensitive-accounts-v1): only the company Admin
 // (owner or super admin, team_management) marks or unmarks one.
 const setSensitiveSchema = z.object({ isSensitive: z.boolean() }).strict();
-accountsRouter.put('/:id/sensitive', expectStamp('accounts'), requireTenantCapability('team_management', 'Only the Admin can mark accounts sensitive'),
+// The writes by id keep to the request's company (security PR after A11): another company's account is 404.
+accountsRouter.put('/:id/sensitive', companyContext, expectStamp('accounts'), requireTenantCapability('team_management', 'Only the Admin can mark accounts sensitive'),
   validate(setSensitiveSchema), describe({
     summary: 'Mark or unmark an account sensitive',
     description: 'Body {isSensitive}. Response {account}. Admin only (owner or super admin): 403 OWNER_REQUIRED otherwise. '
@@ -116,7 +118,7 @@ accountsRouter.put('/:id/sensitive', expectStamp('accounts'), requireTenantCapab
       + 'customer deposits, unapplied receipts, inventory asset, suspense) is 422 SENSITIVE_NOT_ALLOWED; unmarking is always '
       + 'allowed. PUT /accounts/:id and /accounts/bulk ignore isSensitive.',
   }), async (req, res) => {
-    const account = await accountsService.setSensitive(req.tenantId, req.params['id']!, req.body.isSensitive, req.userId);
+    const account = await accountsService.setSensitive(req.tenantId, req.params['id']!, req.body.isSensitive, req.userId, req.companyId);
     res.json({ account });
   });
 
@@ -129,22 +131,22 @@ accountsRouter.get('/:id', describe({
   res.json({ account: { ...account, ...(await aiOriginOf(req.tenantId, 'account', req.params['id']!)) } });
 });
 
-accountsRouter.put('/:id', idempotent({
+accountsRouter.put('/:id', companyContext, idempotent({
   successStatus: 200,
   replay: async (req) => ({ account: await accountsService.getById(req.tenantId, req.params['id']!) }),
 }), expectStamp('accounts'), validate(updateAccountSchema), describe({
   summary: 'Edit an account',
   description: `Response {account}. ${INVENTORY_ACCOUNT_NOTE}`,
 }), async (req, res) => {
-  const account = await accountsService.update(req.tenantId, req.params['id']!, req.body, req.userId);
+  const account = await accountsService.update(req.tenantId, req.params['id']!, req.body, req.userId, req.companyId);
   res.json({ account });
 });
 
-accountsRouter.delete('/:id', expectStamp('accounts'), describe({
+accountsRouter.delete('/:id', companyContext, expectStamp('accounts'), describe({
   summary: 'Make an account inactive',
   description: `Response {account}. ${INVENTORY_ACCOUNT_NOTE}`,
 }), async (req, res) => {
-  const account = await accountsService.deactivate(req.tenantId, req.params['id']!, req.userId);
+  const account = await accountsService.deactivate(req.tenantId, req.params['id']!, req.userId, req.companyId);
   res.json({ account });
 });
 

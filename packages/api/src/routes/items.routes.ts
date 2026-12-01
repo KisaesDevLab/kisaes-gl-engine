@@ -3,7 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import { expectStamp } from '../services/stale-context.js';
-import { Router } from 'express';
+import { Router, type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
 import { createItemSchema, updateItemSchema, itemsImportSchema, itemFiltersSchema } from '@kis-books/shared';
 import { authenticate } from '../middleware/auth.js';
@@ -109,11 +109,17 @@ itemsRouter.put('/:id', idempotent({
   res.json({ item });
 });
 
-itemsRouter.delete('/:id', expectStamp('items', 'id', { precheck: true }), describe({
+// Security PR after A11: another company's item is 404 before the stamp precheck (no 409 that tells it exists).
+async function itemInCompany(req: Request, _res: Response, next: NextFunction) {
+  await itemsService.assertItemInCompany(req.tenantId, req.params['id']!, req.companyId);
+  next();
+}
+
+itemsRouter.delete('/:id', itemInCompany, expectStamp('items', 'id', { precheck: true }), describe({
   summary: 'Make an item inactive',
   description: 'Response {message}. Items are never deleted (an item with stock movements keeps its history); the item becomes inactive.',
   params: idParams,
 }), async (req, res) => {
-  await itemsService.deactivate(req.tenantId, req.params['id']!, req.userId);
+  await itemsService.deactivate(req.tenantId, req.params['id']!, req.userId, req.companyId);
   res.json({ message: 'Deactivated' });
 });

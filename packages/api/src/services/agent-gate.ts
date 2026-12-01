@@ -22,7 +22,7 @@
 
 import type { Request } from 'express';
 import { AppError } from '../utils/errors.js';
-import { mcpAgentRuleOf, type McpAgentRoute } from '../desktop/route-classes.js';
+import { mcpAgentRuleOf, mcpClassForBody, type McpAgentRoute } from '../desktop/route-classes.js';
 
 export const MCP_OFF = 'MCP_OFF';
 export const MCP_OFF_LIMITS = 'MCP_OFF_LIMITS';
@@ -215,7 +215,10 @@ export async function runAgentGate(req: Request, companyId: string): Promise<voi
     await bindAgentCompensation(req);
     return;
   }
-  const route = assertAgentRoute(req);
+  const listed = assertAgentRoute(req);
+  // mcp-classes-v2 (Q-334): a body field can make the request Create (a reconciliation start with charges).
+  const route: McpAgentRoute = { ...listed, cls: mcpClassForBody(listed, req.body) };
+  req.agentRoute = route;
   assertAgentFormat(req);
   bindAgentCompany(req, companyId);
   const refusal = await mcpSwitchesRefusal(req, route);

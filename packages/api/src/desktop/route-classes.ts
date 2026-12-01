@@ -502,6 +502,9 @@ export function routeClassExtensions(method: string, path: string): Record<`x-${
   if (agent) {
     ext['x-mcp'] = agent.cls;
     ext['x-mcp-step'] = agent.stepKind;
+    // mcp-classes-v2: body fields that, when present and not null, make the request Create instead (comma-separated).
+    const createIf = MCP_CREATE_IF_BODY[agent.pattern];
+    if (createIf) ext['x-mcp-create-if'] = createIf.join(',');
   }
   return ext;
 }
@@ -538,7 +541,8 @@ export function unusedRules(ops: ReadonlyArray<{ method: string; path: string }>
  * Default refuse: an agent request whose route matches no rule here, of any
  * method including GET, is 403 MCP_OFF_LIMITS (services/agent-gate.ts, run
  * from apiKeyAuth). The action class of a request is read from its rule,
- * never from the caller.
+ * never from the caller; only a rule in MCP_CREATE_IF_BODY becomes `create`
+ * when its body has one of the listed fields (mcp-classes-v2).
  *
  * - `read`: a GET, or a POST that changes nothing (`n-a`: previews, report runs).
  * - `create`: makes new records (a posting, a list entry, an accepted feed line).
@@ -674,7 +678,8 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   ['GET /api/v1/banking/reconciliations/{id}/proof', RD, 'none'],
   ['GET /api/v1/banking/reconciliations/{id}/statement-matches', RD, 'none'],
   ['GET /api/v1/banking/statements', RD, 'none'], ['GET /api/v1/banking/reconciliations/preview', RD, 'none'],
-  ['POST /api/v1/banking/reconciliations', CR, 'ledger'],
+  // mcp-classes-v2 (Q-334): starting is Edit; a start that enters a service charge or interest is Create (MCP_CREATE_IF_BODY).
+  ['POST /api/v1/banking/reconciliations', ED, 'ledger'],
   ['PUT /api/v1/banking/reconciliations/{id}/lines', ED, 'setIdem'],
   ['POST /api/v1/banking/reconciliations/{id}/complete', ED, 'ledger'],
   // Documents: drafts, bill capture, attachments.
@@ -687,7 +692,8 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   ['GET /api/v1/attachments', RD, 'none'], ['GET /api/v1/attachments/{id}', RD, 'none'],
   ['GET /api/v1/attachments/library', RD, 'none'],
   ['GET /api/v1/attachments/unlinked', RD, 'none'],
-  ['POST /api/v1/attachments', CR, 'ledger'], ['POST /api/v1/attachments/{id}/link', CR, 'ledger'],
+  // mcp-classes-v2 (Q-333): attaching a document in the app to a record is Edit; adding a new file is Create.
+  ['POST /api/v1/attachments', CR, 'ledger'], ['POST /api/v1/attachments/{id}/link', ED, 'ledger'],
   // U-302: detach (the file stays in the library) is Delete/Void; statement match is a tick (Edit, set semantics).
   ['POST /api/v1/attachments/{id}/unlink', DV, 'ledger'],
   ['POST /api/v1/banking/statement-lines/{id}/confirm', ED, 'setIdem'],
@@ -735,7 +741,28 @@ export const MCP_EDIT_UNSTAMPED: Readonly<Record<string, string>> = {
   'PUT /api/v1/banking/reconciliations/{id}/lines': 'ticks are set-semantics under the worksheet lock; U-300 sends the stamps GET /reconciliations/preview reports',
   'POST /api/v1/banking/statement-lines/{id}/confirm': 'statement match ticks the worksheet line under the worksheet lock (as the ticks); undone by unticking it (U-302)',
   'POST /api/v1/banking/reconciliations/{id}/complete': 'finish is state-guarded (in progress, difference exactly 0); the worksheet ticks carry the stamps',
+  // mcp-classes-v2 (Q-334, Q-333).
+  'POST /api/v1/banking/reconciliations': 'start makes the worksheet; one in progress per account (409 RECONCILIATION_IN_PROGRESS), so nothing is overwritten',
+  'POST /api/v1/attachments/{id}/link': 'links a document that is on no record (one on another record is refused), so nothing is overwritten; undone by detach',
 };
+
+/**
+ * mcp-classes-v2: an `edit` rule whose request is `create` when its JSON
+ * body has any of these fields present and not null (Q-334: entering a
+ * service charge or interest at the start of a reconciliation). The
+ * export writes them as `x-mcp-create-if`.
+ */
+export const MCP_CREATE_IF_BODY: Readonly<Record<string, readonly string[]>> = {
+  'POST /api/v1/banking/reconciliations': ['serviceCharge', 'interest'],
+};
+
+/** The class of one agent request (or proposed step) on `rule`, given its parsed JSON body (MCP_CREATE_IF_BODY). */
+export function mcpClassForBody(rule: { pattern: string; cls: McpActionClass }, body: unknown): McpActionClass {
+  const fields = MCP_CREATE_IF_BODY[rule.pattern];
+  if (!fields || !body || typeof body !== 'object' || Array.isArray(body)) return rule.cls;
+  const b = body as Record<string, unknown>;
+  return fields.some((f) => b[f] !== undefined && b[f] !== null) ? 'create' : rule.cls;
+}
 
 /**
  * Routes an agent may never call, with the reason; matched with the x-lan
