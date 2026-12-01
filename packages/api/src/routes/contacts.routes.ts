@@ -12,6 +12,7 @@ import { companyContext } from '../middleware/company.js';
 import { validate } from '../middleware/validate.js';
 import { idempotent } from '../middleware/idempotent.js';
 import * as contactsService from '../services/contacts.service.js';
+import { aiOriginOf } from '../services/ai-origin.js';
 import * as batchService from '../services/batch.service.js';
 import * as checkPdfService from '../services/check-pdf.service.js';
 import { parseLimit, parseOffset } from '../utils/pagination.js';
@@ -92,11 +93,12 @@ contactsRouter.post('/bulk-type', expectItemStamps('contacts', 'drop'), validate
 
 contactsRouter.get('/:id', companyContext, describe({
   summary: 'Get a contact',
-  description: balanceDoc,
+  description: `${balanceDoc} mcp-pra3-v1: createdByAi, createdByAiAt, createdByAiAccepted and aiUnreviewed (an AI connection created it `
+    + 'and no person has saved it since), from the audit trail.',
   params: z.object({ id: z.string().uuid() }),
 }), async (req, res) => {
   const contact = await contactsService.getWithBalance(req.tenantId, req.params['id']!, req.companyId);
-  res.json({ contact });
+  res.json({ contact: { ...contact, ...(await aiOriginOf(req.tenantId, 'contact', req.params['id']!)) } });
 });
 
 contactsRouter.put('/:id', companyContext, idempotent({

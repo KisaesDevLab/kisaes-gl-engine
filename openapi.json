@@ -3157,6 +3157,7 @@
         "x-stamp": "expectedUpdatedAt"
       },
       "get": {
+        "description": "Response {account}. mcp-pra3-v1: createdByAi, createdByAiAt, createdByAiAccepted and aiUnreviewed (an AI connection created it and no person has saved it since), from the audit trail.",
         "operationId": "get_api_v1_accounts_by_id",
         "parameters": [
           {
@@ -3181,6 +3182,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Get an account",
         "tags": [
           "accounts"
         ],
@@ -30978,7 +30980,7 @@
         "x-stamp": "expectedUpdatedAt"
       },
       "get": {
-        "description": "Each contact carries its open balances (contact-balance-v1): openBalance (A/R: posted lines on the receivable account named for the contact, invoices less payments and credits) and oldestOpenDate (oldest posted invoice with a balance due), payableBalance and oldestOpenBillDate (A/P, bills). Money as 4-place decimal strings; void and deleted transactions are out; the request company (X-Company-Id) and rows without a company.",
+        "description": "Each contact carries its open balances (contact-balance-v1): openBalance (A/R: posted lines on the receivable account named for the contact, invoices less payments and credits) and oldestOpenDate (oldest posted invoice with a balance due), payableBalance and oldestOpenBillDate (A/P, bills). Money as 4-place decimal strings; void and deleted transactions are out; the request company (X-Company-Id) and rows without a company. mcp-pra3-v1: createdByAi, createdByAiAt, createdByAiAccepted and aiUnreviewed (an AI connection created it and no person has saved it since), from the audit trail.",
         "operationId": "get_api_v1_contacts_by_id",
         "parameters": [
           {

@@ -18,6 +18,7 @@ import { validate } from '../middleware/validate.js';
 import { describe } from '../middleware/describe.js';
 import { idempotent } from '../middleware/idempotent.js';
 import * as accountsService from '../services/accounts.service.js';
+import { aiOriginOf } from '../services/ai-origin.js';
 import * as registerService from '../services/register.service.js';
 import { parseLimit, parseOffset } from '../utils/pagination.js';
 
@@ -119,9 +120,13 @@ accountsRouter.put('/:id/sensitive', expectStamp('accounts'), requireTenantCapab
     res.json({ account });
   });
 
-accountsRouter.get('/:id', async (req, res) => {
+accountsRouter.get('/:id', describe({
+  summary: 'Get an account',
+  description: 'Response {account}. mcp-pra3-v1: createdByAi, createdByAiAt, createdByAiAccepted and aiUnreviewed (an AI connection '
+    + 'created it and no person has saved it since), from the audit trail.',
+}), async (req, res) => {
   const account = await accountsService.getById(req.tenantId, req.params['id']!);
-  res.json({ account });
+  res.json({ account: { ...account, ...(await aiOriginOf(req.tenantId, 'account', req.params['id']!)) } });
 });
 
 accountsRouter.put('/:id', idempotent({

@@ -2130,7 +2130,9 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * propose 400 MCP_BAD_STEP route); the four /email-later (Outbox) routes stay. (5) A person's X-CL-Action binds only a change
    * of the request's company (header, _company or the fallback company). (6) JSON an agent receives through res.send is
    * redacted; JSON bytes that bypass res.json / res.send are 403 MCP_OFF_LIMITS not_redacted. (7) GET /mcp-actions?status=
-   * (comma-separated statuses, not with tab).
+   * (comma-separated statuses, not with tab). (8) GET /contacts/{id} and GET /accounts/{id} add createdByAi, createdByAiAt (ISO or
+   * null), createdByAiAccepted (a person accepted the creating change) and aiUnreviewed (created by an AI connection and no
+   * person-written audit row since), read from the audit trail.
    */
   'mcp-pra3-v1',
 ];

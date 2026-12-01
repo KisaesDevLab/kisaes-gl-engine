@@ -389,6 +389,32 @@ describe('U-302 undo by a person (item 4)', () => {
     expect((await q<{ kind: string }>('SELECT kind FROM mcp_action_reversals WHERE action_id = $1', [id])).map((r) => r.kind)).toEqual(['undo']);
   });
 
+  it('PR-A3 (SF-2): contact and account reads say an AI connection created the record and whether a person saved it since', async () => {
+    const step = contactStep(`PR-A3 Look ${stamp}`);
+    const acct = { method: 'POST', path: '/api/v1/accounts', body: JSON.stringify({ name: `PR-A3 Acct ${stamp}`, accountType: 'expense' }) };
+    const id = await seed([step, acct]);
+    const c = await send({ key: agent.key }, 'POST', step.path, step.body, stepHdr(id, 0));
+    expect(c.status, JSON.stringify(c.json)).toBe(201);
+    const a = await send({ key: agent.key }, 'POST', acct.path, acct.body, stepHdr(id, 1));
+    expect(a.status, JSON.stringify(a.json)).toBe(201);
+    const cid = c.json['contact'].id as string;
+    const aid = a.json['account'].id as string;
+    const readC = async () => (await send({}, 'GET', `/api/v1/contacts/${cid}`, undefined)).json['contact'] as Record<string, any>;
+    const readA = async () => (await send({}, 'GET', `/api/v1/accounts/${aid}`, undefined)).json['account'] as Record<string, any>;
+    const fresh = await readC();
+    expect(fresh).toMatchObject({ createdByAi: true, createdByAiAccepted: false, aiUnreviewed: true });
+    expect(Number.isNaN(Date.parse(fresh['createdByAiAt']))).toBe(false);
+    expect(await readA()).toMatchObject({ createdByAi: true, aiUnreviewed: true });
+    // A person saves the contact: still made by the AI, no longer unreviewed.
+    const saved = await send({}, 'PUT', `/api/v1/contacts/${cid}`, { displayName: `PR-A3 Look ${stamp} Ltd`, expectedUpdatedAt: fresh['updatedAt'] });
+    expect(saved.status, JSON.stringify(saved.json)).toBe(200);
+    expect(await readC()).toMatchObject({ createdByAi: true, aiUnreviewed: false });
+    // A person's own record.
+    const mine = await send({}, 'POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `PR-A3 Mine ${stamp}` });
+    expect((await send({}, 'GET', `/api/v1/contacts/${mine.json['contact'].id}`, undefined)).json['contact'])
+      .toMatchObject({ createdByAi: false, createdByAiAt: null, createdByAiAccepted: false, aiUnreviewed: false });
+  });
+
   it('agents are refused on every undo route', async () => {
     const id = await seed([depositStep('41.00')], 'done');
     for (const p of ['start', 'finish']) {
