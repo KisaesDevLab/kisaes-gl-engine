@@ -105,7 +105,8 @@ const actionView = z.object({
   undo: z.object({
     state: z.string(),
     entities: z.array(z.object({ step: z.number().int(), entityId: z.string().uuid(), reversed: z.boolean(), kind: z.enum(['compensation', 'undo']).nullable() })),
-    cannotUndo: z.array(z.object({ step: z.number().int(), code: z.enum(['MCP_UNDO_EMAIL', 'MCP_UNDO_NO_ROUTE']) })),
+    cannotUndo: z.array(z.object({ step: z.number().int(), code: z.enum(['MCP_UNDO_EMAIL', 'MCP_UNDO_NO_ROUTE', 'MCP_UNDO_NO_ENTITY'])
+      .describe('MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.') })),
   }).nullable().optional().describe('mcp-undo-v1: rows done, failed (kind compensation) or undoing / undone / undo_partial (kind undo); null otherwise.'),
 });
 const actionResponse = z.object({ action: actionView });
@@ -319,7 +320,8 @@ mcpActionsRouter.post('/:id/undo/start', ...human, describe({
   description: 'Returns the row with stepsDone (entity ids) and undo {state, entities:[{step, entityId, reversed, kind}], cannotUndo:[{step, code}]}. '
     + 'Then send each reversal in this session with X-CL-Action: <id> (each route keeps its own permission and closing-date checks); '
     + 'finish with /undo/finish. A change with a reconciliation: only an Admin (403 RECONCILE_ADMIN_REQUIRED) and only the newest '
-    + 'reconciliation of its account (409 RECONCILIATION_NOT_LATEST). 403 SENSITIVE_ACCOUNT, MCP_ACCEPT_PERMISSION; 409 MCP_ACTION_STATE.',
+    + 'reconciliation of its account (409 RECONCILIATION_NOT_LATEST). 403 SENSITIVE_ACCOUNT, MCP_ACCEPT_PERMISSION; 409 MCP_ACTION_STATE; '
+    + '409 MCP_UNDO_NOTHING (nothing left to reverse); 409 MCP_UNDO_NO_ENTITY {steps} when only done steps that recorded no entity are left (mcp-pra3-v1).',
   tags: ['mcp-actions'],
   params: idParams,
   response: actionResponse,

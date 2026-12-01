@@ -49782,9 +49782,11 @@
                                       "additionalProperties": true,
                                       "properties": {
                                         "code": {
+                                          "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                           "enum": [
                                             "MCP_UNDO_EMAIL",
-                                            "MCP_UNDO_NO_ROUTE"
+                                            "MCP_UNDO_NO_ROUTE",
+                                            "MCP_UNDO_NO_ENTITY"
                                           ],
                                           "type": "string"
                                         },
@@ -50321,9 +50323,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -50793,9 +50797,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -51233,9 +51239,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -51652,9 +51660,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -52073,9 +52083,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -52513,9 +52525,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -52969,9 +52983,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -53413,9 +53429,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -53831,9 +53849,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -54274,9 +54294,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -54707,9 +54729,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -54842,7 +54866,7 @@
     },
     "/api/v1/mcp-actions/{id}/undo/start": {
       "post": {
-        "description": "Returns the row with stepsDone (entity ids) and undo {state, entities:[{step, entityId, reversed, kind}], cannotUndo:[{step, code}]}. Then send each reversal in this session with X-CL-Action: <id> (each route keeps its own permission and closing-date checks); finish with /undo/finish. A change with a reconciliation: only an Admin (403 RECONCILE_ADMIN_REQUIRED) and only the newest reconciliation of its account (409 RECONCILIATION_NOT_LATEST). 403 SENSITIVE_ACCOUNT, MCP_ACCEPT_PERMISSION; 409 MCP_ACTION_STATE.",
+        "description": "Returns the row with stepsDone (entity ids) and undo {state, entities:[{step, entityId, reversed, kind}], cannotUndo:[{step, code}]}. Then send each reversal in this session with X-CL-Action: <id> (each route keeps its own permission and closing-date checks); finish with /undo/finish. A change with a reconciliation: only an Admin (403 RECONCILE_ADMIN_REQUIRED) and only the newest reconciliation of its account (409 RECONCILIATION_NOT_LATEST). 403 SENSITIVE_ACCOUNT, MCP_ACCEPT_PERMISSION; 409 MCP_ACTION_STATE; 409 MCP_UNDO_NOTHING (nothing left to reverse); 409 MCP_UNDO_NO_ENTITY {steps} when only done steps that recorded no entity are left (mcp-pra3-v1).",
         "operationId": "post_api_v1_mcp_actions_by_id_undo_start",
         "parameters": [
           {
@@ -55126,9 +55150,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },

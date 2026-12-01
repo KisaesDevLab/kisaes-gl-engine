@@ -450,6 +450,35 @@ describe('A11 review fix 1: a half-applied change never ends Rejected', () => {
     const rej = await send({}, 'POST', `/api/v1/mcp-actions/${plain}/reject`, { reason: 'no' });
     expect(rej.json['action'].status).toBe('rejected');
   });
+
+  it('PR-A3 (S3): a done ledger step with no recorded entity is cannotUndo MCP_UNDO_NO_ENTITY and keeps the row out of undone', async () => {
+    const steps = [depositStep('64.00'), depositStep('65.00')];
+    const id = await seed(steps);
+    const [a] = await applyAll(id, steps);
+    expect(await status(id)).toBe('done');
+    // As watchResponse records a ledger step that never reached a claim: no entity.
+    await q(`UPDATE mcp_action_steps SET entity_ids = '{}'::uuid[], entity_type = NULL WHERE action_id = $1 AND step = 1`, [id]);
+    const view = (await send({}, 'GET', `/api/v1/mcp-actions/${id}`, undefined)).json['action'];
+    expect(view.undo.cannotUndo).toEqual([{ step: 1, code: 'MCP_UNDO_NO_ENTITY' }]);
+    expect(view.undo.entities).toEqual([{ step: 0, entityId: a, reversed: false, kind: null }]);
+    expect((await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/start`, undefined)).json['action'].status).toBe('undoing');
+    expect((await send({}, 'POST', `/api/v1/transactions/${a}/void`, { reason: 'Undo' }, { 'x-cl-action': id })).status).toBe(200);
+    const fin = await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/finish`, undefined);
+    expect(fin.json['action'].status).toBe('undo_partial');
+    const again = await send({}, 'POST', `/api/v1/mcp-actions/${id}/undo/start`, undefined);
+    expect([again.status, code(again), details(again)['steps']]).toEqual([409, 'MCP_UNDO_NO_ENTITY', [1]]);
+    expect(await status(id)).toBe('undo_partial');
+
+    // A failed row whose only committed step recorded nothing: fail lists it notReversed, undo/start agrees.
+    const fsteps = [depositStep('66.00'), depositStep('1.00')];
+    const fid = await seed(fsteps);
+    await applyAll(fid, fsteps.slice(0, 1));
+    await q(`UPDATE mcp_action_steps SET entity_ids = '{}'::uuid[], entity_type = NULL WHERE action_id = $1`, [fid]);
+    const f = await send({ key: agent.key }, 'POST', `/api/v1/mcp-actions/${fid}/fail`, { reason: 'x' });
+    expect([f.json['action'].status, f.json['notReversed']]).toEqual(['failed', [0]]);
+    const s = await send({}, 'POST', `/api/v1/mcp-actions/${fid}/undo/start`, undefined);
+    expect([s.status, code(s)]).toEqual([409, 'MCP_UNDO_NO_ENTITY']);
+  });
 });
 
 describe('A11 review fix 2: undo of an edit restores or fails, never a silent 200', () => {
