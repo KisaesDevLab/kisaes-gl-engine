@@ -80,8 +80,10 @@ export async function getBalances(tenantId: string, contactIds: string[], compan
   return out;
 }
 
-export async function list(tenantId: string, filters: ContactFilters, companyId?: string) {
+/** `ownOrShared` (company-scope-v2, an AI connection's company): only that company's contacts and the shared ones. */
+export async function list(tenantId: string, filters: ContactFilters, companyId?: string, ownOrShared?: string) {
   const conditions = [eq(contacts.tenantId, tenantId)];
+  if (ownOrShared) conditions.push(sql`(${contacts.companyId} IS NULL OR ${contacts.companyId} = ${ownOrShared})`);
 
   if (filters.contactType) {
     // 'both' contacts should appear in customer and vendor lists too
@@ -152,8 +154,10 @@ export async function getById(tenantId: string, id: string) {
 }
 
 /** getById plus the contact's open balances (U-38, GET /contacts/:id). */
-export async function getWithBalance(tenantId: string, id: string, companyId?: string) {
+export async function getWithBalance(tenantId: string, id: string, companyId?: string, ownOrShared?: string) {
   const contact = await getById(tenantId, id);
+  // company-scope-v2: another company's contact is 404 for an AI connection.
+  if (ownOrShared && contact.companyId && contact.companyId !== ownOrShared) throw AppError.notFound('Contact not found');
   const balance = (await getBalances(tenantId, [id], companyId)).get(id) ?? ZERO_BALANCE;
   return { ...contact, ...balance };
 }
@@ -187,6 +191,14 @@ export async function create(tenantId: string, input: CreateContactInput, userId
     await auditLog(tenantId, 'create', 'contact', contact.id, null, contact, userId, tx);
     return contact;
   });
+}
+
+/** company-scope-v2: 404 for a contact stamped with another company (no `companyId`: no check). */
+export async function assertContactReadable(tenantId: string, id: string, companyId?: string): Promise<void> {
+  if (!companyId) return;
+  const [row] = await db.select({ companyId: contacts.companyId }).from(contacts)
+    .where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, id))).limit(1);
+  if (row?.companyId && row.companyId !== companyId) throw AppError.notFound('Contact not found');
 }
 
 export async function update(tenantId: string, id: string, input: UpdateContactInput, userId?: string, companyId?: string) {

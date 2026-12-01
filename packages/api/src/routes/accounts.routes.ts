@@ -20,6 +20,7 @@ import { describe } from '../middleware/describe.js';
 import { idempotent } from '../middleware/idempotent.js';
 import * as accountsService from '../services/accounts.service.js';
 import { aiOriginOf } from '../services/ai-origin.js';
+import { agentReadCompany } from '../services/principal-context.js';
 import * as registerService from '../services/register.service.js';
 import { parseLimit, parseOffset } from '../utils/pagination.js';
 
@@ -66,7 +67,8 @@ accountsRouter.use(requireResource('accounts'));
 
 accountsRouter.get('/', async (req, res) => {
   const filters = accountFiltersSchema.parse(req.query);
-  const result = await accountsService.list(req.tenantId, filters);
+  // company-scope-v2: an AI connection lists its company's and the shared accounts; people the whole chart.
+  const result = await accountsService.list(req.tenantId, filters, agentReadCompany(req));
   res.json(result);
 });
 
@@ -129,7 +131,8 @@ accountsRouter.get('/:id', describe({
   description: 'Response {account}. mcp-pra3-v1: createdByAi, createdByAiAt, createdByAiAccepted and aiUnreviewed (an AI connection '
     + 'created it and no person has saved it since), from the audit trail.',
 }), async (req, res) => {
-  const account = await accountsService.getById(req.tenantId, req.params['id']!);
+  // company-scope-v2: another company's account is 404 for an AI connection.
+  const account = await accountsService.getById(req.tenantId, req.params['id']!, agentReadCompany(req));
   res.json({ account: { ...account, ...(await aiOriginOf(req.tenantId, 'account', req.params['id']!)) } });
 });
 
@@ -156,7 +159,7 @@ accountsRouter.get('/:id/ledger', async (req, res) => {
   const result = await accountsService.getAccountLedger(req.tenantId, req.params['id']!, {
     limit: parseLimit(req.query['limit']),
     offset: parseOffset(req.query['offset']),
-  });
+  }, agentReadCompany(req));
   res.json(result);
 });
 
@@ -270,7 +273,7 @@ accountsRouter.get('/:id/register', describe({
     perPage: q['per_page'] ? parseInt(q['per_page']) : undefined,
     tagId: tagIdFilter(q['tag_id']),
     exact: exactRequested(q['exact']),
-  });
+  }, agentReadCompany(req)); // company-scope-v2: an AI connection sees its company's and company-less entries only
   res.json(result);
 });
 
@@ -298,6 +301,6 @@ accountsRouter.get('/:id/register/summary', describe({
   const result = await registerService.getRegisterSummary(req.tenantId, req.params['id']!, {
     exact: exactRequested(q['exact']),
     endDate,
-  });
+  }, agentReadCompany(req));
   res.json(result);
 });

@@ -560,11 +560,16 @@ export function missingMonthsBetween(periodEnds: string[]): string[] {
 
 export async function listStatements(
   tenantId: string,
-  opts: { accountId?: string; limit?: number; offset?: number } = {},
+  opts: { accountId?: string; limit?: number; offset?: number; companyId?: string | null } = {},
 ): Promise<{ statements: BankStatementListRow[]; total: number; gaps: StatementGapInfo[] }> {
   const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
   const offset = Math.max(opts.offset ?? 0, 0);
-  const accountCond = opts.accountId ? sql`AND bs.account_id = ${opts.accountId}` : sql``;
+  // company-scope-v2: with a company (an AI connection's), only statements of it or shared, on its own or shared accounts.
+  const companyCond = opts.companyId
+    ? sql`AND (bs.company_id IS NULL OR bs.company_id = ${opts.companyId})
+      AND NOT EXISTS (SELECT 1 FROM accounts sa WHERE sa.id = bs.account_id AND sa.company_id IS NOT NULL AND sa.company_id <> ${opts.companyId})`
+    : sql``;
+  const accountCond = opts.accountId ? sql`AND bs.account_id = ${opts.accountId} ${companyCond}` : companyCond;
 
   const rows = await db.execute(sql`
     SELECT bs.*, a.name AS account_name, a.account_number, a.account_type,

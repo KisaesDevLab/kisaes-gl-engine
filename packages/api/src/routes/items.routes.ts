@@ -13,6 +13,7 @@ import { validate } from '../middleware/validate.js';
 import { idempotent } from '../middleware/idempotent.js';
 import { describe } from '../middleware/describe.js';
 import * as itemsService from '../services/items.service.js';
+import { agentReadCompany } from '../services/principal-context.js';
 import * as inventoryReports from '../services/inventory-report.service.js';
 
 export const itemsRouter = Router();
@@ -44,7 +45,8 @@ itemsRouter.get('/', describe({
   description: `{data, total}. itemType filters by kind. ${kindRules} ${partRules}`,
   query: itemFiltersSchema,
 }), async (req, res) => {
-  const result = await itemsService.list(req.tenantId, itemFiltersSchema.parse(req.query), req.companyId);
+  // company-scope-v2: an AI connection lists its company's and shared items; people the whole file.
+  const result = await itemsService.list(req.tenantId, itemFiltersSchema.parse(req.query), req.companyId, agentReadCompany(req));
   res.json(result);
 });
 
@@ -88,6 +90,8 @@ itemsRouter.get('/:id', describe({
   description: `Response {item} with the read-only stock figures of a part (item-types-v1). ${partRules}`,
   params: idParams,
 }), async (req, res) => {
+  // company-scope-v2: another company's item is 404 for an AI connection.
+  await itemsService.assertItemInCompany(req.tenantId, req.params['id']!, agentReadCompany(req));
   const item = await itemsService.getWithFigures(req.tenantId, req.params['id']!, undefined, req.companyId);
   res.json({ item });
 });

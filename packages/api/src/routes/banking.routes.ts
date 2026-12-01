@@ -1141,7 +1141,10 @@ bankingRouter.get('/statements', async (req, res) => {
   // Lazy, idempotent backfill of statement records from historical
   // completed parse jobs (at most one scan per tenant per process).
   await bankStatementsService.ensureBackfill(req.tenantId);
-  const result = await bankStatementsService.listStatements(req.tenantId, filters);
+  // company-scope-v2: an AI connection lists its company's and shared statements; people keep the whole file.
+  const result = await bankStatementsService.listStatements(req.tenantId, {
+    ...filters, companyId: isAgentPrincipal(req) ? req.companyId : undefined,
+  });
   res.json(result);
 });
 
