@@ -560,6 +560,44 @@ describe('the agent allow-list (U-299)', () => {
       expect((await call('GET', '/api/v1/reports/profit-loss?start_date=2026-01-01&end_date=2026-12-31&scope=consolidated', undefined, person(companyId))).status).toBe(200);
     });
 
+    it('security scope 3: a bank rule of another company is 404 on writes by id (all callers, before 409 STALE) and on AI reads', async () => {
+      const [fee] = await q<{ id: string }>(`SELECT id FROM accounts WHERE tenant_id = $1 AND account_type = 'expense' AND company_id IS NULL LIMIT 1`, [tenantId]);
+      const rule = async (company: string | null, tagName: string) => {
+        const r = await call('POST', '/api/v1/practice/conditional-rules', {
+          name: `Scope3 ${tagName} ${stamp} ${tag()}`, companyId: company,
+          conditions: { type: 'leaf', field: 'descriptor', operator: 'contains', value: 'acme' },
+          actions: [{ type: 'set_account', accountId: fee!.id }],
+        }, person(company ?? companyId));
+        expect(r.status, JSON.stringify(r.json)).toBe(201);
+        return r.json['id'] as string;
+      };
+      const theirs = await rule(otherCompanyId, 'Theirs');
+      const shared = await rule(null, 'Shared');
+      const before = (await q<Record<string, unknown>>('SELECT * FROM conditional_rules WHERE id = $1', [theirs]))[0];
+      for (const who of [person(companyId), person(null), asAgent()]) {
+        const label = JSON.stringify({ agent: 'key' in who, company: who.company });
+        const put = await call('PUT', `/api/v1/practice/conditional-rules/${theirs}`, { name: 'changed', expectedUpdatedAt: STALE }, who);
+        expect(put.status, `${label} ${JSON.stringify(put.json)}`).toBe(404);
+        if (!('key' in who)) {
+          const del = await call('DELETE', `/api/v1/practice/conditional-rules/${theirs}?expectedUpdatedAt=${encodeURIComponent(STALE)}`, undefined, who);
+          expect(del.status, `${label} ${JSON.stringify(del.json)}`).toBe(404);
+          expect((await call('POST', `/api/v1/practice/conditional-rules/${theirs}/promote`, {}, who)).status, label).toBe(404);
+        }
+      }
+      expect((await q<Record<string, unknown>>('SELECT * FROM conditional_rules WHERE id = $1', [theirs]))[0]).toEqual(before);
+      // Reads: an AI connection doesn't see it; people still do (the list shows every rule of the file).
+      expect((await call('GET', `/api/v1/practice/conditional-rules/${theirs}`, undefined, asAgent())).status).toBe(404);
+      const agentList = (await call('GET', '/api/v1/practice/conditional-rules', undefined, asAgent())).json['rules'] as Array<{ id: string }>;
+      expect(agentList.map((r) => r.id)).toContain(shared);
+      expect(agentList.map((r) => r.id)).not.toContain(theirs);
+      expect((await call('GET', `/api/v1/practice/conditional-rules/${theirs}`, undefined, person(companyId))).status).toBe(200);
+      // Its own company and a shared rule work.
+      const own = await call('PUT', `/api/v1/practice/conditional-rules/${theirs}`, { name: `Scope3 renamed ${stamp}` }, person(otherCompanyId));
+      expect(own.status, JSON.stringify(own.json)).toBe(200);
+      const sharedPut = await call('PUT', `/api/v1/practice/conditional-rules/${shared}`, { name: `Scope3 shared renamed ${stamp}` }, asAgent());
+      expect(sharedPut.status, JSON.stringify(sharedPut.json)).toBe(200);
+    });
+
     it('advertises company-scope-v2', async () => {
       expect((await call('GET', '/api/v1/desktop/info')).json['capabilities']).toEqual(expect.arrayContaining(['company-scope-v2']));
     });

@@ -20,11 +20,12 @@ import { validate } from '../middleware/validate.js';
 import { describe } from '../middleware/describe.js';
 import { and, eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { accounts, contacts } from '../db/schema/index.js';
+import { accounts, contacts, conditionalRules } from '../db/schema/index.js';
 import * as applyService from '../services/conditional-rules-apply.service.js';
 import { assertContactsInScope } from '../services/line-contacts.service.js';
-import { companyContext } from '../middleware/company.js';
+import { companyContext, resolveRequestCompanyId } from '../middleware/company.js';
 import { withAcceptCheck, bodyObject, referencedCreateBody, isStepRef } from '../middleware/accept-check.js';
+import { agentReadCompany, isAgentPrincipal } from '../services/principal-context.js';
 import { auditLog } from '../middleware/audit.js';
 import { requirePracticeAccess } from '../middleware/practice-access.js';
 import { AppError } from '../utils/errors.js';
@@ -42,6 +43,19 @@ export const conditionalRulesRouter = Router();
 
 conditionalRulesRouter.use(authenticate);
 conditionalRulesRouter.use(requirePracticeAccess('CONDITIONAL_RULES_V1'));
+
+// mcp-accept-guard-v2 (security scope 3): a rule stamped with another company of the tenant is 404 on every write by
+// id (edit, delete, promote, demote, fork), for every caller, before any stale-stamp answer; on reads by id, for an AI
+// connection. A rule with no company is shared. People keep reading every rule of the file (the list shows them).
+const RULE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+conditionalRulesRouter.use('/:id', async (req, _res, next) => {
+  const id = req.params['id'] ?? '';
+  if (!RULE_ID.test(id) || (req.method === 'GET' && !isAgentPrincipal(req))) return next();
+  const [row] = await db.select({ companyId: conditionalRules.companyId }).from(conditionalRules)
+    .where(and(eq(conditionalRules.tenantId, req.tenantId), eq(conditionalRules.id, id))).limit(1);
+  if (row?.companyId && row.companyId !== (await resolveRequestCompanyId(req))) throw AppError.notFound('Rule not found');
+  next();
+});
 
 // 3-tier rules plan, Phase 2 — firm-context resolver. Looks up
 // the current tenant's managing firm + the caller's role within
@@ -128,7 +142,10 @@ conditionalRulesRouter.get('/', async (req, res) => {
     crudService.statsForTenant(req.tenantId),
   ]);
   const statsById = new Map(stats.map((s) => [s.ruleId, s]));
-  const merged = rules.map((r) => ({ ...r, stats: statsById.get(r.id) ?? null }));
+  // company-scope: an AI connection lists its company's rules and the shared ones (people: every rule, as before).
+  const agentCompany = agentReadCompany(req);
+  const merged = rules.filter((r) => !agentCompany || !r.companyId || r.companyId === agentCompany)
+    .map((r) => ({ ...r, stats: statsById.get(r.id) ?? null }));
   res.json({ rules: merged, firmId: ctx.firmId, firmRole: ctx.firmRole });
 });
 
@@ -534,8 +551,6 @@ async function visibleRule(req: Request, id: string, ctx: { firmId: string | nul
     throw err;
   });
 }
-
-const RULE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const requireRuleEditScope = withAcceptCheck(async (req: Request, _res: unknown, next: () => void) => {
   const ctx = await resolveFirmContext(req);
