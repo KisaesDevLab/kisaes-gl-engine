@@ -548,6 +548,57 @@ describe('A11 last gaps: document reads an agent may make carry no OCR text, tax
   });
 });
 
+describe('the accept check finds a permission guard on every route an agent may call (security scope 2)', () => {
+  it('walks MCP_AGENT_RULES: every route a proposal step can name has a permission guard routeGuards can see', async () => {
+    const { MCP_AGENT_RULES } = await import('../desktop/route-classes.js');
+    const { routeGuards } = await import('../services/mcp-store.service.js');
+    // Steps are never read-class (propose refuses them: MCP_BAD_STEP read), so only the other rules are checked.
+    // A route here has a guard no single resource tag can state without being looser than the route itself; its
+    // steps stay refused at accept (fail closed) until the accept check reads the step body. A new unguarded route,
+    // or one of these fixed, fails this test until the list is updated.
+    const KNOWN: Record<string, string> = {
+      'POST /api/v1/practice/conditional-rules': 'requirePracticeAccess (not a client, not read-only) plus the author-scope check',
+      'PUT /api/v1/practice/conditional-rules/{id}': 'requirePracticeAccess plus the rule-scope author check',
+      'POST /api/v1/document-drafts': 'the right of the draft kind named in the body',
+      'PUT /api/v1/document-drafts/{id}': 'the right of the stored and the new draft kind',
+      'POST /api/v1/document-drafts/{id}/convert': 'the right of the kind converted to (body)',
+    };
+    const missing: string[] = [];
+    for (const [pattern, cls] of MCP_AGENT_RULES) {
+      if (cls === 'read') continue;
+      const [method, template] = pattern.split(' ') as [string, string];
+      const p = template.replace(/\{[^}]+\}/g, '00000000-0000-4000-8000-000000000000');
+      const guards = await routeGuards(method, p);
+      if (guards === null || guards.length === 0) missing.push(pattern);
+    }
+    // A wrapper that hid requireResource's tag (banking.routes.ts before security scope 2) made every /banking step
+    // un-acceptable, un-rejectable and un-stoppable by any person.
+    expect(missing.sort()).toEqual(Object.keys(KNOWN).sort());
+  });
+
+  it('a person accepts and rejects a waiting reconciliation start; one without the banking right is refused', async () => {
+    await setSettings(ALL_ON);
+    const [bank] = await q<{ id: string }>(`SELECT id FROM accounts WHERE tenant_id = $1 AND detail_type = 'bank' AND is_active LIMIT 1`, [tenantId]);
+    expect(bank).toBeTruthy();
+    const startStep = () => ({ method: 'POST', path: '/api/v1/banking/reconciliations',
+      body: JSON.stringify({ accountId: bank!.id, statementDate: '2026-10-31', statementEndingBalance: '0.00' }) });
+    const w1 = (await propose(agents[0]!, [startStep()], 'Reconcile')).json['action'];
+    expect(w1.status).toBe('waiting');
+    const rej = await call('POST', `/api/v1/mcp-actions/${w1.id}/reject`, { reason: 'Not now' });
+    expect([rej.status, rej.json['action']?.status], JSON.stringify(rej.json)).toEqual([200, 'rejected']);
+
+    const w2 = (await propose(agents[0]!, [startStep()], 'Reconcile')).json['action'];
+    const ro = await call('POST', `/api/v1/mcp-actions/${w2.id}/accept`, { payloadSha256: w2.payloadSha256 }, { jwt: readonlyJwt });
+    expect([ro.status, code(ro)]).toEqual([403, 'MCP_ACCEPT_PERMISSION']);
+    const roReject = await call('POST', `/api/v1/mcp-actions/${w2.id}/reject`, {}, { jwt: readonlyJwt });
+    expect([roReject.status, code(roReject)]).toEqual([403, 'MCP_ACCEPT_PERMISSION']);
+    expect((await q<{ status: string }>('SELECT status FROM mcp_actions WHERE id = $1', [w2.id]))[0]!.status).toBe('waiting');
+    const acc = await call('POST', `/api/v1/mcp-actions/${w2.id}/accept`, { payloadSha256: w2.payloadSha256 });
+    expect([acc.status, acc.json['action']?.status], JSON.stringify(acc.json)).toEqual([200, 'accepted']);
+    await q(`UPDATE mcp_actions SET status = 'rejected' WHERE id = $1`, [w2.id]);
+  });
+});
+
 describe('A11 last gaps: the engine-built before of a bill or invoice edit holds the document lines only', () => {
   it('bill line amount edit and invoice quantity edit: before lines match the edit body, no A/P, A/R or tax lines', async () => {
     const a = await mintAgent('Doc editor');

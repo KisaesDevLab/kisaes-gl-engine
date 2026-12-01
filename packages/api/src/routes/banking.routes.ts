@@ -66,12 +66,17 @@ bankingRouter.use(companyContext);
 // account numbers in the body rather than the query string (Q-P25u).
 const bankingWrite = requireResource('banking');
 const bankingRead = requirePermission('banking', 'read');
-bankingRouter.use((req, res, next) => {
+// The wrapper carries requireResource's tag: the MCP accept check (U-300,
+// assertTargetPermissions) finds a person's permission guards by it, and
+// without it refused every /banking step (accept, reject, claim, stop). The
+// tag asks banking by method, so the two read-only POSTs need update there:
+// stricter, never looser.
+bankingRouter.use(Object.assign((req: Request, res: Response, next: NextFunction) => {
   const body = req.body as { dryRun?: unknown } | undefined;
   const readOnlyPost = req.method === 'POST'
     && (req.path === '/connections/lookup' || (req.path === '/feed/import-batch' && body?.dryRun === true));
   return (readOnlyPost ? bankingRead : bankingWrite)(req, res, next);
-});
+}, { resourceGuard: bankingWrite.resourceGuard }));
 
 // ─── Bank Connections ────────────────────────────────────────────
 

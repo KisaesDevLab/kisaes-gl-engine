@@ -52,7 +52,9 @@ async function canCreateAccount(req: Request, _res: Response, next: NextFunction
 
 // Registered before the router-wide guard so a firm member without the
 // accounts permission still reaches the create handler.
-accountsRouter.post('/', canCreateAccount, idempotent({
+// Tagged for the MCP accept check (U-300): accepting an AI's new account needs the accounts right (stricter than the
+// route, which also lets firm staff in; never looser). Without the tag no person could accept, reject or stop one.
+accountsRouter.post('/', Object.assign(canCreateAccount, { resourceGuard: 'accounts' as const }), idempotent({
   successStatus: 201,
   replay: async (req, entity) => ({ account: await accountsService.getById(req.tenantId, entity!.id) }),
 }), validate(createAccountSchema), async (req, res) => {
