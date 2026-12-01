@@ -947,11 +947,14 @@ export async function propose(req: Request, input: ProposeInput): Promise<Action
 
 // ── Reads ────────────────────────────────────────────────────────────
 
-export async function listActions(req: Request, opts: { tab?: string; page?: number; connectionId?: string; agent: boolean }): Promise<{ actions: ActionView[]; page: number; total: number }> {
+export async function listActions(req: Request, opts: {
+  tab?: string; statuses?: readonly McpStatus[]; page?: number; connectionId?: string; agent: boolean;
+}): Promise<{ actions: ActionView[]; page: number; total: number }> {
   const tenantId = req.tenantId;
   const companyId = req.agentCompanyId ?? req.companyId;
   const page = Math.max(1, Math.floor(opts.page ?? 1));
-  const statuses = opts.tab && opts.tab !== 'all' ? MCP_TABS[opts.tab] : null;
+  // PR-A3 (mcp-pra3-v1): exact statuses instead of a tab.
+  const statuses = opts.statuses && opts.statuses.length > 0 ? opts.statuses : opts.tab && opts.tab !== 'all' ? MCP_TABS[opts.tab] : null;
   if (opts.tab && opts.tab !== 'all' && !statuses) throw AppError.badRequest('Unknown tab', 'VALIDATION_ERROR');
   if (!opts.agent) await db.transaction((tx) => releaseIdleClaims(tx, tenantId, companyId));
   const connection = opts.agent ? req.userId : opts.connectionId ?? null;

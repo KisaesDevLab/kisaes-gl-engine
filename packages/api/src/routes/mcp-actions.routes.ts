@@ -132,6 +132,10 @@ export const proposeSchema = z.object({
 
 const listQuery = z.object({
   tab: z.enum(['waiting', 'attention', 'done', 'rejected', 'all']).optional(),
+  status: z.string().max(400).optional()
+    .refine((v) => v === undefined || v.split(',').every((s) => (store.MCP_STATUSES as readonly string[]).includes(s.trim())), 'unknown status')
+    .describe('mcp-pra3-v1: comma-separated statuses (e.g. failed,interrupted,undo_partial,undoing,applying,accepted); not with tab. '
+      + 'total counts every matching row of the company.'),
   page: z.coerce.number().int().min(1).optional(),
   connectionId: z.string().uuid().optional(),
 });
@@ -186,16 +190,20 @@ mcpActionsRouter.get('/', describe({
   summary: 'AI connection Activity (mcp-store-v1)',
   description: 'Session: every row of the company; an agent: its own rows. Tabs (Q-A11c): waiting (waiting, claimed, accepted, applying), '
     + 'attention (failed, interrupted, undo_partial), done (done, undoing, undone), rejected (rejected, refused, superseded). '
-    + '200 per page, newest first. Rows touching an account hidden from the viewer have hidden true and no summary or steps.',
+    + '200 per page, newest first. Rows touching an account hidden from the viewer have hidden true and no summary or steps. '
+    + 'status (mcp-pra3-v1) filters by exact statuses instead of a tab (400 VALIDATION_ERROR for an unknown one or with tab): '
+    + 'e.g. the rows a transfer export leaves behind, status=failed,interrupted,undo_partial,undoing,applying,accepted.',
   tags: ['mcp-actions'],
   query: listQuery,
   response: z.object({ actions: z.array(actionView), page: z.number().int(), total: z.number().int() }),
 }), async (req, res) => {
   const q = listQuery.parse(req.query);
+  if (q.tab !== undefined && q.status !== undefined) throw AppError.badRequest('Send tab or status, not both', 'VALIDATION_ERROR');
   const agent = isAgentPrincipal(req);
   if (agent && req.authKind !== 'api_key') throw AppError.forbidden('Not allowed', 'AGENT_NOT_ALLOWED');
   if (!agent && req.authKind && req.authKind !== 'session') throw AppError.forbidden('This action requires an interactive session (not an API key or download token)', 'SESSION_AUTH_REQUIRED');
-  res.json(await store.listActions(req, { tab: q.tab, page: q.page, connectionId: agent ? undefined : q.connectionId, agent }));
+  const statuses = q.status === undefined ? undefined : [...new Set(q.status.split(',').map((s) => s.trim() as store.McpStatus))];
+  res.json(await store.listActions(req, { tab: q.tab, statuses, page: q.page, connectionId: agent ? undefined : q.connectionId, agent }));
 });
 
 mcpActionsRouter.post('/after-restore', ...admin, describe({

@@ -49467,7 +49467,7 @@
     },
     "/api/v1/mcp-actions": {
       "get": {
-        "description": "Session: every row of the company; an agent: its own rows. Tabs (Q-A11c): waiting (waiting, claimed, accepted, applying), attention (failed, interrupted, undo_partial), done (done, undoing, undone), rejected (rejected, refused, superseded). 200 per page, newest first. Rows touching an account hidden from the viewer have hidden true and no summary or steps.",
+        "description": "Session: every row of the company; an agent: its own rows. Tabs (Q-A11c): waiting (waiting, claimed, accepted, applying), attention (failed, interrupted, undo_partial), done (done, undoing, undone), rejected (rejected, refused, superseded). 200 per page, newest first. Rows touching an account hidden from the viewer have hidden true and no summary or steps. status (mcp-pra3-v1) filters by exact statuses instead of a tab (400 VALIDATION_ERROR for an unknown one or with tab): e.g. the rows a transfer export leaves behind, status=failed,interrupted,undo_partial,undoing,applying,accepted.",
         "operationId": "get_api_v1_mcp_actions",
         "parameters": [
           {
@@ -49482,6 +49482,16 @@
                 "rejected",
                 "all"
               ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "description": "mcp-pra3-v1: comma-separated statuses (e.g. failed,interrupted,undo_partial,undoing,applying,accepted); not with tab. total counts every matching row of the company.",
+              "maxLength": 400,
               "type": "string"
             }
           },

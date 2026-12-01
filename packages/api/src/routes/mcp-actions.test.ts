@@ -401,6 +401,21 @@ describe('apply, fail, restore, revoke', () => {
     await call('POST', `/api/v1/mcp-actions/${auto.id}/fail`, { reason: 'test' }, as(ag));
   });
 
+  it('PR-A3 (mcp-pra3-v1): GET /mcp-actions?status= lists exact statuses with their total (the rows a transfer export leaves)', async () => {
+    expect((await call('GET', '/api/v1/desktop/info')).json['capabilities']).toEqual(expect.arrayContaining(['mcp-pra3-v1']));
+    const want = ['failed', 'interrupted', 'undo_partial', 'undoing', 'applying', 'accepted'];
+    const expected = (await q<{ n: number }>(`SELECT count(*)::int AS n FROM mcp_actions WHERE tenant_id = $1 AND company_id = $2 AND status = ANY($3::text[])`,
+      [tenantId, companyId, `{${want.join(',')}}`]))[0]!.n;
+    const r = await call('GET', `/api/v1/mcp-actions?status=${want.join(',')}`);
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(r.json['total']).toBe(expected);
+    expect(r.json['actions'].every((x: { status: string }) => want.includes(x.status))).toBe(true);
+    const one = await call('GET', '/api/v1/mcp-actions?status=waiting');
+    expect(one.json['actions'].every((x: { status: string }) => x.status === 'waiting')).toBe(true);
+    expect((await call('GET', '/api/v1/mcp-actions?status=bogus')).status).toBe(400);
+    expect((await call('GET', '/api/v1/mcp-actions?status=failed&tab=done')).status).toBe(400);
+  });
+
   it('after a restore: in-flight rows are interrupted, connections confirm again with a new key', async () => {
     await setSettings({ ...ALL_ON, review: { create: false, edit: false, sendPrint: false } });
     const ag = agents[0]!;
