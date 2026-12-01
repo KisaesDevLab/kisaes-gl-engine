@@ -78,6 +78,23 @@ bankingRouter.use(Object.assign((req: Request, res: Response, next: NextFunction
   return (readOnlyPost ? bankingRead : bankingWrite)(req, res, next);
 }, { resourceGuard: bankingWrite.resourceGuard }));
 
+// company-scope-v2: every route under a reconciliation or a statement line
+// by id keeps to the request's company (proof, statement matches, sign-offs,
+// match runs, confirm ...), for people and AI connections alike: another
+// company's is 404 before the handler runs. The reconciliation service checks
+// again in its own calls.
+const UUID_PARAM = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+bankingRouter.use('/reconciliations/:id', async (req, _res, next) => {
+  const id = req.params['id'] ?? '';
+  if (UUID_PARAM.test(id)) await reconciliationService.assertReconciliationInCompany(req.tenantId, id, req.companyId);
+  next();
+});
+bankingRouter.use('/statement-lines/:lineId', async (req, _res, next) => {
+  const id = req.params['lineId'] ?? '';
+  if (UUID_PARAM.test(id)) await reconciliationService.assertStatementLineInCompany(req.tenantId, id, req.companyId);
+  next();
+});
+
 // ─── Bank Connections ────────────────────────────────────────────
 
 bankingRouter.get('/connections', async (req, res) => {
@@ -1180,7 +1197,7 @@ bankingRouter.post('/statements/backfill', async (req, res) => {
 // ─── Reconciliation ──────────────────────────────────────────────
 
 bankingRouter.get('/reconciliations', async (req, res) => {
-  const history = await reconciliationService.getHistory(req.tenantId, req.query['account_id'] as string);
+  const history = await reconciliationService.getHistory(req.tenantId, req.query['account_id'] as string, req.companyId);
   // Electronic sign-off badges (migration 0214); staleness evaluated here.
   const signoffs = await reconciliationSignoffService.getReconSignoffsForMany(
     req.tenantId, history.map((r) => ({ id: r.id, status: r.status })),
@@ -1227,6 +1244,7 @@ bankingRouter.post('/reconciliations', idempotent({ successStatus: 201 }), valid
       includeLaterLines: req.body.includeLaterLines,
       precheck: req.body.precheck,
       userId: req.userId,
+      companyId: req.companyId,
     },
   );
   res.status(201).json({ reconciliation: recon });
@@ -1304,7 +1322,7 @@ bankingRouter.post('/statement-lines/:lineId/unexclude', async (req, res) => {
 
 // Auto-clear the linked statement's transactions on the worksheet.
 bankingRouter.post('/reconciliations/:id/auto-clear-statement', async (req, res) => {
-  const result = await reconciliationService.autoClearStatement(req.tenantId, req.params['id']!, req.userId);
+  const result = await reconciliationService.autoClearStatement(req.tenantId, req.params['id']!, req.userId, req.companyId);
   res.json(result);
 });
 
@@ -1439,6 +1457,7 @@ bankingRouter.get('/reconciliations/preview', describe({
     includeLaterLines: q.includeLaterLines === 'true',
     cleared: q.cleared ? q.cleared.split(',').filter((s) => /^[0-9a-f-]{36}$/i.test(s)) : [],
     serviceChargeAmount: q.serviceChargeAmount ?? null, interestAmount: q.interestAmount ?? null,
+    companyId: req.companyId,
   }) });
 });
 
@@ -1448,7 +1467,7 @@ bankingRouter.get('/reconciliations/:id', describe({
   query: reconciliationViewQuerySchema,
 }), async (req, res) => {
   const { view } = reconciliationViewQuerySchema.parse(req.query);
-  const recon = await reconciliationService.getReconciliationView(req.tenantId, req.params['id']!, view);
+  const recon = await reconciliationService.getReconciliationView(req.tenantId, req.params['id']!, view, req.companyId);
   res.json({ reconciliation: recon });
 });
 
@@ -1466,8 +1485,8 @@ bankingRouter.patch('/reconciliations/:id', validate(updateReconciliationSchema)
   query: reconciliationViewQuerySchema,
 }), async (req, res) => {
   const { view } = reconciliationViewQuerySchema.parse(req.query);
-  await reconciliationService.applyHeaderUpdate(req.tenantId, req.params['id']!, req.body, req.userId);
-  const recon = await reconciliationService.getReconciliationView(req.tenantId, req.params['id']!, view);
+  await reconciliationService.applyHeaderUpdate(req.tenantId, req.params['id']!, req.body, req.userId, req.companyId);
+  const recon = await reconciliationService.getReconciliationView(req.tenantId, req.params['id']!, view, req.companyId);
   res.json({ reconciliation: recon });
 });
 
@@ -1479,8 +1498,8 @@ bankingRouter.put('/reconciliations/:id/lines', validate(updateReconciliationLin
   query: reconciliationViewQuerySchema,
 }), async (req, res) => {
   const { view } = reconciliationViewQuerySchema.parse(req.query);
-  await reconciliationService.applyLineUpdates(req.tenantId, req.params['id']!, req.body.lines);
-  const recon = await reconciliationService.getReconciliationView(req.tenantId, req.params['id']!, view);
+  await reconciliationService.applyLineUpdates(req.tenantId, req.params['id']!, req.body.lines, req.companyId);
+  const recon = await reconciliationService.getReconciliationView(req.tenantId, req.params['id']!, view, req.companyId);
   res.json({ reconciliation: recon });
 });
 
@@ -1490,7 +1509,7 @@ bankingRouter.post('/reconciliations/:id/cancel', describe({
   description: 'Deletes the worksheet (nothing is posted), resets statement-line matches and unlinks its statement; audited in the '
     + 'same transaction. 409 RECONCILIATION_NOT_IN_PROGRESS {status} for a completed one (use undo). Response {message}.',
 }), async (req, res) => {
-  await reconciliationService.cancel(req.tenantId, req.params['id']!, req.userId);
+  await reconciliationService.cancel(req.tenantId, req.params['id']!, req.userId, req.companyId);
   res.json({ message: 'Reconciliation canceled' });
 });
 
@@ -1503,7 +1522,7 @@ bankingRouter.post('/reconciliations/:id/refresh', validate(refreshReconciliatio
     + 'after the statement date. includeLaterLines, when sent, is stored. Response {added, removed, prechecked}. 409 '
     + 'RECONCILIATION_NOT_IN_PROGRESS {status}.',
 }), async (req, res) => {
-  const result = await reconciliationService.refreshLines(req.tenantId, req.params['id']!, req.body ?? {});
+  const result = await reconciliationService.refreshLines(req.tenantId, req.params['id']!, req.body ?? {}, req.companyId);
   res.json(result);
 });
 
@@ -1519,8 +1538,8 @@ bankingRouter.post('/reconciliations/:id/complete', closingPasswordLimiter, lock
     + 'RECONCILIATION_NOT_IN_PROGRESS {status}. '
     + 'Response {message, reconciliation} (summary view).',
 }), async (req, res) => {
-  await reconciliationService.complete(req.tenantId, req.params['id']!, req.userId);
-  const recon = await reconciliationService.getReconciliationSummary(req.tenantId, req.params['id']!);
+  await reconciliationService.complete(req.tenantId, req.params['id']!, req.userId, req.companyId);
+  const recon = await reconciliationService.getReconciliationSummary(req.tenantId, req.params['id']!, req.companyId);
   res.json({ message: 'Reconciliation complete', reconciliation: recon });
 });
 
@@ -1551,6 +1570,6 @@ bankingRouter.post('/reconciliations/:id/undo', requireReconcileAdmin, closingPa
       + 'override is audited). Sign-offs are invalidated. One audit row (action update, before {status, accountId, statementDate, clearedLineIds}, after {undo: '
       + '{mode}}). Response {message, mode}.',
   }), async (req, res) => {
-    const result = await reconciliationService.undo(req.tenantId, req.params['id']!, req.userId, { mode: req.body?.mode });
+    const result = await reconciliationService.undo(req.tenantId, req.params['id']!, req.userId, { mode: req.body?.mode, companyId: req.companyId });
     res.json({ message: 'Reconciliation undone', mode: result.mode });
   });

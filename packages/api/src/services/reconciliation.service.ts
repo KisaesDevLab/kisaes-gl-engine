@@ -52,6 +52,8 @@ export interface StartReconciliationOptions {
   includeLaterLines?: boolean;
   precheck?: 'bank_feed';
   userId?: string;
+  /** company-scope-v2: the request's company; another company's account or statement is 404. */
+  companyId?: string | null;
 }
 
 export type ReconciliationView = 'full' | 'summary';
@@ -99,14 +101,76 @@ function notInProgress(status: string | null, completeMessage = 'Reconciliation 
   );
 }
 
-/** Locks the header FOR UPDATE and requires status in_progress. */
-async function lockInProgress(tx: Tx, tenantId: string, reconciliationId: string, completeMessage?: string): Promise<ReconRow> {
+/** A row stamped with a company other than the request's (company-scope-v2); unstamped (shared) rows and no request company pass. */
+function otherCompany(stamped: string | null | undefined, companyId?: string | null): boolean {
+  return !!companyId && !!stamped && stamped !== companyId;
+}
+
+/**
+ * company-scope-v2: a reconciliation keeps to the request's company, as
+ * posting does. One stamped with another company of the tenant, or on a bank
+ * account stamped with one, is 404, before any status answer or side effect.
+ * Neither stamped (a shared account) passes; no `companyId` skips the check.
+ */
+async function assertReconInCompany(
+  executor: DbOrTx, tenantId: string, recon: { companyId: string | null; accountId: string }, companyId?: string | null,
+): Promise<void> {
+  if (!companyId) return;
+  if (otherCompany(recon.companyId, companyId)) throw AppError.notFound('Reconciliation not found');
+  const acct = await accountOf(executor, tenantId, recon.accountId);
+  if (otherCompany(acct?.companyId, companyId)) throw AppError.notFound('Reconciliation not found');
+}
+
+/** For routes outside this service that take a reconciliation id (proof, statement matches): 404 for another company's. */
+export async function assertReconciliationInCompany(tenantId: string, reconciliationId: string, companyId?: string | null): Promise<void> {
+  if (!companyId) return;
+  const [recon] = await db.select({ companyId: reconciliations.companyId, accountId: reconciliations.accountId })
+    .from(reconciliations)
+    .where(and(eq(reconciliations.tenantId, tenantId), eq(reconciliations.id, reconciliationId)))
+    .limit(1);
+  // Not found: the caller answers its own 404.
+  if (recon) await assertReconInCompany(db, tenantId, recon, companyId);
+}
+
+/**
+ * For the statement-line routes (confirm a match, ...): 404 for a line whose
+ * statement, statement account or reconciliation is another company's.
+ */
+export async function assertStatementLineInCompany(tenantId: string, statementLineId: string, companyId?: string | null): Promise<void> {
+  if (!companyId) return;
+  const [row] = (await db.execute(sql`
+    SELECT bs.company_id, bs.account_id, bs.reconciliation_id FROM bank_statement_lines bsl
+    JOIN bank_statements bs ON bs.id = bsl.statement_id AND bs.tenant_id = bsl.tenant_id
+    WHERE bsl.tenant_id = ${tenantId} AND bsl.id = ${statementLineId} LIMIT 1`)).rows as Array<{
+      company_id: string | null; account_id: string; reconciliation_id: string | null;
+    }>;
+  if (!row) return;
+  const acct = await accountOf(db, tenantId, row.account_id);
+  if (otherCompany(row.company_id, companyId) || otherCompany(acct?.companyId, companyId)) {
+    throw AppError.notFound('Statement line not found');
+  }
+  if (row.reconciliation_id) await assertReconciliationInCompany(tenantId, row.reconciliation_id, companyId);
+}
+
+/** 404 for an account stamped with another company (company-scope-v2). */
+async function assertAccountOfCompany(executor: DbOrTx, tenantId: string, accountId: string, companyId?: string | null): Promise<void> {
+  if (!companyId) return;
+  const acct = await accountOf(executor, tenantId, accountId);
+  if (otherCompany(acct?.companyId, companyId)) throw AppError.notFound('Account not found');
+}
+
+/** Locks the header FOR UPDATE and requires status in_progress (and the request's company, company-scope-v2). */
+async function lockInProgress(
+  tx: Tx, tenantId: string, reconciliationId: string,
+  scope: { companyId?: string | null; completeMessage?: string } = {},
+): Promise<ReconRow> {
   const [recon] = await tx.select().from(reconciliations)
     .where(and(eq(reconciliations.tenantId, tenantId), eq(reconciliations.id, reconciliationId)))
     .for('update')
     .limit(1);
   if (!recon) throw AppError.notFound('Reconciliation not found');
-  if (recon.status !== 'in_progress') throw notInProgress(recon.status, completeMessage);
+  await assertReconInCompany(tx, tenantId, recon, scope.companyId);
+  if (recon.status !== 'in_progress') throw notInProgress(recon.status, scope.completeMessage);
   return recon;
 }
 
@@ -482,6 +546,11 @@ export async function start(
       where: and(eq(bankStatements.tenantId, tenantId), eq(bankStatements.id, opts.statementId)),
     }) ?? null;
     if (!statement) throw AppError.notFound('Bank statement not found');
+    // company-scope-v2: another company's statement (or one of its bank account) is not found, before the link answer.
+    if (otherCompany(statement.companyId, opts.companyId)) throw AppError.notFound('Bank statement not found');
+    if (opts.companyId && otherCompany((await accountOf(db, tenantId, statement.accountId))?.companyId, opts.companyId)) {
+      throw AppError.notFound('Bank statement not found');
+    }
     if (statement.reconciliationId) {
       const linked = await db.query.reconciliations.findFirst({
         where: and(eq(reconciliations.tenantId, tenantId), eq(reconciliations.id, statement.reconciliationId)),
@@ -508,7 +577,8 @@ export async function start(
     throw AppError.badRequest('accountId, statementDate and statementEndingBalance are required');
   }
   const acct = await accountOf(db, tenantId, accountId);
-  if (!acct) throw AppError.notFound('Account not found');
+  // company-scope-v2: another company's account is not found (before the closing-date and in-progress answers).
+  if (!acct || otherCompany(acct.companyId, opts.companyId)) throw AppError.notFound('Account not found');
   await refuseAgentClosedRecon(db, tenantId, accountId, statementDate);
   // Manual start (no driving statement): orient a liability's entered
   // balance the same way a statement-driven start does, so a user can type
@@ -529,7 +599,8 @@ export async function start(
 
   for (const kind of ['serviceCharge', 'interest'] as const) {
     const charge = opts[kind];
-    if (charge) await assertChargeAccount(db, tenantId, acct, kind, charge.accountId);
+    // A shared bank account takes the request's company for its charges (company-scope-v2).
+    if (charge) await assertChargeAccount(db, tenantId, { id: acct.id, companyId: acct.companyId ?? opts.companyId ?? null }, kind, charge.accountId);
   }
 
   // Create the reconciliation header + load uncleared lines in one tx
@@ -616,9 +687,10 @@ export async function refreshLines(
   tenantId: string,
   reconciliationId: string,
   opts: { includeLaterLines?: boolean; precheck?: 'bank_feed' } = {},
+  companyId?: string | null,
 ): Promise<{ added: number; removed: number; prechecked: number }> {
   return await db.transaction(async (tx) => {
-    let recon = await lockInProgress(tx, tenantId, reconciliationId);
+    let recon = await lockInProgress(tx, tenantId, reconciliationId, { companyId });
     await refuseAgentClosedRecon(tx, tenantId, recon.accountId, recon.statementDate);
     if (opts.includeLaterLines !== undefined && opts.includeLaterLines !== recon.includeLaterLines) {
       const [updated] = await tx.update(reconciliations)
@@ -657,26 +729,29 @@ export async function refreshLines(
 // ─── Read ───────────────────────────────────────────────────────
 
 /** The worksheet with its lines (GET /banking/reconciliations/:id). */
-export async function getReconciliation(tenantId: string, reconciliationId: string) {
-  const { header, rows } = await loadReconciliation(tenantId, reconciliationId, true);
+export async function getReconciliation(tenantId: string, reconciliationId: string, companyId?: string | null) {
+  const { header, rows } = await loadReconciliation(tenantId, reconciliationId, true, companyId);
   return { ...header, lines: rows! };
 }
 
 /** The header and totals without lines (view=summary, U-188). */
-export async function getReconciliationSummary(tenantId: string, reconciliationId: string) {
-  return (await loadReconciliation(tenantId, reconciliationId, false)).header;
+export async function getReconciliationSummary(tenantId: string, reconciliationId: string, companyId?: string | null) {
+  return (await loadReconciliation(tenantId, reconciliationId, false, companyId)).header;
 }
 
 /** getReconciliation or getReconciliationSummary by view. */
-export async function getReconciliationView(tenantId: string, reconciliationId: string, view?: ReconciliationView) {
-  return view === 'summary' ? getReconciliationSummary(tenantId, reconciliationId) : getReconciliation(tenantId, reconciliationId);
+export async function getReconciliationView(tenantId: string, reconciliationId: string, view?: ReconciliationView, companyId?: string | null) {
+  return view === 'summary'
+    ? getReconciliationSummary(tenantId, reconciliationId, companyId)
+    : getReconciliation(tenantId, reconciliationId, companyId);
 }
 
-async function loadReconciliation(tenantId: string, reconciliationId: string, withLines: boolean) {
+async function loadReconciliation(tenantId: string, reconciliationId: string, withLines: boolean, companyId?: string | null) {
   const recon = await db.query.reconciliations.findFirst({
     where: and(eq(reconciliations.tenantId, tenantId), eq(reconciliations.id, reconciliationId)),
   });
   if (!recon) throw AppError.notFound('Reconciliation not found');
+  await assertReconInCompany(db, tenantId, recon, companyId);
 
   // Lines with transaction details. Check number / payee / contact are
   // consumed by the Statement Match Engine UI (wave 1); source, source_id
@@ -838,13 +913,14 @@ async function loadReconciliation(tenantId: string, reconciliationId: string, wi
  * unmatched (no posted transaction, or its journal line isn't on this
  * worksheet — e.g. dated after the statement date).
  */
-export async function autoClearStatement(tenantId: string, reconciliationId: string, userId?: string) {
+export async function autoClearStatement(tenantId: string, reconciliationId: string, userId?: string, companyId?: string | null) {
   return await db.transaction(async (tx) => {
     const [recon] = await tx.select().from(reconciliations)
       .where(and(eq(reconciliations.tenantId, tenantId), eq(reconciliations.id, reconciliationId)))
       .for('update')
       .limit(1);
     if (!recon) throw AppError.notFound('Reconciliation not found');
+    await assertReconInCompany(tx, tenantId, recon, companyId);
     if (recon.status === 'complete') throw AppError.badRequest('Reconciliation is already complete');
 
     const [statement] = await tx.select().from(bankStatements)
@@ -918,9 +994,10 @@ export async function updateLines(
   tenantId: string,
   reconciliationId: string,
   lineUpdates: Array<{ journalLineId: string; isCleared: boolean }>,
+  companyId?: string | null,
 ) {
-  await applyLineUpdates(tenantId, reconciliationId, lineUpdates);
-  return getReconciliation(tenantId, reconciliationId);
+  await applyLineUpdates(tenantId, reconciliationId, lineUpdates, companyId);
+  return getReconciliation(tenantId, reconciliationId, companyId);
 }
 
 /** updateLines without the read-back (the route picks the view). */
@@ -951,9 +1028,10 @@ export async function applyLineUpdates(
   tenantId: string,
   reconciliationId: string,
   lineUpdates: Array<{ journalLineId: string; isCleared: boolean; expectedUpdatedAt?: string }>,
+  companyId?: string | null,
 ): Promise<void> {
   await db.transaction(async (tx) => {
-    const recon = await lockInProgress(tx, tenantId, reconciliationId);
+    const recon = await lockInProgress(tx, tenantId, reconciliationId, { companyId });
     await refuseAgentClosedRecon(tx, tenantId, recon.accountId, recon.statementDate);
     await assertTickStamps(tx, tenantId, lineUpdates);
 
@@ -1070,11 +1148,12 @@ async function postCharge(
  * the request's lock context — add their lines to the worksheet as cleared,
  * mark the reconciliation complete and write one audit row.
  */
-export async function complete(tenantId: string, reconciliationId: string, userId?: string) {
+export async function complete(tenantId: string, reconciliationId: string, userId?: string, requestCompanyId?: string | null) {
   await db.transaction(async (tx) => {
     // U-300: the reconciliation is the step's first entity; posted charge ids follow (postTransaction records them).
+    // Rolled back with the transaction when the company check below refuses.
     await claimAndRecord(tx, 'reconciliation', reconciliationId);
-    const recon = await lockInProgress(tx, tenantId, reconciliationId);
+    const recon = await lockInProgress(tx, tenantId, reconciliationId, { companyId: requestCompanyId });
     await refuseAgentClosedRecon(tx, tenantId, recon.accountId, recon.statementDate);
 
     // Rows whose entry is no longer posted (voided since the worksheet loaded
@@ -1120,7 +1199,8 @@ export async function complete(tenantId: string, reconciliationId: string, userI
     for (const kind of ['serviceCharge', 'interest'] as const) {
       const charge = pendingCharge(recon, kind);
       if (!charge) continue;
-      await assertChargeAccount(tx, tenantId, { id: recon.accountId, companyId }, kind, charge.accountId);
+      // A shared bank account takes the request's company for its charges (company-scope-v2); posting keeps the account's.
+      await assertChargeAccount(tx, tenantId, { id: recon.accountId, companyId: companyId ?? requestCompanyId ?? null }, kind, charge.accountId);
       const { txnId, lineId } = await postCharge(tx, tenantId, recon, companyId, kind, charge, userId);
       await tx.insert(reconciliationLines).values({
         reconciliationId, journalLineId: lineId, isCleared: true, clearedAt: new Date(),
@@ -1176,7 +1256,7 @@ export async function undo(
   tenantId: string,
   reconciliationId: string,
   userId?: string,
-  opts: { mode?: UndoMode } = {},
+  opts: { mode?: UndoMode; companyId?: string | null } = {},
 ) {
   const mode: UndoMode = opts.mode ?? 'clear_checks';
   try {
@@ -1187,6 +1267,7 @@ export async function undo(
         .limit(1);
 
       if (!recon) throw AppError.notFound('Reconciliation not found');
+      await assertReconInCompany(tx, tenantId, recon, opts.companyId);
       if (recon.status !== 'complete') {
         throw AppError.conflict('Only a completed reconciliation can be undone.', 'RECONCILIATION_NOT_COMPLETE', { status: recon.status });
       }
@@ -1274,9 +1355,14 @@ export async function undo(
   return { mode };
 }
 
-export async function getHistory(tenantId: string, accountId: string) {
+export async function getHistory(tenantId: string, accountId: string, companyId?: string | null) {
+  // company-scope-v2: another company's account is 404; on a shared one, only the request company's and unstamped rows.
+  await assertAccountOfCompany(db, tenantId, accountId, companyId);
   return db.select().from(reconciliations)
-    .where(and(eq(reconciliations.tenantId, tenantId), eq(reconciliations.accountId, accountId)))
+    .where(and(
+      eq(reconciliations.tenantId, tenantId), eq(reconciliations.accountId, accountId),
+      companyId ? sql`(${reconciliations.companyId} IS NULL OR ${reconciliations.companyId} = ${companyId})` : sql`true`,
+    ))
     .orderBy(sql`${reconciliations.statementDate} DESC`);
 }
 
@@ -1307,9 +1393,10 @@ export async function updateHeader(
   reconciliationId: string,
   input: UpdateReconciliationHeaderInput,
   userId?: string,
+  companyId?: string | null,
 ) {
-  await applyHeaderUpdate(tenantId, reconciliationId, input, userId);
-  return getReconciliation(tenantId, reconciliationId);
+  await applyHeaderUpdate(tenantId, reconciliationId, input, userId, companyId);
+  return getReconciliation(tenantId, reconciliationId, companyId);
 }
 
 /** updateHeader without the read-back (the route picks the view). */
@@ -1318,12 +1405,15 @@ export async function applyHeaderUpdate(
   reconciliationId: string,
   input: UpdateReconciliationHeaderInput,
   userId?: string,
+  companyId?: string | null,
 ): Promise<void> {
   await db.transaction(async (tx) => {
-    const recon = await lockInProgress(tx, tenantId, reconciliationId);
+    const recon = await lockInProgress(tx, tenantId, reconciliationId, { companyId });
     await refuseAgentClosedRecon(tx, tenantId, recon.accountId, recon.statementDate,
       ...(input.statementDate !== undefined ? [input.statementDate] : []));
     const acct = await accountOf(tx, tenantId, recon.accountId);
+    // A shared bank account takes the request's company for its charges (company-scope-v2).
+    const chargeScope = { id: recon.accountId, companyId: acct?.companyId ?? companyId ?? null };
     const set: Partial<typeof reconciliations.$inferInsert> = {};
     const before: Record<string, unknown> = {};
     const after: Record<string, unknown> = {};
@@ -1356,7 +1446,7 @@ export async function applyHeaderUpdate(
         set[CHARGE_COLUMNS[kind].txnId] = null;
         before[kind] = { ...chargeView(current), transactionId: current!.txnId };
         after[kind] = next ? { amount: new Decimal(next.amount).toFixed(4), date: next.date, accountId: next.accountId } : null;
-        if (next) await assertChargeAccount(tx, tenantId, { id: recon.accountId, companyId: acct?.companyId ?? null }, kind, next.accountId);
+        if (next) await assertChargeAccount(tx, tenantId, chargeScope, kind, next.accountId);
         Object.assign(set, chargeColumnsFor(kind, next));
         continue;
       }
@@ -1368,7 +1458,7 @@ export async function applyHeaderUpdate(
           { kind, transactionId: current.txnId },
         );
       }
-      if (next) await assertChargeAccount(tx, tenantId, { id: recon.accountId, companyId: acct?.companyId ?? null }, kind, next.accountId);
+      if (next) await assertChargeAccount(tx, tenantId, chargeScope, kind, next.accountId);
       Object.assign(set, chargeColumnsFor(kind, next));
       before[kind] = chargeView(current);
       after[kind] = next ? { amount: new Decimal(next.amount).toFixed(4), date: next.date, accountId: next.accountId } : null;
@@ -1391,10 +1481,10 @@ export async function applyHeaderUpdate(
 // unlink the driving statement so it can be reconciled again, then delete the
 // worksheet lines and the header. The audit row is written in the same
 // transaction (U-188).
-export async function cancel(tenantId: string, reconciliationId: string, userId?: string) {
+export async function cancel(tenantId: string, reconciliationId: string, userId?: string, companyId?: string | null) {
   await db.transaction(async (tx) => {
     const recon = await lockInProgress(tx, tenantId, reconciliationId,
-      'A completed reconciliation cannot be canceled — use Undo instead.');
+      { companyId, completeMessage: 'A completed reconciliation cannot be canceled — use Undo instead.' });
     await refuseAgentClosedRecon(tx, tenantId, recon.accountId, recon.statementDate);
 
     // Reset statement lines this reconciliation had matched (same as undo).
@@ -1434,6 +1524,8 @@ export interface ReconciliationPreviewInput {
   cleared?: readonly string[];
   serviceChargeAmount?: string | null;
   interestAmount?: string | null;
+  /** company-scope-v2: the request's company; another company's account is 404. */
+  companyId?: string | null;
 }
 
 /**
@@ -1447,7 +1539,7 @@ export interface ReconciliationPreviewInput {
  */
 export async function preview(tenantId: string, input: ReconciliationPreviewInput) {
   const acct = await db.query.accounts.findFirst({ where: and(eq(accounts.tenantId, tenantId), eq(accounts.id, input.accountId)) });
-  if (!acct) throw AppError.notFound('Account not found');
+  if (!acct || otherCompany(acct.companyId, input.companyId)) throw AppError.notFound('Account not found');
   const lastRecon = await latestCompletedOf(db, tenantId, input.accountId);
   assertStatementDateAfter(lastRecon, input.statementDate);
   const inProgress = await db.query.reconciliations.findFirst({
