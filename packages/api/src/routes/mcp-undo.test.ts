@@ -372,8 +372,11 @@ describe('U-302 undo by a person (item 4)', () => {
 
   it('a sent email cannot be undone (MCP_UNDO_EMAIL); the rest is, and the row ends undone', async () => {
     const invoiceId = crypto.randomUUID();
-    const steps = [depositStep('51.00'), { method: 'POST', path: `/api/v1/invoices/${invoiceId}/email`, body: JSON.stringify({}) }];
+    const steps = [depositStep('51.00'), { method: 'POST', path: `/api/v1/invoices/${invoiceId}/email-later`, body: JSON.stringify({}) }];
     const id = await seed(steps.slice(0, 1).concat(steps.slice(1)));
+    // A row stored before PR-A3 (SF-1), when an agent could still propose a direct send.
+    await q(`UPDATE mcp_actions SET steps = jsonb_set(jsonb_set(steps, '{1,template}', to_jsonb($1::text)), '{1,path}', to_jsonb($2::text))
+      WHERE id = $3`, ['POST /api/v1/invoices/{id}/email', `/api/v1/invoices/${invoiceId}/email`, id]);
     const [a] = await applyAll(id, steps.slice(0, 1));
     await q(`INSERT INTO mcp_action_steps (action_id, tenant_id, step, entity_ids) VALUES ($1, $2, 1, '{}')`, [id, tenantId]);
     await q(`UPDATE mcp_actions SET status = 'done', next_step = 2 WHERE id = $1`, [id]);

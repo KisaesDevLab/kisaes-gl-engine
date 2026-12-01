@@ -210,6 +210,27 @@ describe('the agent allow-list (U-299)', () => {
     }
   });
 
+  it('an agent never sends email itself: the send routes are refused, the Outbox (email-later) routes stay (PR-A3 SF-1)', async () => {
+    const { mcpAgentRuleOf, MCP_AGENT_REFUSED } = await import('../desktop/route-classes.js');
+    const id = crypto.randomUUID();
+    for (const doc of ['invoices', 'credit-memos', 'sales-receipts', 'customer-statements']) {
+      expect(mcpAgentRuleOf('POST', `/api/v1/${doc}/${id}/email`), doc).toBeNull();
+      expect(mcpAgentRuleOf('POST', `/api/v1/${doc}/{id}/email`, { template: true }), doc).toBeNull();
+      expect(MCP_AGENT_REFUSED[`POST /api/v1/${doc}/*/email`], doc).toBe('a person sends from the Outbox (PR-A3 SF-1)');
+      expect(mcpAgentRuleOf('POST', `/api/v1/${doc}/${id}/email-later`), doc)
+        .toEqual({ pattern: `POST /api/v1/${doc}/{id}/email-later`, cls: 'sendPrint', stepKind: 'none' });
+      const direct = await call('POST', `/api/v1/${doc}/${id}/email`, { to: ['a@example.test'], subject: 's', body: 'b' }, asAgent());
+      expect([direct.status, code(direct), reason(direct)], doc).toEqual([403, 'MCP_OFF_LIMITS', 'route']);
+      const p = await call('POST', '/api/v1/mcp-actions', { summary: 'Send', steps: [{ method: 'POST', path: `/api/v1/${doc}/${id}/email`, body: '{}' }] }, asAgent());
+      expect([p.status, code(p), p.json['error']?.details?.reason], doc).toEqual([400, 'MCP_BAD_STEP', 'route']);
+      const later = await call('POST', '/api/v1/mcp-actions', { summary: 'Queue', steps: [{ method: 'POST', path: `/api/v1/${doc}/${id}/email-later`, body: '{}' }] }, asAgent());
+      expect([later.status, later.json['action']?.classes], doc).toEqual([201, ['sendPrint']]);
+    }
+    // No send route is left on the agent list.
+    const { MCP_AGENT_RULES } = await import('../desktop/route-classes.js');
+    expect(MCP_AGENT_RULES.map(([p]) => p).filter((p) => /\/email$/.test(p))).toEqual([]);
+  });
+
   it('a connection with no company is 403 MCP_OFF (unbound); a removed one is 403 MCP_OFF (revoked)', async () => {
     await q('UPDATE api_keys SET allowed_companies = NULL WHERE user_id = $1', [agent.id]);
     const unbound = await call('GET', '/api/v1/accounts', undefined, asAgent());

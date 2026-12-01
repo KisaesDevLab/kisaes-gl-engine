@@ -188,7 +188,7 @@ describe('propose: class x switch x review -> status', () => {
   const cases: Array<{ cls: string; step: () => unknown; switchKey: string }> = [
     { cls: 'create', switchKey: 'create', step: () => contactStep() },
     { cls: 'edit', switchKey: 'edit', step: () => ({ method: 'PUT', path: `/api/v1/contacts/${crypto.randomUUID()}`, body: '{"displayName":"New name","expectedUpdatedAt":"2026-01-01T00:00:00.000Z"}' }) },
-    { cls: 'sendPrint', switchKey: 'sendPrint', step: () => ({ method: 'POST', path: `/api/v1/invoices/${crypto.randomUUID()}/email`, body: '{}' }) },
+    { cls: 'sendPrint', switchKey: 'sendPrint', step: () => ({ method: 'POST', path: `/api/v1/invoices/${crypto.randomUUID()}/email-later`, body: '{}' }) },
   ];
   it.each(cases.flatMap((c) => [
     [c.cls, false, false, 'refused'], [c.cls, false, true, 'refused'], [c.cls, true, true, 'waiting'], [c.cls, true, false, 'accepted'],

@@ -32599,8 +32599,6 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
-        "x-mcp": "sendPrint",
-        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -33389,8 +33387,6 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
-        "x-mcp": "sendPrint",
-        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -47275,8 +47271,6 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
-        "x-mcp": "sendPrint",
-        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -81363,8 +81357,6 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
-        "x-mcp": "sendPrint",
-        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
