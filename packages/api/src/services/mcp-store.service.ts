@@ -1028,7 +1028,7 @@ export async function releaseAction(req: Request, id: string): Promise<ActionVie
 }
 
 /** Switches, Delete/Void availability and the connection, re-read FOR SHARE in `tx`. */
-async function assertStillAllowed(tx: Tx, row: ActionRow): Promise<void> {
+async function assertStillAllowed(tx: Tx, row: ActionRow): Promise<McpSettings> {
   const settings = await loadSettings(tx, row.tenant_id, row.company_id, 'share');
   for (const c of row.classes as McpActionClass[]) {
     if (c === 'deleteVoid' && !reinstateAvailable()) throw settingsChanged({ class: c, reason: 'not_available' });
@@ -1040,6 +1040,7 @@ async function assertStillAllowed(tx: Tx, row: ActionRow): Promise<void> {
       SELECT 1 FROM api_keys k WHERE k.user_id = u.id AND k.is_active = true)) AS ok
     FROM users u WHERE u.id = ${row.connection_id}`);
   if (live.rows[0]?.ok !== true) throw settingsChanged({ reason: 'connection' });
+  return settings;
 }
 
 export async function acceptAction(req: Request, id: string, payloadSha256: string): Promise<ActionView> {
@@ -1088,14 +1089,29 @@ async function lockOwn(tx: Tx, req: Request, id: string): Promise<ActionRow> {
   return row;
 }
 
+/**
+ * accepted -> applying (switches re-read). PR-A3 (S2): a row the engine
+ * accepted itself (accepted_by NULL: review was off at propose) whose classes
+ * now have Require review on goes back to `waiting` (audited, reason
+ * review_on) and apply answers 409 MCP_ACTION_STATE {status: 'waiting'}, as
+ * for any waiting row. Rows a person accepted are unaffected.
+ */
 export async function applyAction(req: Request, id: string): Promise<ActionView> {
-  return db.transaction(async (tx) => {
+  const out = await db.transaction(async (tx) => {
     const row = await lockOwn(tx, req, id);
     if (row.status !== 'accepted') throw actionState(row.status);
-    await assertStillAllowed(tx, row);
+    const settings = await assertStillAllowed(tx, row);
+    if (row.accepted_by === null && (row.classes as McpActionClass[]).some((c) => reviewOn(settings, c))) {
+      // Committed before the refusal below (a throw here would roll the move back).
+      await transition(tx, req.tenantId, id, 'accepted', 'waiting', req.userId, { reason: 'review_on' },
+        sql`, accepted_at = NULL, reason = ${'Require review was turned on after this change was proposed. Review it first.'}`);
+      return null;
+    }
     await transition(tx, req.tenantId, id, 'accepted', 'applying', req.userId);
     return reread(tx, req, id);
   });
+  if (out === null) throw actionState('waiting');
+  return out;
 }
 
 /** U-302: applying -> interrupted (an email step's outcome is unknown; never resent automatically). A person re-accepts or rejects. */

@@ -377,6 +377,30 @@ describe('apply, fail, restore, revoke', () => {
     expect(f.json['action']).toMatchObject({ status: 'waiting', reason: 'The engine said no', acceptedBy: null });
   });
 
+  it('PR-A3 (S2): an auto-accepted row goes back to Waiting when review was turned on since; a person\'s accept still applies', async () => {
+    await setSettings({ ...ALL_ON, review: { create: false, edit: false, sendPrint: false } });
+    const ag = agents[0]!;
+    const auto = (await propose(ag, [contactStep()])).json['action'];
+    const other = (await propose(ag, [{ method: 'PUT', path: `/api/v1/contacts/${crypto.randomUUID()}`, body: '{"displayName":"N","expectedUpdatedAt":null}' }])).json['action'];
+    expect([auto.status, auto.acceptedBy, other.status]).toEqual(['accepted', null, 'accepted']);
+    await setSettings({ review: { create: true } });
+    const r = await call('POST', `/api/v1/mcp-actions/${auto.id}/apply`, undefined, as(ag));
+    expect([r.status, code(r), details(r)['status']]).toEqual([409, 'MCP_ACTION_STATE', 'waiting']);
+    const row = (await call('GET', `/api/v1/mcp-actions/${auto.id}`)).json['action'];
+    expect(row).toMatchObject({ status: 'waiting', acceptedBy: null, acceptedAt: null });
+    expect(row.reason).toMatch(/Require review/);
+    const trail = await q<{ after_data: string }>(`SELECT after_data FROM audit_log WHERE entity_type = 'mcp_action' AND entity_id = $1 ORDER BY created_at, id`, [auto.id]);
+    expect(trail.map((t) => JSON.parse(t.after_data)).at(-1)).toMatchObject({ status: 'waiting', reason: 'review_on' });
+    // An edit row: Edit review is still off, so it applies.
+    expect((await call('POST', `/api/v1/mcp-actions/${other.id}/apply`, undefined, as(ag))).json['action'].status).toBe('applying');
+    await call('POST', `/api/v1/mcp-actions/${other.id}/fail`, { reason: 'test' }, as(ag));
+    // A person accepts it now: apply goes ahead though review is on.
+    const acc = await call('POST', `/api/v1/mcp-actions/${auto.id}/accept`, { payloadSha256: auto.payloadSha256 });
+    expect(acc.json['action']).toMatchObject({ status: 'accepted', acceptedBy: ownerId });
+    expect((await call('POST', `/api/v1/mcp-actions/${auto.id}/apply`, undefined, as(ag))).json['action'].status).toBe('applying');
+    await call('POST', `/api/v1/mcp-actions/${auto.id}/fail`, { reason: 'test' }, as(ag));
+  });
+
   it('after a restore: in-flight rows are interrupted, connections confirm again with a new key', async () => {
     await setSettings({ ...ALL_ON, review: { create: false, edit: false, sendPrint: false } });
     const ag = agents[0]!;
