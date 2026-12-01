@@ -28,7 +28,13 @@ const routes: Record<string, (req: Request, res: Response) => void> = {
   pipe: (_q, r) => { r.setHeader('Content-Type', 'image/png'); Readable.from([Buffer.from('png bytes')]).pipe(r); },
   'untyped-write': (_q, r) => { r.write(Buffer.from('bytes')); r.end(); },
   json: (_q, r) => { r.json({ taxId: '123456789', name: 'Ok' }); },
-  'json-text': (_q, r) => { r.setHeader('Content-Type', 'application/problem+json'); r.send('{"ok":true}'); },
+  'json-text': (_q, r) => { r.setHeader('Content-Type', 'application/problem+json'); r.send('{"ok":true,"taxId":"123456789"}'); },
+  // PR-A3 (M-2): JSON a handler serialised itself goes through the same redaction; bytes that bypass res.send do not pass.
+  'json-buffer': (_q, r) => { r.type('json'); r.send(Buffer.from(JSON.stringify({ vendor: { routingNumber: '021000021' }, rawText: 'EIN 12-3456789' }))); },
+  'json-bad': (_q, r) => { r.type('application/json'); r.send('{"taxId":"123456789"'); },
+  'json-end': (_q, r) => { r.setHeader('Content-Type', 'application/json'); r.end('{"taxId":"123456789"}'); },
+  'json-writehead': (_q, r) => { r.writeHead(200, { 'Content-Type': 'application/json' }); r.end('{"ssn":"123-45-6789"}'); },
+  'json-status': (_q, r) => { r.status(201).json({ ein: '12-3456789' }); },
   empty: (_q, r) => { r.status(204).end(); },
   status: (_q, r) => { r.sendStatus(204); },
 };
@@ -58,9 +64,27 @@ describe('non-JSON answers to an agent (M1 backstop)', () => {
     const j = await fetch(`${base}/json`);
     expect(j.status).toBe(200);
     expect(await j.json()).toEqual({ taxIdLast4: '6789', name: 'Ok' });
-    expect((await fetch(`${base}/json-text`)).status).toBe(200);
+    const t = await fetch(`${base}/json-text`);
+    expect([t.status, await t.json()]).toEqual([200, { ok: true, taxIdLast4: '6789' }]);
     expect((await fetch(`${base}/empty`)).status).toBe(204);
     expect((await fetch(`${base}/status`)).status).toBe(204);
+  });
+
+  it('PR-A3 (M-2): JSON sent as text or bytes is redacted; JSON that bypasses res.send never reaches an agent', async () => {
+    const b = await fetch(`${base}/json-buffer`);
+    expect([b.status, await b.json()]).toEqual([200, { vendor: { routingNumberLast4: '0021' }, rawText: null }]);
+    expect(await (await fetch(`${base}/json-status`)).json()).toEqual({ einLast4: '6789' });
+    const bad = await fetch(`${base}/json-bad`);
+    const badBody = await bad.text();
+    expect([bad.status, JSON.parse(badBody).error.details.reason]).toEqual([403, 'not_json']);
+    expect(badBody).not.toMatch(/123456789/);
+    const end = await fetch(`${base}/json-end`);
+    const endBody = await end.text();
+    expect([end.status, JSON.parse(endBody).error]).toEqual([403, expect.objectContaining({ code: 'MCP_OFF_LIMITS', details: { reason: 'not_redacted' } })]);
+    expect(endBody).not.toMatch(/123456789/);
+    // Headers already sent: the connection ends with no body rather than unredacted bytes.
+    const wh = await fetch(`${base}/json-writehead`).then(async (r) => ({ status: r.status, text: await r.text().catch(() => '') }), () => ({ status: 0, text: '' }));
+    expect(wh.text).not.toMatch(/123-45/);
   });
 });
 

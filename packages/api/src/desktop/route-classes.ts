@@ -545,7 +545,7 @@ export function unusedRules(ops: ReadonlyArray<{ method: string; path: string }>
  * - `edit`: changes one existing record; only on stale-stamped routes (S11),
  *   apart from MCP_EDIT_UNSTAMPED.
  * - `deleteVoid`: void, delete or inactivate one record.
- * - `sendPrint`: email a form now or queue it to send or print later.
+ * - `sendPrint`: queue a form to email or print later (PR-A3: never send now).
  *
  * `stepKind` (U-300's step ledger): `ledger` writes record the entity they
  * made or changed (a resend must find it); `setIdem` writes state a set
@@ -618,7 +618,8 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   // Invoices.
   ['GET /api/v1/invoices', RD, 'none'], ['GET /api/v1/invoices/{id}', RD, 'none'], ['POST /api/v1/invoices/preview', RD, 'none'],
   ['POST /api/v1/invoices', CR, 'ledger'], ['PUT /api/v1/invoices/{id}', ED, 'ledger'], ['POST /api/v1/invoices/{id}/void', DV, 'ledger'],
-  ['POST /api/v1/invoices/{id}/email', SP, 'none'], ['POST /api/v1/invoices/{id}/email-later', SP, 'none'],
+  // PR-A3 (SF-1): an agent queues email in the Outbox (email-later) only; sending now is a person's (MCP_AGENT_REFUSED).
+  ['POST /api/v1/invoices/{id}/email-later', SP, 'none'],
   // Receive payment, bad-debt recovery.
   ['GET /api/v1/payments', RD, 'none'], ['GET /api/v1/payments/{id}', RD, 'none'], ['GET /api/v1/payments/credits', RD, 'none'],
   ['GET /api/v1/payments/deposits-on-hand', RD, 'none'], ['GET /api/v1/payments/pending-deposits', RD, 'none'],
@@ -630,11 +631,11 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   // Credit memos, refunds, sales receipts.
   ['GET /api/v1/credit-memos/{id}', RD, 'none'], ['POST /api/v1/credit-memos/preview', RD, 'none'],
   ['POST /api/v1/credit-memos', CR, 'ledger'], ['PUT /api/v1/credit-memos/{id}', ED, 'ledger'],
-  ['POST /api/v1/credit-memos/{id}/email', SP, 'none'], ['POST /api/v1/credit-memos/{id}/email-later', SP, 'none'],
+  ['POST /api/v1/credit-memos/{id}/email-later', SP, 'none'],
   ['GET /api/v1/customer-refunds/{id}', RD, 'none'], ['POST /api/v1/customer-refunds', CR, 'ledger'],
   ['GET /api/v1/sales-receipts/{id}', RD, 'none'], ['POST /api/v1/sales-receipts/preview', RD, 'none'],
   ['POST /api/v1/sales-receipts', CR, 'ledger'], ['PUT /api/v1/sales-receipts/{id}', ED, 'ledger'],
-  ['POST /api/v1/sales-receipts/{id}/email', SP, 'none'], ['POST /api/v1/sales-receipts/{id}/email-later', SP, 'none'],
+  ['POST /api/v1/sales-receipts/{id}/email-later', SP, 'none'],
   // Sales tax: the lists, what is owed, pay sales tax.
   ...['agencies', 'codes', 'exemptions', 'items'].flatMap((l) => [
     [`GET /api/v1/sales-tax/${l}`, RD, 'none'], [`GET /api/v1/sales-tax/${l}/{id}`, RD, 'none'],
@@ -693,7 +694,7 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   // Customer statements: preview and email.
   ['GET /api/v1/customer-statements', RD, 'none'], ['GET /api/v1/customer-statements/{id}', RD, 'none'],
   ['POST /api/v1/customer-statement-runs', CR, 'ledger'],
-  ['POST /api/v1/customer-statements/{id}/email', SP, 'none'], ['POST /api/v1/customer-statements/{id}/email-later', SP, 'none'],
+  ['POST /api/v1/customer-statements/{id}/email-later', SP, 'none'],
   // Print and email queues.
   ['GET /api/v1/forms/print-queue', RD, 'none'], ['GET /api/v1/forms/email-queue', RD, 'none'],
   // Reports (the owner's reports; report packs and TB working papers are firm tools).
@@ -890,6 +891,11 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   'GET /api/v1/attachments/*/download': 'sends the file itself, not JSON (security review 2 M1)',
   'GET /api/v1/bill-captures/*/file': 'sends the file itself, not JSON (security review 2 M1)',
   'POST /api/v1/customer-statements/*/sent': 'not an MCP tool',
+  // PR-A3 (SF-1): an AI connection never sends email itself; it queues it (email-later) and a person sends it.
+  'POST /api/v1/invoices/*/email': 'a person sends from the Outbox (PR-A3 SF-1)',
+  'POST /api/v1/credit-memos/*/email': 'a person sends from the Outbox (PR-A3 SF-1)',
+  'POST /api/v1/sales-receipts/*/email': 'a person sends from the Outbox (PR-A3 SF-1)',
+  'POST /api/v1/customer-statements/*/email': 'a person sends from the Outbox (PR-A3 SF-1)',
   'DELETE /api/v1/forms/email-queue/*': 'not an MCP tool', 'POST /api/v1/forms/mark-printed': 'printing runs on the desktop',
   'GET /api/v1/audit-log/export': 'export (Q-A11f)',
   '* /api/v1/reports/packs/**': 'report packs (firm tool)',

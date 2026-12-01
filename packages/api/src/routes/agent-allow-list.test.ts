@@ -210,6 +210,48 @@ describe('the agent allow-list (U-299)', () => {
     }
   });
 
+  it('an agent never sends email itself: the send routes are refused, the Outbox (email-later) routes stay (PR-A3 SF-1)', async () => {
+    const { mcpAgentRuleOf, MCP_AGENT_REFUSED } = await import('../desktop/route-classes.js');
+    const id = crypto.randomUUID();
+    for (const doc of ['invoices', 'credit-memos', 'sales-receipts', 'customer-statements']) {
+      expect(mcpAgentRuleOf('POST', `/api/v1/${doc}/${id}/email`), doc).toBeNull();
+      expect(mcpAgentRuleOf('POST', `/api/v1/${doc}/{id}/email`, { template: true }), doc).toBeNull();
+      expect(MCP_AGENT_REFUSED[`POST /api/v1/${doc}/*/email`], doc).toBe('a person sends from the Outbox (PR-A3 SF-1)');
+      expect(mcpAgentRuleOf('POST', `/api/v1/${doc}/${id}/email-later`), doc)
+        .toEqual({ pattern: `POST /api/v1/${doc}/{id}/email-later`, cls: 'sendPrint', stepKind: 'none' });
+      const direct = await call('POST', `/api/v1/${doc}/${id}/email`, { to: ['a@example.test'], subject: 's', body: 'b' }, asAgent());
+      expect([direct.status, code(direct), reason(direct)], doc).toEqual([403, 'MCP_OFF_LIMITS', 'route']);
+      const p = await call('POST', '/api/v1/mcp-actions', { summary: 'Send', steps: [{ method: 'POST', path: `/api/v1/${doc}/${id}/email`, body: '{}' }] }, asAgent());
+      expect([p.status, code(p), p.json['error']?.details?.reason], doc).toEqual([400, 'MCP_BAD_STEP', 'route']);
+      const later = await call('POST', '/api/v1/mcp-actions', { summary: 'Queue', steps: [{ method: 'POST', path: `/api/v1/${doc}/${id}/email-later`, body: '{}' }] }, asAgent());
+      expect([later.status, later.json['action']?.classes], doc).toEqual([201, ['sendPrint']]);
+    }
+    // No send route is left on the agent list.
+    const { MCP_AGENT_RULES } = await import('../desktop/route-classes.js');
+    expect(MCP_AGENT_RULES.map(([p]) => p).filter((p) => /\/email$/.test(p))).toEqual([]);
+  });
+
+  it('PR-A3: DELETE /contacts/{id} of a contact of another company in the file is 404 and the contact stays active', async () => {
+    const person = (company: string | null) => ({ jwt: ownerJwt, company });
+    const theirs = await call('POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `PR-A3 Other ${stamp}` }, person(otherCompanyId));
+    expect(theirs.status, JSON.stringify(theirs.json)).toBe(201);
+    const tid = theirs.json['contact'].id as string;
+    // POST /contacts leaves company_id empty (a shared contact); a contact of one company carries it.
+    await q('UPDATE contacts SET company_id = $1 WHERE id = $2', [otherCompanyId, tid]);
+    for (const company of [companyId, null]) {
+      const r = await call('DELETE', `/api/v1/contacts/${tid}`, undefined, person(company));
+      expect(r.status, String(company)).toBe(404);
+    }
+    expect((await q<{ is_active: boolean }>('SELECT is_active FROM contacts WHERE id = $1', [tid]))[0]!.is_active).toBe(true);
+    // Its own company inactivates it; a contact with no company is shared.
+    expect((await call('DELETE', `/api/v1/contacts/${tid}`, undefined, person(otherCompanyId))).status).toBe(200);
+    expect((await q<{ is_active: boolean }>('SELECT is_active FROM contacts WHERE id = $1', [tid]))[0]!.is_active).toBe(false);
+    const shared = await call('POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `PR-A3 Shared ${stamp}` }, person(companyId));
+    const sid = shared.json['contact'].id as string;
+    expect((await q<{ company_id: string | null }>('SELECT company_id FROM contacts WHERE id = $1', [sid]))[0]!.company_id).toBeNull();
+    expect((await call('DELETE', `/api/v1/contacts/${sid}`, undefined, person(otherCompanyId))).status).toBe(200);
+  });
+
   it('a connection with no company is 403 MCP_OFF (unbound); a removed one is 403 MCP_OFF (revoked)', async () => {
     await q('UPDATE api_keys SET allowed_companies = NULL WHERE user_id = $1', [agent.id]);
     const unbound = await call('GET', '/api/v1/accounts', undefined, asAgent());

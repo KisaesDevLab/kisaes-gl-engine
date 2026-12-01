@@ -51,6 +51,10 @@ export const MCP_STATUSES = [
 ] as const;
 export type McpStatus = typeof MCP_STATUSES[number];
 
+/** PR-A3 (mcp-pra3-v1): the rules that make a proposal wait for a person even with Require review off. */
+export const MCP_REVIEW_FORCED = ['contact_email', 'ai_created_contact'] as const;
+export type McpReviewForced = typeof MCP_REVIEW_FORCED[number];
+
 /** Activity tabs (Q-A11c). In-flight rows (accepted, applying) show with Waiting. */
 export const MCP_TABS: Record<string, readonly McpStatus[]> = {
   waiting: ['waiting', 'claimed', 'accepted', 'applying'],
@@ -307,7 +311,7 @@ export interface StoredStep {
 type ActionRow = {
   id: string; tenant_id: string; company_id: string; connection_id: string; status: McpStatus; classes: string[];
   summary: string; steps: StoredStep[]; payload: string; payload_sha256: string; before_text: string | null;
-  account_ids: string[]; ref_ids: string[]; reason: string | null; refused_reason: string | null; next_step: number;
+  account_ids: string[]; ref_ids: string[]; reason: string | null; refused_reason: string | null; review_forced: string | null; next_step: number;
   claimed_by: string | null; claimed_at: Date | null; claim_touched_at: Date | null; accepted_by: string | null; accepted_at: Date | null;
   created_at: Date; updated_at: Date;
 };
@@ -326,6 +330,8 @@ export interface ActionView {
   before?: string | null;
   reason: string | null;
   refusedReason: string | null;
+  /** PR-A3 (mcp-pra3-v1): why it waits for a person whatever the review switches say; null when no such rule applies. */
+  reviewForced: McpReviewForced | null;
   nextStep: number;
   stepsDone: Array<{ step: number; entityType: string | null; entityIds: string[] }>;
   claimedBy: string | null;
@@ -369,6 +375,7 @@ function viewOf(row: ActionRow, done: ActionView['stepsDone'], opts: { full: boo
     payloadSha256: row.payload_sha256,
     reason: row.reason,
     refusedReason: row.refused_reason,
+    reviewForced: (row.review_forced as McpReviewForced | null) ?? null,
     nextStep: row.next_step,
     stepsDone: done,
     claimedBy: row.claimed_by,
@@ -382,7 +389,7 @@ function viewOf(row: ActionRow, done: ActionView['stepsDone'], opts: { full: boo
 }
 
 const ACTION_COLUMNS = sql.raw(`id, tenant_id, company_id, connection_id, status, classes, summary, steps, payload, payload_sha256,
-  before_text, account_ids::text[] AS account_ids, ref_ids::text[] AS ref_ids, reason, refused_reason, next_step,
+  before_text, account_ids::text[] AS account_ids, ref_ids::text[] AS ref_ids, reason, refused_reason, review_forced, next_step,
   claimed_by, claimed_at, claim_touched_at, accepted_by, accepted_at, created_at, updated_at`);
 
 export async function lockAction(tx: Tx, tenantId: string, companyId: string, id: string): Promise<ActionRow> {
@@ -892,6 +899,48 @@ export async function setsContactEmail(tx: Tx, tenantId: string, steps: readonly
   return false;
 }
 
+/**
+ * PR-A3 (owner 2026-11-30): writes that pay a contact or record a payable or
+ * refund to one (bills, bill payments, checks, expenses and card charges via
+ * /transactions, vendor credits, customer refunds, bank feed accepts, bill
+ * capture and document conversion, sales tax payments). Unsure cases are in:
+ * waiting is the safe side.
+ */
+export const PAYS_CONTACT_TEMPLATES: ReadonlySet<string> = new Set([
+  'POST /api/v1/checks', 'PUT /api/v1/checks/{id}',
+  'POST /api/v1/bills', 'PUT /api/v1/bills/{id}',
+  'POST /api/v1/bill-payments',
+  'POST /api/v1/vendor-credits', 'PUT /api/v1/vendor-credits/{id}',
+  'POST /api/v1/transactions', 'PUT /api/v1/transactions/{id}',
+  'POST /api/v1/customer-refunds',
+  'POST /api/v1/banking/feed/accept',
+  'POST /api/v1/document-drafts/{id}/convert', 'POST /api/v1/bill-captures/{id}/enter',
+  'POST /api/v1/sales-tax/payments',
+]);
+
+/**
+ * True when a PAYS_CONTACT_TEMPLATES step names (in its body or path) a
+ * contact an AI connection created that no person has saved since, or a
+ * transaction of such a contact (a bill a payment pays). A change that creates
+ * a contact and pays someone else is not held by this rule.
+ */
+export async function paysAiCreatedContact(tx: Tx, tenantId: string, steps: readonly StoredStep[]): Promise<boolean> {
+  const ids = new Set<string>();
+  for (const s of steps) {
+    if (!PAYS_CONTACT_TEMPLATES.has(s.template)) continue;
+    // A contact made earlier in this change can be named only in a path ({step:N}): a body cannot know its id.
+    if (/\{step:\d+\}/.test(s.path) && steps.some((x) => x.template === 'POST /api/v1/contacts')) return true;
+    for (const seg of s.path.split('?')[0]!.split('/')) if (UUID_RE.test(seg)) ids.add(seg.toLowerCase());
+    if (s.body) {
+      try { collectIds(JSON.parse(s.body), ids, new Set()); } catch { /* not JSON: buildSteps refused it */ }
+    }
+    if (s.fileFields) collectIds(s.fileFields, ids, new Set());
+  }
+  if (ids.size === 0) return false;
+  const { aiUnreviewedContacts } = await import('./ai-origin.js');
+  return (await aiUnreviewedContacts(tx, tenantId, [...ids])).length > 0;
+}
+
 export async function propose(req: Request, input: ProposeInput): Promise<ActionView> {
   const tenantId = req.tenantId;
   const companyId = req.agentCompanyId ?? req.companyId;
@@ -907,6 +956,7 @@ export async function propose(req: Request, input: ProposeInput): Promise<Action
     const settings = await loadSettings(tx, tenantId, companyId, 'share');
     let status: McpStatus;
     let refusedReason: string | null = null;
+    let reviewForced: McpReviewForced | null = null;
     if (built.classes.includes('deleteVoid') && !reinstateAvailable()) {
       status = 'refused';
       refusedReason = 'not_available';
@@ -921,8 +971,11 @@ export async function propose(req: Request, input: ProposeInput): Promise<Action
       // A11 last gaps: a change to a contact's email address always waits for
       // a person, whatever the review switches say (an address an agent set
       // could then receive mail the agent queues).
-      status = built.classes.some((c) => reviewOn(settings, c)) || await setsContactEmail(tx, tenantId, built.steps)
-        ? 'waiting' : 'accepted';
+      // PR-A3 (owner 2026-11-30): so does paying (or recording a payable or refund to) a contact an AI connection
+      // created that no person has saved since. reviewForced names the rule whenever it applies (review on or off).
+      if (await setsContactEmail(tx, tenantId, built.steps)) reviewForced = 'contact_email';
+      else if (await paysAiCreatedContact(tx, tenantId, built.steps)) reviewForced = 'ai_created_contact';
+      status = built.classes.some((c) => reviewOn(settings, c)) || reviewForced !== null ? 'waiting' : 'accepted';
     }
     if (status === 'waiting') {
       const n = await tx.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM mcp_actions
@@ -932,26 +985,29 @@ export async function propose(req: Request, input: ProposeInput): Promise<Action
       }
     }
     const r = await tx.execute<ActionRow>(sql`INSERT INTO mcp_actions (tenant_id, company_id, connection_id, status, classes, summary,
-        steps, payload, payload_sha256, before_text, account_ids, ref_ids, refused_reason)
+        steps, payload, payload_sha256, before_text, account_ids, ref_ids, refused_reason, review_forced)
       VALUES (${tenantId}, ${companyId}, ${connectionId}, ${status},
         ${sql`ARRAY[${sql.join(built.classes.map((c) => sql`${c}`), sql`, `)}]::text[]`}, ${summary},
         ${JSON.stringify(built.steps)}::jsonb, ${payload.text}, ${payload.sha}, ${before},
-        ${uuidArraySql(built.accountIds)}, ${uuidArraySql(built.refIds)}, ${refusedReason})
+        ${uuidArraySql(built.accountIds)}, ${uuidArraySql(built.refIds)}, ${refusedReason}, ${reviewForced})
       RETURNING ${ACTION_COLUMNS}`);
     const row = r.rows[0]!;
     await auditLog(tenantId, 'create', 'mcp_action', row.id, null,
-      { status, classes: built.classes, steps: built.steps.length, refusedReason, payloadSha256: payload.sha }, connectionId, tx);
+      { status, classes: built.classes, steps: built.steps.length, refusedReason, reviewForced, payloadSha256: payload.sha }, connectionId, tx);
     return viewOf(row, [], { full: true, hidden: false });
   });
 }
 
 // ── Reads ────────────────────────────────────────────────────────────
 
-export async function listActions(req: Request, opts: { tab?: string; page?: number; connectionId?: string; agent: boolean }): Promise<{ actions: ActionView[]; page: number; total: number }> {
+export async function listActions(req: Request, opts: {
+  tab?: string; statuses?: readonly McpStatus[]; page?: number; connectionId?: string; agent: boolean;
+}): Promise<{ actions: ActionView[]; page: number; total: number }> {
   const tenantId = req.tenantId;
   const companyId = req.agentCompanyId ?? req.companyId;
   const page = Math.max(1, Math.floor(opts.page ?? 1));
-  const statuses = opts.tab && opts.tab !== 'all' ? MCP_TABS[opts.tab] : null;
+  // PR-A3 (mcp-pra3-v1): exact statuses instead of a tab.
+  const statuses = opts.statuses && opts.statuses.length > 0 ? opts.statuses : opts.tab && opts.tab !== 'all' ? MCP_TABS[opts.tab] : null;
   if (opts.tab && opts.tab !== 'all' && !statuses) throw AppError.badRequest('Unknown tab', 'VALIDATION_ERROR');
   if (!opts.agent) await db.transaction((tx) => releaseIdleClaims(tx, tenantId, companyId));
   const connection = opts.agent ? req.userId : opts.connectionId ?? null;
@@ -1028,7 +1084,7 @@ export async function releaseAction(req: Request, id: string): Promise<ActionVie
 }
 
 /** Switches, Delete/Void availability and the connection, re-read FOR SHARE in `tx`. */
-async function assertStillAllowed(tx: Tx, row: ActionRow): Promise<void> {
+async function assertStillAllowed(tx: Tx, row: ActionRow): Promise<McpSettings> {
   const settings = await loadSettings(tx, row.tenant_id, row.company_id, 'share');
   for (const c of row.classes as McpActionClass[]) {
     if (c === 'deleteVoid' && !reinstateAvailable()) throw settingsChanged({ class: c, reason: 'not_available' });
@@ -1040,6 +1096,7 @@ async function assertStillAllowed(tx: Tx, row: ActionRow): Promise<void> {
       SELECT 1 FROM api_keys k WHERE k.user_id = u.id AND k.is_active = true)) AS ok
     FROM users u WHERE u.id = ${row.connection_id}`);
   if (live.rows[0]?.ok !== true) throw settingsChanged({ reason: 'connection' });
+  return settings;
 }
 
 export async function acceptAction(req: Request, id: string, payloadSha256: string): Promise<ActionView> {
@@ -1088,14 +1145,29 @@ async function lockOwn(tx: Tx, req: Request, id: string): Promise<ActionRow> {
   return row;
 }
 
+/**
+ * accepted -> applying (switches re-read). PR-A3 (S2): a row the engine
+ * accepted itself (accepted_by NULL: review was off at propose) whose classes
+ * now have Require review on goes back to `waiting` (audited, reason
+ * review_on) and apply answers 409 MCP_ACTION_STATE {status: 'waiting'}, as
+ * for any waiting row. Rows a person accepted are unaffected.
+ */
 export async function applyAction(req: Request, id: string): Promise<ActionView> {
-  return db.transaction(async (tx) => {
+  const out = await db.transaction(async (tx) => {
     const row = await lockOwn(tx, req, id);
     if (row.status !== 'accepted') throw actionState(row.status);
-    await assertStillAllowed(tx, row);
+    const settings = await assertStillAllowed(tx, row);
+    if (row.accepted_by === null && (row.classes as McpActionClass[]).some((c) => reviewOn(settings, c))) {
+      // Committed before the refusal below (a throw here would roll the move back).
+      await transition(tx, req.tenantId, id, 'accepted', 'waiting', req.userId, { reason: 'review_on' },
+        sql`, accepted_at = NULL, reason = ${'Require review was turned on after this change was proposed. Review it first.'}`);
+      return null;
+    }
     await transition(tx, req.tenantId, id, 'accepted', 'applying', req.userId);
     return reread(tx, req, id);
   });
+  if (out === null) throw actionState('waiting');
+  return out;
 }
 
 /** U-302: applying -> interrupted (an email step's outcome is unknown; never resent automatically). A person re-accepts or rejects. */

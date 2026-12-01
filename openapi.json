@@ -3157,6 +3157,7 @@
         "x-stamp": "expectedUpdatedAt"
       },
       "get": {
+        "description": "Response {account}. mcp-pra3-v1: createdByAi, createdByAiAt, createdByAiAccepted and aiUnreviewed (an AI connection created it and no person has saved it since), from the audit trail.",
         "operationId": "get_api_v1_accounts_by_id",
         "parameters": [
           {
@@ -3181,6 +3182,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Get an account",
         "tags": [
           "accounts"
         ],
@@ -30978,7 +30980,7 @@
         "x-stamp": "expectedUpdatedAt"
       },
       "get": {
-        "description": "Each contact carries its open balances (contact-balance-v1): openBalance (A/R: posted lines on the receivable account named for the contact, invoices less payments and credits) and oldestOpenDate (oldest posted invoice with a balance due), payableBalance and oldestOpenBillDate (A/P, bills). Money as 4-place decimal strings; void and deleted transactions are out; the request company (X-Company-Id) and rows without a company.",
+        "description": "Each contact carries its open balances (contact-balance-v1): openBalance (A/R: posted lines on the receivable account named for the contact, invoices less payments and credits) and oldestOpenDate (oldest posted invoice with a balance due), payableBalance and oldestOpenBillDate (A/P, bills). Money as 4-place decimal strings; void and deleted transactions are out; the request company (X-Company-Id) and rows without a company. mcp-pra3-v1: createdByAi, createdByAiAt, createdByAiAccepted and aiUnreviewed (an AI connection created it and no person has saved it since), from the audit trail.",
         "operationId": "get_api_v1_contacts_by_id",
         "parameters": [
           {
@@ -32599,8 +32601,6 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
-        "x-mcp": "sendPrint",
-        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -33389,8 +33389,6 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
-        "x-mcp": "sendPrint",
-        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -47275,8 +47273,6 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
-        "x-mcp": "sendPrint",
-        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },
@@ -49473,7 +49469,7 @@
     },
     "/api/v1/mcp-actions": {
       "get": {
-        "description": "Session: every row of the company; an agent: its own rows. Tabs (Q-A11c): waiting (waiting, claimed, accepted, applying), attention (failed, interrupted, undo_partial), done (done, undoing, undone), rejected (rejected, refused, superseded). 200 per page, newest first. Rows touching an account hidden from the viewer have hidden true and no summary or steps.",
+        "description": "Session: every row of the company; an agent: its own rows. Tabs (Q-A11c): waiting (waiting, claimed, accepted, applying), attention (failed, interrupted, undo_partial), done (done, undoing, undone), rejected (rejected, refused, superseded). 200 per page, newest first. Rows touching an account hidden from the viewer have hidden true and no summary or steps. status (mcp-pra3-v1) filters by exact statuses instead of a tab (400 VALIDATION_ERROR for an unknown one or with tab): e.g. the rows a transfer export leaves behind, status=failed,interrupted,undo_partial,undoing,applying,accepted.",
         "operationId": "get_api_v1_mcp_actions",
         "parameters": [
           {
@@ -49488,6 +49484,16 @@
                 "rejected",
                 "all"
               ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "description": "mcp-pra3-v1: comma-separated statuses (e.g. failed,interrupted,undo_partial,undoing,applying,accepted); not with tab. total counts every matching row of the company.",
+              "maxLength": 400,
               "type": "string"
             }
           },
@@ -49611,6 +49617,21 @@
                               "string",
                               "null"
                             ]
+                          },
+                          "reviewForced": {
+                            "anyOf": [
+                              {
+                                "enum": [
+                                  "contact_email",
+                                  "ai_created_contact"
+                                ],
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
                           },
                           "status": {
                             "enum": [
@@ -49782,9 +49803,11 @@
                                       "additionalProperties": true,
                                       "properties": {
                                         "code": {
+                                          "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                           "enum": [
                                             "MCP_UNDO_EMAIL",
-                                            "MCP_UNDO_NO_ROUTE"
+                                            "MCP_UNDO_NO_ROUTE",
+                                            "MCP_UNDO_NO_ENTITY"
                                           ],
                                           "type": "string"
                                         },
@@ -49873,6 +49896,7 @@
                           "payloadSha256",
                           "reason",
                           "refusedReason",
+                          "reviewForced",
                           "nextStep",
                           "stepsDone",
                           "claimedBy",
@@ -50151,6 +50175,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -50321,9 +50360,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -50412,6 +50453,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -50623,6 +50665,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -50793,9 +50850,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -50884,6 +50943,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -51063,6 +51123,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -51233,9 +51308,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -51324,6 +51401,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -51482,6 +51560,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -51652,9 +51745,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -51743,6 +51838,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -51903,6 +51999,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -52073,9 +52184,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -52164,6 +52277,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -52343,6 +52457,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -52513,9 +52642,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -52604,6 +52735,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -52799,6 +52931,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -52969,9 +53116,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -53060,6 +53209,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -53243,6 +53393,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -53413,9 +53578,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -53504,6 +53671,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -53661,6 +53829,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -53831,9 +54014,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -53922,6 +54107,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -54104,6 +54290,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -54274,9 +54475,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -54365,6 +54568,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -54537,6 +54741,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -54707,9 +54926,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -54798,6 +55019,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -54842,7 +55064,7 @@
     },
     "/api/v1/mcp-actions/{id}/undo/start": {
       "post": {
-        "description": "Returns the row with stepsDone (entity ids) and undo {state, entities:[{step, entityId, reversed, kind}], cannotUndo:[{step, code}]}. Then send each reversal in this session with X-CL-Action: <id> (each route keeps its own permission and closing-date checks); finish with /undo/finish. A change with a reconciliation: only an Admin (403 RECONCILE_ADMIN_REQUIRED) and only the newest reconciliation of its account (409 RECONCILIATION_NOT_LATEST). 403 SENSITIVE_ACCOUNT, MCP_ACCEPT_PERMISSION; 409 MCP_ACTION_STATE.",
+        "description": "Returns the row with stepsDone (entity ids) and undo {state, entities:[{step, entityId, reversed, kind}], cannotUndo:[{step, code}]}. Then send each reversal in this session with X-CL-Action: <id> (each route keeps its own permission and closing-date checks); finish with /undo/finish. A change with a reconciliation: only an Admin (403 RECONCILE_ADMIN_REQUIRED) and only the newest reconciliation of its account (409 RECONCILIATION_NOT_LATEST). 403 SENSITIVE_ACCOUNT, MCP_ACCEPT_PERMISSION; 409 MCP_ACTION_STATE; 409 MCP_UNDO_NOTHING (nothing left to reverse); 409 MCP_UNDO_NO_ENTITY {steps} when only done steps that recorded no entity are left (mcp-pra3-v1).",
         "operationId": "post_api_v1_mcp_actions_by_id_undo_start",
         "parameters": [
           {
@@ -54956,6 +55178,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -55126,9 +55363,11 @@
                                     "additionalProperties": true,
                                     "properties": {
                                       "code": {
+                                        "description": "MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.",
                                         "enum": [
                                           "MCP_UNDO_EMAIL",
-                                          "MCP_UNDO_NO_ROUTE"
+                                          "MCP_UNDO_NO_ROUTE",
+                                          "MCP_UNDO_NO_ENTITY"
                                         ],
                                         "type": "string"
                                       },
@@ -55217,6 +55456,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -81337,8 +81577,6 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
-        "x-mcp": "sendPrint",
-        "x-mcp-step": "none",
         "x-stale": "n-a"
       }
     },

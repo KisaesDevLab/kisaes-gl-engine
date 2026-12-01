@@ -2118,4 +2118,27 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * rewritten) with detail {table, columns, description}.
    */
   'whole-cent-postings-v1',
+  /**
+   * ClientLedger checkpoint PR-A3 (no migration). (1) Once any compensation reversal is recorded for an action, a forward
+   * step of it is 409 MCP_ACTION_MISMATCH {reason: 'compensating'} (at the gate and under the row lock in the posting
+   * transaction); compensation calls still pass and a done step still answers MCP_STEP_DONE. (2) POST /mcp-actions/{id}/apply
+   * on a row the engine accepted itself (acceptedBy null) whose classes now have Require review on moves it back to waiting
+   * (reason text set, audit reason review_on) and answers 409 MCP_ACTION_STATE {status: 'waiting'}. (3) A done ledger step that
+   * recorded no entity is undo.cannotUndo {code: 'MCP_UNDO_NO_ENTITY'}; undo/finish never answers undone while one is listed;
+   * undo/start with only such steps left is 409 MCP_UNDO_NO_ENTITY {steps}. (4) An agent cannot send email now:
+   * POST /invoices|credit-memos|sales-receipts|customer-statements/{id}/email are refused for agents (403 MCP_OFF_LIMITS route;
+   * propose 400 MCP_BAD_STEP route); the four /email-later (Outbox) routes stay. (5) A person's X-CL-Action binds only a change
+   * of the request's company (header, _company or the fallback company). (6) JSON an agent receives through res.send is
+   * redacted; JSON bytes that bypass res.json / res.send are 403 MCP_OFF_LIMITS not_redacted. (7) GET /mcp-actions?status=
+   * (comma-separated statuses, not with tab). (8) GET /contacts/{id} and GET /accounts/{id} add createdByAi, createdByAiAt (ISO or
+   * null), createdByAiAccepted (a person accepted the creating change) and aiUnreviewed (created by an AI connection and no
+   * person-written audit row since), read from the audit trail. (9) DELETE /contacts/{id} of a contact of another company in the
+   * tenant is 404 and the contact stays active. (10) Owner 2026-11-30, migration 0296: a proposal with a step that pays, or records a
+   * payable or refund to, a contact an AI connection created and no person has saved since (checks, bills, bill payments, vendor
+   * credits, /transactions expenses and card charges, customer refunds, bank feed accepts, bill capture enter, document convert, sales
+   * tax payments; also a bill such a payment names, or {step:N} in the path of a change that creates a contact) always waits for a person, whatever the
+   * review switches say. Actions carry reviewForced: 'contact_email' | 'ai_created_contact' | null (the email rule of mcp-store-v1
+   * now names itself too).
+   */
+  'mcp-pra3-v1',
 ];

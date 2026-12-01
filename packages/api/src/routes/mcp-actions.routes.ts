@@ -96,7 +96,11 @@ const actionView = z.object({
   payload: z.string().nullable().optional().describe('Engine-built JSON text {summary, steps:[{method, path, body, file}], before}; the Waiting detail renders only this.'),
   payloadSha256: z.string().describe('SHA-256 hex of payload (UTF-8); Accept sends it back.'),
   before: z.string().nullable().optional().describe('Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.'),
-  reason: z.string().nullable(), refusedReason: z.string().nullable(), nextStep: z.number().int(),
+  reason: z.string().nullable(), refusedReason: z.string().nullable(),
+  reviewForced: z.enum(store.MCP_REVIEW_FORCED).nullable().describe('mcp-pra3-v1: set when a rule makes this change wait for a person '
+    + 'whatever the review switches say: contact_email (it sets or changes a contact\'s email address) or ai_created_contact (it pays, or '
+    + 'records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows.'),
+  nextStep: z.number().int(),
   stepsDone: z.array(z.object({ step: z.number().int(), entityType: z.string().nullable(), entityIds: z.array(z.string().uuid()) })),
   claimedBy: z.string().uuid().nullable(), claimedAt: z.string().nullable(),
   acceptedBy: z.string().uuid().nullable(), acceptedAt: z.string().nullable(),
@@ -105,7 +109,8 @@ const actionView = z.object({
   undo: z.object({
     state: z.string(),
     entities: z.array(z.object({ step: z.number().int(), entityId: z.string().uuid(), reversed: z.boolean(), kind: z.enum(['compensation', 'undo']).nullable() })),
-    cannotUndo: z.array(z.object({ step: z.number().int(), code: z.enum(['MCP_UNDO_EMAIL', 'MCP_UNDO_NO_ROUTE']) })),
+    cannotUndo: z.array(z.object({ step: z.number().int(), code: z.enum(['MCP_UNDO_EMAIL', 'MCP_UNDO_NO_ROUTE', 'MCP_UNDO_NO_ENTITY'])
+      .describe('MCP_UNDO_NO_ENTITY (mcp-pra3-v1): a done ledger step that recorded no entity; the row is never undone while it is listed.') })),
   }).nullable().optional().describe('mcp-undo-v1: rows done, failed (kind compensation) or undoing / undone / undo_partial (kind undo); null otherwise.'),
 });
 const actionResponse = z.object({ action: actionView });
@@ -131,6 +136,10 @@ export const proposeSchema = z.object({
 
 const listQuery = z.object({
   tab: z.enum(['waiting', 'attention', 'done', 'rejected', 'all']).optional(),
+  status: z.string().max(400).optional()
+    .refine((v) => v === undefined || v.split(',').every((s) => (store.MCP_STATUSES as readonly string[]).includes(s.trim())), 'unknown status')
+    .describe('mcp-pra3-v1: comma-separated statuses (e.g. failed,interrupted,undo_partial,undoing,applying,accepted); not with tab. '
+      + 'total counts every matching row of the company.'),
   page: z.coerce.number().int().min(1).optional(),
   connectionId: z.string().uuid().optional(),
 });
@@ -185,16 +194,20 @@ mcpActionsRouter.get('/', describe({
   summary: 'AI connection Activity (mcp-store-v1)',
   description: 'Session: every row of the company; an agent: its own rows. Tabs (Q-A11c): waiting (waiting, claimed, accepted, applying), '
     + 'attention (failed, interrupted, undo_partial), done (done, undoing, undone), rejected (rejected, refused, superseded). '
-    + '200 per page, newest first. Rows touching an account hidden from the viewer have hidden true and no summary or steps.',
+    + '200 per page, newest first. Rows touching an account hidden from the viewer have hidden true and no summary or steps. '
+    + 'status (mcp-pra3-v1) filters by exact statuses instead of a tab (400 VALIDATION_ERROR for an unknown one or with tab): '
+    + 'e.g. the rows a transfer export leaves behind, status=failed,interrupted,undo_partial,undoing,applying,accepted.',
   tags: ['mcp-actions'],
   query: listQuery,
   response: z.object({ actions: z.array(actionView), page: z.number().int(), total: z.number().int() }),
 }), async (req, res) => {
   const q = listQuery.parse(req.query);
+  if (q.tab !== undefined && q.status !== undefined) throw AppError.badRequest('Send tab or status, not both', 'VALIDATION_ERROR');
   const agent = isAgentPrincipal(req);
   if (agent && req.authKind !== 'api_key') throw AppError.forbidden('Not allowed', 'AGENT_NOT_ALLOWED');
   if (!agent && req.authKind && req.authKind !== 'session') throw AppError.forbidden('This action requires an interactive session (not an API key or download token)', 'SESSION_AUTH_REQUIRED');
-  res.json(await store.listActions(req, { tab: q.tab, page: q.page, connectionId: agent ? undefined : q.connectionId, agent }));
+  const statuses = q.status === undefined ? undefined : [...new Set(q.status.split(',').map((s) => s.trim() as store.McpStatus))];
+  res.json(await store.listActions(req, { tab: q.tab, statuses, page: q.page, connectionId: agent ? undefined : q.connectionId, agent }));
 });
 
 mcpActionsRouter.post('/after-restore', ...admin, describe({
@@ -319,7 +332,8 @@ mcpActionsRouter.post('/:id/undo/start', ...human, describe({
   description: 'Returns the row with stepsDone (entity ids) and undo {state, entities:[{step, entityId, reversed, kind}], cannotUndo:[{step, code}]}. '
     + 'Then send each reversal in this session with X-CL-Action: <id> (each route keeps its own permission and closing-date checks); '
     + 'finish with /undo/finish. A change with a reconciliation: only an Admin (403 RECONCILE_ADMIN_REQUIRED) and only the newest '
-    + 'reconciliation of its account (409 RECONCILIATION_NOT_LATEST). 403 SENSITIVE_ACCOUNT, MCP_ACCEPT_PERMISSION; 409 MCP_ACTION_STATE.',
+    + 'reconciliation of its account (409 RECONCILIATION_NOT_LATEST). 403 SENSITIVE_ACCOUNT, MCP_ACCEPT_PERMISSION; 409 MCP_ACTION_STATE; '
+    + '409 MCP_UNDO_NOTHING (nothing left to reverse); 409 MCP_UNDO_NO_ENTITY {steps} when only done steps that recorded no entity are left (mcp-pra3-v1).',
   tags: ['mcp-actions'],
   params: idParams,
   response: actionResponse,

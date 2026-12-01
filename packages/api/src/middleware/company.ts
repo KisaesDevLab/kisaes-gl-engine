@@ -23,6 +23,17 @@ declare global {
  * Must be used AFTER the authenticate middleware.
  */
 export async function companyContext(req: Request, _res: Response, next: NextFunction) {
+  req.companyId = await resolveRequestCompanyId(req);
+  next();
+}
+
+/**
+ * The request's company exactly as companyContext picks it (X-Company-Id or
+ * `_company`, else the tenant's first company the user is not excluded
+ * from); throws as companyContext does. For checks that run before
+ * companyContext (PR-A3: a person's X-CL-Action, bound in authenticate).
+ */
+export async function resolveRequestCompanyId(req: Request): Promise<string> {
   // Accept company ID from header or query param (direct-navigation PDF exports).
   const headerCompanyId = (req.headers['x-company-id'] as string | undefined)
     || (req.query['_company'] as string | undefined);
@@ -49,7 +60,7 @@ export async function companyContext(req: Request, _res: Response, next: NextFun
     if (!company || excluded.has(company.id)) {
       throw AppError.forbidden('Company not found or access denied');
     }
-    req.companyId = company.id;
+    return company.id;
   } else {
     // Fallback: first company for the tenant the user is NOT excluded from
     // (backward compatibility for clients that don't send X-Company-Id).
@@ -61,8 +72,6 @@ export async function companyContext(req: Request, _res: Response, next: NextFun
     if (!company) {
       throw AppError.notFound('No company found for this account');
     }
-    req.companyId = company.id;
+    return company.id;
   }
-
-  next();
 }

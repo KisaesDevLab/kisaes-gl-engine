@@ -30,7 +30,9 @@
  * A step that sent an email cannot be undone (MCP_UNDO_EMAIL); a step with
  * no reversal route (a statement match: untick it in the worksheet) is listed as cannot-undo too
  * (MCP_UNDO_NO_ROUTE). Both are left out of "every entity reversed" and
- * listed in `undo.cannotUndo`.
+ * listed in `undo.cannotUndo`. A done ledger step that recorded no entity
+ * (PR-A3) is listed as MCP_UNDO_NO_ENTITY and keeps the row from `undone`;
+ * undo/start on a row with only such steps left is 409 MCP_UNDO_NO_ENTITY.
  */
 
 import type { Request, Response } from 'express';
@@ -166,6 +168,9 @@ export function routeReverses(route: RouteDef, step: StepLike): boolean {
 export function isEmailSent(step: StepLike): boolean {
   return step.cls === 'sendPrint' && /\/email$/.test(step.template);
 }
+
+/** PR-A3 (S3): a done ledger step that recorded no entity. */
+export const NO_ENTITY = 'MCP_UNDO_NO_ENTITY';
 
 /** MCP_UNDO_EMAIL | MCP_UNDO_NO_ROUTE for a step a person cannot undo; null otherwise. */
 export function cannotUndo(step: StepLike): string | null {
@@ -346,12 +351,15 @@ export async function bindHumanReversal(req: Request): Promise<void> {
   req.mcpReversalChecked = true;
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase())) return;
   if (typeof header !== 'string' || !UUID_RE.test(header)) throw mismatch('not_found');
+  // PR-A3: always the request's own company, resolved as companyContext will (header, `_company`, or the
+  // fallback company), never only when X-Company-Id is sent.
+  const { resolveRequestCompanyId } = await import('../middleware/company.js');
+  let companyId: string;
+  try { companyId = await resolveRequestCompanyId(req); } catch { throw mismatch('not_found'); }
   const r = await db.execute<BindRow>(sql`SELECT id, status, connection_id, company_id, steps, next_step FROM mcp_actions
-    WHERE id = ${header} AND tenant_id = ${req.tenantId}`);
+    WHERE id = ${header} AND tenant_id = ${req.tenantId} AND company_id = ${companyId}`);
   const row = r.rows[0];
   if (!row) throw mismatch('not_found');
-  const company = req.headers['x-company-id'];
-  if (typeof company === 'string' && company.toLowerCase() !== row.company_id.toLowerCase()) throw mismatch('not_found');
   if (row.status !== 'undoing') throw mismatch('state', { status: row.status });
   const route = reversalRouteOf(req.method, req.originalUrl || req.url);
   if (!route || route.def.compensationOnly) throw mismatch('path');
@@ -518,6 +526,9 @@ export async function undoViewsOf(exec: DbOrTx, rows: ReadonlyArray<{ id: string
     for (const t of targets) {
       const code = cannotUndo(t);
       if (code) { view.cannotUndo.push({ step: t.step, code }); continue; }
+      // PR-A3 (S3): a ledger step that committed but recorded no entity (and names none in its path) cannot be
+      // reversed from here; it keeps the row out of `undone` (compensationOf lists it as not reversed too).
+      if (t.stepKind === 'ledger' && t.targets.length === 0) { view.cannotUndo.push({ step: t.step, code: NO_ENTITY }); continue; }
       for (const e of t.targets) {
         const by = done.get(`${t.step}:${e}`) ?? null;
         view.entities.push({ step: t.step, entityId: e, reversed: by !== null, kind: by });
@@ -553,7 +564,14 @@ export async function undoStart(req: Request, id: string): Promise<{ action: sto
     if (!UNDO_START_STATES.has(row.status)) throw store.actionState(row.status);
     await store.assertViewerSeesAll(req, row);
     await store.assertTargetPermissions(req, row.steps);
-    const pending = (await undoViewsOf(tx, [row])).get(row.id)!.entities.filter((e) => !e.reversed);
+    const view = (await undoViewsOf(tx, [row])).get(row.id)!;
+    const pending = view.entities.filter((e) => !e.reversed);
+    const unknown = view.cannotUndo.filter((c) => c.code === NO_ENTITY).map((c) => c.step);
+    if (pending.length === 0 && unknown.length > 0) {
+      // PR-A3 (S3): not "nothing to undo": part of the change was made but the engine cannot tell what to reverse.
+      throw AppError.conflict('Part of this change can\'t be undone here because what it made was not recorded. Check it and reverse it by hand.',
+        NO_ENTITY, { status: row.status, steps: unknown });
+    }
     if (pending.length === 0) {
       // Nothing committed, or everything already reversed (or only a sent email): there is nothing to undo.
       throw AppError.conflict('There is nothing left to undo in this change.', 'MCP_UNDO_NOTHING', { status: row.status });
@@ -584,7 +602,8 @@ export async function undoFinish(req: Request, id: string): Promise<{ action: st
     if (row.status !== 'undoing') throw store.actionState(row.status);
     await store.assertViewerSeesAll(req, row);
     const view = (await undoViewsOf(tx, [row])).get(row.id)!;
-    const all = view.entities.length > 0 && view.entities.every((e) => e.reversed);
+    // PR-A3 (S3): a committed step with no recorded entity was not reversed, so the row is never `undone`.
+    const all = view.entities.length > 0 && view.entities.every((e) => e.reversed) && !view.cannotUndo.some((c) => c.code === NO_ENTITY);
     const to = all ? 'undone' : 'undo_partial';
     await store.transition(tx, req.tenantId, id, 'undoing', to, req.userId, {
       undo: 'finish', reversed: view.entities.filter((e) => e.reversed).length, remaining: view.entities.filter((e) => !e.reversed).length,

@@ -115,14 +115,52 @@ function redactJsonText(text: string, depth: number): string {
   return JSON.stringify(redactForAgent(parsed, null, depth + 1));
 }
 
-/** Wraps `res.json` so every JSON answer to this (agent) request is redacted. */
+/**
+ * Wraps `res.json` so every JSON answer to this (agent) request is redacted.
+ * PR-A3 (security M-2): `res.send` of a string or Buffer whose content type
+ * is JSON (a handler serialising itself, an idempotent replay) is parsed and
+ * redacted the same way; a body that does not parse is refused as non-JSON
+ * (403 MCP_OFF_LIMITS {reason: 'not_json'}). Bytes written straight to
+ * res.write / res.end with a JSON type bypass both and are refused too
+ * (reason 'not_redacted'), so every JSON byte an agent receives went through
+ * redactForAgent.
+ */
 export function redactAgentResponses(req: Request): void {
   const res = req.res as (Response & { clAgentRedact?: boolean }) | undefined;
   if (!res || res.clAgentRedact) return;
   res.clAgentRedact = true;
+  const state: RedactState = { inJson: false, inSend: false };
   const json = res.json.bind(res);
-  res.json = ((body: unknown) => json(redactForAgent(body))) as typeof res.json;
-  refuseNonJsonForAgent(res);
+  res.json = ((body: unknown) => {
+    state.inJson = true;
+    try { return json(redactForAgent(body)); } finally { state.inJson = false; }
+  }) as typeof res.json;
+  const send = res.send.bind(res);
+  res.send = ((body?: unknown) => {
+    if (state.inJson || state.inSend) return send(body);
+    let out = body;
+    if (typeof body === 'string' || Buffer.isBuffer(body)) {
+      const ct = res.getHeader('content-type');
+      if (ct !== undefined && isJsonType(String(ct))) {
+        let parsed: unknown;
+        try { parsed = JSON.parse(Buffer.isBuffer(body) ? body.toString('utf8') : body); } catch { return blockAgentAnswer(res, 'not_json'); }
+        out = JSON.stringify(redactForAgent(parsed));
+      }
+    }
+    state.inSend = true;
+    try { return send(out); } finally { state.inSend = false; }
+  }) as typeof res.send;
+  refuseNonJsonForAgent(res, state);
+}
+
+interface RedactState { inJson: boolean; inSend: boolean }
+
+/** Refuses the answer (403 MCP_OFF_LIMITS {reason}) through the non-JSON backstop below. */
+function blockAgentAnswer(res: Response, reason: string): Response {
+  const block = (res as Response & { clAgentBlock?: (reason: string) => void }).clAgentBlock;
+  if (block) block(reason);
+  else res.destroy();
+  return res;
 }
 
 const isJsonType = (ct: string) => /^application\/([a-z0-9.+-]*\+)?json\b/i.test(ct.trim());
@@ -150,8 +188,8 @@ const hasBytes = (chunk: unknown) => chunk != null && typeof chunk !== 'function
  * becomes 403 MCP_OFF_LIMITS {reason: 'not_json'}. Bodiless answers (204,
  * HEAD) pass.
  */
-export function refuseNonJsonForAgent(res: Response): void {
-  const r = res as Response & { clAgentNonJson?: boolean };
+export function refuseNonJsonForAgent(res: Response, redact?: RedactState): void {
+  const r = res as Response & { clAgentNonJson?: boolean; clAgentBlock?: (reason: string) => void };
   if (r.clAgentNonJson) return;
   r.clAgentNonJson = true;
   const origWriteHead = res.writeHead.bind(res) as (...a: unknown[]) => Response;
@@ -159,9 +197,15 @@ export function refuseNonJsonForAgent(res: Response): void {
   const origEnd = res.end.bind(res) as (...a: unknown[]) => Response;
   let decided = false;
   let blocked = false;
+  let reason = 'not_json';
   let sending = false;
 
   const decide = (bytes: boolean, argType?: string) => {
+    // PR-A3 (M-2): JSON bytes that did not come through res.json / res.send were never redacted.
+    if (bytes && redact && !redact.inJson && !redact.inSend && !blocked) {
+      const t = argType ?? (res.getHeader('content-type') as string | undefined);
+      if (t !== undefined && isJsonType(String(t))) { decided = true; blocked = true; reason = 'not_redacted'; return; }
+    }
     if (decided || res.headersSent) return;
     const ct = argType ?? (res.getHeader('content-type') as string | undefined);
     if (ct !== undefined) { decided = true; blocked = !isJsonType(String(ct)); return; }
@@ -170,18 +214,21 @@ export function refuseNonJsonForAgent(res: Response): void {
   const sendBlock = () => {
     if (sending) return;
     sending = true;
+    // Headers already out (writeHead, then raw JSON bytes): no 403 is possible; end the connection with no body.
+    if (res.headersSent) { res.destroy(); return; }
     for (const h of res.getHeaderNames()) if (h !== 'x-request-id') res.removeHeader(h);
     const body = JSON.stringify({ error: {
       message: 'An AI connection reads data only. A person can open files and printouts in ClientLedger.',
-      code: 'MCP_OFF_LIMITS', details: { reason: 'not_json' },
+      code: 'MCP_OFF_LIMITS', details: { reason },
     } });
     res.statusCode = 403;
     res.setHeader('content-type', 'application/json; charset=utf-8');
     res.setHeader('content-length', Buffer.byteLength(body));
     origEnd(body);
   };
+  r.clAgentBlock = (why: string) => { decided = true; blocked = true; reason = why; sendBlock(); };
 
-  res.writeHead = ((...args: unknown[]) => {
+  res.writeHead =((...args: unknown[]) => {
     if (sending) return origWriteHead(...args);
     decide(false, headerArgType(args.slice(1)));
     if (blocked) { sendBlock(); return res; }

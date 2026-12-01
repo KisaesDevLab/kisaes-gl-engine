@@ -188,7 +188,7 @@ describe('propose: class x switch x review -> status', () => {
   const cases: Array<{ cls: string; step: () => unknown; switchKey: string }> = [
     { cls: 'create', switchKey: 'create', step: () => contactStep() },
     { cls: 'edit', switchKey: 'edit', step: () => ({ method: 'PUT', path: `/api/v1/contacts/${crypto.randomUUID()}`, body: '{"displayName":"New name","expectedUpdatedAt":"2026-01-01T00:00:00.000Z"}' }) },
-    { cls: 'sendPrint', switchKey: 'sendPrint', step: () => ({ method: 'POST', path: `/api/v1/invoices/${crypto.randomUUID()}/email`, body: '{}' }) },
+    { cls: 'sendPrint', switchKey: 'sendPrint', step: () => ({ method: 'POST', path: `/api/v1/invoices/${crypto.randomUUID()}/email-later`, body: '{}' }) },
   ];
   it.each(cases.flatMap((c) => [
     [c.cls, false, false, 'refused'], [c.cls, false, true, 'refused'], [c.cls, true, true, 'waiting'], [c.cls, true, false, 'accepted'],
@@ -377,6 +377,45 @@ describe('apply, fail, restore, revoke', () => {
     expect(f.json['action']).toMatchObject({ status: 'waiting', reason: 'The engine said no', acceptedBy: null });
   });
 
+  it('PR-A3 (S2): an auto-accepted row goes back to Waiting when review was turned on since; a person\'s accept still applies', async () => {
+    await setSettings({ ...ALL_ON, review: { create: false, edit: false, sendPrint: false } });
+    const ag = agents[0]!;
+    const auto = (await propose(ag, [contactStep()])).json['action'];
+    const other = (await propose(ag, [{ method: 'PUT', path: `/api/v1/contacts/${crypto.randomUUID()}`, body: '{"displayName":"N","expectedUpdatedAt":null}' }])).json['action'];
+    expect([auto.status, auto.acceptedBy, other.status]).toEqual(['accepted', null, 'accepted']);
+    await setSettings({ review: { create: true } });
+    const r = await call('POST', `/api/v1/mcp-actions/${auto.id}/apply`, undefined, as(ag));
+    expect([r.status, code(r), details(r)['status']]).toEqual([409, 'MCP_ACTION_STATE', 'waiting']);
+    const row = (await call('GET', `/api/v1/mcp-actions/${auto.id}`)).json['action'];
+    expect(row).toMatchObject({ status: 'waiting', acceptedBy: null, acceptedAt: null });
+    expect(row.reason).toMatch(/Require review/);
+    const trail = await q<{ after_data: string }>(`SELECT after_data FROM audit_log WHERE entity_type = 'mcp_action' AND entity_id = $1 ORDER BY created_at, id`, [auto.id]);
+    expect(trail.map((t) => JSON.parse(t.after_data)).at(-1)).toMatchObject({ status: 'waiting', reason: 'review_on' });
+    // An edit row: Edit review is still off, so it applies.
+    expect((await call('POST', `/api/v1/mcp-actions/${other.id}/apply`, undefined, as(ag))).json['action'].status).toBe('applying');
+    await call('POST', `/api/v1/mcp-actions/${other.id}/fail`, { reason: 'test' }, as(ag));
+    // A person accepts it now: apply goes ahead though review is on.
+    const acc = await call('POST', `/api/v1/mcp-actions/${auto.id}/accept`, { payloadSha256: auto.payloadSha256 });
+    expect(acc.json['action']).toMatchObject({ status: 'accepted', acceptedBy: ownerId });
+    expect((await call('POST', `/api/v1/mcp-actions/${auto.id}/apply`, undefined, as(ag))).json['action'].status).toBe('applying');
+    await call('POST', `/api/v1/mcp-actions/${auto.id}/fail`, { reason: 'test' }, as(ag));
+  });
+
+  it('PR-A3 (mcp-pra3-v1): GET /mcp-actions?status= lists exact statuses with their total (the rows a transfer export leaves)', async () => {
+    expect((await call('GET', '/api/v1/desktop/info')).json['capabilities']).toEqual(expect.arrayContaining(['mcp-pra3-v1']));
+    const want = ['failed', 'interrupted', 'undo_partial', 'undoing', 'applying', 'accepted'];
+    const expected = (await q<{ n: number }>(`SELECT count(*)::int AS n FROM mcp_actions WHERE tenant_id = $1 AND company_id = $2 AND status = ANY($3::text[])`,
+      [tenantId, companyId, `{${want.join(',')}}`]))[0]!.n;
+    const r = await call('GET', `/api/v1/mcp-actions?status=${want.join(',')}`);
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(r.json['total']).toBe(expected);
+    expect(r.json['actions'].every((x: { status: string }) => want.includes(x.status))).toBe(true);
+    const one = await call('GET', '/api/v1/mcp-actions?status=waiting');
+    expect(one.json['actions'].every((x: { status: string }) => x.status === 'waiting')).toBe(true);
+    expect((await call('GET', '/api/v1/mcp-actions?status=bogus')).status).toBe(400);
+    expect((await call('GET', '/api/v1/mcp-actions?status=failed&tab=done')).status).toBe(400);
+  });
+
   it('after a restore: in-flight rows are interrupted, connections confirm again with a new key', async () => {
     await setSettings({ ...ALL_ON, review: { create: false, edit: false, sendPrint: false } });
     const ag = agents[0]!;
@@ -444,6 +483,9 @@ describe('A11 last gaps: a contact email change always waits for a person', () =
     expect(await status([put({ email: 'AP@cust.example ' })])).toBe('accepted');
     expect(await status([put({ email: 'x@evil.example' })])).toBe('waiting');
     expect(await status([put({ email: null })])).toBe('waiting');
+    // PR-A3: the rule names itself.
+    expect((await propose(a, [put({ email: 'z@evil.example' })], 'Contact change')).json['action'].reviewForced).toBe('contact_email');
+    expect((await propose(a, [put({ phone: '555-0101' })], 'Contact change')).json['action'].reviewForced).toBeNull();
     // an edit of a contact made earlier in the same change
     expect(await status([contactStep(), { method: 'PUT', path: '/api/v1/contacts/{step:0}', body: JSON.stringify({ email: 'y@evil.example' }) }])).toBe('waiting');
     // reject what waits so later tests start clean
