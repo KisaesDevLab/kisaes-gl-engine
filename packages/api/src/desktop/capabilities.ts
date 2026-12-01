@@ -2132,7 +2132,13 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * redacted; JSON bytes that bypass res.json / res.send are 403 MCP_OFF_LIMITS not_redacted. (7) GET /mcp-actions?status=
    * (comma-separated statuses, not with tab). (8) GET /contacts/{id} and GET /accounts/{id} add createdByAi, createdByAiAt (ISO or
    * null), createdByAiAccepted (a person accepted the creating change) and aiUnreviewed (created by an AI connection and no
-   * person-written audit row since), read from the audit trail.
+   * person-written audit row since), read from the audit trail. (9) DELETE /contacts/{id} of a contact of another company in the
+   * tenant is 404 and the contact stays active. (10) Owner 2026-11-30, migration 0296: a proposal with a step that pays, or records a
+   * payable or refund to, a contact an AI connection created and no person has saved since (checks, bills, bill payments, vendor
+   * credits, /transactions expenses and card charges, customer refunds, bank feed accepts, bill capture enter, document convert, sales
+   * tax payments; also a bill such a payment pays, or a contact the same change creates) always waits for a person, whatever the
+   * review switches say. Actions carry reviewForced: 'contact_email' | 'ai_created_contact' | null (the email rule of mcp-store-v1
+   * now names itself too).
    */
   'mcp-pra3-v1',
 ];

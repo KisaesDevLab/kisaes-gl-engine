@@ -49618,6 +49618,21 @@
                               "null"
                             ]
                           },
+                          "reviewForced": {
+                            "anyOf": [
+                              {
+                                "enum": [
+                                  "contact_email",
+                                  "ai_created_contact"
+                                ],
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                          },
                           "status": {
                             "enum": [
                               "refused",
@@ -49881,6 +49896,7 @@
                           "payloadSha256",
                           "reason",
                           "refusedReason",
+                          "reviewForced",
                           "nextStep",
                           "stepsDone",
                           "claimedBy",
@@ -50159,6 +50175,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -50422,6 +50453,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -50633,6 +50665,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -50896,6 +50943,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -51075,6 +51123,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -51338,6 +51401,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -51496,6 +51560,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -51759,6 +51838,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -51919,6 +51999,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -52182,6 +52277,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -52361,6 +52457,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -52624,6 +52735,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -52819,6 +52931,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -53082,6 +53209,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -53265,6 +53393,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -53528,6 +53671,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -53685,6 +53829,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -53948,6 +54107,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -54130,6 +54290,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -54393,6 +54568,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -54565,6 +54741,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -54828,6 +55019,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",
@@ -54986,6 +55178,21 @@
                             "null"
                           ]
                         },
+                        "reviewForced": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "contact_email",
+                                "ai_created_contact"
+                              ],
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "mcp-pra3-v1: set when a rule makes this change wait for a person whatever the review switches say: contact_email (it sets or changes a contact's email address) or ai_created_contact (it pays, or records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows."
+                        },
                         "status": {
                           "enum": [
                             "refused",
@@ -55249,6 +55456,7 @@
                         "payloadSha256",
                         "reason",
                         "refusedReason",
+                        "reviewForced",
                         "nextStep",
                         "stepsDone",
                         "claimedBy",

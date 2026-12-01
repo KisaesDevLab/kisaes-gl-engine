@@ -415,6 +415,41 @@ describe('U-302 undo by a person (item 4)', () => {
       .toMatchObject({ createdByAi: false, createdByAiAt: null, createdByAiAccepted: false, aiUnreviewed: false });
   });
 
+  it('PR-A3 (owner 2026-11-30): paying an AI-created vendor waits for a person with review off, until a person saves the vendor', async () => {
+    // Review is off for every class in this suite.
+    const step = contactStep(`PR-A3 Payee ${stamp}`);
+    const id = await seed([step]);
+    const made = await send({ key: agent.key }, 'POST', step.path, step.body, stepHdr(id, 0));
+    expect(made.status, JSON.stringify(made.json)).toBe(201);
+    const vid = made.json['contact'].id as string;
+    // A person enters a bill for that vendor; the AI proposes to pay it.
+    const bill = await send({}, 'POST', '/api/v1/bills', { txnDate: '2026-05-03', contactId: vid, lines: [{ accountId: expenseId, amount: '30.00' }] });
+    expect(bill.status, JSON.stringify(bill.json)).toBe(201);
+    const billId = (bill.json['bill'] ?? bill.json['transaction']).id as string;
+    const pay = () => propose(agent, [{ method: 'POST', path: '/api/v1/bill-payments',
+      body: JSON.stringify({ bankAccountId: bankId, txnDate: '2026-05-10', method: 'check', bills: [{ billId, amount: '30.00' }] }) }], 'Pay a bill');
+    const direct = () => propose(agent, [{ method: 'POST', path: '/api/v1/transactions',
+      body: JSON.stringify({ txnType: 'expense', txnDate: '2026-05-10', contactId: vid, payFromAccountId: bankId, lines: [{ accountId: expenseId, amount: '5.00' }] }) }], 'Expense');
+    for (const r of [await pay(), await direct()]) {
+      expect(r.status, JSON.stringify(r.json)).toBe(201);
+      expect(r.json['action']).toMatchObject({ status: 'waiting', reviewForced: 'ai_created_contact' });
+    }
+    // A change that creates the vendor and pays it in one go waits too.
+    const both = await propose(agent, [contactStep(`PR-A3 New ${stamp}`),
+      { method: 'POST', path: '/api/v1/checks', body: JSON.stringify({ bankAccountId: bankId, contactId: vid }) }], 'New vendor and check');
+    expect(both.json['action']).toMatchObject({ status: 'waiting', reviewForced: 'ai_created_contact' });
+    // Not money to the contact: no forced review.
+    const plain = await propose(agent, [depositStep('9.00')], 'Deposit');
+    expect(plain.json['action']).toMatchObject({ status: 'accepted', reviewForced: null });
+    // A person saves the vendor: auto-accepted as before.
+    const cur = (await send({}, 'GET', `/api/v1/contacts/${vid}`, undefined)).json['contact'];
+    expect((await send({}, 'PUT', `/api/v1/contacts/${vid}`, { displayName: `PR-A3 Payee ${stamp} Inc`, expectedUpdatedAt: cur['updatedAt'] })).status).toBe(200);
+    const after = await pay();
+    expect(after.json['action']).toMatchObject({ status: 'accepted', reviewForced: null });
+    const trail = await q<{ after_data: string }>(`SELECT after_data FROM audit_log WHERE entity_type = 'mcp_action' AND entity_id = $1`, [both.json['action'].id]);
+    expect(JSON.parse(trail[0]!.after_data)).toMatchObject({ status: 'waiting', reviewForced: 'ai_created_contact' });
+  });
+
   it('agents are refused on every undo route', async () => {
     const id = await seed([depositStep('41.00')], 'done');
     for (const p of ['start', 'finish']) {

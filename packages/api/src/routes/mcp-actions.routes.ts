@@ -96,7 +96,11 @@ const actionView = z.object({
   payload: z.string().nullable().optional().describe('Engine-built JSON text {summary, steps:[{method, path, body, file}], before}; the Waiting detail renders only this.'),
   payloadSha256: z.string().describe('SHA-256 hex of payload (UTF-8); Accept sends it back.'),
   before: z.string().nullable().optional().describe('Engine-built JSON text (S3): the record named by the first edit or Delete/Void step as read at propose time, flat, in the edit body shape (the fields the edit sets; header fields for a void or inactivate). Agents see tax IDs and bank numbers as <field>Last4.'),
-  reason: z.string().nullable(), refusedReason: z.string().nullable(), nextStep: z.number().int(),
+  reason: z.string().nullable(), refusedReason: z.string().nullable(),
+  reviewForced: z.enum(store.MCP_REVIEW_FORCED).nullable().describe('mcp-pra3-v1: set when a rule makes this change wait for a person '
+    + 'whatever the review switches say: contact_email (it sets or changes a contact\'s email address) or ai_created_contact (it pays, or '
+    + 'records a payable or refund to, a contact an AI connection created and no person has saved since). Null otherwise and on older rows.'),
+  nextStep: z.number().int(),
   stepsDone: z.array(z.object({ step: z.number().int(), entityType: z.string().nullable(), entityIds: z.array(z.string().uuid()) })),
   claimedBy: z.string().uuid().nullable(), claimedAt: z.string().nullable(),
   acceptedBy: z.string().uuid().nullable(), acceptedAt: z.string().nullable(),

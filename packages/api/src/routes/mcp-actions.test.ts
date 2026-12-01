@@ -483,6 +483,9 @@ describe('A11 last gaps: a contact email change always waits for a person', () =
     expect(await status([put({ email: 'AP@cust.example ' })])).toBe('accepted');
     expect(await status([put({ email: 'x@evil.example' })])).toBe('waiting');
     expect(await status([put({ email: null })])).toBe('waiting');
+    // PR-A3: the rule names itself.
+    expect((await propose(a, [put({ email: 'z@evil.example' })], 'Contact change')).json['action'].reviewForced).toBe('contact_email');
+    expect((await propose(a, [put({ phone: '555-0101' })], 'Contact change')).json['action'].reviewForced).toBeNull();
     // an edit of a contact made earlier in the same change
     expect(await status([contactStep(), { method: 'PUT', path: '/api/v1/contacts/{step:0}', body: JSON.stringify({ email: 'y@evil.example' }) }])).toBe('waiting');
     // reject what waits so later tests start clean
