@@ -343,6 +343,44 @@ describe('mcp-step-ledger-v1', () => {
     expect(rows[2]!.entity_ids[0]).toBe(reconId);
   });
 
+  it('mcp-classes-v2 (Q-334): starting a reconciliation is Edit; one that enters a service charge or interest is Create', async () => {
+    const info = await call('GET', '/api/v1/desktop/info');
+    expect(info.json['capabilities']).toEqual(expect.arrayContaining(['mcp-classes-v2']));
+    const plain = JSON.stringify({ accountId: bankId, statementDate: '2026-07-31', statementEndingBalance: '0.00' });
+    const charged = JSON.stringify({ accountId: bankId, statementDate: '2026-07-31', statementEndingBalance: '0.00',
+      serviceCharge: { amount: '5.00', date: '2026-07-31', accountId: expenseId } });
+    const interest = JSON.stringify({ accountId: bankId, statementDate: '2026-07-31', statementEndingBalance: '0.00',
+      serviceCharge: null, interest: { amount: '1.00', date: '2026-07-31', accountId: revenueId } });
+    const step = (body: string) => ({ method: 'POST', path: '/api/v1/banking/reconciliations', body });
+    // A proposal's classes (what the switches and Require review act on) follow the body.
+    const classesOf = async (body: string) => {
+      const p = await propose(ag, [step(body)], 'Reconcile');
+      expect(p.status, JSON.stringify(p.json)).toBe(201);
+      await call('POST', `/api/v1/mcp-actions/${p.json['action'].id}/reject`, { reason: 'test' });
+      return p.json['action'].classes as string[];
+    };
+    expect(await classesOf(plain)).toEqual(['edit']);
+    expect(await classesOf(charged)).toEqual(['create']);
+    expect(await classesOf(interest)).toEqual(['create']);
+    // The gate: Create off, Edit on. A start with charges is refused; one without starts.
+    await setSettings({ ...ALL_ON, create: false, review: { create: false, edit: false, sendPrint: false } });
+    try {
+      for (const body of [charged, interest]) {
+        const id = await seed([step(body)]);
+        const r = await send(ag, 'POST', '/api/v1/banking/reconciliations', body, hdr(id, 0));
+        expect([r.status, code(r), details(r)['class']], JSON.stringify(r.json)).toEqual([403, 'MCP_OFF', 'create']);
+      }
+      expect(await q('SELECT 1 FROM reconciliations WHERE tenant_id = $1 AND account_id = $2 AND status = $3', [tenantId, bankId, 'in_progress'])).toEqual([]);
+      const id = await seed([step(plain)]);
+      const r = await send(ag, 'POST', '/api/v1/banking/reconciliations', plain, hdr(id, 0));
+      expect(r.status, JSON.stringify(r.json)).toBe(201);
+      const cancel = await call('POST', `/api/v1/banking/reconciliations/${r.json['reconciliation'].id}/cancel`, {});
+      expect(cancel.status, JSON.stringify(cancel.json)).toBe(200);
+    } finally {
+      await setSettings({ ...ALL_ON, review: { create: true, edit: true, sendPrint: true } });
+    }
+  });
+
   it('a person\'s save with X-CL-Supersedes flips their claim in the posting transaction', async () => {
     const p = (await propose(ag, [contactStep()])).json['action'];
     await call('POST', `/api/v1/mcp-actions/${p.id}/claim`);

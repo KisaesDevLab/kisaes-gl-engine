@@ -99,6 +99,7 @@ const RECON_TICKS = `PUT ${A}/banking/reconciliations/{id}/lines`;
 const RECON_COMPLETE = `POST ${A}/banking/reconciliations/{id}/complete`;
 const RECON_TPLS = new Set([RECON_START, RECON_TICKS, RECON_COMPLETE]);
 const FEED_ACCEPT = `POST ${A}/banking/feed/accept`;
+const ATTACH_LINK = `POST ${A}/attachments/{id}/link`;
 
 /** Every route that reverses an MCP step; `agent` ones are also the agent's compensation calls. */
 export const REVERSAL_ROUTES: readonly RouteDef[] = [
@@ -126,7 +127,8 @@ export const REVERSAL_ROUTES: readonly RouteDef[] = [
   ...SALES_TAX_LISTS.map((l): RouteDef => ({ pattern: `POST ${A}/sales-tax/${l}/{id}/reactivate`, family: 'reactivate', agent: false, target: 'path' })),
   // A person undoes an edit with the same route (the `before` record and the new stamp); PUT accounts / contacts / items
   // with isActive true also reactivates an entry the change inactivated.
-  ...MCP_AGENT_RULES.filter(([p, cls]) => cls === 'edit' && p.includes('{id}') && !RECON_TPLS.has(p) && !p.endsWith('/complete'))
+  // mcp-classes-v2: linking a document is Edit but is undone by detach (above), not by sending it again.
+  ...MCP_AGENT_RULES.filter(([p, cls]) => cls === 'edit' && p.includes('{id}') && !RECON_TPLS.has(p) && !p.endsWith('/complete') && p !== ATTACH_LINK)
     .map(([p]): RouteDef => ({ pattern: p, family: 'edit', agent: false, target: 'path' })),
 ];
 

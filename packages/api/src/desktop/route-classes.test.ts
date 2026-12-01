@@ -26,6 +26,9 @@ import {
   MCP_EDIT_UNSTAMPED,
   mcpAgentClassification,
   mcpAgentRuleOf,
+  mcpClassForBody,
+  MCP_CREATE_IF_BODY,
+  routeClassExtensions,
 } from './route-classes.js';
 
 type Operation = { security?: unknown[]; 'x-lan'?: string; 'x-stale'?: string };
@@ -354,6 +357,27 @@ describe('MCP agent rules (U-299, agent-allow-list-v1)', () => {
     ] as const) {
       expect(mcpAgentRuleOf(m, p), `${m} ${p}`).toBeNull();
     }
+  });
+
+  it('mcp-classes-v2: attaching a document and starting a reconciliation are Edit; a start with charges is Create (Q-333, Q-334)', () => {
+    const link = mcpAgentRuleOf('POST', `/api/v1/attachments/${SAMPLE}/link`)!;
+    expect(link).toMatchObject({ cls: 'edit', stepKind: 'ledger' });
+    expect(mcpAgentRuleOf('POST', '/api/v1/attachments')).toMatchObject({ cls: 'create' });
+    const start = mcpAgentRuleOf('POST', '/api/v1/banking/reconciliations')!;
+    expect(start).toMatchObject({ cls: 'edit', stepKind: 'ledger' });
+    expect(mcpClassForBody(start, { accountId: SAMPLE })).toBe('edit');
+    expect(mcpClassForBody(start, { accountId: SAMPLE, serviceCharge: null, interest: null })).toBe('edit');
+    expect(mcpClassForBody(start, { serviceCharge: { amount: '5.00' } })).toBe('create');
+    expect(mcpClassForBody(start, { interest: { amount: '1.00' } })).toBe('create');
+    expect(mcpClassForBody(start, null)).toBe('edit');
+    // Only the listed route reads its body.
+    expect(mcpClassForBody(link, { serviceCharge: { amount: '5.00' } })).toBe('edit');
+    expect(MCP_CREATE_IF_BODY).toEqual({ 'POST /api/v1/banking/reconciliations': ['serviceCharge', 'interest'] });
+    expect(routeClassExtensions('POST', '/api/v1/banking/reconciliations')).toMatchObject({ 'x-mcp': 'edit', 'x-mcp-create-if': 'serviceCharge,interest' });
+    expect(routeClassExtensions('POST', '/api/v1/attachments/{id}/link')).toMatchObject({ 'x-mcp': 'edit' });
+    expect(routeClassExtensions('POST', '/api/v1/attachments/{id}/link')['x-mcp-create-if']).toBeUndefined();
+    const spec = ops.find((o) => o.method.toUpperCase() === 'POST' && o.path === '/api/v1/banking/reconciliations')!.op as Record<string, unknown>;
+    expect(spec['x-mcp-create-if']).toBe('serviceCharge,interest');
   });
 
   it('every rule is well formed and used; edit only on stamped routes; reads change nothing', () => {

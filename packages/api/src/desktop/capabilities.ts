@@ -2141,4 +2141,13 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * now names itself too).
    */
   'mcp-pra3-v1',
+  /**
+   * ClientLedger security PR after A11 (no migration). Two AI connection classes follow the owner's rules: POST
+   * /attachments/{id}/link (attaching a document in the app to a record) is edit, not create (Q-333); POST
+   * /banking/reconciliations (starting a reconciliation) is edit, and create when its body has serviceCharge or interest
+   * present and not null (Q-334: only entering charges is Create). OpenAPI: x-mcp is the class without those fields and
+   * x-mcp-create-if lists them ("serviceCharge,interest"); the gate's switch check and a proposed step's class (so its
+   * classes and the review hold) use the class of the actual body. Steps proposed before keep the class they were stored with.
+   */
+  'mcp-classes-v2',
 ];
