@@ -361,6 +361,34 @@ describe('U-302 undo by a person (item 4)', () => {
     expect(code(contact)).toBe('MCP_ACTION_MISMATCH');
   });
 
+  it('PR-A3: a person\'s X-CL-Action binds only a change of the request\'s company, header or not', async () => {
+    // A second company, newer than the first: a request without X-Company-Id resolves to the first.
+    const other = (await q<{ id: string }>(`INSERT INTO companies (tenant_id, business_name) VALUES ($1, 'PR-A3 Other Co') RETURNING id`, [tenantId]))[0]!.id;
+    const made = await send({}, 'POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `PR-A3 B ${stamp}` }, { 'x-company-id': other });
+    expect(made.status, JSON.stringify(made.json)).toBe(201);
+    const cid = made.json['contact'].id as string;
+    const { seedApplying } = await import('./mcp.test-support.js');
+    const id = await seedApplying(dbm.db, { tenantId, companyId: other, connectionId: agent.id }, [contactStep()], { status: 'undoing', summary: 'U302' });
+    await q(`INSERT INTO mcp_action_steps (action_id, tenant_id, step, entity_type, entity_ids) VALUES ($1, $2, 0, 'contact', ARRAY[$3]::uuid[])`, [id, tenantId, cid]);
+    await q('UPDATE mcp_actions SET next_step = 1 WHERE id = $1', [id]);
+    const raw = (headers: Hdrs, query = '') => fetch(`http://127.0.0.1:${port}/api/v1/contacts/${cid}${query}`, {
+      method: 'DELETE', headers: { 'x-cl-token': TOKEN, authorization: `Bearer ${ownerJwt}`, 'x-cl-action': id, ...headers },
+    });
+    for (const [name, r] of [
+      ['no header (the first company)', await raw({})],
+      ['the first company named', await raw({ 'x-company-id': companyId })],
+      ['the first company by query', await raw({}, `?_company=${companyId}`)],
+    ] as const) {
+      const body = (await r.json()) as { error?: { code?: string; details?: { reason?: string } } };
+      expect([r.status, body.error?.code, body.error?.details?.reason], name).toEqual([409, 'MCP_ACTION_MISMATCH', 'not_found']);
+    }
+    expect(await q('SELECT 1 FROM mcp_action_reversals WHERE action_id = $1', [id])).toEqual([]);
+    // Its own company (by query, no header): bound and recorded.
+    const ok = await raw({}, `?_company=${other}`);
+    expect(ok.status, await ok.text()).toBe(200);
+    expect((await q<{ kind: string }>('SELECT kind FROM mcp_action_reversals WHERE action_id = $1', [id])).map((r) => r.kind)).toEqual(['undo']);
+  });
+
   it('agents are refused on every undo route', async () => {
     const id = await seed([depositStep('41.00')], 'done');
     for (const p of ['start', 'finish']) {

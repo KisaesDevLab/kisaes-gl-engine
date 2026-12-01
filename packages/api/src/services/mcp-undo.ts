@@ -351,12 +351,15 @@ export async function bindHumanReversal(req: Request): Promise<void> {
   req.mcpReversalChecked = true;
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase())) return;
   if (typeof header !== 'string' || !UUID_RE.test(header)) throw mismatch('not_found');
+  // PR-A3: always the request's own company, resolved as companyContext will (header, `_company`, or the
+  // fallback company), never only when X-Company-Id is sent.
+  const { resolveRequestCompanyId } = await import('../middleware/company.js');
+  let companyId: string;
+  try { companyId = await resolveRequestCompanyId(req); } catch { throw mismatch('not_found'); }
   const r = await db.execute<BindRow>(sql`SELECT id, status, connection_id, company_id, steps, next_step FROM mcp_actions
-    WHERE id = ${header} AND tenant_id = ${req.tenantId}`);
+    WHERE id = ${header} AND tenant_id = ${req.tenantId} AND company_id = ${companyId}`);
   const row = r.rows[0];
   if (!row) throw mismatch('not_found');
-  const company = req.headers['x-company-id'];
-  if (typeof company === 'string' && company.toLowerCase() !== row.company_id.toLowerCase()) throw mismatch('not_found');
   if (row.status !== 'undoing') throw mismatch('state', { status: row.status });
   const route = reversalRouteOf(req.method, req.originalUrl || req.url);
   if (!route || route.def.compensationOnly) throw mismatch('path');
