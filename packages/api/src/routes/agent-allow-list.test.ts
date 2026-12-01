@@ -231,6 +231,27 @@ describe('the agent allow-list (U-299)', () => {
     expect(MCP_AGENT_RULES.map(([p]) => p).filter((p) => /\/email$/.test(p))).toEqual([]);
   });
 
+  it('PR-A3: DELETE /contacts/{id} of a contact of another company in the file is 404 and the contact stays active', async () => {
+    const person = (company: string | null) => ({ jwt: ownerJwt, company });
+    const theirs = await call('POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `PR-A3 Other ${stamp}` }, person(otherCompanyId));
+    expect(theirs.status, JSON.stringify(theirs.json)).toBe(201);
+    const tid = theirs.json['contact'].id as string;
+    // POST /contacts leaves company_id empty (a shared contact); a contact of one company carries it.
+    await q('UPDATE contacts SET company_id = $1 WHERE id = $2', [otherCompanyId, tid]);
+    for (const company of [companyId, null]) {
+      const r = await call('DELETE', `/api/v1/contacts/${tid}`, undefined, person(company));
+      expect(r.status, String(company)).toBe(404);
+    }
+    expect((await q<{ is_active: boolean }>('SELECT is_active FROM contacts WHERE id = $1', [tid]))[0]!.is_active).toBe(true);
+    // Its own company inactivates it; a contact with no company is shared.
+    expect((await call('DELETE', `/api/v1/contacts/${tid}`, undefined, person(otherCompanyId))).status).toBe(200);
+    expect((await q<{ is_active: boolean }>('SELECT is_active FROM contacts WHERE id = $1', [tid]))[0]!.is_active).toBe(false);
+    const shared = await call('POST', '/api/v1/contacts', { contactType: 'vendor', displayName: `PR-A3 Shared ${stamp}` }, person(companyId));
+    const sid = shared.json['contact'].id as string;
+    expect((await q<{ company_id: string | null }>('SELECT company_id FROM contacts WHERE id = $1', [sid]))[0]!.company_id).toBeNull();
+    expect((await call('DELETE', `/api/v1/contacts/${sid}`, undefined, person(otherCompanyId))).status).toBe(200);
+  });
+
   it('a connection with no company is 403 MCP_OFF (unbound); a removed one is 403 MCP_OFF (revoked)', async () => {
     await q('UPDATE api_keys SET allowed_companies = NULL WHERE user_id = $1', [agent.id]);
     const unbound = await call('GET', '/api/v1/accounts', undefined, asAgent());

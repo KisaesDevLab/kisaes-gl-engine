@@ -261,10 +261,16 @@ export async function bulkUpdateType(
   });
 }
 
-export async function deactivate(tenantId: string, id: string, userId?: string) {
+/**
+ * Makes a contact inactive. With `companyId` (the request's company), a
+ * contact stamped with another company of the tenant is 404 and stays
+ * active (PR-A3); a contact with no company is shared and allowed.
+ */
+export async function deactivate(tenantId: string, id: string, userId?: string, companyId?: string) {
+  const existing = await getById(tenantId, id);
+  if (companyId && existing.companyId && existing.companyId !== companyId) throw AppError.notFound('Contact not found');
   const expectedStamp = takeExpectedStamp('contacts', id);
   if (expectedStamp !== undefined) await assertCurrentStamp('contacts', id, expectedStamp, 'This contact', tenantId); // U-291
-  const existing = await getById(tenantId, id);
 
   const [updated] = await db
     .update(contacts)

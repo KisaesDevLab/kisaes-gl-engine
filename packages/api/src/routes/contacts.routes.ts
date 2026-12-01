@@ -109,8 +109,9 @@ contactsRouter.put('/:id', companyContext, idempotent({
   res.json({ contact });
 });
 
-contactsRouter.delete('/:id', expectStamp('contacts'), async (req, res) => {
-  const contact = await contactsService.deactivate(req.tenantId, req.params['id']!, req.userId);
+contactsRouter.delete('/:id', companyContext, expectStamp('contacts'), async (req, res) => {
+  // PR-A3: a contact of another company in the tenant is 404 and stays active.
+  const contact = await contactsService.deactivate(req.tenantId, req.params['id']!, req.userId, req.companyId);
   res.json({ contact });
 });
 
