@@ -351,7 +351,7 @@ describe('MCP agent rules (U-299, agent-allow-list-v1)', () => {
       ['PUT', '/api/v1/company/closing-password'], ['PUT', '/api/v1/tb/closing-date'], ['GET', '/api/v1/mcp-connections'],
       ['POST', '/api/v1/mcp-connections'], ['GET', '/api/v1/api-keys'], ['POST', `/api/v1/tenants/${SAMPLE}/archives`],
       ['POST', '/api/v1/tenant-archives/import'], ['DELETE', `/api/v1/company/${SAMPLE}`], ['POST', '/api/v1/banking/feed/import'],
-      ['POST', '/api/v1/imports/upload'], ['POST', `/api/v1/imports/batches/${SAMPLE}/stage`], ['POST', '/api/v1/batch/save'], ['POST', '/api/v1/templates'],
+      ['POST', '/api/v1/imports/upload'], ['POST', `/api/v1/imports/batches/${SAMPLE}/stage`], ['GET', '/api/v1/imports/external-ids'], ['GET', '/api/v1/imports/company-state'], ['POST', '/api/v1/batch/save'], ['POST', '/api/v1/templates'],
       ['GET', '/api/v1/company'], ['POST', '/api/v1/integrity/checks'], ['POST', '/api/v1/auth/login'], ['GET', '/api/v1/auth/me'],
       ['POST', `/api/v1/banking/reconciliations/${SAMPLE}/undo`], ['PUT', `/api/v1/accounts/${SAMPLE}/sensitive`],
       ['GET', '/api/v1/desktop/info'], ['GET', '/api/v2/accounts'],

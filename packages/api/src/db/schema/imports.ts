@@ -2,7 +2,7 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
-import { pgTable, uuid, varchar, integer, jsonb, date, timestamp, index, boolean, primaryKey } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, varchar, integer, jsonb, date, timestamp, index, uniqueIndex, boolean, primaryKey } from 'drizzle-orm/pg-core';
 
 // One row per file the operator uploads through the bulk-import flow.
 // Holds parsed canonical rows + validation errors as JSONB so each kind
@@ -61,6 +61,26 @@ export const importRows = pgTable('import_rows', {
   data: jsonb('data').notNull(),
 }, (table) => ({
   pk: primaryKey({ columns: [table.sessionId, table.rowNo] }),
+}));
+
+// U-275 (migration 0298): the external ID map of imports. (company, source
+// system, source scope, source type, source id) -> the record an import
+// created or matched (entity_kind names its table; no FK, polymorphic).
+// Written by the batch that stamps import_batch_id; removed by its undo.
+export const importExternalIds = pgTable('import_external_ids', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull(),
+  companyId: uuid('company_id').notNull(),
+  sourceSystem: varchar('source_system', { length: 30 }).notNull(),
+  sourceScope: varchar('source_scope', { length: 200 }).notNull().default(''),
+  sourceType: varchar('source_type', { length: 40 }).notNull(),
+  sourceId: varchar('source_id', { length: 100 }).notNull(),
+  entityKind: varchar('entity_kind', { length: 20 }).notNull(),
+  entityId: uuid('entity_id').notNull(),
+  importBatchId: uuid('import_batch_id'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (table) => ({
+  byKey: uniqueIndex('ux_import_external_ids_key').on(table.companyId, table.sourceSystem, table.sourceScope, table.sourceType, table.sourceId),
 }));
 
 // U-261 (migration 0282): a Bulk Import batch, the unit of commit, undo and

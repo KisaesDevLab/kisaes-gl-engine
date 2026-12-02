@@ -2196,4 +2196,19 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * posted books outside a batch (a P31 conversion registers no journal dates), for an import's preflight.
    */
   'imports-sdk-v1',
+  /**
+   * U-275 (ClientLedger P35.1; migration 0298). The external id map of imports: import_external_ids, unique per
+   * (company, source system, source scope, source type, source id) -> {entity_kind account|contact|item|tag|tag_group|
+   * transaction, entity_id, import_batch_id}. The batch that creates or matches a record writes it in its commit
+   * transaction (a key already mapped to the same record is kept, so a second import of the same scope adds nothing; a
+   * key whose record is gone is re-pointed; another live record is 409 IMPORT_EXTERNAL_ID_CONFLICT); undo deletes the
+   * rows the batch wrote and every row naming a record it deletes (never an undo blocker). GET /imports/external-ids
+   * ?sourceSystem&sourceScope&sourceType&sourceId&entityKind&batchId&limit(<=500)&cursor -> {externalIds [{sourceSystem,
+   * sourceScope, sourceType, sourceId, entityKind, entityId, importBatchId, createdAt}], nextCursor}: live mappings of
+   * the request's company only. A qbd_sdk batch requires options.sourceScope (the QuickBooks company file) and is refused
+   * at create, stage and commit (409 IMPORT_ALREADY_COMMITTED {batchId, sessionId null, committedAt, sourceSystem,
+   * sourceScope}) while a committed batch of the company holds live transactions mapped from that scope, whatever the
+   * package hash. Tenant archives carry the map (entity_id remapped as a polymorphic id).
+   */
+  'import-external-ids-v1',
 ];

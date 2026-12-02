@@ -40924,6 +40924,11 @@
                               },
                               "requireEmptyCompany": {
                                 "type": "boolean"
+                              },
+                              "sourceScope": {
+                                "maxLength": 200,
+                                "minLength": 1,
+                                "type": "string"
                               }
                             },
                             "type": "object"
@@ -41266,6 +41271,11 @@
                       },
                       "requireEmptyCompany": {
                         "type": "boolean"
+                      },
+                      "sourceScope": {
+                        "maxLength": 200,
+                        "minLength": 1,
+                        "type": "string"
                       }
                     },
                     "type": "object"
@@ -41564,6 +41574,11 @@
                             },
                             "requireEmptyCompany": {
                               "type": "boolean"
+                            },
+                            "sourceScope": {
+                              "maxLength": 200,
+                              "minLength": 1,
+                              "type": "string"
                             }
                           },
                           "type": "object"
@@ -42095,6 +42110,11 @@
                             },
                             "requireEmptyCompany": {
                               "type": "boolean"
+                            },
+                            "sourceScope": {
+                              "maxLength": 200,
+                              "minLength": 1,
+                              "type": "string"
                             }
                           },
                           "type": "object"
@@ -43969,6 +43989,11 @@
                             },
                             "requireEmptyCompany": {
                               "type": "boolean"
+                            },
+                            "sourceScope": {
+                              "maxLength": 200,
+                              "minLength": 1,
+                              "type": "string"
                             }
                           },
                           "type": "object"
@@ -44847,6 +44872,203 @@
           }
         ],
         "summary": "The company's books outside an import, for its preflight (imports-sdk-v1)",
+        "tags": [
+          "Imports"
+        ],
+        "x-lan": "workstation"
+      }
+    },
+    "/api/v1/imports/external-ids": {
+      "get": {
+        "description": "U-275. The company's live mappings {sourceSystem, sourceScope, sourceType, sourceId, entityKind account|contact|item|tag|tag_group|transaction, entityId, importBatchId, createdAt} from an import source's stable ids (QuickBooks Desktop ListID / TxnID) to the records an import created or matched, filtered by sourceSystem, sourceScope, sourceType, sourceId, entityKind and batchId, ordered by (sourceSystem, sourceScope, sourceType, sourceId); pass nextCursor back as cursor (null on the last page). A mapping whose record no longer exists is not listed. Written by the import batch that creates or matches the record (unique per company, source system, scope, type and id); a second import of the same scope adds nothing; undo removes the rows the batch wrote and every row naming a record it deletes. Another company's mappings are never listed.",
+        "operationId": "get_api_v1_imports_external_ids",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "sourceSystem",
+            "required": false,
+            "schema": {
+              "enum": [
+                "accounting_power",
+                "quickbooks_online",
+                "quickbooks_desktop",
+                "generic"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sourceScope",
+            "required": false,
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sourceType",
+            "required": false,
+            "schema": {
+              "maxLength": 40,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sourceId",
+            "required": false,
+            "schema": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "entityKind",
+            "required": false,
+            "schema": {
+              "enum": [
+                "account",
+                "contact",
+                "item",
+                "tag",
+                "tag_group",
+                "transaction"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "batchId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 1000,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "externalIds": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "createdAt": {
+                            "type": "string"
+                          },
+                          "entityId": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "entityKind": {
+                            "enum": [
+                              "account",
+                              "contact",
+                              "item",
+                              "tag",
+                              "tag_group",
+                              "transaction"
+                            ],
+                            "type": "string"
+                          },
+                          "importBatchId": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "sourceId": {
+                            "type": "string"
+                          },
+                          "sourceScope": {
+                            "type": "string"
+                          },
+                          "sourceSystem": {
+                            "type": "string"
+                          },
+                          "sourceType": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "sourceSystem",
+                          "sourceScope",
+                          "sourceType",
+                          "sourceId",
+                          "entityKind",
+                          "entityId",
+                          "importBatchId",
+                          "createdAt"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "externalIds",
+                    "nextCursor"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "The external id map of this company's imports (import-external-ids-v1)",
         "tags": [
           "Imports"
         ],

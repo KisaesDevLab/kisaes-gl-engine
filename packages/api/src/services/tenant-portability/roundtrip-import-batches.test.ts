@@ -101,6 +101,12 @@ beforeAll(async () => {
   txnId = (await q<{ id: string }>(`INSERT INTO transactions (tenant_id, company_id, txn_type, txn_date, status, contact_id, import_batch_id, source, source_id)
            VALUES ($1, $2, 'invoice', '2026-10-31', 'draft', $3, $4, 'import_open_item', $5) RETURNING id`,
   [tenantId, companyId, contactId, batchId, `${sessionId}:3`]))[0]!.id;
+  // U-275: the external id map follows its records (entity_id is polymorphic) and its batch.
+  await q(`INSERT INTO import_external_ids (tenant_id, company_id, source_system, source_scope, source_type, source_id, entity_kind, entity_id, import_batch_id)
+           VALUES ($1, $2, 'quickbooks_desktop', 'qbw', 'Customer', '80-1', 'contact', $3, $4),
+                  ($1, $2, 'quickbooks_desktop', 'qbw', 'Txn', 'T-1', 'transaction', $5, $4),
+                  ($1, $2, 'quickbooks_desktop', 'qbw', 'Account', 'A-1', 'account', $6, $4)`,
+  [tenantId, companyId, contactId, batchId, txnId, accts[0]]);
   const tieout = {
     batchId, asOf: '2026-10-31', accounts: [{ accountId: accts[0], sourceRow: 2 }, { accountId: accts[2], sourceRow: 3 }],
     arItems: [{ sourceRow: 3, sessionId, transactionId: txnId }], balanceRows: [{ key: 'history_ar', accountId: accts[1] }],
@@ -163,6 +169,14 @@ describe('import batch ids survive an archive restore (P31 review S1)', () => {
     expect(t!.id).toBe(n(txnId));
     expect(t!.source_id).toBe(`${n(sessionId)}:3`);
     expect(t!.import_batch_id).toBe(n(batchId));
+    const map = await q<{ source_id: string; entity_id: string; import_batch_id: string; company_id: string }>(
+      `SELECT source_id, entity_id::text AS entity_id, import_batch_id::text AS import_batch_id, company_id::text AS company_id
+       FROM import_external_ids WHERE tenant_id = $1 ORDER BY source_id`, [imported.tenantId]);
+    expect(map).toEqual([
+      { source_id: '80-1', entity_id: n(contactId), import_batch_id: n(batchId), company_id: n(companyId) },
+      { source_id: 'A-1', entity_id: n(accts[0]!), import_batch_id: n(batchId), company_id: n(companyId) },
+      { source_id: 'T-1', entity_id: n(txnId), import_batch_id: n(batchId), company_id: n(companyId) },
+    ]);
     // Nothing of the source tenant's ids is left in the restored batch.
     const text = JSON.stringify(b);
     for (const id of [...accts, contactId, sessionId, batchId, txnId]) expect(text).not.toContain(id);
