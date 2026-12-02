@@ -1,0 +1,289 @@
+// Copyright 2026 Kisaes LLC
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
+//
+// U-274 (imports-sdk-v1; ClientLedger P35.1): QuickBooks Desktop SDK packages
+// as import batches. Create with kind qbd_sdk, stage chunks with no upload,
+// idempotent resend per (batch, seq), conflicting resend, wrong batch kind,
+// company scope, re-import and overlap refusals, and the commit refusal until
+// the posting capability exists.
+
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import 'express-async-errors';
+import crypto from 'node:crypto';
+import { and, eq } from 'drizzle-orm';
+import { db } from '../db/index.js';
+import { importSessions, importBatches, importRows } from '../db/schema/index.js';
+import { importsRouter } from './imports.routes.js';
+import * as batchService from '../services/imports/import-batch.service.js';
+import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
+import { Harness, type Co, key } from './receivables.test-support.js';
+import { uploadSet, upload, glCsv, cleanImports, batchRow, COA_CSV } from './imports-batch.test-support.js';
+
+const h = new Harness();
+let c: Co;
+
+beforeEach(async () => {
+  h.extraCleanup = [cleanImports];
+  await h.start([['/api/v1/imports', importsRouter]]);
+  c = await h.company();
+});
+afterEach(async () => {
+  await h.stop();
+});
+
+const post = (p: string, body: unknown, headers: Record<string, string> = {}) =>
+  h.request('POST', `/api/v1/imports${p}`, c.token, body, headers);
+const get = (p: string) => h.request('GET', `/api/v1/imports${p}`, c.token);
+const sha = (x: unknown) => crypto.createHash('sha256').update(JSON.stringify(x)).digest('hex');
+const pkg = () => crypto.randomBytes(32).toString('hex');
+
+async function createSdkBatch(packageSha256 = pkg()) {
+  const r = await post('/batches', { sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [], options: { packageSha256 } });
+  expect(r.status, JSON.stringify(r.json)).toBe(201);
+  return r.json['batch'] as Record<string, any>;
+}
+
+function txnsPart(dates: string[]) {
+  return {
+    type: 'txns',
+    rows: dates.map((date, i) => ({
+      sourceId: `TXN-${date}-${i}`, type: 'JournalEntry', date,
+      ledger: [{ accountRef: 'A1', debit: '10.00' }, { accountRef: 'A2', credit: '10.00' }],
+    })),
+  };
+}
+
+const listsPart = { type: 'lists', rows: [{ listType: 'Account', sourceId: 'A1', name: 'Checking' }, { listType: 'Account', sourceId: 'A2', name: 'Sales' }] };
+
+async function stage(batchId: string, seq: number, part: unknown, headers: Record<string, string> = {}) {
+  return post(`/batches/${batchId}/stage`, { seq, sha256: sha(part), part }, headers);
+}
+
+/** As if a committed batch held the package (the commit itself is U-276). */
+async function markCommitted(batchId: string) {
+  await db.update(importBatches).set({ status: 'committed', committedAt: new Date() }).where(eq(importBatches.id, batchId));
+  await db.update(importSessions).set({ status: 'committed', activeCommit: true, committedAt: new Date() })
+    .where(eq(importSessions.batchId, batchId));
+}
+
+describe('qbd_sdk batches (U-274)', () => {
+  it('is advertised', () => {
+    expect(DESKTOP_CAPABILITIES).toContain('imports-sdk-v1');
+  });
+
+  it('stages chunks with no upload under one package session; GET shows the package', async () => {
+    const packageSha256 = pkg();
+    const b = await createSdkBatch(packageSha256);
+    expect(b).toMatchObject({ kind: 'qbd_sdk', status: 'draft', sessions: [], options: { packageSha256 } });
+
+    const r0 = await stage(b['id'], 0, listsPart);
+    expect(r0.status, JSON.stringify(r0.json)).toBe(200);
+    expect(r0.json).toMatchObject({
+      batchId: b['id'], seq: 0, duplicate: false, package: { chunks: 1, rowCount: 2, dateFrom: null, dateTo: null },
+    });
+    // Out of order is fine: seq numbers the chunk, not the call.
+    const r2 = await stage(b['id'], 2, txnsPart(['2024-03-01', '2024-12-31']));
+    const r1 = await stage(b['id'], 1, txnsPart(['2024-01-05']));
+    expect(r2.status).toBe(200);
+    expect(r1.json).toMatchObject({
+      sessionId: r0.json['sessionId'], duplicate: false,
+      package: { chunks: 3, rowCount: 5, dateFrom: '2024-01-05', dateTo: '2024-12-31' },
+    });
+
+    const got = await get(`/batches/${b['id']}`);
+    expect(got.status).toBe(200);
+    expect(got.json['batch'].sessions).toEqual([expect.objectContaining({
+      id: r0.json['sessionId'], kind: 'qbd_sdk_package', sourceSystem: 'quickbooks_desktop', role: 'post', status: 'uploaded',
+      rowCount: 5, dateFrom: '2024-01-05', dateTo: '2024-12-31',
+    })]);
+    const [sess] = await db.select().from(importSessions).where(eq(importSessions.id, r0.json['sessionId']));
+    expect(sess).toMatchObject({ rowHash: packageSha256, fileHash: packageSha256, activeCommit: false, tenantId: c.tenantId, companyId: c.companyId });
+    const rows = await db.select().from(importRows).where(eq(importRows.sessionId, sess!.id));
+    expect(rows.map((x) => x.rowNo).sort()).toEqual([0, 1, 2]);
+    // Amounts are kept exactly as sent (strings).
+    const chunk1 = rows.find((x) => x.rowNo === 1)!.data as { rows: Array<{ ledger: Array<{ debit?: string }> }> };
+    expect(chunk1.rows[0]!.ledger[0]!.debit).toBe('10.00');
+  });
+
+  it('a resend of the same chunk is answered again and changes nothing', async () => {
+    const b = await createSdkBatch();
+    const part = txnsPart(['2024-02-01', '2024-02-02']);
+    const first = await stage(b['id'], 0, part);
+    const again = await stage(b['id'], 0, part);
+    expect(again.status).toBe(200);
+    expect(again.json).toMatchObject({ seq: 0, duplicate: true, sessionId: first.json['sessionId'], package: { chunks: 1, rowCount: 2 } });
+    // Same content, keys in another order: the engine's canonical digest matches, so still the same chunk.
+    const reordered = { rows: part.rows, type: part.type };
+    const third = await post(`/batches/${b['id']}/stage`, { seq: 0, sha256: sha(part), part: reordered });
+    expect(third.json).toMatchObject({ duplicate: true, package: { rowCount: 2 } });
+    const sessions = await db.select().from(importSessions).where(eq(importSessions.batchId, b['id']));
+    expect(sessions).toHaveLength(1);
+  });
+
+  it('another chunk under a used seq is 409 IMPORT_STAGE_CONFLICT, whichever hash it carries', async () => {
+    const b = await createSdkBatch();
+    const part = txnsPart(['2024-02-01']);
+    expect((await stage(b['id'], 4, part)).status).toBe(200);
+    const other = txnsPart(['2024-02-09']);
+    const r = await stage(b['id'], 4, other);
+    expect(r.status).toBe(409);
+    expect(r.json['error']).toMatchObject({ code: 'IMPORT_STAGE_CONFLICT', details: { batchId: b['id'], seq: 4 } });
+    // The first chunk's hash with other content: still a conflict (the engine hashes the content itself).
+    const lying = await post(`/batches/${b['id']}/stage`, { seq: 4, sha256: sha(part), part: other });
+    expect(lying.status).toBe(409);
+    expect(lying.json['error'].code).toBe('IMPORT_STAGE_CONFLICT');
+    const [s] = await db.select().from(importSessions).where(eq(importSessions.batchId, b['id']));
+    expect(s).toMatchObject({ rowCount: 1, dateFrom: '2024-02-01', dateTo: '2024-02-01' });
+  });
+
+  it('create refusals: kind, sessions, hash and source', async () => {
+    const coa = await upload(c, 'coa.csv', COA_CSV, 'coa');
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [coa], options: { packageSha256: pkg() } }, 'VALIDATION_ERROR'],
+      [{ sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [] }, 'VALIDATION_ERROR'],
+      [{ sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [], options: { packageSha256: 'ABC' } }, 'VALIDATION_ERROR'],
+      [{ sourceSystem: 'accounting_power', kind: 'conversion', sessionIds: [coa], options: { packageSha256: pkg() } }, 'VALIDATION_ERROR'],
+      [{ sourceSystem: 'accounting_power', kind: 'conversion', sessionIds: [] }, 'VALIDATION_ERROR'],
+      [{ sourceSystem: 'generic', kind: 'qbd_sdk', sessionIds: [], options: { packageSha256: pkg() } }, 'IMPORT_SOURCE_MISMATCH'],
+    ];
+    for (const [body, code] of cases) {
+      const r = await post('/batches', body);
+      expect([r.status, r.json['error']?.code], JSON.stringify(body)).toEqual([400, code]);
+    }
+  });
+
+  it('staging into another kind of batch is 409 IMPORT_BATCH_KIND_MISMATCH; bad chunks are 400', async () => {
+    const coa = await upload(c, 'coa.csv', COA_CSV, 'coa');
+    const conv = await post('/batches', { sourceSystem: 'accounting_power', kind: 'conversion', sessionIds: [coa] });
+    const r = await stage(conv.json['batch'].id, 0, listsPart);
+    expect(r.status).toBe(409);
+    expect(r.json['error']).toMatchObject({ code: 'IMPORT_BATCH_KIND_MISMATCH', details: { kind: 'conversion' } });
+    expect(await db.select().from(importRows).where(eq(importRows.sessionId, coa)).then((x) => x.every((y) => !('sha256' in (y.data as object))))).toBe(true);
+
+    const b = await createSdkBatch();
+    const tooMany = { type: 'lists', rows: Array.from({ length: 501 }, (_, i) => ({ sourceId: `L${i}` })) };
+    const noDate = { type: 'txns', rows: [{ sourceId: 'T1' }] };
+    const badDate = { type: 'txns', rows: [{ sourceId: 'T1', date: '2024-02-30' }] };
+    for (const body of [
+      { seq: 0, sha256: sha(tooMany), part: tooMany }, { seq: 0, sha256: sha(noDate), part: noDate },
+      { seq: 0, sha256: sha(badDate), part: badDate }, { seq: -1, sha256: sha(listsPart), part: listsPart },
+      { seq: 0, sha256: 'not-a-hash', part: listsPart }, { seq: 0, sha256: sha(listsPart), part: { type: 'other', rows: [{}] } },
+    ]) {
+      const res = await post(`/batches/${b['id']}/stage`, body);
+      expect(res.status, JSON.stringify(body).slice(0, 80)).toBe(400);
+    }
+    expect(await db.select().from(importSessions).where(eq(importSessions.batchId, b['id']))).toHaveLength(0);
+  });
+
+  it('a chunk above 2 MB is 413 IMPORT_STAGE_TOO_LARGE', async () => {
+    const b = await createSdkBatch();
+    const big = { type: 'lists', rows: Array.from({ length: 450 }, (_, i) => ({ sourceId: `L${i}`, note: 'x'.repeat(5000) })) };
+    const r = await stage(b['id'], 0, big);
+    expect(r.status).toBe(413);
+    expect(r.json['error']).toMatchObject({ code: 'IMPORT_STAGE_TOO_LARGE', details: { seq: 0, maxBytes: 2 * 1024 * 1024 } });
+  });
+
+  it('another company\'s batch is 404, also in the same tenant; an unknown batch is 404', async () => {
+    const b = await createSdkBatch();
+    const other = await h.secondCompany(c);
+    const r = await stage(b['id'], 0, listsPart, other);
+    expect(r.status).toBe(404);
+    expect(await db.select().from(importSessions).where(eq(importSessions.batchId, b['id']))).toHaveLength(0);
+    // The batch is reachable from its own company.
+    expect((await stage(b['id'], 0, listsPart)).status).toBe(200);
+    expect((await stage(crypto.randomUUID(), 0, listsPart)).status).toBe(404);
+    // And another company's batch can not be read there either.
+    const read = await h.request('GET', `/api/v1/imports/batches/${b['id']}`, c.token, undefined, other);
+    expect(read.status).toBe(404);
+  });
+
+  it('a running or committed batch takes no chunks (409 IMPORT_BATCH_NOT_DRAFT); a failed one does', async () => {
+    const b = await createSdkBatch();
+    await stage(b['id'], 0, listsPart);
+    await db.update(importBatches).set({ status: 'committing' }).where(eq(importBatches.id, b['id']));
+    const r = await stage(b['id'], 1, txnsPart(['2024-01-01']));
+    expect(r.status).toBe(409);
+    expect(r.json['error']).toMatchObject({ code: 'IMPORT_BATCH_NOT_DRAFT', details: { status: 'committing' } });
+    await db.update(importBatches).set({ status: 'failed' }).where(eq(importBatches.id, b['id']));
+    expect((await stage(b['id'], 1, txnsPart(['2024-01-01']))).status).toBe(200);
+  });
+
+  it('commit is refused before the 202 until posting exists; an empty package is IMPORT_BATCH_EMPTY', async () => {
+    const b = await createSdkBatch();
+    const empty = await post(`/batches/${b['id']}/commit`, { backupRef: 'before.clb' }, { 'Idempotency-Key': key() });
+    expect([empty.status, empty.json['error'].code]).toEqual([400, 'IMPORT_BATCH_EMPTY']);
+    await stage(b['id'], 0, txnsPart(['2024-01-02']));
+    const r = await post(`/batches/${b['id']}/commit`, { backupRef: 'before.clb' }, { 'Idempotency-Key': key() });
+    expect(r.status).toBe(422);
+    expect(r.json['error']).toMatchObject({ code: 'IMPORT_KIND_NOT_POSTABLE', details: { batchId: b['id'], kind: 'qbd_sdk' } });
+    expect((await batchRow(b['id'])).status).toBe('draft');
+  });
+
+  it('a package a committed batch holds is refused at create, stage and commit; an undo frees it', async () => {
+    const packageSha256 = pkg();
+    const first = await createSdkBatch(packageSha256);
+    const second = await createSdkBatch(packageSha256); // two drafts of one package may exist
+    await stage(first['id'], 0, txnsPart(['2023-05-01']));
+    await stage(second['id'], 0, txnsPart(['2023-05-01']));
+    await markCommitted(first['id']);
+
+    const again = await post('/batches', { sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [], options: { packageSha256 } });
+    expect(again.status).toBe(409);
+    expect(again.json['error']).toMatchObject({ code: 'IMPORT_ALREADY_COMMITTED', details: { batchId: first['id'] } });
+    const staged = await stage(second['id'], 1, listsPart);
+    expect([staged.status, staged.json['error'].code]).toEqual([409, 'IMPORT_ALREADY_COMMITTED']);
+    const commit = await post(`/batches/${second['id']}/commit`, {}, { 'Idempotency-Key': key() });
+    expect([commit.status, commit.json['error'].code]).toEqual([409, 'IMPORT_ALREADY_COMMITTED']);
+
+    // As an undo leaves it: the session no longer holds the package.
+    await db.update(importSessions).set({ activeCommit: false, status: 'undone' }).where(eq(importSessions.batchId, first['id']));
+    await db.update(importBatches).set({ status: 'undone' }).where(eq(importBatches.id, first['id']));
+    expect((await stage(second['id'], 1, listsPart)).status).toBe(200);
+  });
+
+  it('package dates overlap committed journals both ways (409 IMPORT_PERIOD_OVERLAP)', async () => {
+    // A committed Accounting Power conversion with a 2025 Q1 journal.
+    const s = await uploadSet(c);
+    const conv = await post('/batches', { sourceSystem: 'accounting_power', kind: 'conversion', sessionIds: [s.coa, s.vendors, s.tb, s.gl] });
+    const k = await post(`/batches/${conv.json['batch'].id}/commit`, { backupRef: 'b.clb' }, { 'Idempotency-Key': key() });
+    expect(k.status).toBe(202);
+    await batchService.__batchJobs.last;
+    expect((await batchRow(conv.json['batch'].id)).status).toBe('committed');
+
+    const b = await createSdkBatch();
+    expect((await stage(b['id'], 0, txnsPart(['2024-06-01']))).status).toBe(200);
+    const r = await stage(b['id'], 1, txnsPart(['2025-02-20']));
+    expect(r.status).toBe(409);
+    expect(r.json['error']).toMatchObject({ code: 'IMPORT_PERIOD_OVERLAP', details: { from: '2025-01-15', to: '2025-02-20' } });
+    // The refused chunk was not kept.
+    const [sess] = await db.select().from(importSessions).where(eq(importSessions.batchId, b['id']));
+    expect(sess).toMatchObject({ rowCount: 1, dateTo: '2024-06-01' });
+
+    // The other way: a committed package refuses a journal file over its dates.
+    const p = await createSdkBatch();
+    await stage(p['id'], 0, txnsPart(['2026-01-01', '2026-12-31']));
+    await markCommitted(p['id']);
+    await expect(upload(c, 'gl-2026.csv', glCsv(2026, [4]), 'gl_transactions')).rejects.toMatchObject({
+      code: 'IMPORT_PERIOD_OVERLAP', details: { batchId: p['id'] },
+    });
+    // And a second package over them, at stage.
+    const q = await createSdkBatch();
+    const over = await stage(q['id'], 0, txnsPart(['2026-07-01']));
+    expect([over.status, over.json['error'].code]).toEqual([409, 'IMPORT_PERIOD_OVERLAP']);
+  });
+
+  it('discarding the package session leaves an empty draft that can be staged again', async () => {
+    const b = await createSdkBatch();
+    const r = await stage(b['id'], 0, listsPart);
+    const del = await h.request('DELETE', `/api/v1/imports/${r.json['sessionId']}`, c.token);
+    expect(del.status).toBe(204);
+    expect(await db.select().from(importRows).where(eq(importRows.sessionId, r.json['sessionId']))).toHaveLength(0);
+    const again = await stage(b['id'], 0, txnsPart(['2024-01-01']));
+    expect(again.json).toMatchObject({ duplicate: false, package: { chunks: 1, rowCount: 1 } });
+    expect(again.json['sessionId']).not.toBe(r.json['sessionId']);
+    const sessions = await db.select().from(importSessions)
+      .where(and(eq(importSessions.batchId, b['id']), eq(importSessions.kind, 'qbd_sdk_package')));
+    expect(sessions).toHaveLength(1);
+  });
+});

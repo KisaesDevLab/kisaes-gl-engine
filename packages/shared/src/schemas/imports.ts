@@ -85,7 +85,16 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD');
 
 export const importSessionRoleSchema = z.enum(['post', 'reference']);
 
-export const importBatchKindSchema = z.enum(['conversion', 'single', 'transactions']);
+/** U-274 (imports-sdk-v1): qbd_sdk, a QuickBooks Desktop SDK package staged in chunks (POST /imports/batches/:id/stage). */
+export const importBatchKindSchema = z.enum(['conversion', 'single', 'transactions', 'qbd_sdk']);
+
+/**
+ * U-274: the kind of a session in a batch: an upload kind, or qbd_sdk_package (the staged package of a qbd_sdk
+ * batch, made by the stage route; never uploaded, so it is not an importKindSchema value).
+ */
+export const importSessionKindSchema = z.enum([...importKindSchema.options, 'qbd_sdk_package']);
+
+const sha256Hex = z.string().regex(/^[0-9a-f]{64}$/, 'Expected a lowercase hex SHA-256');
 
 export const importBatchStatusSchema = z.enum(['draft', 'committing', 'committed', 'failed', 'undoing', 'undone']);
 
@@ -104,13 +113,67 @@ export const importBatchOptionsSchema = z.object({
   accountMap: z.record(z.string().min(1).max(200), z.union([z.string().uuid(), z.literal('create')])).optional(),
   /** Source class name -> {group?, tag}: journal lines of that class get the tag (in the group), created when missing (U-265). */
   classMap: z.record(z.string().max(200), z.object({ group: z.string().max(100).optional(), tag: z.string().min(1).max(100) })).optional(),
+  /**
+   * U-274: kind qbd_sdk only, and required there: the SHA-256 of the whole package. A package a committed batch of
+   * the company holds is refused (409 IMPORT_ALREADY_COMMITTED) at create, stage and commit; an undo frees it.
+   */
+  packageSha256: sha256Hex.optional(),
 }).strict();
 
 export const importBatchCreateSchema = z.object({
   sourceSystem: sourceSystemSchema,
   kind: importBatchKindSchema.default('single'),
-  sessionIds: z.array(z.string().uuid()).min(1).max(100),
+  /** At least one, except kind qbd_sdk, which takes none (its package is staged). */
+  sessionIds: z.array(z.string().uuid()).max(100),
   options: importBatchOptionsSchema.optional(),
+}).superRefine((v, ctx) => {
+  if (v.kind === 'qbd_sdk') {
+    if (v.sessionIds.length > 0) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['sessionIds'], message: 'A qbd_sdk batch takes no uploaded sessions; stage its package.' });
+    }
+    if (!v.options?.packageSha256) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options', 'packageSha256'], message: 'Required for kind qbd_sdk.' });
+    }
+  } else {
+    if (v.sessionIds.length < 1) {
+      ctx.addIssue({ code: z.ZodIssueCode.too_small, minimum: 1, inclusive: true, type: 'array', path: ['sessionIds'], message: 'Array must contain at least 1 element(s)' });
+    }
+    if (v.options?.packageSha256 !== undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options', 'packageSha256'], message: 'Only for kind qbd_sdk.' });
+    }
+  }
+});
+
+/** U-274: the parts of a staged package, in the order they are usually sent. */
+export const importStagePartTypeSchema = z.enum(['lists', 'txns', 'links', 'controls']);
+
+/** U-274: the most rows one stage request carries. */
+export const IMPORT_STAGE_MAX_ROWS = 500;
+
+/**
+ * U-274 (imports-sdk-v1): body of POST /imports/batches/:id/stage. seq numbers the chunk within the package
+ * (0-based, any order); sha256 is the client's SHA-256 of the chunk. A resend of the same seq with the same
+ * chunk is answered again (duplicate true); a different chunk under a used seq is 409 IMPORT_STAGE_CONFLICT.
+ * Each row is an object the later posting reads; a txns row carries its date (YYYY-MM-DD), from which the
+ * package's date range is kept (overlap and closing-date checks). Money inside rows is exact decimal strings.
+ */
+export const importStageSchema = z.object({
+  seq: z.number().int().min(0).max(1_000_000),
+  sha256: sha256Hex,
+  part: z.object({
+    type: importStagePartTypeSchema,
+    rows: z.array(z.record(z.unknown())).min(1).max(IMPORT_STAGE_MAX_ROWS),
+  }).strict(),
+}).strict().superRefine((v, ctx) => {
+  if (v.part.type !== 'txns') return;
+  v.part.rows.forEach((r, i) => {
+    const d = r['date'];
+    const ok = typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)
+      && !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
+    if (!ok) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['part', 'rows', i, 'date'], message: 'Expected YYYY-MM-DD' });
+    }
+  });
 });
 
 export const importBatchCommitSchema = z.object({

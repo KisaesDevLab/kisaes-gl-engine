@@ -30,6 +30,7 @@
  */
 
 import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
+import crypto from 'node:crypto';
 import { db, type DbOrTx, type Tx } from '../../db/index.js';
 import { importBatches, importSessions, importRows, transactions, companies, accounts } from '../../db/schema/index.js';
 import type { ImportCommitResult } from '@kis-books/shared';
@@ -45,9 +46,10 @@ import {
 import {
   sortSessionsForCommit, commitSessionInBatch, assertNotAlreadyCommitted, assertNoCommittedOverlap,
   toSessionDto, newBatchShared, batchSharedResult, loadParsedRows, assertValuationNotNeeded, type BatchPriorValues,
+  canonicalJson, QBD_SDK_PACKAGE_KIND, JOURNAL_SESSION_KINDS,
 } from './imports.service.js';
 
-export type BatchKind = 'conversion' | 'single' | 'transactions';
+export type BatchKind = 'conversion' | 'single' | 'transactions' | 'qbd_sdk';
 export type BatchStatus = 'draft' | 'committing' | 'committed' | 'failed' | 'undoing' | 'undone';
 
 export interface BatchOptions {
@@ -70,6 +72,8 @@ export interface BatchOptions {
   accountMap?: Record<string, string>;
   /** Source class name -> {group?, tag} (E2b). */
   classMap?: Record<string, { group?: string; tag: string }>;
+  /** U-274: kind qbd_sdk only, required: the package's SHA-256 (the package session's row_hash). */
+  packageSha256?: string;
 }
 
 export interface BatchError {
@@ -178,7 +182,7 @@ function busy(details?: Record<string, unknown>): AppError {
 
 /** Pairwise overlap of journal files inside one batch (409 IMPORT_PERIOD_OVERLAP). */
 function assertNoOverlapWithin(sessions: SessionRow[]): void {
-  const gl = sessions.filter((s) => s.role === 'post' && s.kind === 'gl_transactions' && s.dateFrom && s.dateTo);
+  const gl = sessions.filter((s) => s.role === 'post' && JOURNAL_SESSION_KINDS.includes(s.kind) && s.dateFrom && s.dateTo);
   for (let i = 0; i < gl.length; i++) {
     for (let j = i + 1; j < gl.length; j++) {
       const a = gl[i]!;
@@ -201,8 +205,8 @@ async function assertSessionsImportable(ex: DbOrTx, tenantId: string, companyId:
   for (const s of sessions) {
     if (s.role !== 'post') continue;
     if (s.rowHash) await assertNotAlreadyCommitted(ex, tenantId, companyId, s.rowHash, s.id);
-    // U-266: journal files only (an open-item file's document dates never overlap a journal).
-    if (s.kind === 'gl_transactions') {
+    // U-266: journal files only (an open-item file's document dates never overlap a journal); U-274: SDK packages too.
+    if (JOURNAL_SESSION_KINDS.includes(s.kind)) {
       await assertNoCommittedOverlap(ex, tenantId, companyId, s.sourceSystem, s.dateFrom, s.dateTo, ids);
     }
   }
@@ -447,8 +451,20 @@ export interface CreateBatchInput {
 export async function createBatch(tenantId: string, companyId: string, userId: string, input: CreateBatchInput): Promise<BatchDto> {
   const ids = Array.from(new Set(input.sessionIds));
   const options = input.options ?? {};
+  // U-274: a qbd_sdk batch starts with no sessions; its package is staged (stageChunk). The schema refuses
+  // sessionIds for it and packageSha256 elsewhere; checked here too for callers that skip the schema.
+  if (input.kind === 'qbd_sdk') {
+    if (ids.length > 0 || !options.packageSha256) {
+      throw AppError.badRequest('A QuickBooks Desktop SDK import takes its package hash and no uploaded files.', 'IMPORT_BATCH_KIND_MISMATCH');
+    }
+    if (input.sourceSystem !== 'quickbooks_desktop') {
+      throw AppError.badRequest('A QuickBooks Desktop SDK import comes from QuickBooks Desktop.', 'IMPORT_SOURCE_MISMATCH');
+    }
+  } else if (ids.length === 0 || options.packageSha256 !== undefined) {
+    throw AppError.badRequest('An import groups one or more uploaded files.', 'IMPORT_BATCH_KIND_MISMATCH');
+  }
   return await db.transaction(async (tx) => {
-    const sessions = await tx.select().from(importSessions).where(and(
+    const sessions = ids.length === 0 ? [] : await tx.select().from(importSessions).where(and(
       eq(importSessions.tenantId, tenantId), eq(importSessions.companyId, companyId), inArray(importSessions.id, ids),
     )).orderBy(asc(importSessions.id)).for('update');
     if (sessions.length !== ids.length) throw AppError.notFound('Import session not found.');
@@ -465,6 +481,8 @@ export async function createBatch(tenantId: string, companyId: string, userId: s
       }
     }
     await assertSessionsImportable(tx, tenantId, companyId, sessions);
+    // U-274: a package a committed batch holds is refused before anything is staged.
+    if (options.packageSha256) await assertNotAlreadyCommitted(tx, tenantId, companyId, options.packageSha256);
     if (options.fiscalYearStartMonth !== undefined && !(await isCompanyEmpty(tx, tenantId, companyId))) {
       throw AppError.conflict('The fiscal year can only be set by an import into a company with no transactions.', 'IMPORT_FISCAL_YEAR_LOCKED');
     }
@@ -477,9 +495,126 @@ export async function createBatch(tenantId: string, companyId: string, userId: s
       historyFrom: options.historyFrom ?? null,
       createdBy: userId,
     }).returning();
-    await tx.update(importSessions).set({ batchId: b!.id, updatedAt: new Date() }).where(inArray(importSessions.id, ids));
+    if (ids.length > 0) {
+      await tx.update(importSessions).set({ batchId: b!.id, updatedAt: new Date() }).where(inArray(importSessions.id, ids));
+    }
     const after = await loadSessions(tx, b!.id);
     return toBatchDto(b!, after, await computeDateCheck(tx, after, options));
+  });
+}
+
+// ── Stage (U-274, imports-sdk-v1) ─────────────────────────────────
+
+export interface StageChunkInput {
+  seq: number;
+  sha256: string;
+  part: { type: 'lists' | 'txns' | 'links' | 'controls'; rows: Array<Record<string, unknown>> };
+}
+
+export interface StageChunkResult {
+  batchId: string;
+  sessionId: string;
+  seq: number;
+  /** True when this (batch, seq) already held the same chunk: nothing changed. */
+  duplicate: boolean;
+  package: { chunks: number; rowCount: number; dateFrom: string | null; dateTo: string | null };
+}
+
+/** The most bytes one staged chunk may hold (its canonical JSON). */
+export const STAGE_CHUNK_MAX_BYTES = 2 * 1024 * 1024;
+
+/** What import_rows.data holds for a staged chunk (row_no = seq). */
+interface StagedChunk {
+  type: StageChunkInput['part']['type'];
+  sha256: string;
+  /** SHA-256 of the chunk's canonical JSON, computed here: a resend is the same chunk only when both hashes match. */
+  digest: string;
+  dateFrom: string | null;
+  dateTo: string | null;
+  rows: Array<Record<string, unknown>>;
+}
+
+/**
+ * U-274: stages one chunk of a qbd_sdk batch's package into import_rows
+ * (row_no = seq) under the batch's package session, made on the first chunk
+ * (kind qbd_sdk_package, row_hash = the package SHA-256, so a committed
+ * package is refused as a re-import). Under the batch row lock, so it is
+ * serialised with other chunks and with the commit claim. The same (batch,
+ * seq) with the same chunk answers again (duplicate); another chunk under a
+ * used seq is 409 IMPORT_STAGE_CONFLICT. The package's date range (txns rows'
+ * dates) is kept on the session and checked against committed journals and
+ * packages (409 IMPORT_PERIOD_OVERLAP) as each chunk arrives.
+ */
+export async function stageChunk(
+  tenantId: string, companyId: string, userId: string, batchId: string, input: StageChunkInput,
+): Promise<StageChunkResult> {
+  const digest = crypto.createHash('sha256').update(canonicalJson(input.part), 'utf8').digest('hex');
+  const bytes = Buffer.byteLength(JSON.stringify(input.part), 'utf8');
+  if (bytes > STAGE_CHUNK_MAX_BYTES) {
+    throw new AppError(413, `A staged chunk may hold at most ${STAGE_CHUNK_MAX_BYTES} bytes; send smaller chunks.`,
+      'IMPORT_STAGE_TOO_LARGE', { seq: input.seq, bytes, maxBytes: STAGE_CHUNK_MAX_BYTES });
+  }
+  let dateFrom: string | null = null;
+  let dateTo: string | null = null;
+  if (input.part.type === 'txns') {
+    for (const r of input.part.rows) {
+      const d = r['date'] as string;
+      if (dateFrom === null || d < dateFrom) dateFrom = d;
+      if (dateTo === null || d > dateTo) dateTo = d;
+    }
+  }
+  return await db.transaction(async (tx) => {
+    const b = await loadBatch(tx, tenantId, companyId, batchId, true);
+    if (b.kind !== 'qbd_sdk') {
+      throw AppError.conflict('Only a QuickBooks Desktop SDK import takes staged chunks.', 'IMPORT_BATCH_KIND_MISMATCH',
+        { batchId, kind: b.kind });
+    }
+    if (b.status !== 'draft' && b.status !== 'failed') {
+      throw AppError.conflict(`This import is ${b.status}; it takes no more chunks.`, 'IMPORT_BATCH_NOT_DRAFT', { batchId, status: b.status });
+    }
+    const packageSha256 = ((b.options as BatchOptions | null) ?? {}).packageSha256 ?? null;
+    if (!packageSha256) throw AppError.conflict('This import has no package hash.', 'IMPORT_BATCH_KIND_MISMATCH', { batchId });
+    await assertNotAlreadyCommitted(tx, tenantId, companyId, packageSha256);
+    let [s] = await tx.select().from(importSessions)
+      .where(and(eq(importSessions.batchId, batchId), eq(importSessions.kind, QBD_SDK_PACKAGE_KIND))).limit(1).for('update');
+    if (!s) {
+      [s] = await tx.insert(importSessions).values({
+        tenantId, companyId, kind: QBD_SDK_PACKAGE_KIND, sourceSystem: b.sourceSystem, status: 'uploaded',
+        originalFilename: 'QuickBooks Desktop package', fileHash: packageSha256, rowHash: packageSha256, role: 'post',
+        batchId, createdBy: userId, rowCount: 0, errorCount: 0,
+      }).returning();
+    }
+    const session = s!;
+    const data: StagedChunk = { type: input.part.type, sha256: input.sha256, digest, dateFrom, dateTo, rows: input.part.rows };
+    const inserted = await tx.insert(importRows).values({ sessionId: session.id, rowNo: input.seq, data: data as never })
+      .onConflictDoNothing().returning({ rowNo: importRows.rowNo });
+    let duplicate = false;
+    if (inserted.length === 0) {
+      const [held] = await tx.select({ data: importRows.data }).from(importRows)
+        .where(and(eq(importRows.sessionId, session.id), eq(importRows.rowNo, input.seq)));
+      const prev = held?.data as Partial<StagedChunk> | undefined;
+      if (!prev || prev.sha256 !== input.sha256 || prev.digest !== digest) {
+        throw AppError.conflict(`Chunk ${input.seq} of this import was already staged with other content.`, 'IMPORT_STAGE_CONFLICT',
+          { batchId, seq: input.seq });
+      }
+      duplicate = true;
+    }
+    let current = session;
+    if (!duplicate) {
+      const from = dateFrom && (!session.dateFrom || dateFrom < session.dateFrom) ? dateFrom : session.dateFrom;
+      const to = dateTo && (!session.dateTo || dateTo > session.dateTo) ? dateTo : session.dateTo;
+      [current] = await tx.update(importSessions).set({
+        rowCount: session.rowCount + input.part.rows.length, dateFrom: from, dateTo: to, updatedAt: new Date(),
+      }).where(eq(importSessions.id, session.id)).returning() as [SessionRow];
+      // The package's dates against committed journals and packages, as each chunk widens them.
+      await assertNoCommittedOverlap(tx, tenantId, companyId, current.sourceSystem, current.dateFrom, current.dateTo, [current.id]);
+      await tx.update(importBatches).set({ updatedAt: new Date() }).where(eq(importBatches.id, batchId));
+    }
+    const [n] = await tx.select({ n: sql<number>`count(*)::int` }).from(importRows).where(eq(importRows.sessionId, current.id));
+    return {
+      batchId, sessionId: current.id, seq: input.seq, duplicate,
+      package: { chunks: n?.n ?? 0, rowCount: current.rowCount, dateFrom: current.dateFrom, dateTo: current.dateTo },
+    };
   });
 }
 
@@ -577,7 +712,9 @@ function earliestPostingDate(sessions: SessionRow[], historyFrom?: string): stri
         // U-268: spreadsheet documents post on their own dates too.
         : s.kind === 'open_invoices' || s.kind === 'unpaid_bills' || s.kind === 'transactions' ? s.dateFrom
           // U-265: opening stock is dated the valuation's report date.
-          : s.kind === 'inventory_valuation' && s.rowCount > 0 ? s.reportDate : null;
+          : s.kind === 'inventory_valuation' && s.rowCount > 0 ? s.reportDate
+            // U-274: a staged SDK package posts from its first transaction date.
+            : s.kind === QBD_SDK_PACKAGE_KIND ? s.dateFrom : null;
     if (d && (min === null || d < min)) min = d;
   }
   return min;
@@ -641,6 +778,12 @@ async function precheckCommit(tenantId: string, companyId: string, b: BatchRow, 
   }
   assertNoBlockingErrors(sessions.filter((s) => s.role === 'post'));
   await assertSessionsImportable(db, tenantId, companyId, sessions);
+  if (b.kind === 'qbd_sdk') {
+    // U-274 stages a package; posting it is U-276 (imports-historical-v1). Until then the commit is refused
+    // before the 202 rather than marking a package committed with nothing posted.
+    throw AppError.unprocessableEntity('This engine can stage a QuickBooks Desktop SDK package but can not post it yet.',
+      'IMPORT_KIND_NOT_POSTABLE', { batchId: b.id, kind: b.kind });
+  }
   await assertInventoryReady(tenantId, companyId, sessions);
   const options = (b.options as BatchOptions | null) ?? {};
   await assertBatchDates(db, sessions, options);

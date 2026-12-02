@@ -2178,4 +2178,20 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * connection, whose rule list holds its company's and shared rules.
    */
   'mcp-accept-guard-v2',
+  /**
+   * U-274 (ClientLedger P35.1; migration 0297). QuickBooks Desktop SDK packages as import batches. POST /imports/batches
+   * takes kind qbd_sdk (sourceSystem quickbooks_desktop, no sessionIds, options.packageSha256 required; other kinds may
+   * not send it). POST /imports/batches/:id/stage {seq (0..1,000,000), sha256, part {type lists|txns|links|controls,
+   * rows (1-500 objects; txns rows carry date YYYY-MM-DD)}} -> {batchId, sessionId, seq, duplicate, package {chunks,
+   * rowCount, dateFrom, dateTo}} stages a chunk with no file upload into import_rows (row_no = seq) under the batch's
+   * package session (kind qbd_sdk_package, made by the first chunk, row_hash = packageSha256); a resend of the same seq
+   * with the same chunk (client sha256 and the engine's canonical-JSON digest) is answered again with duplicate true,
+   * another chunk under a used seq is 409 IMPORT_STAGE_CONFLICT; 409 IMPORT_BATCH_KIND_MISMATCH, IMPORT_BATCH_NOT_DRAFT,
+   * IMPORT_ALREADY_COMMITTED (create, stage and commit: a committed batch holds the package; undo frees it); 413
+   * IMPORT_STAGE_TOO_LARGE above 2 MB. The package's date range counts as a journal file's: 409 IMPORT_PERIOD_OVERLAP
+   * against committed journal files and packages (both ways, also at upload), and the commit's closing-date check starts
+   * at its first date. Batch session kind may be qbd_sdk_package. The commit of a qbd_sdk batch is refused before the
+   * 202 with 422 IMPORT_KIND_NOT_POSTABLE until the historical posting capability (imports-historical-v1) is advertised.
+   */
+  'imports-sdk-v1',
 ];
