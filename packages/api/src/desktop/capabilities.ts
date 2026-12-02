@@ -2192,6 +2192,8 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * against committed journal files and packages (both ways, also at upload), and the commit's closing-date check starts
    * at its first date. Batch session kind may be qbd_sdk_package. The commit of a qbd_sdk batch is refused before the
    * 202 with 422 IMPORT_KIND_NOT_POSTABLE until the historical posting capability (imports-historical-v1) is advertised.
+   * GET /imports/company-state?asOf&excludeBatchId -> {asOf, latestPostingDate, balanceSheetNonZero}: the company's
+   * posted books outside a batch (a P31 conversion registers no journal dates), for an import's preflight.
    */
   'imports-sdk-v1',
 ];

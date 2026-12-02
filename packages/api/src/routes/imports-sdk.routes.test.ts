@@ -273,6 +273,30 @@ describe('qbd_sdk batches (U-274)', () => {
     expect([over.status, over.json['error'].code]).toEqual([409, 'IMPORT_PERIOD_OVERLAP']);
   });
 
+  it('GET /imports/company-state shows books a conversion left (no journal dates), with and without that batch', async () => {
+    const empty = await get('/company-state?asOf=2024-12-31');
+    expect(empty.json).toEqual({ asOf: '2024-12-31', latestPostingDate: null, balanceSheetNonZero: false });
+    const s = await uploadSet(c);
+    const conv = await post('/batches', { sourceSystem: 'accounting_power', kind: 'conversion', sessionIds: [s.coa, s.vendors, s.tb, s.gl] });
+    const id = conv.json['batch'].id as string;
+    expect((await post(`/batches/${id}/commit`, { backupRef: 'b.clb' }, { 'Idempotency-Key': key() })).status).toBe(202);
+    await batchService.__batchJobs.last;
+    // Opening balances 2024-12-31, journal 2025-01..03.
+    expect((await get('/company-state?asOf=2024-12-31')).json).toEqual({
+      asOf: '2024-12-31', latestPostingDate: '2025-03-15', balanceSheetNonZero: true,
+    });
+    expect((await get('/company-state?asOf=2024-12-30')).json['balanceSheetNonZero']).toBe(false);
+    expect((await get('/company-state')).json).toEqual({ asOf: null, latestPostingDate: '2025-03-15', balanceSheetNonZero: null });
+    expect((await get(`/company-state?asOf=2025-12-31&excludeBatchId=${id}`)).json).toEqual({
+      asOf: '2025-12-31', latestPostingDate: null, balanceSheetNonZero: false,
+    });
+    // Another company of the tenant sees none of it.
+    const other = await h.secondCompany(c);
+    const there = await h.request('GET', '/api/v1/imports/company-state?asOf=2025-12-31', c.token, undefined, other);
+    expect(there.json).toEqual({ asOf: '2025-12-31', latestPostingDate: null, balanceSheetNonZero: false });
+    expect((await get('/company-state?asOf=2025-13-01')).status).toBe(400);
+  });
+
   it('discarding the package session leaves an empty draft that can be staged again', async () => {
     const b = await createSdkBatch();
     const r = await stage(b['id'], 0, listsPart);

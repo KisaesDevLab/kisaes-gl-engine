@@ -36,6 +36,7 @@ import {
   importBatchTransactionsQuerySchema,
   importSessionKindSchema,
   importStageSchema,
+  importCompanyStateQuerySchema,
 } from '@kis-books/shared';
 import { validate } from '../middleware/validate.js';
 import { describe } from '../middleware/describe.js';
@@ -265,6 +266,23 @@ importsRouter.get('/batches/:id', describe({
 }), async (req, res) => {
   const id = uuidParam.parse(req.params['id']);
   res.json(await batchService.getBatch(req.tenantId, req.companyId, id));
+});
+
+importsRouter.get('/company-state', describe({
+  summary: 'The company\'s books outside an import, for its preflight (imports-sdk-v1)',
+  description: 'U-274. {asOf, latestPostingDate, balanceSheetNonZero}: the latest date of a posted transaction of the '
+    + 'company (company-less ones count too), every source, without the postings of excludeBatchId when given (null: '
+    + 'none); with asOf, whether any asset, liability or equity account has a non-zero balance on asOf from those '
+    + 'postings (null without asOf). A preflight uses it to refuse a whole history over books that already exist '
+    + '(a P31 conversion registers no journal dates, so the overlap refusal alone can not see it).',
+  tags: ['Imports'],
+  query: importCompanyStateQuerySchema,
+  response: z.object({
+    asOf: z.string().nullable(), latestPostingDate: z.string().nullable(), balanceSheetNonZero: z.boolean().nullable(),
+  }),
+}), async (req, res) => {
+  const q = importCompanyStateQuerySchema.parse(req.query);
+  res.json(await batchService.companyPostingState(req.tenantId, req.companyId, q));
 });
 
 importsRouter.post('/batches/:id/stage', validate(importStageSchema), describe({

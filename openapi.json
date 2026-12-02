@@ -44773,6 +44773,86 @@
         "x-stale": "n-a"
       }
     },
+    "/api/v1/imports/company-state": {
+      "get": {
+        "description": "U-274. {asOf, latestPostingDate, balanceSheetNonZero}: the latest date of a posted transaction of the company (company-less ones count too), every source, without the postings of excludeBatchId when given (null: none); with asOf, whether any asset, liability or equity account has a non-zero balance on asOf from those postings (null without asOf). A preflight uses it to refuse a whole history over books that already exist (a P31 conversion registers no journal dates, so the overlap refusal alone can not see it).",
+        "operationId": "get_api_v1_imports_company_state",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "asOf",
+            "required": false,
+            "schema": {
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "excludeBatchId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "asOf": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "balanceSheetNonZero": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "latestPostingDate": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "asOf",
+                    "latestPostingDate",
+                    "balanceSheetNonZero"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "The company's books outside an import, for its preflight (imports-sdk-v1)",
+        "tags": [
+          "Imports"
+        ],
+        "x-lan": "workstation"
+      }
+    },
     "/api/v1/imports/sample/{kind}": {
       "get": {
         "operationId": "get_api_v1_imports_sample_by_kind",

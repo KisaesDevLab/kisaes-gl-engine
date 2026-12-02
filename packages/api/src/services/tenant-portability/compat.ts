@@ -89,6 +89,8 @@ export const WIDENED_CHECKS: Record<string, { widenedIn: number }> = {
   'report_definitions.report_definitions_kind_check': { widenedIn: 277 },
   // U-297 (0292): users.user_type adds 'agent' (an AI connection).
   'users.users_user_type_check': { widenedIn: 293 },
+  // U-274 (0297): import_batches.kind adds 'qbd_sdk'.
+  'import_batches.import_batches_kind_chk': { widenedIn: 298 },
 };
 
 export interface TableCompat {

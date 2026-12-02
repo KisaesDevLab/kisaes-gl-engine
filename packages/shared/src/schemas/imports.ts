@@ -144,6 +144,17 @@ export const importBatchCreateSchema = z.object({
   }
 });
 
+/**
+ * U-274: GET /imports/company-state, what an import's preflight needs to know about the company's books outside
+ * the import: the latest posting date, and whether any balance-sheet account is non-zero on or before asOf.
+ */
+export const importCompanyStateQuerySchema = z.object({
+  asOf: isoDate.refine((d) => !Number.isNaN(Date.parse(`${d}T00:00:00Z`))
+    && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d, 'Not a calendar date').optional(),
+  /** Leave this batch's own postings out (its id; one of the company's batches or none). */
+  excludeBatchId: z.string().uuid().optional(),
+});
+
 /** U-274: the parts of a staged package, in the order they are usually sent. */
 export const importStagePartTypeSchema = z.enum(['lists', 'txns', 'links', 'controls']);
 

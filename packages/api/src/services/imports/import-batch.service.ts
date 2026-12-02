@@ -618,6 +618,50 @@ export async function stageChunk(
   });
 }
 
+// ── Company state for a preflight (U-274) ─────────────────────────
+
+export interface CompanyPostingState {
+  asOf: string | null;
+  /** The latest date of a posted transaction of the company (or company-less), outside excludeBatchId; null: none. */
+  latestPostingDate: string | null;
+  /** With asOf: whether any asset, liability or equity account has a non-zero balance on asOf from those postings. */
+  balanceSheetNonZero: boolean | null;
+}
+
+/**
+ * U-274: what an import's preflight needs before staging a whole history into
+ * a company that already has books (a P31 conversion registers no journal
+ * dates, so the overlap refusal alone can not see it): the latest posting
+ * date and whether the balance sheet is non-zero on a date. Posted
+ * transactions of the company (and company-less ones), every source,
+ * optionally without one batch's own postings. Exact sums, no rounding.
+ */
+export async function companyPostingState(
+  tenantId: string, companyId: string, q: { asOf?: string; excludeBatchId?: string },
+): Promise<CompanyPostingState> {
+  const excl = q.excludeBatchId ? sql`AND t.import_batch_id IS DISTINCT FROM ${q.excludeBatchId}::uuid` : sql``;
+  const scope = sql`t.tenant_id = ${tenantId} AND (t.company_id = ${companyId} OR t.company_id IS NULL) AND t.status = 'posted'`;
+  const latest = await db.execute(sql`SELECT max(t.txn_date)::text AS d FROM transactions t WHERE ${scope} ${excl}`);
+  let balanceSheetNonZero: boolean | null = null;
+  if (q.asOf) {
+    const r = await db.execute(sql`
+      SELECT EXISTS (
+        SELECT 1 FROM journal_lines jl
+        JOIN transactions t ON t.id = jl.transaction_id AND t.tenant_id = jl.tenant_id
+        JOIN accounts a ON a.id = jl.account_id AND a.tenant_id = jl.tenant_id
+        WHERE jl.tenant_id = ${tenantId} AND ${scope} ${excl} AND t.txn_date <= ${q.asOf}::date
+          AND a.account_type IN ('asset', 'liability', 'equity')
+        GROUP BY jl.account_id HAVING SUM(jl.debit - jl.credit) <> 0
+      ) AS nz`);
+    balanceSheetNonZero = (r.rows as Array<{ nz: boolean }>)[0]?.nz === true;
+  }
+  return {
+    asOf: q.asOf ?? null,
+    latestPostingDate: (latest.rows as Array<{ d: string | null }>)[0]?.d ?? null,
+    balanceSheetNonZero,
+  };
+}
+
 // ── Read ──────────────────────────────────────────────────────────
 
 export async function getBatch(tenantId: string, companyId: string, id: string): Promise<{
