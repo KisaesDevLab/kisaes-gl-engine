@@ -10,6 +10,7 @@ import { AppError } from '../utils/errors.js';
 import { z } from 'zod';
 import { createTagSchema, updateTagSchema, mergeTagsSchema, createTagGroupSchema, updateTagGroupSchema, transactionTagsSchema, bulkTagSchema, createSavedFilterSchema } from '@kis-books/shared';
 import { authenticate } from '../middleware/auth.js';
+import { importFenceForTenantLists } from '../middleware/company.js';
 import { requireResource } from '../middleware/permission.js';
 import { validate } from '../middleware/validate.js';
 import { idempotent } from '../middleware/idempotent.js';
@@ -21,6 +22,7 @@ import { isAgentPrincipal } from '../services/principal-context.js';
 
 export const tagsRouter = Router();
 tagsRouter.use(authenticate);
+tagsRouter.use(importFenceForTenantLists); // U-310
 tagsRouter.use(requireResource('tags'));
 
 // OpenAPI documentation for the tag routes (U-04 describe()).

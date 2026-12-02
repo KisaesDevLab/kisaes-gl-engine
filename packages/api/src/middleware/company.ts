@@ -49,6 +49,18 @@ async function assertNoImportRunningForRequest(req: Request): Promise<void> {
 const IMPORTS_ROUTES = /^\/api\/v1\/imports(\/|$)/;
 
 /**
+ * U-310: the fence for the tenant-wide lists an import writes (accounts,
+ * contacts, tags), whose create, import, merge and bulk routes take no
+ * company: a write is 409 IMPORT_RUNNING while an import batch of any company
+ * of the tenant is committing or undoing. Mount after authenticate.
+ */
+export async function importFenceForTenantLists(req: Request, _res: Response, next: NextFunction) {
+  const path = `${req.baseUrl ?? ''}${req.path}`;
+  if (req.tenantId && drainCounts(req.method, path)) await assertNoImportRunning(db, req.tenantId, null);
+  next();
+}
+
+/**
  * The request's company exactly as companyContext picks it (X-Company-Id or
  * `_company`, else the tenant's first company the user is not excluded
  * from); throws as companyContext does. For checks that run before

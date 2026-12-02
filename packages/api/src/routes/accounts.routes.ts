@@ -11,7 +11,7 @@ import { createAccountSchema, updateAccountSchema, accountFiltersSchema, mergeAc
 import { authenticate } from '../middleware/auth.js';
 import { requireResource, resolvePermissionsForRequest } from '../middleware/permission.js';
 import { requireTenantCapability } from '../middleware/firm-capabilities.js';
-import { companyContext } from '../middleware/company.js';
+import { companyContext, importFenceForTenantLists } from '../middleware/company.js';
 import { db } from '../db/index.js';
 import { firms, firmUsers, tenantFirmAssignments } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
@@ -26,6 +26,7 @@ import { parseLimit, parseOffset } from '../utils/pagination.js';
 
 export const accountsRouter = Router();
 accountsRouter.use(authenticate);
+accountsRouter.use(importFenceForTenantLists); // U-310
 
 // Creating an account (the "+ Add" in every account dropdown) is open to
 // the firm that keeps these books, whatever the member's role — firm staff

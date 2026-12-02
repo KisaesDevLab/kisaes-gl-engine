@@ -17,6 +17,8 @@ import { db } from '../db/index.js';
 import { importBatches, importSessions, transactions, accounts } from '../db/schema/index.js';
 import { importsRouter } from './imports.routes.js';
 import { transactionsRouter } from './transactions.routes.js';
+import { accountsRouter } from './accounts.routes.js';
+import { tagsRouter } from './tags.routes.js';
 import * as batchService from '../services/imports/import-batch.service.js';
 import * as ledger from '../services/ledger.service.js';
 import { runWithPrincipal } from '../services/principal-context.js';
@@ -30,7 +32,10 @@ let c: Co;
 
 beforeEach(async () => {
   h.extraCleanup = [cleanImports];
-  await h.start([['/api/v1/imports', importsRouter], ['/api/v1/transactions', transactionsRouter]]);
+  await h.start([
+    ['/api/v1/imports', importsRouter], ['/api/v1/transactions', transactionsRouter],
+    ['/api/v1/accounts', accountsRouter], ['/api/v1/tags', tagsRouter],
+  ]);
   c = await h.company();
 });
 afterEach(async () => {
@@ -120,6 +125,11 @@ async function fencedWhileHeld(b: string) {
       expect([r.status, r.json['error']?.code], JSON.stringify(r.json)).toEqual([409, 'IMPORT_RUNNING']);
       expect(r.json['error'].details).toMatchObject({ batchId: b, status: 'committing' });
     }
+    // The tenant-wide lists the import writes (no company on these routes): refused the same way.
+    const acct = await h.request('POST', '/api/v1/accounts', c.token, { name: 'Fence test', accountType: 'expense' });
+    expect([acct.status, acct.json['error']?.code], JSON.stringify(acct.json)).toEqual([409, 'IMPORT_RUNNING']);
+    const tag = await h.request('POST', '/api/v1/tags', c.token, { name: 'Fence tag' });
+    expect([tag.status, tag.json['error']?.code], JSON.stringify(tag.json)).toEqual([409, 'IMPORT_RUNNING']);
     // In process (a scheduled job, a recurring run): refused the same way.
     await expect(entryInProcess()).rejects.toMatchObject({ code: 'IMPORT_RUNNING' });
     // Reads are never refused.
