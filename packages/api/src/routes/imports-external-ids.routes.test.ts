@@ -174,7 +174,7 @@ describe('import external ids (U-275)', () => {
     // U-310: a qbd_sdk batch is created and staged only while the company has no transactions.
     const a = (await sdk(hex(), 'qbw-file-1')).json['batch'].id as string;
     const draft = (await sdk(hex(), 'qbw-file-1')).json['batch'].id as string; // made before A is committed
-    const part = { type: 'lists', rows: [{ sourceId: 'L1' }] };
+    const part = { type: 'lists', rows: [{ kind: 'terms', sourceType: 'Terms', sourceId: 'L1', name: 'Net 30', dateDriven: false, active: true }] };
     const sha = crypto.createHash('sha256').update(JSON.stringify(part)).digest('hex');
     expect((await post(`/batches/${draft}/stage`, { seq: 0, sha256: sha, part })).status).toBe(200);
     const p31 = await committedBatch();

@@ -41831,6 +41831,64 @@
       }
     },
     "/api/v1/imports/batches/{id}": {
+      "delete": {
+        "description": "U-310. A kind qbd_sdk batch that is draft or failed is deleted with its package session and every staged chunk, in one transaction (nothing it staged was posted, so the books do not change); one audit row. 200 {batchId, deleted: true}. 409 IMPORT_BATCH_KIND_MISMATCH {kind} for another batch kind (delete its uploaded files with DELETE /imports/:id); 409 IMPORT_BATCH_NOT_DRAFT {status} once committing, committed, undoing or undone; 404 when the batch is not in this company. Owner or super admin only (403 IMPORT_ADMIN_REQUIRED).",
+        "operationId": "delete_api_v1_imports_batches_by_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "batchId": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "deleted": {
+                      "const": true,
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "batchId",
+                    "deleted"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Delete a draft or failed QuickBooks Desktop SDK import (imports-historical-v1)",
+        "tags": [
+          "Imports"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      },
       "get": {
         "description": "progress {step, done, total} while the batch is committing or undoing (else null); error {code, message, status?, rowNumber?, sessionId?} when it failed (nothing was posted). 404 when not in this company.",
         "operationId": "get_api_v1_imports_batches_by_id",
@@ -42674,7 +42732,7 @@
     },
     "/api/v1/imports/batches/{id}/stage": {
       "post": {
-        "description": "U-274. Adds one chunk {seq, sha256, part {type lists|txns|links|controls, rows (1-500 objects)}} to a qbd_sdk batch (draft or failed), with no file upload; the first chunk makes the batch's package session (kind qbd_sdk_package, its row hash the batch's options.packageSha256). seq numbers the chunk in the package (0-based, any order); sha256 is the client's hash of the chunk. A resend of the same seq with the same chunk answers again with duplicate true and changes nothing; another chunk under a used seq is 409 IMPORT_STAGE_CONFLICT {batchId, seq}. txns rows carry date (YYYY-MM-DD); the package keeps the first and last date, refused when they overlap a journal file or package a committed batch holds (409 IMPORT_PERIOD_OVERLAP {batchId, sessionId, from, to}), and the commit's closing-date check starts at the first. 409 IMPORT_BATCH_KIND_MISMATCH for another batch kind; 409 IMPORT_BATCH_NOT_DRAFT once committing, committed or undone; 409 IMPORT_ALREADY_COMMITTED when a committed batch holds the package; 413 IMPORT_STAGE_TOO_LARGE {seq, bytes, maxBytes} above 2 MB; 404 when the batch is not in this company. Money inside rows is exact decimal strings. Committing a qbd_sdk batch is refused before the 202 with 422 IMPORT_KIND_NOT_POSTABLE until the engine advertises the posting capability; DELETE /imports/:sessionId on the package session discards what was staged. U-310 (imports-fence-v1): 409 IMPORT_COMPANY_NOT_EMPTY at every chunk when the company already holds a transaction (whatever its status); the chunk is not kept.",
+        "description": "U-274. Adds one chunk {seq, sha256, part {type lists|txns|links|controls, rows (1-500 objects)}} to a qbd_sdk batch (draft or failed), with no file upload; the first chunk makes the batch's package session (kind qbd_sdk_package, its row hash the batch's options.packageSha256). seq numbers the chunk in the package (0-based, any order); sha256 is the client's hash of the chunk. A resend of the same seq with the same chunk answers again with duplicate true and changes nothing; another chunk under a used seq is 409 IMPORT_STAGE_CONFLICT {batchId, seq}. txns rows carry date (YYYY-MM-DD); the package keeps the first and last date, refused when they overlap a journal file or package a committed batch holds (409 IMPORT_PERIOD_OVERLAP {batchId, sessionId, from, to}), and the commit's closing-date check starts at the first. 409 IMPORT_BATCH_KIND_MISMATCH for another batch kind; 409 IMPORT_BATCH_NOT_DRAFT once committing, committed or undone; 409 IMPORT_ALREADY_COMMITTED when a committed batch holds the package; 413 IMPORT_STAGE_TOO_LARGE {seq, bytes, maxBytes} above 2 MB; 404 when the batch is not in this company. Money inside rows is exact decimal strings. U-276 (imports-historical-v1): every row is checked against its part's strict row shape (this body's schema: lists, txns, links, controls; unknown keys refused, amounts as decimal strings with at most 4 places, dates YYYY-MM-DD, ids and refs as capped strings): 422 IMPORT_STAGE_ROW_INVALID {seq, partType, errors [{index, path, code, message}] (up to 100), errorCount}, and nothing of the chunk is kept. DELETE /imports/batches/:id discards a draft or failed package. U-310 (imports-fence-v1): 409 IMPORT_COMPANY_NOT_EMPTY at every chunk when the company already holds a transaction (whatever its status); the chunk is not kept.",
         "operationId": "post_api_v1_imports_batches_by_id_stage",
         "parameters": [
           {
@@ -42693,32 +42751,1018 @@
                 "additionalProperties": false,
                 "properties": {
                   "part": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "rows": {
-                        "items": {
-                          "additionalProperties": {},
-                          "type": "object"
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "rows": {
+                            "items": {
+                              "anyOf": [
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "accountType": {
+                                      "enum": [
+                                        "asset",
+                                        "liability",
+                                        "equity",
+                                        "revenue",
+                                        "cogs",
+                                        "expense",
+                                        "other_revenue",
+                                        "other_expense"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "active": {
+                                      "type": "boolean"
+                                    },
+                                    "fullName": {
+                                      "maxLength": 1000,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "const": "account",
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "maxLength": 255,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "number": {
+                                      "maxLength": 20,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "parentRef": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "qbSpecialType": {
+                                      "maxLength": 60,
+                                      "type": "string"
+                                    },
+                                    "qbType": {
+                                      "maxLength": 60,
+                                      "type": "string"
+                                    },
+                                    "sourceId": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "sourceType": {
+                                      "maxLength": 40,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "systemRole": {
+                                      "enum": [
+                                        "accounts_receivable",
+                                        "accounts_payable",
+                                        "retained_earnings",
+                                        "sales_tax_payable",
+                                        "payments_clearing"
+                                      ],
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "sourceType",
+                                    "sourceId",
+                                    "active",
+                                    "name",
+                                    "fullName",
+                                    "accountType",
+                                    "qbType"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "active": {
+                                      "type": "boolean"
+                                    },
+                                    "kind": {
+                                      "const": "tag_group",
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "sourceId": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "sourceType": {
+                                      "maxLength": 40,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "sourceType",
+                                    "sourceId",
+                                    "active",
+                                    "name"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "active": {
+                                      "type": "boolean"
+                                    },
+                                    "groupRef": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "const": "tag",
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "sourceId": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "sourceType": {
+                                      "maxLength": 40,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "sourceType",
+                                    "sourceId",
+                                    "active",
+                                    "name",
+                                    "groupRef"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "active": {
+                                      "type": "boolean"
+                                    },
+                                    "dateDriven": {
+                                      "type": "boolean"
+                                    },
+                                    "dayOfMonthDue": {
+                                      "maximum": 31,
+                                      "minimum": 1,
+                                      "type": "integer"
+                                    },
+                                    "discountDayOfMonth": {
+                                      "maximum": 31,
+                                      "minimum": 1,
+                                      "type": "integer"
+                                    },
+                                    "discountDays": {
+                                      "maximum": 9999,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "discountPercent": {
+                                      "pattern": "^-?\\d{1,13}(\\.\\d{1,6})?$",
+                                      "type": "string"
+                                    },
+                                    "dueDays": {
+                                      "maximum": 9999,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "dueNextMonthDays": {
+                                      "maximum": 31,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "kind": {
+                                      "const": "terms",
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "maxLength": 50,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "sourceId": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "sourceType": {
+                                      "maxLength": 40,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "sourceType",
+                                    "sourceId",
+                                    "active",
+                                    "name",
+                                    "dateDriven"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "active": {
+                                      "type": "boolean"
+                                    },
+                                    "kind": {
+                                      "const": "payment_method",
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "sourceId": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "sourceType": {
+                                      "maxLength": 40,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "sourceType",
+                                    "sourceId",
+                                    "active",
+                                    "name"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "active": {
+                                      "type": "boolean"
+                                    },
+                                    "companyName": {
+                                      "maxLength": 255,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "contactType": {
+                                      "enum": [
+                                        "customer",
+                                        "vendor"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "displayName": {
+                                      "maxLength": 255,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "const": "contact",
+                                      "type": "string"
+                                    },
+                                    "sourceId": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "sourceType": {
+                                      "maxLength": 40,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "taxAgency": {
+                                      "type": "boolean"
+                                    },
+                                    "termsRef": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "sourceType",
+                                    "sourceId",
+                                    "active",
+                                    "contactType",
+                                    "displayName",
+                                    "taxAgency"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "active": {
+                                      "type": "boolean"
+                                    },
+                                    "customerRef": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "const": "job",
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "maxLength": 1000,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "sourceId": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "sourceType": {
+                                      "maxLength": 40,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "sourceType",
+                                    "sourceId",
+                                    "active",
+                                    "customerRef",
+                                    "name"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "active": {
+                                      "type": "boolean"
+                                    },
+                                    "displayName": {
+                                      "maxLength": 255,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "const": "name",
+                                      "type": "string"
+                                    },
+                                    "sourceId": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "sourceType": {
+                                      "maxLength": 40,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "sourceType",
+                                    "sourceId",
+                                    "active",
+                                    "displayName"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "active": {
+                                      "type": "boolean"
+                                    },
+                                    "agencyRef": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "const": "tax_rate",
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "ratePercent": {
+                                      "pattern": "^-?\\d{1,13}(\\.\\d{1,6})?$",
+                                      "type": "string"
+                                    },
+                                    "sourceId": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "sourceType": {
+                                      "maxLength": 40,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "sourceType",
+                                    "sourceId",
+                                    "active",
+                                    "name"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "active": {
+                                      "type": "boolean"
+                                    },
+                                    "kind": {
+                                      "const": "tax_group",
+                                      "type": "string"
+                                    },
+                                    "memberRefs": {
+                                      "items": {
+                                        "maxLength": 100,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "maxItems": 50,
+                                      "minItems": 1,
+                                      "type": "array"
+                                    },
+                                    "name": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "sourceId": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "sourceType": {
+                                      "maxLength": 40,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "sourceType",
+                                    "sourceId",
+                                    "active",
+                                    "name",
+                                    "memberRefs"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "active": {
+                                      "type": "boolean"
+                                    },
+                                    "code": {
+                                      "maxLength": 8,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "const": "tax_code",
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "sourceId": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "sourceType": {
+                                      "maxLength": 40,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "taxable": {
+                                      "type": "boolean"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "sourceType",
+                                    "sourceId",
+                                    "active",
+                                    "code",
+                                    "name",
+                                    "taxable"
+                                  ],
+                                  "type": "object"
+                                },
+                                {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "active": {
+                                      "type": "boolean"
+                                    },
+                                    "assetAccountRef": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "cogsAccountRef": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "expenseAccountRef": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "incomeAccountRef": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "itemType": {
+                                      "enum": [
+                                        "service",
+                                        "non_inventory",
+                                        "other_charge",
+                                        "discount",
+                                        "subtotal",
+                                        "inventory_part"
+                                      ],
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "const": "item",
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "maxLength": 255,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "parentRef": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "pricePercent": {
+                                      "pattern": "^-?\\d{1,13}(\\.\\d{1,6})?$",
+                                      "type": "string"
+                                    },
+                                    "purchaseCost": {
+                                      "pattern": "^-?\\d{1,13}(\\.\\d{1,6})?$",
+                                      "type": "string"
+                                    },
+                                    "qbType": {
+                                      "maxLength": 60,
+                                      "type": "string"
+                                    },
+                                    "salesPrice": {
+                                      "pattern": "^-?\\d{1,13}(\\.\\d{1,6})?$",
+                                      "type": "string"
+                                    },
+                                    "sourceId": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "sourceType": {
+                                      "maxLength": 40,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "taxCodeRef": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "sourceType",
+                                    "sourceId",
+                                    "active",
+                                    "name",
+                                    "itemType",
+                                    "qbType"
+                                  ],
+                                  "type": "object"
+                                }
+                              ]
+                            },
+                            "maxItems": 500,
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "type": {
+                            "const": "lists",
+                            "type": "string"
+                          }
                         },
-                        "maxItems": 500,
-                        "minItems": 1,
-                        "type": "array"
-                      },
-                      "type": {
-                        "enum": [
-                          "lists",
-                          "txns",
-                          "links",
-                          "controls"
+                        "required": [
+                          "type",
+                          "rows"
                         ],
-                        "type": "string"
+                        "type": "object"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "rows": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "contactRef": {
+                                  "maxLength": 100,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "date": {
+                                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                                  "type": "string"
+                                },
+                                "header": {
+                                  "additionalProperties": false,
+                                  "properties": {
+                                    "dueDate": {
+                                      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                                      "type": "string"
+                                    },
+                                    "poNumber": {
+                                      "maxLength": 50,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "salesTaxRef": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "termsRef": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "vendorInvoiceNumber": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    }
+                                  },
+                                  "type": "object"
+                                },
+                                "lines": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "accountRef": {
+                                        "maxLength": 100,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "amount": {
+                                        "pattern": "^-?\\d{1,15}(\\.\\d{1,4})?$",
+                                        "type": "string"
+                                      },
+                                      "contactRef": {
+                                        "maxLength": 100,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "description": {
+                                        "maxLength": 4000,
+                                        "type": "string"
+                                      },
+                                      "itemRef": {
+                                        "maxLength": 100,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "qty": {
+                                        "pattern": "^-?\\d{1,8}(\\.\\d{1,4})?$",
+                                        "type": "string"
+                                      },
+                                      "rate": {
+                                        "pattern": "^-?\\d{1,13}(\\.\\d{1,6})?$",
+                                        "type": "string"
+                                      },
+                                      "reconciled": {
+                                        "type": "boolean"
+                                      },
+                                      "tagRef": {
+                                        "maxLength": 100,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "taxCodeRef": {
+                                        "maxLength": 100,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "taxable": {
+                                        "type": "boolean"
+                                      }
+                                    },
+                                    "required": [
+                                      "accountRef",
+                                      "amount"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "maxItems": 5000,
+                                  "type": "array"
+                                },
+                                "memo": {
+                                  "maxLength": 4000,
+                                  "type": "string"
+                                },
+                                "number": {
+                                  "maxLength": 50,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "origType": {
+                                  "maxLength": 40,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "sourceId": {
+                                  "maxLength": 100,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "tax": {
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "agencyRef": {
+                                        "maxLength": 100,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "amount": {
+                                        "pattern": "^-?\\d{1,15}(\\.\\d{1,4})?$",
+                                        "type": "string"
+                                      },
+                                      "base": {
+                                        "pattern": "^-?\\d{1,15}(\\.\\d{1,4})?$",
+                                        "type": "string"
+                                      },
+                                      "kind": {
+                                        "enum": [
+                                          "sale",
+                                          "paid",
+                                          "adjustment"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "taxItemRef": {
+                                        "maxLength": 100,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "kind",
+                                      "taxItemRef",
+                                      "amount"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "maxItems": 200,
+                                  "type": "array"
+                                },
+                                "type": {
+                                  "enum": [
+                                    "invoice",
+                                    "credit_memo",
+                                    "cash_sale",
+                                    "customer_payment",
+                                    "deposit",
+                                    "bill",
+                                    "vendor_credit",
+                                    "bill_payment",
+                                    "journal_entry"
+                                  ],
+                                  "type": "string"
+                                },
+                                "voided": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "sourceId",
+                                "type",
+                                "origType",
+                                "date",
+                                "voided",
+                                "lines"
+                              ],
+                              "type": "object"
+                            },
+                            "maxItems": 500,
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "type": {
+                            "const": "txns",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "rows"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "rows": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "amount": {
+                                  "pattern": "^\\d{1,15}(\\.\\d{1,4})?$",
+                                  "type": "string"
+                                },
+                                "date": {
+                                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                                  "type": "string"
+                                },
+                                "discount": {
+                                  "pattern": "^\\d{1,15}(\\.\\d{1,4})?$",
+                                  "type": "string"
+                                },
+                                "discountAccountRef": {
+                                  "maxLength": 100,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "fromRef": {
+                                  "maxLength": 100,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "inRef": {
+                                  "maxLength": 100,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "kind": {
+                                  "enum": [
+                                    "ar",
+                                    "ap",
+                                    "vendor_credit",
+                                    "deposit"
+                                  ],
+                                  "type": "string"
+                                },
+                                "toRef": {
+                                  "maxLength": 100,
+                                  "minLength": 1,
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "fromRef",
+                                "toRef",
+                                "amount",
+                                "date"
+                              ],
+                              "type": "object"
+                            },
+                            "maxItems": 500,
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "type": {
+                            "const": "links",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "rows"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "rows": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "amount": {
+                                  "pattern": "^-?\\d{1,15}(\\.\\d{1,4})?$",
+                                  "type": "string"
+                                },
+                                "asOf": {
+                                  "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                                  "type": "string"
+                                },
+                                "count": {
+                                  "minimum": 0,
+                                  "type": "integer"
+                                },
+                                "key": {
+                                  "maxLength": 200,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "keyName": {
+                                  "maxLength": 1000,
+                                  "type": "string"
+                                },
+                                "kind": {
+                                  "enum": [
+                                    "trial_balance",
+                                    "ar_aging",
+                                    "ap_aging",
+                                    "inventory_valuation",
+                                    "txn_count",
+                                    "sales_tax_liability",
+                                    "open_doc",
+                                    "cash_pl",
+                                    "reconciled",
+                                    "digest"
+                                  ],
+                                  "type": "string"
+                                },
+                                "parentKey": {
+                                  "maxLength": 200,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "quantity": {
+                                  "pattern": "^-?\\d{1,8}(\\.\\d{1,4})?$",
+                                  "type": "string"
+                                },
+                                "sha256": {
+                                  "pattern": "^[0-9a-f]{64}$",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "asOf",
+                                "key"
+                              ],
+                              "type": "object"
+                            },
+                            "maxItems": 500,
+                            "minItems": 1,
+                            "type": "array"
+                          },
+                          "type": {
+                            "const": "controls",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "rows"
+                        ],
+                        "type": "object"
                       }
-                    },
-                    "required": [
-                      "type",
-                      "rows"
-                    ],
-                    "type": "object"
+                    ]
                   },
                   "seq": {
                     "maximum": 1000000,
@@ -43596,7 +44640,7 @@
     },
     "/api/v1/imports/batches/{id}/undo": {
       "post": {
-        "description": "Removes everything the batch created in ONE database transaction (a hard delete; stored balances move back exactly) and restores what it changed (accounts, the fiscal year month). Checks run before the 202: 409 IMPORT_UNDO_BLOCKED {blockers:[{kind, id, reason, target?}], blockerCount} when something imported has been used since: reconciled, deposited, payment_applied, bill_paid, credit_applied, bank_match, tax_filed, billed, used_by_other_transaction, used_by_void_transaction, edited, changed_since, inventory_used, payroll, attached or linked (the advice is to restore the backup taken before the import). Voided payment applications are removed with the batch; the voided payment stays. Then committed -> undoing and 202 {batchId}; poll GET: undone, or back to committed with error. 409 IMPORT_BATCH_NOT_COMMITTED, IMPORT_BATCH_UNDONE, IMPORT_BUSY. While undoing, every other book write of the company is 409 IMPORT_RUNNING (U-310, imports-fence-v1). Sessions become undone, their parsed rows are deleted, and the same data may be imported again. One delete audit row per removed record (before-image) and one for the batch. The job locks the accounts, contacts, items, tags and tag groups the batch created before it looks for blockers; a posting on one of those accounts that waited for the undo fails with 409 ACCOUNT_NOT_FOUND instead of leaving lines on a deleted account (P31 review). A date on or before the closing date needs closingPassword (423 TB_PERIOD_LOCKED without it, 403 CLOSING_PASSWORD_INVALID when wrong, 429 when tried too often); with no closing-date password set, staff may send confirmClosedPeriod: true instead. Checked before the 202 for the earliest date; one closing_date_override audit row per batch. Owner or super admin only (403 IMPORT_ADMIN_REQUIRED).",
+        "description": "Removes everything the batch created in ONE database transaction (a hard delete; stored balances move back exactly) and restores what it changed (accounts, the fiscal year month). Checks run before the 202: 409 IMPORT_UNDO_BLOCKED {blockers:[{kind, id, reason, target?}], blockerCount} when something imported has been used since: reconciled, deposited, payment_applied, bill_paid, credit_applied, bank_match, tax_filed, billed, used_by_other_transaction, used_by_void_transaction, edited, changed_since, inventory_used, payroll, attached or linked (the advice is to restore the backup taken before the import). Voided payment applications are removed with the batch; the voided payment stays. Then committed -> undoing and 202 {batchId}; poll GET: undone, or back to committed with error. 409 IMPORT_BATCH_NOT_COMMITTED, IMPORT_BATCH_UNDONE, IMPORT_BUSY. While undoing, every other book write of the company is 409 IMPORT_RUNNING (U-310, imports-fence-v1). Sessions become undone, their parsed rows are deleted, and the same data may be imported again. One delete audit row per removed record (before-image) and one for the batch. The job locks the accounts, contacts, items, tags and tag groups the batch created before it looks for blockers; a posting on one of those accounts that waited for the undo fails with 409 ACCOUNT_NOT_FOUND instead of leaving lines on a deleted account (P31 review). U-310 (imports-historical-v1): a kind qbd_sdk batch is never undone: 409 IMPORT_UNDO_USE_RESTORE {batchId, backupRef} (restore the backup taken before the import). A date on or before the closing date needs closingPassword (423 TB_PERIOD_LOCKED without it, 403 CLOSING_PASSWORD_INVALID when wrong, 429 when tried too often); with no closing-date password set, staff may send confirmClosedPeriod: true instead. Checked before the 202 for the earliest date; one closing_date_override audit row per batch. Owner or super admin only (403 IMPORT_ADMIN_REQUIRED).",
         "operationId": "post_api_v1_imports_batches_by_id_undo",
         "parameters": [
           {
