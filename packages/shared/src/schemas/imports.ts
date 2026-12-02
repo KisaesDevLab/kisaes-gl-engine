@@ -118,6 +118,12 @@ export const importBatchOptionsSchema = z.object({
    * the company holds is refused (409 IMPORT_ALREADY_COMMITTED) at create, stage and commit; an undo frees it.
    */
   packageSha256: sha256Hex.optional(),
+  /**
+   * U-275: kind qbd_sdk only, and required there: the source scope of the package's external ids (the QuickBooks
+   * company file it was read from). A company already holding committed transactions mapped from this scope refuses
+   * another package of it (409 IMPORT_ALREADY_COMMITTED with scope), even when re-extracted with another hash.
+   */
+  sourceScope: z.string().trim().min(1).max(200).optional(),
 }).strict();
 
 export const importBatchCreateSchema = z.object({
@@ -134,12 +140,18 @@ export const importBatchCreateSchema = z.object({
     if (!v.options?.packageSha256) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options', 'packageSha256'], message: 'Required for kind qbd_sdk.' });
     }
+    if (!v.options?.sourceScope) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options', 'sourceScope'], message: 'Required for kind qbd_sdk.' });
+    }
   } else {
     if (v.sessionIds.length < 1) {
       ctx.addIssue({ code: z.ZodIssueCode.too_small, minimum: 1, inclusive: true, type: 'array', path: ['sessionIds'], message: 'Array must contain at least 1 element(s)' });
     }
     if (v.options?.packageSha256 !== undefined) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options', 'packageSha256'], message: 'Only for kind qbd_sdk.' });
+    }
+    if (v.options?.sourceScope !== undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options', 'sourceScope'], message: 'Only for kind qbd_sdk.' });
     }
   }
 });
@@ -153,6 +165,21 @@ export const importCompanyStateQuerySchema = z.object({
     && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d, 'Not a calendar date').optional(),
   /** Leave this batch's own postings out (its id; one of the company's batches or none). */
   excludeBatchId: z.string().uuid().optional(),
+});
+
+/** U-275 (import-external-ids-v1): the kinds of record an external id maps to. */
+export const importExternalEntityKindSchema = z.enum(['account', 'contact', 'item', 'tag', 'tag_group', 'transaction']);
+
+/** U-275: GET /imports/external-ids, the company's live external id map, filtered and paged. */
+export const importExternalIdsQuerySchema = z.object({
+  sourceSystem: sourceSystemSchema.optional(),
+  sourceScope: z.string().max(200).optional(),
+  sourceType: z.string().min(1).max(40).optional(),
+  sourceId: z.string().min(1).max(100).optional(),
+  entityKind: importExternalEntityKindSchema.optional(),
+  batchId: z.string().uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(500).default(100),
+  cursor: z.string().max(1000).optional(),
 });
 
 /** U-274: the parts of a staged package, in the order they are usually sent. */

@@ -610,6 +610,10 @@ export const SOFT_REFS: Record<string, SoftRefClass> = {
   'tag_groups.import_batch_id': 'tenant-ref:import_batches',
   'transactions.import_batch_id': 'tenant-ref:import_batches',
   'import_sessions.company_id': 'tenant-ref:companies',
+  // U-275 (0298): the external id map; entity_id names the table in entity_kind (as attachments.attachable_id).
+  'import_external_ids.company_id': 'tenant-ref:companies',
+  'import_external_ids.entity_id': 'polymorphic',
+  'import_external_ids.import_batch_id': 'tenant-ref:import_batches',
   'import_sessions.created_by': 'identity',
   'invoice_templates.company_id': 'tenant-ref:companies',
   // The invoice layout an invoice prints with (U-130, migration 0246; NULL =

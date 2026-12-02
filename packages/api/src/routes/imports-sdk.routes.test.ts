@@ -39,7 +39,7 @@ const sha = (x: unknown) => crypto.createHash('sha256').update(JSON.stringify(x)
 const pkg = () => crypto.randomBytes(32).toString('hex');
 
 async function createSdkBatch(packageSha256 = pkg()) {
-  const r = await post('/batches', { sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [], options: { packageSha256 } });
+  const r = await post('/batches', { sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [], options: { packageSha256, sourceScope: 'qbw-test' } });
   expect(r.status, JSON.stringify(r.json)).toBe(201);
   return r.json['batch'] as Record<string, any>;
 }
@@ -75,7 +75,7 @@ describe('qbd_sdk batches (U-274)', () => {
   it('stages chunks with no upload under one package session; GET shows the package', async () => {
     const packageSha256 = pkg();
     const b = await createSdkBatch(packageSha256);
-    expect(b).toMatchObject({ kind: 'qbd_sdk', status: 'draft', sessions: [], options: { packageSha256 } });
+    expect(b).toMatchObject({ kind: 'qbd_sdk', status: 'draft', sessions: [], options: { packageSha256, sourceScope: 'qbw-test' } });
 
     const r0 = await stage(b['id'], 0, listsPart);
     expect(r0.status, JSON.stringify(r0.json)).toBe(200);
@@ -143,9 +143,12 @@ describe('qbd_sdk batches (U-274)', () => {
       [{ sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [coa], options: { packageSha256: pkg() } }, 'VALIDATION_ERROR'],
       [{ sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [] }, 'VALIDATION_ERROR'],
       [{ sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [], options: { packageSha256: 'ABC' } }, 'VALIDATION_ERROR'],
+      // U-275: the source scope is required for qbd_sdk, refused elsewhere.
+      [{ sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [], options: { packageSha256: pkg() } }, 'VALIDATION_ERROR'],
+      [{ sourceSystem: 'accounting_power', kind: 'conversion', sessionIds: [coa], options: { sourceScope: 'x' } }, 'VALIDATION_ERROR'],
       [{ sourceSystem: 'accounting_power', kind: 'conversion', sessionIds: [coa], options: { packageSha256: pkg() } }, 'VALIDATION_ERROR'],
       [{ sourceSystem: 'accounting_power', kind: 'conversion', sessionIds: [] }, 'VALIDATION_ERROR'],
-      [{ sourceSystem: 'generic', kind: 'qbd_sdk', sessionIds: [], options: { packageSha256: pkg() } }, 'IMPORT_SOURCE_MISMATCH'],
+      [{ sourceSystem: 'generic', kind: 'qbd_sdk', sessionIds: [], options: { packageSha256: pkg(), sourceScope: 'qbw-test' } }, 'IMPORT_SOURCE_MISMATCH'],
     ];
     for (const [body, code] of cases) {
       const r = await post('/batches', body);
@@ -228,7 +231,7 @@ describe('qbd_sdk batches (U-274)', () => {
     await stage(second['id'], 0, txnsPart(['2023-05-01']));
     await markCommitted(first['id']);
 
-    const again = await post('/batches', { sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [], options: { packageSha256 } });
+    const again = await post('/batches', { sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [], options: { packageSha256, sourceScope: 'qbw-test' } });
     expect(again.status).toBe(409);
     expect(again.json['error']).toMatchObject({ code: 'IMPORT_ALREADY_COMMITTED', details: { batchId: first['id'] } });
     const staged = await stage(second['id'], 1, listsPart);

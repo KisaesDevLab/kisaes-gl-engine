@@ -67,6 +67,11 @@ export interface CreatedSets {
   items: string[];
   tags: string[];
   tagGroups: string[];
+  /**
+   * U-275: import_external_ids rows deleted with the batch: those it wrote, and those of any batch naming a
+   * record it deletes. The map is the import's own bookkeeping: it never blocks an undo.
+   */
+  externalIds: string[];
 }
 
 /** What the batch posted, as stamped at the end of its commit (prior_values.stamps). */
@@ -93,11 +98,15 @@ export async function loadCreatedSets(ex: DbOrTx, tenantId: string, batchId: str
   // posting on one of them waits for the undo: it either committed first (the sweep sees it) or
   // finds the account gone (updateAccountBalances refuses). Contacts and items have no foreign keys;
   // the lock does not stop a posting on them.
-  return {
+  const sets = {
     txns, lines,
     accounts: await ids('accounts', lock), contacts: await ids('contacts', lock), items: await ids('items', lock),
     tags: await ids('tags', lock), tagGroups: await ids('tag_groups', lock),
   };
+  const { externalIdRowsForUndo } = await import('./import-external-ids.service.js');
+  const externalIds = await externalIdRowsForUndo(ex, tenantId, batchId,
+    [...sets.txns, ...sets.accounts, ...sets.contacts, ...sets.items, ...sets.tags, ...sets.tagGroups]);
+  return { ...sets, externalIds };
 }
 
 /**
@@ -129,7 +138,8 @@ const OWNED_ARTIFACTS: Record<string, string> = {
 export const TRIGGER_WRITTEN_TABLES: ReadonlySet<string> = new Set(['change_feed', 'change_feed_state', 'gl_version_stamps']);
 
 /** Tables never searched: they record history about ids, are the import's own bookkeeping, or only triggers write them. */
-const SWEEP_SKIP_TABLES = new Set(['audit_log', 'idempotency_keys', 'import_batches', 'import_sessions', 'import_rows', ...TRIGGER_WRITTEN_TABLES]);
+// U-275: import_external_ids is the import's own map; its rows go with the undo (CreatedSets.externalIds).
+const SWEEP_SKIP_TABLES = new Set(['audit_log', 'idempotency_keys', 'import_batches', 'import_sessions', 'import_rows', 'import_external_ids', ...TRIGGER_WRITTEN_TABLES]);
 /** Columns that never hold a batch-created id (tenant, company, user and actor columns). */
 const SWEEP_SKIP_COLUMN = /^(tenant_id|company_id|user_id|.*_user_id|created_by|updated_by|.*_by)$/;
 
@@ -500,6 +510,8 @@ async function deleteIds(tx: Tx, table: string, column: string, ids: string[], t
  */
 export async function deleteBatchRows(tx: Tx, tenantId: string, created: CreatedSets, dead: DeadLinks): Promise<void> {
   const T = created.txns;
+  // U-275: the external id map rows of the batch and of what it deletes (no foreign keys point at them).
+  await deleteIds(tx, 'import_external_ids', 'id', created.externalIds, tenantId);
   // Dead links first.
   await deleteIds(tx, 'payment_applications', 'id', dead.paymentApplications, tenantId);
   await deleteIds(tx, 'bill_payment_applications', 'id', dead.billPaymentApplications, tenantId);

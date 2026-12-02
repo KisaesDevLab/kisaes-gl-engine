@@ -43,6 +43,7 @@ import { auditLog, auditLogMany } from '../../middleware/audit.js';
 import {
   loadCreatedSets, findUndoBlockers, deleteBatchRows, beforeImages, takeCommitStamps, type CommitStamps, type UndoBlocker,
 } from './import-undo.service.js';
+import { assertScopeNotCommitted } from './import-external-ids.service.js';
 import {
   sortSessionsForCommit, commitSessionInBatch, assertNotAlreadyCommitted, assertNoCommittedOverlap,
   toSessionDto, newBatchShared, batchSharedResult, loadParsedRows, assertValuationNotNeeded, type BatchPriorValues,
@@ -74,6 +75,19 @@ export interface BatchOptions {
   classMap?: Record<string, { group?: string; tag: string }>;
   /** U-274: kind qbd_sdk only, required: the package's SHA-256 (the package session's row_hash). */
   packageSha256?: string;
+  /** U-275: kind qbd_sdk only, required: the source scope of its external ids (the QuickBooks company file). */
+  sourceScope?: string;
+}
+
+/**
+ * U-275 (plan review finding 12b): a qbd_sdk batch is refused while a committed
+ * batch of the company holds live transactions mapped from its source scope,
+ * whatever its package hash (409 IMPORT_ALREADY_COMMITTED with sourceScope).
+ */
+async function assertBatchScopeFree(ex: DbOrTx, b: { tenantId: string; companyId: string; id?: string; sourceSystem: string; options: unknown }): Promise<void> {
+  const scope = ((b.options as BatchOptions | null) ?? {}).sourceScope;
+  if (!scope) return;
+  await assertScopeNotCommitted(ex, b.tenantId, b.companyId, b.sourceSystem, scope, b.id);
 }
 
 export interface BatchError {
@@ -454,13 +468,13 @@ export async function createBatch(tenantId: string, companyId: string, userId: s
   // U-274: a qbd_sdk batch starts with no sessions; its package is staged (stageChunk). The schema refuses
   // sessionIds for it and packageSha256 elsewhere; checked here too for callers that skip the schema.
   if (input.kind === 'qbd_sdk') {
-    if (ids.length > 0 || !options.packageSha256) {
-      throw AppError.badRequest('A QuickBooks Desktop SDK import takes its package hash and no uploaded files.', 'IMPORT_BATCH_KIND_MISMATCH');
+    if (ids.length > 0 || !options.packageSha256 || !options.sourceScope) {
+      throw AppError.badRequest('A QuickBooks Desktop SDK import takes its package hash and source scope and no uploaded files.', 'IMPORT_BATCH_KIND_MISMATCH');
     }
     if (input.sourceSystem !== 'quickbooks_desktop') {
       throw AppError.badRequest('A QuickBooks Desktop SDK import comes from QuickBooks Desktop.', 'IMPORT_SOURCE_MISMATCH');
     }
-  } else if (ids.length === 0 || options.packageSha256 !== undefined) {
+  } else if (ids.length === 0 || options.packageSha256 !== undefined || options.sourceScope !== undefined) {
     throw AppError.badRequest('An import groups one or more uploaded files.', 'IMPORT_BATCH_KIND_MISMATCH');
   }
   return await db.transaction(async (tx) => {
@@ -483,6 +497,7 @@ export async function createBatch(tenantId: string, companyId: string, userId: s
     await assertSessionsImportable(tx, tenantId, companyId, sessions);
     // U-274: a package a committed batch holds is refused before anything is staged.
     if (options.packageSha256) await assertNotAlreadyCommitted(tx, tenantId, companyId, options.packageSha256);
+    await assertBatchScopeFree(tx, { tenantId, companyId, sourceSystem: input.sourceSystem, options });
     if (options.fiscalYearStartMonth !== undefined && !(await isCompanyEmpty(tx, tenantId, companyId))) {
       throw AppError.conflict('The fiscal year can only be set by an import into a company with no transactions.', 'IMPORT_FISCAL_YEAR_LOCKED');
     }
@@ -575,6 +590,7 @@ export async function stageChunk(
     const packageSha256 = ((b.options as BatchOptions | null) ?? {}).packageSha256 ?? null;
     if (!packageSha256) throw AppError.conflict('This import has no package hash.', 'IMPORT_BATCH_KIND_MISMATCH', { batchId });
     await assertNotAlreadyCommitted(tx, tenantId, companyId, packageSha256);
+    await assertBatchScopeFree(tx, b);
     let [s] = await tx.select().from(importSessions)
       .where(and(eq(importSessions.batchId, batchId), eq(importSessions.kind, QBD_SDK_PACKAGE_KIND))).limit(1).for('update');
     if (!s) {
@@ -822,6 +838,7 @@ async function precheckCommit(tenantId: string, companyId: string, b: BatchRow, 
   }
   assertNoBlockingErrors(sessions.filter((s) => s.role === 'post'));
   await assertSessionsImportable(db, tenantId, companyId, sessions);
+  await assertBatchScopeFree(db, b);
   if (b.kind === 'qbd_sdk') {
     // U-274 stages a package; posting it is U-276 (imports-historical-v1). Until then the commit is refused
     // before the 202 rather than marking a package committed with nothing posted.
@@ -970,6 +987,8 @@ export async function runCommitJob(req: CommitRequest): Promise<Record<string, I
     // U-266: the re-import refusals again, under the company lock: another batch may have committed an
     // overlapping journal between this batch's precheck and its claim (only identical rows have an index).
     await assertSessionsImportable(tx, tenantId, companyId, sessions);
+    // U-275: the same source scope again, under the company lock.
+    await assertBatchScopeFree(tx, b);
     const dateCheck = await computeDateCheck(tx, sessions, options);
     const companyWasEmpty = await isCompanyEmpty(tx, tenantId, companyId);
     if (options.requireEmptyCompany && !companyWasEmpty) {
@@ -1258,6 +1277,7 @@ export async function runUndoJob(req: CommitRequest): Promise<void> {
       status: 'undone', deleted: {
         transactions: created.txns.length, accounts: created.accounts.length, contacts: created.contacts.length,
         items: created.items.length, tags: created.tags.length, tagGroups: created.tagGroups.length,
+        externalIds: created.externalIds.length,
       },
       removedLinks: {
         paymentApplications: dead.paymentApplications.length, billPaymentApplications: dead.billPaymentApplications.length,

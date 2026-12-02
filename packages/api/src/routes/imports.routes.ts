@@ -37,7 +37,11 @@ import {
   importSessionKindSchema,
   importStageSchema,
   importCompanyStateQuerySchema,
+  importExternalIdsQuerySchema,
+  importExternalEntityKindSchema,
 } from '@kis-books/shared';
+import { db } from '../db/index.js';
+import { listExternalIds } from '../services/imports/import-external-ids.service.js';
 import { validate } from '../middleware/validate.js';
 import { describe } from '../middleware/describe.js';
 import { idempotent } from '../middleware/idempotent.js';
@@ -283,6 +287,31 @@ importsRouter.get('/company-state', describe({
 }), async (req, res) => {
   const q = importCompanyStateQuerySchema.parse(req.query);
   res.json(await batchService.companyPostingState(req.tenantId, req.companyId, q));
+});
+
+importsRouter.get('/external-ids', describe({
+  summary: 'The external id map of this company\'s imports (import-external-ids-v1)',
+  description: 'U-275. The company\'s live mappings {sourceSystem, sourceScope, sourceType, sourceId, entityKind '
+    + 'account|contact|item|tag|tag_group|transaction, entityId, importBatchId, createdAt} from an import source\'s stable ids '
+    + '(QuickBooks Desktop ListID / TxnID) to the records an import created or matched, filtered by sourceSystem, '
+    + 'sourceScope, sourceType, sourceId, entityKind and batchId, ordered by (sourceSystem, sourceScope, sourceType, '
+    + 'sourceId); pass nextCursor back as cursor (null on the last page). A mapping whose record no longer exists is not '
+    + 'listed. Written by the import batch that creates or matches the record (unique per company, source system, scope, '
+    + 'type and id); a second import of the same scope adds nothing; undo removes the rows the batch wrote and every row '
+    + 'naming a record it deletes. Another company\'s mappings are never listed.',
+  tags: ['Imports'],
+  query: importExternalIdsQuerySchema,
+  response: z.object({
+    externalIds: z.array(z.object({
+      sourceSystem: z.string(), sourceScope: z.string(), sourceType: z.string(), sourceId: z.string(),
+      entityKind: importExternalEntityKindSchema, entityId: z.string().uuid(), importBatchId: z.string().uuid().nullable(),
+      createdAt: z.string(),
+    })),
+    nextCursor: z.string().nullable(),
+  }),
+}), async (req, res) => {
+  const q = importExternalIdsQuerySchema.parse(req.query);
+  res.json(await listExternalIds(db, req.tenantId, req.companyId, q));
 });
 
 importsRouter.post('/batches/:id/stage', validate(importStageSchema), describe({
