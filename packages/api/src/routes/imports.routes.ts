@@ -242,7 +242,7 @@ importsRouter.post('/batches', validate(importBatchCreateSchema), describe({
     + 'IMPORT_SOURCE_MISMATCH) takes no sessionIds and requires options.packageSha256 (the package\'s SHA-256; other kinds '
     + 'may not send it, and need at least one session); its package is staged with POST /imports/batches/:id/stage. 409 '
     + 'IMPORT_ALREADY_COMMITTED {batchId, sessionId, committedAt} when a committed batch holds the same package. U-310 '
-    + '(imports-fence-v1): 409 IMPORT_COMPANY_NOT_EMPTY for kind qbd_sdk when the company has any transaction (any status).',
+    + '(imports-fence-v1): 409 IMPORT_COMPANY_NOT_EMPTY for kind qbd_sdk when the company already holds a transaction (whatever its status).',
   tags: ['Imports'],
   body: importBatchCreateSchema,
   response: z.object({ batch: batchSchema }),
@@ -330,7 +330,7 @@ importsRouter.post('/batches/:id/stage', validate(importStageSchema), describe({
     + 'company. Money inside rows is exact decimal strings. Committing a qbd_sdk batch is refused before the 202 with 422 '
     + 'IMPORT_KIND_NOT_POSTABLE until the engine advertises the posting capability; DELETE /imports/:sessionId on the '
     + 'package session discards what was staged. U-310 (imports-fence-v1): 409 IMPORT_COMPANY_NOT_EMPTY at every chunk '
-    + 'when the company has any transaction (any status); the chunk is not kept.',
+    + 'when the company already holds a transaction (whatever its status); the chunk is not kept.',
   tags: ['Imports'],
   body: importStageSchema,
   response: z.object({
