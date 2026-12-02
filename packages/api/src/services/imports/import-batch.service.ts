@@ -41,8 +41,9 @@ import { runWithLockContext, clearLockContextSecrets } from '../lock-context.js'
 import { checkLockDate, type LockDateContext, type LockOverride } from '../ledger.service.js';
 import { auditLog, auditLogMany } from '../../middleware/audit.js';
 import {
-  loadCreatedSets, findUndoBlockers, deleteBatchRows, beforeImages, takeCommitStamps, type CommitStamps, type UndoBlocker,
+  loadCreatedSets, findUndoBlockers, deleteBatchRows, beforeImages, takeCommitStamps, type CommitStamps, type UndoBlocker, type DeadLinks,
 } from './import-undo.service.js';
+import { runAsImportJob, setStaleImportSettler } from './import-fence.js';
 import { assertScopeNotCommitted } from './import-external-ids.service.js';
 import {
   sortSessionsForCommit, commitSessionInBatch, assertNotAlreadyCommitted, assertNoCommittedOverlap,
@@ -188,6 +189,31 @@ export async function isCompanyEmpty(ex: DbOrTx, tenantId: string, companyId: st
 export async function tryCompanyImportLock(tx: Tx, companyId: string): Promise<boolean> {
   const r = await tx.execute(sql`SELECT pg_try_advisory_xact_lock(hashtextextended(${`import-batch:${companyId}`}, 0)) AS ok`);
   return (r.rows as Array<{ ok: boolean }>)[0]?.ok === true;
+}
+
+/** U-310 (review B1): 409 IMPORT_COMPANY_NOT_EMPTY unless the company has no transactions (any status). */
+async function assertCompanyEmptyForImport(ex: DbOrTx, tenantId: string, companyId: string): Promise<void> {
+  if (!(await isCompanyEmpty(ex, tenantId, companyId))) {
+    throw AppError.conflict('This import needs a company with no transactions.', 'IMPORT_COMPANY_NOT_EMPTY');
+  }
+}
+
+/** True when the batch must go into an empty company: options.requireEmptyCompany, and always for qbd_sdk (U-310). */
+function needsEmptyCompany(b: { kind: string }, options: BatchOptions): boolean {
+  return options.requireEmptyCompany === true || b.kind === 'qbd_sdk';
+}
+
+/**
+ * U-310: 409 IMPORT_BUSY while another batch of the company is committing or
+ * undoing. Run before a commit's or undo's closed-period check, which the
+ * write fence would otherwise answer with IMPORT_RUNNING.
+ */
+async function assertNoOtherBatchRunning(tenantId: string, companyId: string, batchId: string): Promise<void> {
+  const [other] = await db.select({ id: importBatches.id, status: importBatches.status }).from(importBatches).where(and(
+    eq(importBatches.tenantId, tenantId), eq(importBatches.companyId, companyId), ne(importBatches.id, batchId),
+    inArray(importBatches.status, ['committing', 'undoing']),
+  )).limit(1);
+  if (other) throw busy({ batchId: other.id, status: other.status });
 }
 
 function busy(details?: Record<string, unknown>): AppError {
@@ -498,6 +524,8 @@ export async function createBatch(tenantId: string, companyId: string, userId: s
     // U-274: a package a committed batch holds is refused before anything is staged.
     if (options.packageSha256) await assertNotAlreadyCommitted(tx, tenantId, companyId, options.packageSha256);
     await assertBatchScopeFree(tx, { tenantId, companyId, sourceSystem: input.sourceSystem, options });
+    // U-310 (review B1): a QuickBooks Desktop SDK import goes only into a company with no transactions.
+    if (input.kind === 'qbd_sdk') await assertCompanyEmptyForImport(tx, tenantId, companyId);
     if (options.fiscalYearStartMonth !== undefined && !(await isCompanyEmpty(tx, tenantId, companyId))) {
       throw AppError.conflict('The fiscal year can only be set by an import into a company with no transactions.', 'IMPORT_FISCAL_YEAR_LOCKED');
     }
@@ -591,6 +619,8 @@ export async function stageChunk(
     if (!packageSha256) throw AppError.conflict('This import has no package hash.', 'IMPORT_BATCH_KIND_MISMATCH', { batchId });
     await assertNotAlreadyCommitted(tx, tenantId, companyId, packageSha256);
     await assertBatchScopeFree(tx, b);
+    // U-310 (review B1): checked again at every chunk (an entry may have been posted since the create).
+    await assertCompanyEmptyForImport(tx, tenantId, companyId);
     let [s] = await tx.select().from(importSessions)
       .where(and(eq(importSessions.batchId, batchId), eq(importSessions.kind, QBD_SDK_PACKAGE_KIND))).limit(1).for('update');
     if (!s) {
@@ -848,9 +878,9 @@ async function precheckCommit(tenantId: string, companyId: string, b: BatchRow, 
   await assertInventoryReady(tenantId, companyId, sessions);
   const options = (b.options as BatchOptions | null) ?? {};
   await assertBatchDates(db, sessions, options);
-  if (options.requireEmptyCompany || options.fiscalYearStartMonth !== undefined) {
+  if (needsEmptyCompany(b, options) || options.fiscalYearStartMonth !== undefined) {
     const empty = await isCompanyEmpty(db, tenantId, companyId);
-    if (!empty && options.requireEmptyCompany) {
+    if (!empty && needsEmptyCompany(b, options)) {
       throw AppError.conflict('This import needs a company with no transactions.', 'IMPORT_COMPANY_NOT_EMPTY');
     }
     if (!empty && options.fiscalYearStartMonth !== undefined) {
@@ -895,6 +925,7 @@ export async function startCommit(req: CommitRequest): Promise<{ batchId: string
   const b = await loadBatch(db, req.tenantId, req.companyId, req.batchId);
   const sessions = await loadSessions(db, req.batchId);
   await precheckCommit(req.tenantId, req.companyId, b, sessions);
+  await assertNoOtherBatchRunning(req.tenantId, req.companyId, req.batchId);
   req.override = await closedPeriodCheck(req, earliestPostingDate(sessions, ((b.options as BatchOptions | null) ?? {}).historyFrom));
   // Marked running before the claim commits, so no moment shows it 'committing' with no job here (S6).
   const mine = !progressByBatch.has(req.batchId);
@@ -912,8 +943,45 @@ export async function startCommit(req: CommitRequest): Promise<{ batchId: string
 /** Test hook: the promise of the last scheduled job. */
 export const __batchJobs: { last?: Promise<unknown> } = {};
 
-/** Test hooks (NODE_ENV=test only): run inside the job transaction after each session. */
-export const __batchTestHooks: { afterSession?: (info: { batchId: string; sessionId: string }) => void | Promise<void> } = {};
+/** Test hooks (NODE_ENV=test only): run inside the job transaction (after each session; after the undo's delete). */
+export const __batchTestHooks: {
+  afterSession?: (info: { batchId: string; sessionId: string }) => void | Promise<void>;
+  afterUndoDelete?: (info: { batchId: string }) => void | Promise<void>;
+} = {};
+
+const NO_DEAD_LINKS: DeadLinks = {
+  paymentApplications: [], billPaymentApplications: [], vendorCreditApplications: [], depositLines: [], taxLines: [], settlementLines: [],
+};
+
+/**
+ * U-310 (c): deletes every row a commit that did not finish left stamped with
+ * the batch (its own transactions, lines, applications, artifacts, and the
+ * accounts, contacts, items and tags it created, with stored balances moved
+ * back exactly) through the batch-row delete, and sets the batch's final
+ * status, in ONE transaction, while the batch is still 'committing'. The
+ * commit posts in one transaction, so a rollback leaves nothing and this
+ * deletes nothing; it is the guarantee for a commit that leaves rows. Never
+ * runs the undo-blocker check: nothing outside the batch could use its rows
+ * while the write fence stood. False when the batch was no longer committing.
+ */
+async function failCommittingBatch(
+  tenantId: string, batchId: string, to: { status: 'failed'; error: BatchError | { code: string; message: string } }, tx?: Tx,
+): Promise<boolean> {
+  const work = async (t: Tx) => {
+    const [held] = await t.select({ status: importBatches.status }).from(importBatches)
+      .where(and(eq(importBatches.id, batchId), eq(importBatches.tenantId, tenantId))).for('update');
+    if (held?.status !== 'committing') return false;
+    const created = await loadCreatedSets(t, tenantId, batchId, true);
+    await deleteBatchRows(t, tenantId, created, NO_DEAD_LINKS);
+    // Sessions a partial commit marked committed are uploaded again, so the failed batch can be retried.
+    await t.update(importSessions).set({ status: 'uploaded', activeCommit: false, commitResult: null, committedAt: null, updatedAt: new Date() })
+      .where(and(eq(importSessions.batchId, batchId), eq(importSessions.status, 'committed')));
+    await t.update(importBatches).set({ status: to.status, error: to.error as never, updatedAt: new Date() })
+      .where(eq(importBatches.id, batchId));
+    return true;
+  };
+  return tx ? work(tx) : db.transaction(work);
+}
 
 function scheduleCommitJob(req: CommitRequest): void {
   __batchJobs.last = runWithoutIdempotency(() => new Promise<void>((resolve) => {
@@ -991,7 +1059,7 @@ export async function runCommitJob(req: CommitRequest): Promise<Record<string, I
     await assertBatchScopeFree(tx, b);
     const dateCheck = await computeDateCheck(tx, sessions, options);
     const companyWasEmpty = await isCompanyEmpty(tx, tenantId, companyId);
-    if (options.requireEmptyCompany && !companyWasEmpty) {
+    if (needsEmptyCompany(b, options) && !companyWasEmpty) {
       throw AppError.conflict('This import needs a company with no transactions.', 'IMPORT_COMPANY_NOT_EMPTY');
     }
     const priorValues: BatchPriorValues = {};
@@ -1074,14 +1142,17 @@ export async function runCommitJob(req: CommitRequest): Promise<Record<string, I
   });
 
   const jobCtx = req.lockContext ? jobLockContext(req) : undefined;
+  // U-310: the job's own writes pass the import write fence for its company.
+  const marker = { tenantId, companyId, batchId };
   try {
     // The batch routes pass an explicit context; the old one-session commit
     // runs in its request, which carries none (the hard 423, as before).
-    return jobCtx ? await runWithLockContext(jobCtx, run) : await run();
+    return await runAsImportJob(marker, () => (jobCtx ? runWithLockContext(jobCtx, run) : run()));
   } catch (e) {
     const err = errorOf(e, currentSession);
-    await db.update(importBatches).set({ status: 'failed', error: err as never, updatedAt: new Date() })
-      .where(and(eq(importBatches.id, batchId), eq(importBatches.status, 'committing')));
+    // U-310 (c): rows of the batch left behind are deleted and the batch is failed in one transaction,
+    // which ends the fence; never the undo-blocker check (a failed commit's rows were never used).
+    await runAsImportJob(marker, () => failCommittingBatch(tenantId, batchId, { status: 'failed', error: err }));
     throw toAppError(err, e);
   } finally {
     progressByBatch.delete(batchId);
@@ -1174,6 +1245,7 @@ export async function startUndo(req: CommitRequest): Promise<{ batchId: string }
   if (b.status !== 'committed') {
     throw AppError.conflict('Only a committed import can be undone.', 'IMPORT_BATCH_NOT_COMMITTED', { batchId: b.id, status: b.status });
   }
+  await assertNoOtherBatchRunning(req.tenantId, req.companyId, req.batchId);
   req.override = await closedPeriodCheck(req, await earliestBatchTxnDate(db, req.tenantId, req.batchId));
   const stamps = ((b.priorValues as BatchPriorValues | null) ?? {}).stamps ?? {};
   await db.transaction(async (tx) => {
@@ -1226,6 +1298,9 @@ export async function runUndoJob(req: CommitRequest): Promise<void> {
     setProgress(batchId, 'deleting', 1, 3);
     const images = await beforeImages(tx, tenantId, created);
     await deleteBatchRows(tx, tenantId, created, dead);
+    if (process.env['NODE_ENV'] === 'test' && __batchTestHooks.afterUndoDelete) {
+      await __batchTestHooks.afterUndoDelete({ batchId });
+    }
 
     setProgress(batchId, 'restoring', 2, 3);
     for (const [id, a] of Object.entries(prior.accounts ?? {})) {
@@ -1300,7 +1375,8 @@ export async function runUndoJob(req: CommitRequest): Promise<void> {
     }).where(eq(importBatches.id, batchId));
   });
   try {
-    await runWithLockContext(jobCtx, run);
+    // U-310: the undo's own writes pass the import write fence for its company.
+    await runAsImportJob({ tenantId, companyId, batchId }, () => runWithLockContext(jobCtx, run));
   } catch (e) {
     const err = errorOf(e, null);
     await db.update(importBatches).set({ status: 'committed', error: err as never, updatedAt: new Date() })
@@ -1323,7 +1399,7 @@ export async function runUndoJob(req: CommitRequest): Promise<void> {
  * alone. Returns how many batches were settled.
  */
 export async function recoverInterruptedBatches(): Promise<number> {
-  const stale = await db.select({ id: importBatches.id, companyId: importBatches.companyId, status: importBatches.status })
+  const stale = await db.select({ id: importBatches.id, tenantId: importBatches.tenantId, companyId: importBatches.companyId, status: importBatches.status })
     .from(importBatches).where(inArray(importBatches.status, ['committing', 'undoing']));
   return settleBatches(stale, 0, 'The engine stopped while this import was running; nothing was posted.');
 }
@@ -1343,7 +1419,7 @@ export const STALE_BATCH_AFTER_MS = 60_000;
  * not IMPORT_BUSY until a restart. Called before a commit or undo starts.
  */
 export async function settleStaleBatches(tenantId: string, companyId: string): Promise<number> {
-  const stale = await db.select({ id: importBatches.id, companyId: importBatches.companyId, status: importBatches.status })
+  const stale = await db.select({ id: importBatches.id, tenantId: importBatches.tenantId, companyId: importBatches.companyId, status: importBatches.status })
     .from(importBatches).where(and(
       eq(importBatches.tenantId, tenantId), eq(importBatches.companyId, companyId),
       inArray(importBatches.status, ['committing', 'undoing']),
@@ -1353,25 +1429,35 @@ export async function settleStaleBatches(tenantId: string, companyId: string): P
   return settleBatches(stale, STALE_BATCH_AFTER_MS, 'The import stopped before it finished; nothing was posted.');
 }
 
-/** 'committing' -> 'failed' (IMPORT_INTERRUPTED; its transaction rolled back), 'undoing' -> 'committed'; under the company import lock. */
+// U-310: a write refused for a batch a job left running is settled first (lost final status write).
+setStaleImportSettler(settleStaleBatches);
+
+/**
+ * 'committing' -> 'failed' (IMPORT_INTERRUPTED), 'undoing' -> 'committed';
+ * under the company import lock. U-310: a 'committing' batch's leftover rows
+ * are deleted through the batch-row delete in the same transaction
+ * (failCommittingBatch; no undo-blocker check), so the fence ends with zero
+ * batch rows. An undo runs in one transaction, so 'undoing' left nothing.
+ */
 async function settleBatches(
-  stale: Array<{ id: string; companyId: string; status: string }>, minAgeMs: number, message: string,
+  stale: Array<{ id: string; tenantId: string; companyId: string; status: string }>, minAgeMs: number, message: string,
 ): Promise<number> {
   let settled = 0;
   for (const s of stale) {
     if (progressByBatch.has(s.id)) continue;
-    const done = await db.transaction(async (tx) => {
+    const done = await runAsImportJob({ tenantId: s.tenantId, companyId: s.companyId, batchId: s.id }, () => db.transaction(async (tx) => {
       if (!(await tryCompanyImportLock(tx, s.companyId))) return false;
-      const to = s.status === 'committing'
-        ? { status: 'failed', error: { code: 'IMPORT_INTERRUPTED', message } }
-        : { status: 'committed' };
-      const r = await tx.update(importBatches).set({ ...to, updatedAt: new Date() } as never)
-        .where(and(
-          eq(importBatches.id, s.id), eq(importBatches.status, s.status),
-          minAgeMs > 0 ? sql`${importBatches.updatedAt} < now() - make_interval(secs => ${minAgeMs / 1000})` : undefined,
-        )).returning({ id: importBatches.id });
-      return r.length > 0;
-    });
+      const [still] = await tx.select({ id: importBatches.id }).from(importBatches).where(and(
+        eq(importBatches.id, s.id), eq(importBatches.status, s.status),
+        minAgeMs > 0 ? sql`${importBatches.updatedAt} < now() - make_interval(secs => ${minAgeMs / 1000})` : undefined,
+      )).for('update');
+      if (!still) return false;
+      if (s.status === 'committing') {
+        return failCommittingBatch(s.tenantId, s.id, { status: 'failed', error: { code: 'IMPORT_INTERRUPTED', message } }, tx);
+      }
+      await tx.update(importBatches).set({ status: 'committed', updatedAt: new Date() }).where(eq(importBatches.id, s.id));
+      return true;
+    }));
     if (done) settled++;
   }
   return settled;

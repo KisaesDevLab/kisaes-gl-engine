@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { createContactSchema, updateContactSchema, contactFiltersSchema, mergeContactsSchema, contactsImportSchema, bulkUpdateContactTypeSchema } from '@kis-books/shared';
 import { authenticate } from '../middleware/auth.js';
 import { requireResource } from '../middleware/permission.js';
-import { companyContext } from '../middleware/company.js';
+import { companyContext, importFenceForTenantLists } from '../middleware/company.js';
 import { validate } from '../middleware/validate.js';
 import { idempotent } from '../middleware/idempotent.js';
 import * as contactsService from '../services/contacts.service.js';
@@ -23,6 +23,7 @@ import { agentReadCompany } from '../services/principal-context.js';
 
 export const contactsRouter = Router();
 contactsRouter.use(authenticate);
+contactsRouter.use(importFenceForTenantLists); // U-310
 contactsRouter.use(requireResource('contacts'));
 
 const balanceDoc = 'Each contact carries its open balances (contact-balance-v1): openBalance (A/R: posted lines on the receivable account named for the contact, '

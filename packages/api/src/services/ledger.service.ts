@@ -16,6 +16,7 @@ import { auditLog } from '../middleware/audit.js';
 import { env } from '../config/env.js';
 import { deriveHeaderTags } from './tags/derive-header-tags.js';
 import { getLockContext } from './lock-context.js';
+import { assertNoImportRunning } from './imports/import-fence.js';
 import { claimIdempotency, recordIdempotentEntity } from './idempotency.service.js';
 import { closingPasswordMatches, closingPasswordInvalid, auditClosingPasswordFailed } from './closing-password.service.js';
 import { resolveDefaultTag } from './tags/resolve-default-tag.js';
@@ -461,6 +462,10 @@ export async function checkLockDate(
   // Explicit ctx wins; otherwise pick up the request-scoped store set
   // by lockContextMiddleware (see services/lock-context.ts).
   ctx = ctx ?? getLockContext();
+  // U-310 (imports-fence-v1): every write that passes the closed-period check
+  // is refused (409 IMPORT_RUNNING) while an import batch of the company is
+  // committing or undoing; the batch's own job passes.
+  await assertNoImportRunning(executor, tenantId, companyId);
   const result = companyId
     ? await executor.execute(sql`
         SELECT lock_date, lock_date_set_by, lock_date_set_at,

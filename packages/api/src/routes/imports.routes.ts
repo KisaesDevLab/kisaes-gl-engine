@@ -241,7 +241,8 @@ importsRouter.post('/batches', validate(importBatchCreateSchema), describe({
     + 'never overlap-checked. U-274 (imports-sdk-v1): kind qbd_sdk (sourceSystem quickbooks_desktop, else 400 '
     + 'IMPORT_SOURCE_MISMATCH) takes no sessionIds and requires options.packageSha256 (the package\'s SHA-256; other kinds '
     + 'may not send it, and need at least one session); its package is staged with POST /imports/batches/:id/stage. 409 '
-    + 'IMPORT_ALREADY_COMMITTED {batchId, sessionId, committedAt} when a committed batch holds the same package.',
+    + 'IMPORT_ALREADY_COMMITTED {batchId, sessionId, committedAt} when a committed batch holds the same package. U-310 '
+    + '(imports-fence-v1): 409 IMPORT_COMPANY_NOT_EMPTY for kind qbd_sdk when the company already holds a transaction (whatever its status).',
   tags: ['Imports'],
   body: importBatchCreateSchema,
   response: z.object({ batch: batchSchema }),
@@ -328,7 +329,8 @@ importsRouter.post('/batches/:id/stage', validate(importStageSchema), describe({
     + 'holds the package; 413 IMPORT_STAGE_TOO_LARGE {seq, bytes, maxBytes} above 2 MB; 404 when the batch is not in this '
     + 'company. Money inside rows is exact decimal strings. Committing a qbd_sdk batch is refused before the 202 with 422 '
     + 'IMPORT_KIND_NOT_POSTABLE until the engine advertises the posting capability; DELETE /imports/:sessionId on the '
-    + 'package session discards what was staged.',
+    + 'package session discards what was staged. U-310 (imports-fence-v1): 409 IMPORT_COMPANY_NOT_EMPTY at every chunk '
+    + 'when the company already holds a transaction (whatever its status); the chunk is not kept.',
   tags: ['Imports'],
   body: importStageSchema,
   response: z.object({
@@ -405,7 +407,11 @@ importsRouter.post('/batches/:id/commit', requireMaintenanceInLan(),
       + 'left committing or undoing for over 60 s, with no job running, is settled first (failed IMPORT_INTERRUPTED, or '
       + 'committed) instead of answering IMPORT_BUSY. '
       + 'backupRef names the verified '
-      + 'backup the client took first. ' + CLOSED_PERIOD_DOC,
+      + 'backup the client took first. U-310 (imports-fence-v1): while the batch is committing, every other book write '
+      + 'of the company (any route, any caller, in-engine jobs too) is 409 IMPORT_RUNNING {batchId, status}; reads are '
+      + 'not refused. A kind qbd_sdk batch needs a company with no transactions (409 IMPORT_COMPANY_NOT_EMPTY). A failed '
+      + 'commit, or one the engine start finds left committing, has its rows deleted (no undo-blocker check) and ends '
+      + 'failed. ' + CLOSED_PERIOD_DOC,
     tags: ['Imports'],
     body: importBatchCommitSchema.extend({ closingPassword: z.string().optional() }),
     response: z.object({ batchId: z.string().uuid() }),
@@ -434,7 +440,8 @@ importsRouter.post('/batches/:id/undo', requireMaintenanceInLan(),
       + 'used_by_other_transaction, used_by_void_transaction, edited, changed_since, inventory_used, payroll, attached or '
       + 'linked (the advice is to restore the backup taken before the import). Voided payment applications are removed with '
       + 'the batch; the voided payment stays. Then committed -> undoing and 202 {batchId}; poll GET: undone, or back to '
-      + 'committed with error. 409 IMPORT_BATCH_NOT_COMMITTED, IMPORT_BATCH_UNDONE, IMPORT_BUSY. Sessions become undone, '
+      + 'committed with error. 409 IMPORT_BATCH_NOT_COMMITTED, IMPORT_BATCH_UNDONE, IMPORT_BUSY. While undoing, every other '
+      + 'book write of the company is 409 IMPORT_RUNNING (U-310, imports-fence-v1). Sessions become undone, '
       + 'their parsed rows are deleted, and the same data may be imported again. One delete audit row per removed record '
       + '(before-image) and one for the batch. The job locks the accounts, contacts, items, tags and tag groups the batch '
       + 'created before it looks for blockers; a posting on one of those accounts that waited for the undo fails with 409 '

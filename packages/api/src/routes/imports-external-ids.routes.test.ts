@@ -167,18 +167,19 @@ describe('import external ids (U-275)', () => {
   });
 
   it('a re-extracted package (new hash) of a committed source scope is refused at create, stage and commit', async () => {
-    const p31 = await committedBatch();
-    const [txn] = await db.select({ id: transactions.id }).from(transactions)
-      .where(and(eq(transactions.tenantId, c.tenantId), eq(transactions.importBatchId, p31))).limit(1);
     const sdk = (sha: string, sourceScope: string) => post('/batches', {
       sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [], options: { packageSha256: sha, sourceScope },
     });
     const hex = () => crypto.randomBytes(32).toString('hex');
+    // U-310: a qbd_sdk batch is created and staged only while the company has no transactions.
     const a = (await sdk(hex(), 'qbw-file-1')).json['batch'].id as string;
     const draft = (await sdk(hex(), 'qbw-file-1')).json['batch'].id as string; // made before A is committed
     const part = { type: 'lists', rows: [{ sourceId: 'L1' }] };
     const sha = crypto.createHash('sha256').update(JSON.stringify(part)).digest('hex');
     expect((await post(`/batches/${draft}/stage`, { seq: 0, sha256: sha, part })).status).toBe(200);
+    const p31 = await committedBatch();
+    const [txn] = await db.select({ id: transactions.id }).from(transactions)
+      .where(and(eq(transactions.tenantId, c.tenantId), eq(transactions.importBatchId, p31))).limit(1);
     // As the U-276 commit will leave A: committed, with its transactions mapped from the scope.
     await db.update(importBatches).set({ status: 'committed', committedAt: new Date() }).where(eq(importBatches.id, a));
     await db.transaction((tx) => recordExternalIds(tx, scopeOf(c), a, [
@@ -194,11 +195,14 @@ describe('import external ids (U-275)', () => {
     expect([staged.status, staged.json['error']?.code]).toEqual([409, 'IMPORT_ALREADY_COMMITTED']);
     const commit = await post(`/batches/${draft}/commit`, {});
     expect([commit.status, commit.json['error']?.code]).toEqual([409, 'IMPORT_ALREADY_COMMITTED']);
-    // Another company file is another scope.
-    expect((await sdk(hex(), 'qbw-file-2')).status).toBe(201);
-    // Once A is undone (its rows go with it), the scope is free.
+    // Another company file is another scope: past the scope check, refused only because the company has
+    // transactions (U-310, checked after it).
+    const other = await sdk(hex(), 'qbw-file-2');
+    expect([other.status, other.json['error']?.code]).toEqual([409, 'IMPORT_COMPANY_NOT_EMPTY']);
+    // Once A is undone (its rows go with it), the scope is free: likewise past the scope check.
     await db.update(importBatches).set({ status: 'undone' }).where(eq(importBatches.id, a));
-    expect((await sdk(hex(), 'qbw-file-1')).status).toBe(201);
+    const freed = await sdk(hex(), 'qbw-file-1');
+    expect([freed.status, freed.json['error']?.code]).toEqual([409, 'IMPORT_COMPANY_NOT_EMPTY']);
   });
 
   it('undo removes the rows the batch wrote and every row naming a record it deletes; other rows stay', async () => {

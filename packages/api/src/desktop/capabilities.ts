@@ -2211,4 +2211,17 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * package hash. Tenant archives carry the map (entity_id remapped as a polymorphic id).
    */
   'import-external-ids-v1',
+  /**
+   * U-310 (ClientLedger P35.1; no migration). The import write fence: while an import batch of a company (any kind) is
+   * committing or undoing, every other write that posts or changes the company's books is 409 IMPORT_RUNNING {batchId,
+   * status} "An import is running for this company. Try again when it has finished.", from every caller (people, LAN
+   * workstations, AI connections, scheduled jobs in the engine); reads are never refused. Checked in companyContext for
+   * every company-scoped HTTP write the maintenance drain counts (the imports routes keep IMPORT_BUSY), and in
+   * checkLockDate for every in-process posting, edit, void, delete, payment, application, reconciliation, sales tax
+   * payment and template run. The batch's own job passes. A failed commit, and the engine start or the stale settle of
+   * a batch left committing, delete the batch's leftover rows through the batch-row delete (never the undo-blocker check)
+   * and mark it failed in one transaction. A qbd_sdk batch needs a company with no transactions (any status): 409
+   * IMPORT_COMPANY_NOT_EMPTY at create, at every staged chunk and at commit.
+   */
+  'imports-fence-v1',
 ];
