@@ -504,7 +504,9 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
         isTaxable: l.taxable === true,
       });
     }
-    // Sales tax rows, as given (never recomputed).
+    const header = r.header ?? {};
+    const salesTaxId = header.salesTaxRef ? need(taxItems, header.salesTaxRef, at, 'header.salesTaxRef').id : null;
+    // Sales tax rows, as given (never recomputed); each under the document's sales tax (item or group) as the engine's writer files them.
     const taxRows: Array<Record<string, unknown>> = [];
     const payLines: Array<typeof salesTaxPaymentLines.$inferInsert> = [];
     if (r.tax && r.tax.length > 0) {
@@ -523,7 +525,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
         const agencyId = t.agencyRef ? await ensureAgency(need(contactIds, t.agencyRef, at, `tax.${k}.agencyRef`)) : item.agencyId;
         if (sale) {
           sum = sum.plus(t.amount);
-          taxRows.push({ kind: 'sale', salesTaxId: item.id, taxItemId: item.id, agencyId, rate: item.rate, base: D(t.base).toFixed(4), tax: D(t.amount).toFixed(4) });
+          taxRows.push({ kind: 'sale', salesTaxId: salesTaxId ?? item.id, taxItemId: item.id, agencyId, rate: item.rate, base: D(t.base).toFixed(4), tax: D(t.amount).toFixed(4) });
         } else {
           sum = t.kind === 'paid' ? sum.minus(t.amount) : sum.plus(t.amount);
           payLines.push({
@@ -547,9 +549,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     if (typed && total.isNegative()) {
       throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'This document\'s Accounts Receivable or Payable amount has the wrong sign for its type.', at);
     }
-    const header = r.header ?? {};
     const t = header.termsRef ? need(terms, header.termsRef, at, 'header.termsRef') : null;
-    const salesTaxId = header.salesTaxRef ? need(taxItems, header.salesTaxRef, at, 'header.salesTaxRef').id : null;
     const doc = r.type === 'invoice' || r.type === 'credit_memo' || r.type === 'bill' || r.type === 'vendor_credit';
     const txn = await postTransaction(tenantId, {
       txnType: r.type, txnDate: r.date, txnNumber: r.number ?? null, dueDate: header.dueDate ?? null,
@@ -723,6 +723,12 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     const quantity = D(c.quantity).toFixed();
     const value = D(c.amount).toFixed(2);
     if (D(quantity).isZero() && D(value).isZero()) continue;
+    // Opening stock the inventory walk can not take as given yet (U-311 lifts these): value with no quantity, or
+    // quantity and value of opposite signs. Refused here so the row is named.
+    if (D(quantity).isZero() || (!D(value).isZero() && D(quantity).isNegative() !== D(value).isNegative())) {
+      throw rowError(422, 'IMPORT_VALUATION_UNSUPPORTED', 'This opening stock row can not post exactly yet.', at,
+        { field: D(quantity).isZero() ? 'quantity' : 'amount' });
+    }
     valuation.push({ itemId: item.id, quantity, value, at });
   }
   if (sawInventory && valuationRows === 0) {

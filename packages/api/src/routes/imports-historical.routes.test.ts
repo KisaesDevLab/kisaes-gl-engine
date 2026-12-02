@@ -384,6 +384,13 @@ describe('historical posting of a staged package (U-276)', () => {
     expect(preview.owed).toBe('7.00');
     // Owed plus unassigned equals the Sales Tax Payable balance: 27 + 3 collected - 24 paid + 1 adjusted = 7.00.
     expect((await booksTb('2024-12-31')).get(id('A-STP'))?.toFixed(2)).toBe('-7.00');
+    // The invoice's rows as given, under its group, with no unassigned row.
+    const inv2Tax = await db.execute(sql`SELECT r.tax::text AS tax, i.name AS item, g.name AS doc FROM transaction_tax_lines r
+      LEFT JOIN sales_tax_items i ON i.id = r.tax_item_id LEFT JOIN sales_tax_items g ON g.id = r.sales_tax_id
+      WHERE r.transaction_id = ${id('INV2')}::uuid ORDER BY i.name`);
+    expect(inv2Tax.rows).toEqual([
+      { tax: '3.0000', item: 'Hist County 1.5', doc: 'Hist Combined' }, { tax: '12.0000', item: 'Hist State 6', doc: 'Hist Combined' },
+    ]);
     const pl = await db.execute(sql`SELECT kind, amount::text AS a, transaction_id::text AS t FROM sales_tax_payment_lines
       WHERE tenant_id = ${c.tenantId} AND kind = 'adjustment'`);
     expect(pl.rows).toEqual([{ kind: 'adjustment', a: '1.0000', t: id('STA1') }]);
@@ -473,6 +480,20 @@ describe('historical posting refusals (U-276)', () => {
     });
     const { row } = await importPackage(tiny([bad]));
     expect(row.error).toMatchObject({ code: 'IMPORT_TAX_ROWS_MISMATCH', rowNumber: 1 });
+  });
+
+  it('opening stock the walk can not take as given yet (quantity 0 with value) is refused naming its row (U-311 lifts it)', async () => {
+    const p: Pkg = {
+      lists: baseLists(), txns: [je('E1', '1.00')], links: [],
+      controls: [
+        { kind: 'inventory_valuation', asOf: '2023-12-31', key: 'I-PART', quantity: '0', amount: '0.03' },
+        { kind: 'inventory_valuation', asOf: '2024-01-10', key: 'I-PART', quantity: '0', amount: '0.03' },
+      ],
+    };
+    const { batchId, row } = await importPackage(p, { inventory: true });
+    // The row at an earlier date is information only; the one at the last date is the opening stock.
+    expect(row.error).toMatchObject({ code: 'IMPORT_VALUATION_UNSUPPORTED', rowNumber: 2, details: expect.objectContaining({ part: 'controls', field: 'quantity' }) });
+    await expectNothingPosted(batchId);
   });
 
   it('an A/R line of a journal entry with no name is refused', async () => {
