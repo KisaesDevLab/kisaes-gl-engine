@@ -245,25 +245,8 @@ describe('qbd_sdk batches (U-274)', () => {
     expect((await stage(second['id'], 1, listsPart)).status).toBe(200);
   });
 
-  it('package dates overlap committed journals both ways (409 IMPORT_PERIOD_OVERLAP)', async () => {
-    // A committed Accounting Power conversion with a 2025 Q1 journal.
-    const s = await uploadSet(c);
-    const conv = await post('/batches', { sourceSystem: 'accounting_power', kind: 'conversion', sessionIds: [s.coa, s.vendors, s.tb, s.gl] });
-    const k = await post(`/batches/${conv.json['batch'].id}/commit`, { backupRef: 'b.clb' }, { 'Idempotency-Key': key() });
-    expect(k.status).toBe(202);
-    await batchService.__batchJobs.last;
-    expect((await batchRow(conv.json['batch'].id)).status).toBe('committed');
-
-    const b = await createSdkBatch();
-    expect((await stage(b['id'], 0, txnsPart(['2024-06-01']))).status).toBe(200);
-    const r = await stage(b['id'], 1, txnsPart(['2025-02-20']));
-    expect(r.status).toBe(409);
-    expect(r.json['error']).toMatchObject({ code: 'IMPORT_PERIOD_OVERLAP', details: { from: '2025-01-15', to: '2025-02-20' } });
-    // The refused chunk was not kept.
-    const [sess] = await db.select().from(importSessions).where(eq(importSessions.batchId, b['id']));
-    expect(sess).toMatchObject({ rowCount: 1, dateTo: '2024-06-01' });
-
-    // The other way: a committed package refuses a journal file over its dates.
+  it('package dates overlap committed packages both ways (409 IMPORT_PERIOD_OVERLAP); after a committed journal the company is not empty (U-310)', async () => {
+    // A committed package (marked committed, no transactions: the company stays empty) refuses a journal file over its dates.
     const p = await createSdkBatch();
     await stage(p['id'], 0, txnsPart(['2026-01-01', '2026-12-31']));
     await markCommitted(p['id']);
@@ -274,6 +257,22 @@ describe('qbd_sdk batches (U-274)', () => {
     const q = await createSdkBatch();
     const over = await stage(q['id'], 0, txnsPart(['2026-07-01']));
     expect([over.status, over.json['error'].code]).toEqual([409, 'IMPORT_PERIOD_OVERLAP']);
+
+    // A package staged while the company was empty, then a committed Accounting Power conversion (2025 Q1 journal):
+    // the next chunk is refused because the company now has transactions (U-310, review B1), before any overlap.
+    const b = await createSdkBatch();
+    expect((await stage(b['id'], 0, txnsPart(['2024-06-01']))).status).toBe(200);
+    const s = await uploadSet(c);
+    const conv = await post('/batches', { sourceSystem: 'accounting_power', kind: 'conversion', sessionIds: [s.coa, s.vendors, s.tb, s.gl] });
+    const k = await post(`/batches/${conv.json['batch'].id}/commit`, { backupRef: 'b.clb' }, { 'Idempotency-Key': key() });
+    expect(k.status).toBe(202);
+    await batchService.__batchJobs.last;
+    expect((await batchRow(conv.json['batch'].id)).status).toBe('committed');
+    const r = await stage(b['id'], 1, txnsPart(['2025-02-20']));
+    expect([r.status, r.json['error']?.code]).toEqual([409, 'IMPORT_COMPANY_NOT_EMPTY']);
+    // The refused chunk was not kept.
+    const [sess] = await db.select().from(importSessions).where(eq(importSessions.batchId, b['id']));
+    expect(sess).toMatchObject({ rowCount: 1, dateTo: '2024-06-01' });
   });
 
   it('GET /imports/company-state shows books a conversion left (no journal dates), with and without that batch', async () => {

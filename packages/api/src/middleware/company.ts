@@ -7,6 +7,8 @@ import { eq, and } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { companies, accountantCompanyExclusions } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
+import { drainCounts } from '../desktop/maintenance.js';
+import { assertNoImportRunning } from '../services/imports/import-fence.js';
 
 // Extend Express Request with companyId
 declare global {
@@ -24,8 +26,27 @@ declare global {
  */
 export async function companyContext(req: Request, _res: Response, next: NextFunction) {
   req.companyId = await resolveRequestCompanyId(req);
+  await assertNoImportRunningForRequest(req);
   next();
 }
+
+/**
+ * U-310 (imports-fence-v1): a book write (the maintenance drain's rule,
+ * drainCounts: every POST/PUT/PATCH/DELETE but sign-in, the caller's own
+ * settings, AI chat, document reading, reports and previews) to a company
+ * with an import batch committing or undoing is 409 IMPORT_RUNNING, from
+ * every caller. The imports routes are left to the batch service, which
+ * answers IMPORT_BUSY (another commit or undo) or IMPORT_BATCH_NOT_DRAFT
+ * (staging) itself. Reads are never refused.
+ */
+async function assertNoImportRunningForRequest(req: Request): Promise<void> {
+  // companyContext is mounted per router and per route: req.path is relative to the mount.
+  const path = `${req.baseUrl ?? ''}${req.path}`;
+  if (!drainCounts(req.method, path) || IMPORTS_ROUTES.test(path)) return;
+  await assertNoImportRunning(db, req.tenantId, req.companyId);
+}
+
+const IMPORTS_ROUTES = /^\/api\/v1\/imports(\/|$)/;
 
 /**
  * The request's company exactly as companyContext picks it (X-Company-Id or
