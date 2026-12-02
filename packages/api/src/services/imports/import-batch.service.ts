@@ -973,6 +973,9 @@ async function failCommittingBatch(
     if (held?.status !== 'committing') return false;
     const created = await loadCreatedSets(t, tenantId, batchId, true);
     await deleteBatchRows(t, tenantId, created, NO_DEAD_LINKS);
+    // Sessions a partial commit marked committed are uploaded again, so the failed batch can be retried.
+    await t.update(importSessions).set({ status: 'uploaded', activeCommit: false, commitResult: null, committedAt: null, updatedAt: new Date() })
+      .where(and(eq(importSessions.batchId, batchId), eq(importSessions.status, 'committed')));
     await t.update(importBatches).set({ status: to.status, error: to.error as never, updatedAt: new Date() })
       .where(eq(importBatches.id, batchId));
     return true;
