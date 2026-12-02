@@ -1182,6 +1182,7 @@ export async function runCommitJob(req: CommitRequest): Promise<Record<string, I
       const r = s.kind === QBD_SDK_PACKAGE_KIND
         ? await commitHistoricalPackage(sessionCtx, {
           sessionId: s.id, sourceSystem: b.sourceSystem, sourceScope: options.sourceScope ?? '', lastDate: s.dateTo,
+          ...(options.accountMap ? { accountMap: options.accountMap } : {}),
         })
         : await commitSessionInBatch(sessionCtx, s);
       results[s.id] = r;

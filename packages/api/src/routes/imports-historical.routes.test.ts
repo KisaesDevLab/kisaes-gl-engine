@@ -18,9 +18,14 @@ import crypto from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { Decimal } from 'decimal.js';
 import { db } from '../db/index.js';
-import { companies, importBatches, importRows, importSessions, transactions, journalLines, accounts } from '../db/schema/index.js';
+import {
+  companies, importBatches, importRows, importSessions, transactions, journalLines, accounts, contacts, items, tags, salesTaxCodes,
+} from '../db/schema/index.js';
 import { importsRouter } from './imports.routes.js';
 import { transactionsRouter } from './transactions.routes.js';
+import { paymentsRouter } from './payments.routes.js';
+import * as billPaymentService from '../services/bill-payment.service.js';
+import { assertTxnCap } from '../services/imports/import-historical.service.js';
 import * as batchService from '../services/imports/import-batch.service.js';
 import * as ledger from '../services/ledger.service.js';
 import { arOpenItemsAsOf } from '../services/ar-open-items.js';
@@ -44,7 +49,7 @@ async function cleanHistorical(tenantId: string): Promise<void> {
 
 beforeEach(async () => {
   h.extraCleanup = [cleanImports, cleanHistorical];
-  await h.start([['/api/v1/imports', importsRouter], ['/api/v1/transactions', transactionsRouter]]);
+  await h.start([['/api/v1/imports', importsRouter], ['/api/v1/transactions', transactionsRouter], ['/api/v1/payments', paymentsRouter]]);
   c = await h.company();
 });
 afterEach(async () => { await h.stop(); });
@@ -71,17 +76,23 @@ function baseLists(): Row[] {
     acc('A-CHK', 'Hist Checking', 'asset', { qbType: 'Bank', number: '1010' }),
     acc('A-SALES', 'Hist Sales', 'revenue'),
     acc('A-DISC', 'Hist Discounts Given', 'expense'),
-    acc('A-PDISC', 'Hist Discounts Taken', 'other_revenue'),
+    // Inactive in the source, used by history: posted, then made inactive.
+    acc('A-PDISC', 'Hist Discounts Taken', 'other_revenue', { active: false }),
+    // Two sub-accounts with the same own name under different parents: two accounts, never merged.
+    acc('A-FA1', 'Hist Truck', 'asset'),
+    acc('A-AD1', 'Accumulated Depreciation', 'asset', { parentRef: 'A-FA1', fullName: 'Hist Truck:Accumulated Depreciation' }),
+    acc('A-FA2', 'Hist Building', 'asset'),
+    acc('A-AD2', 'Accumulated Depreciation', 'asset', { parentRef: 'A-FA2', fullName: 'Hist Building:Accumulated Depreciation' }),
     acc('A-EXP', 'Hist Expense', 'expense'),
     acc('A-INV', 'Hist Inventory Asset', 'asset'),
     acc('A-COGS', 'Hist COGS', 'cogs'),
     acc('A-EQ', 'Hist Equity', 'equity'),
     { kind: 'tag_group', sourceType: 'ClassGroup', sourceId: 'Class', name: 'Class', active: true },
-    { kind: 'tag', sourceType: 'Class', sourceId: 'T-EAST', name: 'East', groupRef: 'Class', active: true },
+    { kind: 'tag', sourceType: 'Class', sourceId: 'T-EAST', name: 'East', groupRef: 'Class', active: false },
     { kind: 'terms', sourceType: 'Terms', sourceId: 'TM-N30', name: 'Net 30', dateDriven: false, dueDays: 30, active: true },
     { kind: 'payment_method', sourceType: 'PaymentMethod', sourceId: 'PM-CASH', name: 'Cash', active: true },
     { kind: 'contact', sourceType: 'Customer', sourceId: 'C1', contactType: 'customer', displayName: 'Hist Acme', taxAgency: false, termsRef: 'TM-N30', active: true },
-    { kind: 'contact', sourceType: 'Customer', sourceId: 'C2', contactType: 'customer', displayName: 'Hist Birch', taxAgency: false, active: true },
+    { kind: 'contact', sourceType: 'Customer', sourceId: 'C2', contactType: 'customer', displayName: 'Hist Birch', taxAgency: false, active: false },
     { kind: 'contact', sourceType: 'Vendor', sourceId: 'V1', contactType: 'vendor', displayName: 'Hist Vendor', taxAgency: false, active: true },
     { kind: 'contact', sourceType: 'Vendor', sourceId: 'AG1', contactType: 'vendor', displayName: 'Hist State DOR', taxAgency: true, active: true },
     { kind: 'contact', sourceType: 'Vendor', sourceId: 'AG2', contactType: 'vendor', displayName: 'Hist County', taxAgency: true, active: true },
@@ -90,9 +101,14 @@ function baseLists(): Row[] {
     { kind: 'tax_rate', sourceType: 'Item', sourceId: 'TR1', name: 'Hist State 6', ratePercent: '6', agencyRef: 'AG1', active: true },
     { kind: 'tax_rate', sourceType: 'Item', sourceId: 'TR2', name: 'Hist County 1.5', ratePercent: '1.5', agencyRef: 'AG2', active: true },
     { kind: 'tax_group', sourceType: 'Item', sourceId: 'TG1', name: 'Hist Combined', memberRefs: ['TR1', 'TR2'], active: true },
-    { kind: 'tax_code', sourceType: 'SalesTaxCode', sourceId: 'TC-TAX', code: 'HTax', name: 'HTax', taxable: true, active: true },
+    { kind: 'tax_code', sourceType: 'SalesTaxCode', sourceId: 'TC-TAX', code: 'HTax', name: 'HTax', taxable: true, active: false },
     { kind: 'item', sourceType: 'Item', sourceId: 'I-SVC', name: 'Hist Service', itemType: 'service', qbType: 'ItemService',
-      incomeAccountRef: 'A-SALES', taxCodeRef: 'TC-TAX', salesPrice: '100', active: true },
+      incomeAccountRef: 'A-SALES', taxCodeRef: 'TC-TAX', salesPrice: '100', active: false },
+    // A purchase-only non-inventory item (no income account) and a percent discount item.
+    { kind: 'item', sourceType: 'Item', sourceId: 'I-NI', name: 'Hist Supplies', itemType: 'non_inventory', qbType: 'ItemNonInventory',
+      expenseAccountRef: 'A-EXP', purchaseCost: '2.5', active: true },
+    { kind: 'item', sourceType: 'Item', sourceId: 'I-DISC', name: 'Hist Promo', itemType: 'discount', qbType: 'ItemDiscount',
+      incomeAccountRef: 'A-SALES', pricePercent: '10', active: true },
     { kind: 'item', sourceType: 'Item', sourceId: 'I-PART', name: 'Hist Widget', itemType: 'inventory_part', qbType: 'ItemInventory',
       incomeAccountRef: 'A-SALES', assetAccountRef: 'A-INV', cogsAccountRef: 'A-COGS', expenseAccountRef: 'A-COGS', purchaseCost: '10', active: true },
     { kind: 'item', sourceType: 'Item', sourceId: 'I-SUB', name: 'Hist Subtotal', itemType: 'subtotal', qbType: 'ItemSubtotal', active: true },
@@ -131,7 +147,7 @@ function fullPackage(): Pkg {
     }),
     txn('BILL1', 'bill', 'Bill', '2023-08-01', {
       contactRef: 'V1', number: 'V-77', header: { vendorInvoiceNumber: 'V-77', dueDate: '2023-08-31' },
-      lines: [ln('A-EXP', '300.00', { tagRef: 'T-EAST' }), ln('A-AP', '-300.00')],
+      lines: [ln('A-EXP', '300.00', { tagRef: 'T-EAST', itemRef: 'I-NI', qty: '120', rate: '2.5' }), ln('A-AP', '-300.00')],
     }),
     txn('VC1', 'vendor_credit', 'VendorCredit', '2023-08-15', { contactRef: 'V1', lines: [ln('A-AP', '40.00'), ln('A-EXP', '-40.00')] }),
     txn('BP1', 'bill_payment', 'BillPaymentCheck', '2023-09-01', {
@@ -166,6 +182,15 @@ function fullPackage(): Pkg {
     txn('STA1', 'journal_entry', 'SalesTaxAdjustment', '2024-06-30', {
       lines: [ln('A-EXP', '1.00'), ln('A-STP', '-1.00')], tax: [{ kind: 'adjustment', taxItemRef: 'TR1', agencyRef: 'AG1', amount: '1.00' }],
     }),
+    // A credit memo with tax: its sale row is negative (liability effect).
+    txn('CM2', 'credit_memo', 'CreditMemo', '2024-05-01', {
+      contactRef: 'C2', number: 'CM-2', lines: [ln('A-AR', '-53.00'), ln('A-SALES', '50.00', { itemRef: 'I-SVC' }), ln('A-STP', '3.00')],
+      tax: [{ kind: 'sale', taxItemRef: 'TR1', amount: '-3.00', base: '-50.00' }],
+    }),
+    // Depreciation on the two same-named sub-accounts.
+    txn('JE5', 'journal_entry', 'GeneralJournal', '2024-06-30', {
+      lines: [ln('A-EXP', '30.00'), ln('A-AD1', '-10.00'), ln('A-AD2', '-20.00')],
+    }),
     // A quantity-only inventory adjustment: no amount, not a void.
     txn('ADJ1', 'journal_entry', 'InventoryAdjustment', '2024-04-01'),
     // A journal entry straight to the inventory asset: QuickBooks' own gap between the asset and its valuation.
@@ -185,8 +210,21 @@ function fullPackage(): Pkg {
     { kind: 'open_doc', asOf: '2024-12-31', key: 'INV4', amount: '60.00' },
     { kind: 'open_doc', asOf: '2024-12-31', key: 'INV5', amount: '106.00' },
     { kind: 'open_doc', asOf: '2024-12-31', key: 'BILL2', amount: '100.00' },
+    { kind: 'open_doc', asOf: '2024-12-31', key: 'CM2', amount: '-53.00' },
+    // QuickBooks' trial balance per account at both fiscal year-ends (cumulative, debit − credit).
+    ...['2023-12-31', '2024-12-31'].flatMap((asOf) => [...sourceTb(txns, asOf)].map(([key, amount]) => ({ kind: 'trial_balance', asOf, key, amount }))),
   ];
   return { lists: baseLists(), txns, links, controls };
+}
+
+/** The trial balance the source reports on a date, per source account (as the desktop stages it from QuickBooks). */
+function sourceTb(txns: Row[], asOf: string): Map<string, string> {
+  const by = new Map<string, Decimal>();
+  for (const t of txns) {
+    if ((t['date'] as string) > asOf || t['voided']) continue;
+    for (const l of t['lines'] as Row[]) by.set(l['accountRef'] as string, (by.get(l['accountRef'] as string) ?? new Decimal(0)).plus(l['amount'] as string));
+  }
+  return new Map([...by].filter(([, v]) => !v.isZero()).map(([k, v]) => [k, v.toFixed(2)]));
 }
 
 // ── Staging and committing ───────────────────────────────────────
@@ -246,15 +284,12 @@ async function booksTb(asOf: string): Promise<Map<string, Decimal>> {
   return out;
 }
 
-/** The package's own trial balance on a date, per engine account (several source accounts can be one). */
-function packageTb(p: Pkg, ids: Map<string, string>, asOf: string, group: Map<string, string>): Map<string, Decimal> {
+/** The staged trial_balance controls on a date, per engine account (several source accounts can be one). */
+function controlTb(p: Pkg, ids: Map<string, string>, asOf: string, group: Map<string, string>): Map<string, Decimal> {
   const out = new Map<string, Decimal>();
-  for (const t of p.txns) {
-    if ((t['date'] as string) > asOf || t['voided']) continue;
-    for (const l of t['lines'] as Row[]) {
-      const id = group.get(l['accountRef'] as string) ?? ids.get(l['accountRef'] as string)!;
-      out.set(id, (out.get(id) ?? new Decimal(0)).plus(l['amount'] as string));
-    }
+  for (const r of p.controls.filter((x) => x['kind'] === 'trial_balance' && x['asOf'] === asOf)) {
+    const id = group.get(r['key'] as string) ?? ids.get(r['key'] as string)!;
+    out.set(id, (out.get(id) ?? new Decimal(0)).plus(r['amount'] as string));
   }
   for (const [k, v] of out) if (v.isZero()) out.delete(k);
   return out;
@@ -291,7 +326,7 @@ describe('historical posting of a staged package (U-276)', () => {
       const invGroup = (books.get(id('A-INV')) ?? new Decimal(0)).plus(books.get(hist) ?? 0);
       books.delete(id('A-INV')); books.delete(hist);
       if (!invGroup.isZero()) books.set('inventory', invGroup);
-      expect(fix(books), asOf).toEqual(fix(packageTb(p, ids, asOf, new Map([['A-INV', 'inventory']]))));
+      expect(fix(books), asOf).toEqual(fix(controlTb(p, ids, asOf, new Map([['A-INV', 'inventory']]))));
     }
     // A/R per customer (jobs roll up), at both dates.
     const c1 = id('C1');
@@ -300,7 +335,7 @@ describe('historical posting of a staged package (U-276)', () => {
     const ar23 = await arByCustomer('2023-12-31');
     expect([ar23.by.get(c1)?.toFixed(2), ar23.by.get(c2)?.toFixed(2) ?? '0.00']).toEqual(['15.00', '0.00']);
     const ar24 = await arByCustomer('2024-12-31');
-    expect([ar24.by.get(c1)?.toFixed(2), ar24.by.get(c2)?.toFixed(2)]).toEqual(['30.00', '186.00']);
+    expect([ar24.by.get(c1)?.toFixed(2), ar24.by.get(c2)?.toFixed(2)]).toEqual(['30.00', '133.00']);
     // A/P per vendor.
     const ap24 = await apOpenItemsAsOf(db, { tenantId: c.tenantId, companyId: c.companyId, asOf: '2024-12-31' });
     expect(ap24.map((i) => [i.contactId, i.txnId, i.openExact])).toEqual([[id('V1'), id('BILL2'), '100.0000']]);
@@ -371,19 +406,19 @@ describe('historical posting of a staged package (U-276)', () => {
     const tbL = await booksTb('2024-12-31');
     expect([tbL.get(id('A-INV'))?.toFixed(2), tbL.get(hist)?.toFixed(2)]).toEqual(['70.00', '5.00']);
 
-    // Sales tax per agency (finding 2): owed AG1 = 27 collected - 21 paid + 1 adjusted = 7.00, AG2 = 3 - 3 = 0, nothing unassigned.
+    // Sales tax per agency (finding 2): owed AG1 = 27 collected - 3 credited - 21 paid + 1 adjusted = 4.00, AG2 = 3 - 3 = 0, nothing unassigned.
     const agencies = await db.execute(sql`SELECT a.id::text AS id, a.vendor_id::text AS v FROM sales_tax_agencies a WHERE a.tenant_id = ${c.tenantId}`);
     const agencyOf = new Map((agencies.rows as Array<{ id: string; v: string }>).map((x) => [x.v, x.id]));
     const owed = await salesTaxOwed(c.tenantId, c.companyId, '2024-12-31');
     expect(owed.unassigned).toBe('0.00');
     const total = (a: string) => owed.agencies.find((x) => x.agencyId === agencyOf.get(id(a)))?.total;
-    expect([total('AG1'), total('AG2') ?? '0.00']).toEqual(['7.00', '0.00']);
+    expect([total('AG1'), total('AG2') ?? '0.00']).toEqual(['4.00', '0.00']);
     const preview = await previewPayment(c.tenantId, c.companyId, {
       agencyId: agencyOf.get(id('AG1'))!, throughDate: '2024-12-31', date: '2024-12-31', bankAccountId: id('A-CHK'), method: 'electronic',
     });
-    expect(preview.owed).toBe('7.00');
-    // Owed plus unassigned equals the Sales Tax Payable balance: 27 + 3 collected - 24 paid + 1 adjusted = 7.00.
-    expect((await booksTb('2024-12-31')).get(id('A-STP'))?.toFixed(2)).toBe('-7.00');
+    expect(preview.owed).toBe('4.00');
+    // Owed plus unassigned equals the Sales Tax Payable balance: 30 collected - 3 credited - 24 paid + 1 adjusted = 4.00.
+    expect((await booksTb('2024-12-31')).get(id('A-STP'))?.toFixed(2)).toBe('-4.00');
     // The invoice's rows as given, under its group, with no unassigned row.
     const inv2Tax = await db.execute(sql`SELECT r.tax::text AS tax, i.name AS item, g.name AS doc FROM transaction_tax_lines r
       LEFT JOIN sales_tax_items i ON i.id = r.tax_item_id LEFT JOIN sales_tax_items g ON g.id = r.sales_tax_id
@@ -395,6 +430,32 @@ describe('historical posting of a staged package (U-276)', () => {
       WHERE tenant_id = ${c.tenantId} AND kind = 'adjustment'`);
     expect(pl.rows).toEqual([{ kind: 'adjustment', a: '1.0000', t: id('STA1') }]);
     expect(preview.problems.map((x) => x.code)).not.toContain('LEGACY_UNASSIGNED');
+
+    // Same-named sub-accounts stay two accounts with their own balances.
+    expect(id('A-AD1')).not.toBe(id('A-AD2'));
+    expect([tbL.get(id('A-AD1'))?.toFixed(2), tbL.get(id('A-AD2'))?.toFixed(2)]).toEqual(['-10.00', '-20.00']);
+    // Records inactive in the source took their history, then went inactive.
+    const active = async (t: typeof accounts | typeof contacts | typeof items | typeof tags | typeof salesTaxCodes, rowId: string) =>
+      (await db.select({ a: t.isActive }).from(t).where(eq(t.id, rowId)))[0]?.a;
+    const [codeTax] = await db.select({ id: salesTaxCodes.id }).from(salesTaxCodes).where(and(eq(salesTaxCodes.companyId, c.companyId), eq(salesTaxCodes.code, 'HTax')));
+    expect([await active(accounts, id('A-PDISC')), await active(contacts, c2), await active(items, id('I-SVC')), await active(tags, id('T-EAST')),
+      await active(salesTaxCodes, codeTax!.id), await active(items, id('I-NI'))]).toEqual([false, false, false, false, false, true]);
+    // A purchase-only item keeps its place on the line.
+    expect((await lines('BILL1'))[0]!.itemId).toBe(id('I-NI'));
+
+    // The engine's own operations on imported documents: receive the rest of INV2, pay BILL2.
+    const rcv = await h.receive(c, {
+      customerId: c1, depositTo: id('A-UF'), date: '2025-01-10', amount: '15.00', applications: [{ invoiceId: id('INV2'), amount: '15.00' }],
+    }, { 'Idempotency-Key': key() });
+    expect(rcv.status, JSON.stringify(rcv.json)).toBe(201);
+    await billPaymentService.payBills(c.tenantId, {
+      bankAccountId: id('A-CHK'), txnDate: '2025-01-10', method: 'ach', bills: [{ billId: id('BILL2'), amount: '100.00' }],
+    } as never, c.userId, c.companyId);
+    expect([(await doc('INV2')).balanceDue, (await doc('INV2')).invoiceStatus]).toEqual(['0.0000', 'paid']);
+    expect([(await doc('BILL2')).balanceDue, (await doc('BILL2')).billStatus]).toEqual(['0.0000', 'paid']);
+    const ar25 = await arByCustomer('2025-01-31');
+    expect(ar25.by.get(c1)?.toFixed(2)).toBe('15.00'); // JE2's two lines for the customer
+    expect(await apOpenItemsAsOf(db, { tenantId: c.tenantId, companyId: c.companyId, asOf: '2025-01-31' })).toEqual([]);
 
     // External ids for every created or matched record and every transaction.
     for (const s of ['A-AR', 'A-AR2', 'A-CHK', 'Class', 'T-EAST', 'C1', 'J1', 'V1', 'I-SVC', 'I-PART', 'INV1', 'PAY0', 'INV3', 'JE4']) {
@@ -471,6 +532,34 @@ describe('historical posting refusals (U-276)', () => {
     p.links[1] = { kind: 'ar', fromRef: 'PAY1', toRef: 'INV5', amount: '150.00', date: '2023-05-01' };
     const { row } = await importPackage(p, { inventory: true });
     expect(row.error).toMatchObject({ code: 'IMPORT_LINK_CONTACT_MISMATCH', rowNumber: 2 });
+  });
+
+  it('a payment linked to the wrong invoice of the same customer ties per customer but not per document (finding 7)', async () => {
+    const inv = (sourceId: string, date: string) => txn(sourceId, 'invoice', 'Invoice', date, { contactRef: 'C1', lines: [ln('A-AR', '100.00'), ln('A-SALES', '-100.00')] });
+    const p: Pkg = {
+      lists: tiny([]).lists,
+      txns: [inv('X1', '2024-01-05'), inv('X2', '2024-01-06'),
+        txn('P1', 'customer_payment', 'ReceivePayment', '2024-01-10', { contactRef: 'C1', lines: [ln('A-UF', '100.00'), ln('A-AR', '-100.00')] })],
+      // QuickBooks applied P1 to X1; this package links it to X2.
+      links: [{ kind: 'ar', fromRef: 'P1', toRef: 'X2', amount: '100.00', date: '2024-01-10' }],
+      controls: [
+        { kind: 'ar_aging', asOf: '2024-01-10', key: 'C1', amount: '100.00' },
+        { kind: 'open_doc', asOf: '2024-01-10', key: 'X2', amount: '100.00' },
+      ],
+    };
+    const { batchId, row } = await importPackage(p);
+    expect(row.status).toBe('committed');
+    const ids = await extIds(batchId);
+    const ar = await arByCustomer('2024-01-10');
+    expect(ar.by.get(ids.get('C1')!)?.toFixed(2)).toBe('100.00'); // the customer total ties
+    const open = new Map(ar.items.map((i) => [i.txnId, i.openExact]));
+    // The open_doc control says X2 is open; the books say X1 is: the per-document check shows the mis-link.
+    expect([open.get(ids.get('X1')!), open.get(ids.get('X2')!)]).toEqual(['100.0000', undefined]);
+  });
+
+  it('the transaction cap: 100,000 pass, one more is refused', () => {
+    expect(() => assertTxnCap(100_000)).not.toThrow();
+    expect(() => assertTxnCap(100_001)).toThrow(expect.objectContaining({ code: 'IMPORT_TOO_MANY_TRANSACTIONS', details: { count: 100_001, max: 100_000 } }));
   });
 
   it('sale tax rows that do not explain Sales Tax Payable are refused', async () => {

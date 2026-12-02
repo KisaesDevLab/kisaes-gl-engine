@@ -104,7 +104,7 @@ async function* stagedRows<T>(tx: Tx, sessionId: string, part: PartType): AsyncG
         const parsed = schema.safeParse(rows[i]);
         if (!parsed.success) {
           throw rowError(422, 'IMPORT_STAGE_ROW_INVALID', 'A staged row does not have the documented shape.', at,
-            { errors: parsed.error.issues.slice(0, 20).map((x) => ({ path: x.path.join('.'), code: x.code, message: x.message })) });
+            { errors: parsed.error.issues.slice(0, 20).map((x) => ({ path: x.path.join('.'), code: x.code })) });
         }
         index++;
         yield { row: parsed.data as T, at };
@@ -151,6 +151,8 @@ export interface HistoricalInput {
   sourceScope: string;
   /** The package's last transaction date (L): opening stock is dated it. */
   lastDate: string | null;
+  /** The batch's options.accountMap, keyed by an account row's sourceId: an account id of the company, or "create". */
+  accountMap?: Record<string, string>;
 }
 
 /**
@@ -197,6 +199,10 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     const k = c.name.trim().toLowerCase();
     if (!contactByName.has(k)) contactByName.set(k, { id: c.id, type: c.type });
   }
+  const claimed = new Set<string>();
+  // Records the batch creates inactive are made active (so history and the item checks can use them) and turned
+  // inactive at the end of the commit. A record the company already had keeps its own state.
+  const inactive = { accounts: [] as string[], contacts: [] as string[], items: [] as string[], tags: [] as string[], taxItems: [] as string[], taxCodes: [] as string[] };
   const { create: createItem } = await import('../items.service.js');
 
   const need = <T>(map: Map<string, T>, ref: string, at: RowAt, field: string): T => {
@@ -224,7 +230,12 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
       switch (r.kind) {
         case 'account': {
           let id: string | undefined;
-          if (r.systemRole) {
+          // The batch's accountMap, keyed by the account's sourceId: an account of the company, or "create".
+          const mapped = input.accountMap?.[r.sourceId];
+          if (mapped && mapped !== 'create') {
+            id = mapped;
+            bump('accountsMapped');
+          } else if (r.systemRole && mapped !== 'create') {
             id = (await findSystemAccountId(tenantId, r.systemRole, tx)) ?? undefined;
             if (!id) {
               const [ins] = await tx.insert(accounts).values({
@@ -235,18 +246,25 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
               bump('accountsCreated');
             } else bump('accountsMatched');
           } else {
-            id = (r.number ? byNumber.get(r.number) : undefined) ?? byNameType.get(`${r.accountType}:${r.name.trim().toLowerCase()}`);
-            if (id) bump('accountsMatched');
-            else {
+            // An account the company already had, by number, else by name and type; each is claimed once, so two
+            // source accounts with the same name (sub-accounts of different parents) never merge. Never one this
+            // batch created.
+            const nameKey = `${r.accountType}:${r.name.trim().toLowerCase()}`;
+            const byNum = mapped !== 'create' && r.number ? byNumber.get(r.number) : undefined;
+            const byName = mapped !== 'create' && !byNum ? byNameType.get(nameKey) : undefined;
+            id = byNum ?? (byName && !claimed.has(byName) ? byName : undefined);
+            if (id) {
+              claimed.add(id);
+              bump('accountsMatched');
+            } else {
               const parentId = r.parentRef ? need(acct, r.parentRef, at, 'parentRef') : null;
               const detailType = r.qbType === 'Bank' ? 'bank' : r.qbType === 'CreditCard' ? 'credit_card' : null;
               const [ins] = await tx.insert(accounts).values({
                 tenantId, companyId, accountNumber: r.number ?? null, name: r.name, accountType: r.accountType, detailType,
-                parentId, isActive: r.active, importBatchId: batchId,
+                parentId, importBatchId: batchId,
               }).returning({ id: accounts.id });
               id = ins!.id;
-              if (r.number) byNumber.set(r.number, id);
-              byNameType.set(`${r.accountType}:${r.name.trim().toLowerCase()}`, id);
+              if (!r.active) inactive.accounts.push(id);
               bump('accountsCreated');
             }
           }
@@ -267,9 +285,12 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
           const groupId = need(tagGroupIds, r.groupRef, at, 'groupRef');
           const [found] = await tx.select({ id: tags.id }).from(tags).where(and(eq(tags.tenantId, tenantId), eq(tags.groupId, groupId),
             sql`lower(${tags.name}) = ${r.name.toLowerCase()}`)).limit(1);
-          const id = found?.id ?? (await tx.insert(tags).values({ tenantId, companyId, groupId, name: r.name, isActive: r.active, importBatchId: batchId })
+          const id = found?.id ?? (await tx.insert(tags).values({ tenantId, companyId, groupId, name: r.name, importBatchId: batchId })
             .returning({ id: tags.id }))[0]!.id;
-          if (!found) bump('tagsCreated');
+          if (!found) {
+            bump('tagsCreated');
+            if (!r.active) inactive.tags.push(id);
+          }
           tagIds.set(r.sourceId, id);
           externalIds.push({ sourceType: r.sourceType, sourceId: r.sourceId, entityKind: 'tag', entityId: id });
           break;
@@ -294,9 +315,10 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
           } else {
             const [ins] = await tx.insert(contacts).values({
               tenantId, companyId, contactType: r.contactType, displayName: r.displayName, companyName: r.companyName ?? null,
-              defaultPaymentTerms: t?.name ?? null, defaultTermsDays: t?.dueDays ?? null, isActive: r.active, importBatchId: batchId,
+              defaultPaymentTerms: t?.name ?? null, defaultTermsDays: t?.dueDays ?? null, importBatchId: batchId,
             }).returning({ id: contacts.id });
             id = ins!.id;
+            if (!r.active) inactive.contacts.push(id);
             contactByName.set(r.displayName.trim().toLowerCase(), { id, type: r.contactType });
             bump('contactsCreated');
           }
@@ -328,9 +350,12 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
           if (found && found.kind !== 'item') throw listRowInvalid(at, 'name', 'A sales tax group already has this name.');
           const ref: TaxItemRef = found
             ? { id: found.id, kind: 'item', rate: found.rate, agencyId: found.agencyId }
-            : { id: (await tx.insert(salesTaxItems).values({ tenantId, companyId, kind: 'item', name: r.name, rate: rate.toFixed(6), agencyId, isActive: r.active })
+            : { id: (await tx.insert(salesTaxItems).values({ tenantId, companyId, kind: 'item', name: r.name, rate: rate.toFixed(6), agencyId })
               .returning({ id: salesTaxItems.id }))[0]!.id, kind: 'item', rate: rate.toFixed(6), agencyId };
-          if (!found) bump('taxItemsCreated');
+          if (!found) {
+            bump('taxItemsCreated');
+            if (!r.active) inactive.taxItems.push(ref.id);
+          }
           taxItems.set(r.sourceId, ref);
           break;
         }
@@ -345,10 +370,11 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
           if (found && found.kind !== 'group') throw listRowInvalid(at, 'name', 'A sales tax item already has this name.');
           let id = found?.id;
           if (!id) {
-            id = (await tx.insert(salesTaxItems).values({ tenantId, companyId, kind: 'group', name: r.name, isActive: r.active })
+            id = (await tx.insert(salesTaxItems).values({ tenantId, companyId, kind: 'group', name: r.name })
               .returning({ id: salesTaxItems.id }))[0]!.id;
             await tx.insert(salesTaxGroupMembers).values(members.map((m, i) => ({ tenantId, companyId, groupId: id!, itemId: m.id, sortOrder: i })));
             bump('taxGroupsCreated');
+            if (!r.active) inactive.taxItems.push(id);
           }
           taxItems.set(r.sourceId, { id, kind: 'group', rate: null, agencyId: null });
           break;
@@ -356,8 +382,9 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
         case 'tax_code': {
           const [found] = await tx.select({ id: salesTaxCodes.id }).from(salesTaxCodes)
             .where(and(eq(salesTaxCodes.companyId, companyId), sql`lower(${salesTaxCodes.code}) = ${r.code.toLowerCase()}`)).limit(1);
-          const id = found?.id ?? (await tx.insert(salesTaxCodes).values({ tenantId, companyId, code: r.code, name: r.name, taxable: r.taxable, isActive: r.active })
+          const id = found?.id ?? (await tx.insert(salesTaxCodes).values({ tenantId, companyId, code: r.code, name: r.name, taxable: r.taxable })
             .returning({ id: salesTaxCodes.id }))[0]!.id;
+          if (!found && !r.active) inactive.taxCodes.push(id);
           taxCodes.set(r.sourceId, id);
           break;
         }
@@ -394,8 +421,8 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
             taxCodeId: r.taxCodeRef ? need(taxCodes, r.taxCodeRef, at, 'taxCodeRef') : null,
           } as never, userId, companyId, tx);
           const id = (created as { id: string }).id;
-          await tx.update(items).set({ importBatchId: batchId, ...(r.active ? {} : { isActive: false }) })
-            .where(and(eq(items.tenantId, tenantId), eq(items.id, id)));
+          await tx.update(items).set({ importBatchId: batchId }).where(and(eq(items.tenantId, tenantId), eq(items.id, id)));
+          if (!r.active) inactive.items.push(id);
           itemRefs.set(r.sourceId, { id, itemType: r.itemType });
           externalIds.push({ sourceType: r.sourceType, sourceId: r.sourceId, entityKind: 'item', entityId: id });
           bump('itemsCreated');
@@ -765,6 +792,18 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     toStamp.push(...stocked);
     await stamp();
   }
+
+  // Records the source keeps inactive go inactive now that everything that names them has posted.
+  const off = async (table: typeof accounts | typeof contacts | typeof items | typeof tags | typeof salesTaxItems | typeof salesTaxCodes, ids: string[]) => {
+    if (ids.length > 0) await tx.update(table).set({ isActive: false }).where(and(eq(table.tenantId, tenantId), inArray(table.id, ids)));
+  };
+  await off(accounts, inactive.accounts);
+  await off(contacts, inactive.contacts);
+  await off(items, inactive.items);
+  await off(tags, inactive.tags);
+  await off(salesTaxItems, inactive.taxItems);
+  await off(salesTaxCodes, inactive.taxCodes);
+  bump('inactive', Object.values(inactive).reduce((s, l) => s + l.length, 0));
 
   // ── External ids, audit ─────────────────────────────────────────
   const recorded: RecordResult = await recordExternalIds(tx, {
