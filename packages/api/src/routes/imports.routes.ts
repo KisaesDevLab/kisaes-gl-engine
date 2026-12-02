@@ -36,6 +36,7 @@ import {
   importBatchTransactionsQuerySchema,
   importSessionKindSchema,
   importStageSchema,
+  importStageDocSchema,
   importCompanyStateQuerySchema,
   importExternalIdsQuerySchema,
   importExternalEntityKindSchema,
@@ -273,6 +274,20 @@ importsRouter.get('/batches/:id', describe({
   res.json(await batchService.getBatch(req.tenantId, req.companyId, id));
 });
 
+importsRouter.delete('/batches/:id', requireImportAdmin, describe({
+  summary: 'Delete a draft or failed QuickBooks Desktop SDK import (imports-historical-v1)',
+  description: 'U-310. A kind qbd_sdk batch that is draft or failed is deleted with its package session and every staged '
+    + 'chunk, in one transaction (nothing it staged was posted, so the books do not change); one audit row. 200 {batchId, '
+    + 'deleted: true}. 409 IMPORT_BATCH_KIND_MISMATCH {kind} for another batch kind (delete its uploaded files with '
+    + 'DELETE /imports/:id); 409 IMPORT_BATCH_NOT_DRAFT {status} once committing, committed, undoing or undone; 404 when '
+    + 'the batch is not in this company. Owner or super admin only (403 IMPORT_ADMIN_REQUIRED).',
+  tags: ['Imports'],
+  response: z.object({ batchId: z.string().uuid(), deleted: z.literal(true) }),
+}), async (req, res) => {
+  const id = uuidParam.parse(req.params['id']);
+  res.json(await batchService.deleteBatch(req.tenantId, req.companyId, req.userId, id));
+});
+
 importsRouter.get('/company-state', describe({
   summary: 'The company\'s books outside an import, for its preflight (imports-sdk-v1)',
   description: 'U-274. {asOf, latestPostingDate, balanceSheetNonZero}: the latest date of a posted transaction of the '
@@ -327,12 +342,15 @@ importsRouter.post('/batches/:id/stage', validate(importStageSchema), describe({
     + 'closing-date check starts at the first. 409 IMPORT_BATCH_KIND_MISMATCH for another batch kind; 409 '
     + 'IMPORT_BATCH_NOT_DRAFT once committing, committed or undone; 409 IMPORT_ALREADY_COMMITTED when a committed batch '
     + 'holds the package; 413 IMPORT_STAGE_TOO_LARGE {seq, bytes, maxBytes} above 2 MB; 404 when the batch is not in this '
-    + 'company. Money inside rows is exact decimal strings. Committing a qbd_sdk batch is refused before the 202 with 422 '
-    + 'IMPORT_KIND_NOT_POSTABLE until the engine advertises the posting capability; DELETE /imports/:sessionId on the '
-    + 'package session discards what was staged. U-310 (imports-fence-v1): 409 IMPORT_COMPANY_NOT_EMPTY at every chunk '
-    + 'when the company already holds a transaction (whatever its status); the chunk is not kept.',
+    + 'company. Money inside rows is exact decimal strings. U-276 (imports-historical-v1): every row is checked against its '
+    + 'part\'s strict row shape (this body\'s schema: lists, txns, links, controls; unknown keys refused, amounts as decimal '
+    + 'strings with at most 4 places, dates YYYY-MM-DD, ids and refs as capped strings): 422 IMPORT_STAGE_ROW_INVALID '
+    + '{seq, partType, errors [{index, path, code, message}] (up to 100), errorCount}, and nothing of the chunk is kept. '
+    + 'DELETE /imports/batches/:id discards a draft or failed package. U-310 (imports-fence-v1): 409 '
+    + 'IMPORT_COMPANY_NOT_EMPTY at every chunk when the company already holds a transaction (whatever its status); the '
+    + 'chunk is not kept.',
   tags: ['Imports'],
-  body: importStageSchema,
+  body: importStageDocSchema,
   response: z.object({
     batchId: z.string().uuid(), sessionId: z.string().uuid(), seq: z.number().int(), duplicate: z.boolean(),
     package: z.object({
@@ -445,7 +463,9 @@ importsRouter.post('/batches/:id/undo', requireMaintenanceInLan(),
       + 'their parsed rows are deleted, and the same data may be imported again. One delete audit row per removed record '
       + '(before-image) and one for the batch. The job locks the accounts, contacts, items, tags and tag groups the batch '
       + 'created before it looks for blockers; a posting on one of those accounts that waited for the undo fails with 409 '
-      + 'ACCOUNT_NOT_FOUND instead of leaving lines on a deleted account (P31 review). ' + CLOSED_PERIOD_DOC,
+      + 'ACCOUNT_NOT_FOUND instead of leaving lines on a deleted account (P31 review). U-310 (imports-historical-v1): a '
+      + 'kind qbd_sdk batch is never undone: 409 IMPORT_UNDO_USE_RESTORE {batchId, backupRef} (restore the backup taken '
+      + 'before the import). ' + CLOSED_PERIOD_DOC,
     tags: ['Imports'],
     body: importBatchUndoSchema.extend({ closingPassword: z.string().optional() }),
     response: z.object({ batchId: z.string().uuid() }),

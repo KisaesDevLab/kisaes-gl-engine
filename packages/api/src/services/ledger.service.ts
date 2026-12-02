@@ -16,7 +16,7 @@ import { auditLog } from '../middleware/audit.js';
 import { env } from '../config/env.js';
 import { deriveHeaderTags } from './tags/derive-header-tags.js';
 import { getLockContext } from './lock-context.js';
-import { assertNoImportRunning } from './imports/import-fence.js';
+import { assertNoImportRunning, currentImportJob } from './imports/import-fence.js';
 import { claimIdempotency, recordIdempotentEntity } from './idempotency.service.js';
 import { closingPasswordMatches, closingPasswordInvalid, auditClosingPasswordFailed } from './closing-password.service.js';
 import { resolveDefaultTag } from './tags/resolve-default-tag.js';
@@ -743,7 +743,21 @@ export async function postTransaction(
   // savepoints), so callers MUST pass `outerTx` rather than starting
   // their own and calling this unsupplied.
   outerTx?: Tx,
+  // U-276 (imports-historical-v1): the history an import of a whole source
+  // file brings in posts exactly as given: no default tags, no costing (no
+  // inventory part on a line), and a zero-amount or line-less transaction (a
+  // void, a payment of 0.00 that applies a credit) is allowed. Only inside an
+  // import batch job of the same company (403 IMPORT_HISTORICAL_OUTSIDE_BATCH).
+  // Balanced, whole cents, the closed-period check and the audit row stay.
+  opts: { historical?: boolean } = {},
 ) {
+  const historical = opts.historical === true;
+  if (historical) {
+    const job = currentImportJob();
+    if (!job || job.tenantId !== tenantId || !companyId || job.companyId !== companyId) {
+      throw AppError.forbidden('Historical posting is only for an import batch of this company.', 'IMPORT_HISTORICAL_OUTSIDE_BATCH');
+    }
+  }
   // Validate debits = credits BEFORE opening a database transaction —
   // there's no point holding a tx open while we add up two numbers in
   // memory, and a fast-fail on bad input avoids unnecessary lock churn.
@@ -759,7 +773,7 @@ export async function postTransaction(
   // free sample) has no amount until the costing walk values it; its
   // derived lines carry the cost. Checked once the costing lock is known.
   const noAmount = totalDebits.isZero() && totalCredits.isZero();
-  if (noAmount && !input.lines.some((l) => l.itemId)) {
+  if (noAmount && !historical && !input.lines.some((l) => l.itemId)) {
     throw AppError.badRequest('Transaction must have non-zero amounts');
   }
 
@@ -780,7 +794,10 @@ export async function postTransaction(
     // UNIT_QUANTITY_TOO_SMALL); the units are share-locked so their factors can't change before commit.
     await resolveLineUnits(tx, tenantId, input.lines);
     const costingLock = await costing.prepareNew(tx, tenantId, companyId ?? null, input.txnType, input.txnDate, input.lines);
-    if (noAmount && !costingLock) throw AppError.badRequest('Transaction must have non-zero amounts');
+    if (historical && costingLock) {
+      throw AppError.badRequest('Historical lines carry no inventory part.', 'IMPORT_HISTORICAL_ITEM_LINE');
+    }
+    if (noAmount && !costingLock && !historical) throw AppError.badRequest('Transaction must have non-zero amounts');
     // AJEs bypass the closing-date lock by design (TB module D10 /
     // CLAUDE.md TB5): AJE CRUD is firm-only at all times — the tb
     // router is the only path that posts txn_type 'aje', and closing a
@@ -855,7 +872,8 @@ export async function postTransaction(
     // ADR 0XY §3.2 — resolve default tags once per transaction before
     // inserting lines. Contact + item defaults are batch-loaded here;
     // bank-rule and AI sources ride along on each line from the caller.
-    const [contactDefaultTagId, itemDefaultTagMap] = await Promise.all([
+    // U-276: historical lines carry only the tag they were given.
+    const [contactDefaultTagId, itemDefaultTagMap] = historical ? [null, new Map<string, string>()] : await Promise.all([
       loadContactDefaultTagId(tx, tenantId, input.contactId),
       loadItemDefaultTagMap(tx, tenantId, input.lines),
     ]);
@@ -884,7 +902,7 @@ export async function postTransaction(
       unitPriceSource: line.unitPriceSource ?? null,
       ...billableColumns(line),
       ...settlementColumns(line),
-      tagId: resolveDefaultTag({
+      tagId: historical ? (line.tagId ?? null) : resolveDefaultTag({
         explicitUserTagId: line.tagId,
         bankRuleTagId: line.bankRuleTagId ?? undefined,
         aiSuggestedTagId: line.aiSuggestedTagId ?? undefined,
@@ -893,7 +911,8 @@ export async function postTransaction(
       }),
     }));
 
-    const lines = await tx.insert(journalLines).values(lineValues).returning();
+    // U-276: a void or a zero-amount historical transaction may have no lines.
+    const lines = lineValues.length > 0 ? await tx.insert(journalLines).values(lineValues).returning() : [];
 
     await syncTransactionTagsFromLines(tx, tenantId, companyId || null, txn.id, lineValues);
     // U-147: the document's tax rows, in this transaction (S3: every path).

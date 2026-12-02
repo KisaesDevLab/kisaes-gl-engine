@@ -33,7 +33,7 @@ import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import crypto from 'node:crypto';
 import { db, type DbOrTx, type Tx } from '../../db/index.js';
 import { importBatches, importSessions, importRows, transactions, companies, accounts } from '../../db/schema/index.js';
-import type { ImportCommitResult } from '@kis-books/shared';
+import { importStagedRowSchemas, type ImportCommitResult } from '@kis-books/shared';
 import { AppError } from '../../utils/errors.js';
 import { claimAndRecord } from '../idempotency.service.js';
 import { runWithoutIdempotency } from '../idempotency-context.js';
@@ -45,6 +45,7 @@ import {
 } from './import-undo.service.js';
 import { runAsImportJob, setStaleImportSettler } from './import-fence.js';
 import { assertScopeNotCommitted } from './import-external-ids.service.js';
+import { commitHistoricalPackage, packageFacts, assertTxnCap } from './import-historical.service.js';
 import {
   sortSessionsForCommit, commitSessionInBatch, assertNotAlreadyCommitted, assertNoCommittedOverlap,
   toSessionDto, newBatchShared, batchSharedResult, loadParsedRows, assertValuationNotNeeded, type BatchPriorValues,
@@ -330,6 +331,34 @@ async function assertInventoryReady(tenantId: string, companyId: string, session
   }
 }
 
+/**
+ * U-276: a staged package's refusals before the 202 (the job checks the cap
+ * again): 400 IMPORT_BATCH_EMPTY when nothing was staged; 422
+ * IMPORT_TOO_MANY_TRANSACTIONS above the cap; with inventory parts or a
+ * valuation, 409 IMPORT_INVENTORY_OFF while company inventory is off, and 409
+ * INVENTORY_PERIOD_CLOSED when the opening stock date (the package's last
+ * date) is on or before the closing date (no password lifts it).
+ */
+async function assertPackageReady(tenantId: string, companyId: string, sessions: SessionRow[]): Promise<void> {
+  const pkg = sessions.find((s) => s.kind === QBD_SDK_PACKAGE_KIND);
+  if (!pkg || pkg.rowCount === 0) throw AppError.badRequest('Nothing was staged for this import.', 'IMPORT_BATCH_EMPTY');
+  const facts = await packageFacts(db, pkg.id);
+  assertTxnCap(facts.txns);
+  if (!facts.inventoryParts && !facts.valuation) return;
+  const [co] = await db.select({ on: companies.inventoryEnabled, lockDate: companies.lockDate }).from(companies)
+    .where(and(eq(companies.tenantId, tenantId), eq(companies.id, companyId)));
+  if (co?.on !== true) {
+    throw AppError.conflict('This import brings in inventory items. Turn on inventory for the company first.', 'IMPORT_INVENTORY_OFF');
+  }
+  const lockDate = co.lockDate ? String(co.lockDate).slice(0, 10) : null;
+  if (facts.valuation && lockDate && pkg.dateTo && pkg.dateTo <= lockDate) {
+    throw AppError.conflict(
+      `Opening inventory is dated ${pkg.dateTo}, on or before the closing date (${lockDate}). Inventory in a closed period can't change.`,
+      'INVENTORY_PERIOD_CLOSED', { closingDate: lockDate, sessionId: pkg.id },
+    );
+  }
+}
+
 // ── Dates (U-266, qbd-dates-v1) ───────────────────────────────────
 
 /** A file whose date does not fit the conversion date (IMPORT_DATE_MISMATCH details.files). */
@@ -578,6 +607,30 @@ interface StagedChunk {
 }
 
 /**
+ * U-276: each row of a chunk against its part's strict row schema
+ * (importStagedRowSchemas), before anything is kept: 422
+ * IMPORT_STAGE_ROW_INVALID {seq, partType, errors [{index, path, code,
+ * message}] (<= 100), errorCount}. Messages are the schema's (never a row value).
+ */
+function assertStagedRows(input: StageChunkInput): void {
+  const schema = importStagedRowSchemas[input.part.type];
+  const errors: Array<{ index: number; path: string; code: string; message: string }> = [];
+  let errorCount = 0;
+  input.part.rows.forEach((row, index) => {
+    const r = schema.safeParse(row);
+    if (r.success) return;
+    for (const issue of r.error.issues) {
+      errorCount++;
+      if (errors.length < 100) errors.push({ index, path: issue.path.join('.'), code: issue.code, message: issue.message });
+    }
+  });
+  if (errorCount > 0) {
+    throw AppError.unprocessableEntity(`${errorCount} problem(s) in the rows of chunk ${input.seq}.`, 'IMPORT_STAGE_ROW_INVALID',
+      { seq: input.seq, partType: input.part.type, errors, errorCount });
+  }
+}
+
+/**
  * U-274: stages one chunk of a qbd_sdk batch's package into import_rows
  * (row_no = seq) under the batch's package session, made on the first chunk
  * (kind qbd_sdk_package, row_hash = the package SHA-256, so a committed
@@ -597,6 +650,7 @@ export async function stageChunk(
     throw new AppError(413, `A staged chunk may hold at most ${STAGE_CHUNK_MAX_BYTES} bytes; send smaller chunks.`,
       'IMPORT_STAGE_TOO_LARGE', { seq: input.seq, bytes, maxBytes: STAGE_CHUNK_MAX_BYTES });
   }
+  assertStagedRows(input);
   let dateFrom: string | null = null;
   let dateTo: string | null = null;
   if (input.part.type === 'txns') {
@@ -661,6 +715,46 @@ export async function stageChunk(
       batchId, sessionId: current.id, seq: input.seq, duplicate,
       package: { chunks: n?.n ?? 0, rowCount: current.rowCount, dateFrom: current.dateFrom, dateTo: current.dateTo },
     };
+  });
+}
+
+// ── Delete a staged package (U-310 leftover, imports-historical-v1) ─
+
+/**
+ * DELETE /imports/batches/:id: a qbd_sdk batch that is draft or failed goes,
+ * with its package session and every staged chunk, in one transaction under
+ * the batch row lock (so a chunk or a commit claim can not slip in). Nothing
+ * was posted by such a batch, so nothing in the books changes. Audited (one
+ * row: kind, status, chunks and rows; never row content). 409
+ * IMPORT_BATCH_KIND_MISMATCH for another kind (its sessions are uploads:
+ * DELETE /imports/:sessionId), 409 IMPORT_BATCH_NOT_DRAFT {status} once
+ * committing, committed, undoing or undone.
+ */
+export async function deleteBatch(tenantId: string, companyId: string, userId: string, id: string): Promise<{ batchId: string; deleted: true }> {
+  return await db.transaction(async (tx) => {
+    const b = await loadBatch(tx, tenantId, companyId, id, true);
+    if (b.kind !== 'qbd_sdk') {
+      throw AppError.conflict('Only a QuickBooks Desktop SDK import can be deleted this way; delete its uploaded files instead.',
+        'IMPORT_BATCH_KIND_MISMATCH', { batchId: id, kind: b.kind });
+    }
+    if (b.status !== 'draft' && b.status !== 'failed') {
+      throw AppError.conflict(`This import is ${b.status}; only a draft or failed import can be deleted.`, 'IMPORT_BATCH_NOT_DRAFT',
+        { batchId: id, status: b.status });
+    }
+    const sessions = await tx.select({ id: importSessions.id, rowCount: importSessions.rowCount }).from(importSessions)
+      .where(and(eq(importSessions.batchId, id), eq(importSessions.tenantId, tenantId))).for('update');
+    const ids = sessions.map((s) => s.id);
+    let chunks = 0;
+    if (ids.length > 0) {
+      chunks = (await tx.delete(importRows).where(inArray(importRows.sessionId, ids)).returning({ n: importRows.rowNo })).length;
+      await tx.delete(importSessions).where(inArray(importSessions.id, ids));
+    }
+    await tx.delete(importBatches).where(and(eq(importBatches.id, id), eq(importBatches.tenantId, tenantId)));
+    await auditLog(tenantId, 'delete', 'import_batch', id, { kind: b.kind, status: b.status }, {
+      deleted: true, chunks, rows: sessions.reduce((s, x) => s + x.rowCount, 0), companyId,
+    }, userId, tx);
+    progressByBatch.delete(id);
+    return { batchId: id, deleted: true as const };
   });
 }
 
@@ -869,12 +963,7 @@ async function precheckCommit(tenantId: string, companyId: string, b: BatchRow, 
   assertNoBlockingErrors(sessions.filter((s) => s.role === 'post'));
   await assertSessionsImportable(db, tenantId, companyId, sessions);
   await assertBatchScopeFree(db, b);
-  if (b.kind === 'qbd_sdk') {
-    // U-274 stages a package; posting it is U-276 (imports-historical-v1). Until then the commit is refused
-    // before the 202 rather than marking a package committed with nothing posted.
-    throw AppError.unprocessableEntity('This engine can stage a QuickBooks Desktop SDK package but can not post it yet.',
-      'IMPORT_KIND_NOT_POSTABLE', { batchId: b.id, kind: b.kind });
-  }
+  if (b.kind === 'qbd_sdk') await assertPackageReady(tenantId, companyId, sessions);
   await assertInventoryReady(tenantId, companyId, sessions);
   const options = (b.options as BatchOptions | null) ?? {};
   await assertBatchDates(db, sessions, options);
@@ -1079,14 +1168,22 @@ export async function runCommitJob(req: CommitRequest): Promise<Record<string, I
     const shared = newBatchShared(posting.map((s) => s.kind), {
       strict: !req.legacy, accountMap: options.accountMap, classMap: options.classMap, historyFrom: options.historyFrom,
     });
+    // U-276: a package's inventory asset history goes to "Inventory before conversion" (its opening stock clears it).
+    if (b.kind === 'qbd_sdk') shared.inventory = true;
     let done = 0;
     for (const s of posting) {
       currentSession = s.id;
       setProgress(batchId, s.kind, done, posting.length);
-      const r = await commitSessionInBatch({
+      const sessionCtx = {
         tx, tenantId, companyId, userId, batchId, priorValues, shared,
-        progress: (step, d, t) => setProgress(batchId, `${step} ${d}/${t}`, done, posting.length),
-      }, s);
+        progress: (step: string, d: number, t: number) => setProgress(batchId, `${step} ${d}/${t}`, d, t),
+      };
+      // U-276 (imports-historical-v1): the staged package posts as history.
+      const r = s.kind === QBD_SDK_PACKAGE_KIND
+        ? await commitHistoricalPackage(sessionCtx, {
+          sessionId: s.id, sourceSystem: b.sourceSystem, sourceScope: options.sourceScope ?? '', lastDate: s.dateTo,
+        })
+        : await commitSessionInBatch(sessionCtx, s);
       results[s.id] = r;
       const now = new Date();
       await tx.update(importSessions).set({
@@ -1244,6 +1341,12 @@ export async function startUndo(req: CommitRequest): Promise<{ batchId: string }
   if (b.status === 'undone') throw AppError.conflict('This import was already undone.', 'IMPORT_BATCH_UNDONE', { batchId: b.id });
   if (b.status !== 'committed') {
     throw AppError.conflict('Only a committed import can be undone.', 'IMPORT_BATCH_NOT_COMMITTED', { batchId: b.id, status: b.status });
+  }
+  // U-310 (plan Q-P351q): a QuickBooks Desktop SDK import went into an empty company behind a verified backup;
+  // taking it out is restoring that backup, never the batch undo.
+  if (b.kind === 'qbd_sdk') {
+    throw AppError.conflict('Restore the backup taken before this import instead.', 'IMPORT_UNDO_USE_RESTORE',
+      { batchId: b.id, backupRef: b.backupRef ?? null });
   }
   await assertNoOtherBatchRunning(req.tenantId, req.companyId, req.batchId);
   req.override = await closedPeriodCheck(req, await earliestBatchTxnDate(db, req.tenantId, req.batchId));

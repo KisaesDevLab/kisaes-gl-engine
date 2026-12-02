@@ -214,6 +214,191 @@ export const importStageSchema = z.object({
   });
 });
 
+// ── Staged package rows (U-276, imports-historical-v1) ──────────
+// The rows of a qbd_sdk package as the commit reads them. Every row object is
+// strict (an unknown key is refused); amounts are exact decimal strings (debit
+// +, credit −; up to 4 places here: the whole-cent rule is the commit's, which
+// fails naming the row); dates YYYY-MM-DD; ids and refs strings with length
+// caps. A `…Ref` names another row by its sourceId. Checked at stage, per row:
+// 422 IMPORT_STAGE_ROW_INVALID {seq, partType, errors [{index, path, code,
+// message}] (<= 100), errorCount}; nothing of the chunk is kept.
+
+const stagedId = z.string().min(1).max(100);
+const stagedType = z.string().min(1).max(40);
+/** Signed exact amount, at most 4 places (numeric(19,4)). */
+const stagedAmount = z.string().regex(/^-?\d{1,15}(\.\d{1,4})?$/, 'Expected a decimal amount string');
+/** Non-negative exact amount, at most 4 places. */
+const stagedAmountPos = z.string().regex(/^\d{1,15}(\.\d{1,4})?$/, 'Expected a non-negative decimal amount string');
+/** A quantity or a price: signed, at most 4 places for a quantity, 6 for a rate or price. */
+const stagedQty = z.string().regex(/^-?\d{1,8}(\.\d{1,4})?$/, 'Expected a quantity with at most 4 decimal places');
+const stagedRate = z.string().regex(/^-?\d{1,13}(\.\d{1,6})?$/, 'Expected a decimal string with at most 6 decimal places');
+const stagedDate = isoDate.refine((d) => !Number.isNaN(Date.parse(`${d}T00:00:00Z`))
+  && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d, 'Not a calendar date');
+const listBase = { sourceType: stagedType, sourceId: stagedId, active: z.boolean() };
+
+/**
+ * A `lists` row: one list record, staged in dependency order (a record's refs name records staged before it).
+ * kind account | tag_group | tag | terms | payment_method | contact | job | name | tax_rate | tax_group | tax_code | item.
+ */
+export const importStagedListRowSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('account'), ...listBase, name: z.string().min(1).max(255), fullName: z.string().min(1).max(1000),
+    number: z.string().min(1).max(20).optional(),
+    accountType: z.enum(['asset', 'liability', 'equity', 'revenue', 'cogs', 'expense', 'other_revenue', 'other_expense']),
+    qbType: z.string().max(60), qbSpecialType: z.string().max(60).optional(),
+    /** Merges into the company's system account of that role (created when the company has none). */
+    systemRole: z.enum(['accounts_receivable', 'accounts_payable', 'retained_earnings', 'sales_tax_payable', 'payments_clearing']).optional(),
+    parentRef: stagedId.optional(),
+  }).strict(),
+  z.object({ kind: z.literal('tag_group'), ...listBase, name: z.string().min(1).max(100) }).strict(),
+  z.object({ kind: z.literal('tag'), ...listBase, name: z.string().min(1).max(100), groupRef: stagedId }).strict(),
+  z.object({
+    kind: z.literal('terms'), ...listBase, name: z.string().min(1).max(50), dateDriven: z.boolean(),
+    dueDays: z.number().int().min(0).max(9999).optional(), discountDays: z.number().int().min(0).max(9999).optional(),
+    discountPercent: stagedRate.optional(), dayOfMonthDue: z.number().int().min(1).max(31).optional(),
+    dueNextMonthDays: z.number().int().min(0).max(31).optional(), discountDayOfMonth: z.number().int().min(1).max(31).optional(),
+  }).strict(),
+  z.object({ kind: z.literal('payment_method'), ...listBase, name: z.string().min(1).max(100) }).strict(),
+  z.object({
+    kind: z.literal('contact'), ...listBase, contactType: z.enum(['customer', 'vendor']), displayName: z.string().min(1).max(255),
+    companyName: z.string().min(1).max(255).optional(), taxAgency: z.boolean(), termsRef: stagedId.optional(),
+  }).strict(),
+  /** A job folded into its customer: references to it resolve to the customer. */
+  z.object({ kind: z.literal('job'), ...listBase, customerRef: stagedId, name: z.string().min(1).max(1000) }).strict(),
+  /** A name with no contact type (an employee): a line naming it carries no contact. */
+  z.object({ kind: z.literal('name'), ...listBase, displayName: z.string().min(1).max(255) }).strict(),
+  z.object({
+    kind: z.literal('tax_rate'), ...listBase, name: z.string().min(1).max(100),
+    /** Percent (8.25 = 8.25 %), exact; absent = 0. */
+    ratePercent: stagedRate.optional(), agencyRef: stagedId.optional(),
+  }).strict(),
+  z.object({
+    kind: z.literal('tax_group'), ...listBase, name: z.string().min(1).max(100), memberRefs: z.array(stagedId).min(1).max(50),
+  }).strict(),
+  z.object({
+    kind: z.literal('tax_code'), ...listBase, code: z.string().min(1).max(8), name: z.string().min(1).max(100), taxable: z.boolean(),
+  }).strict(),
+  z.object({
+    kind: z.literal('item'), ...listBase, name: z.string().min(1).max(255),
+    itemType: z.enum(['service', 'non_inventory', 'other_charge', 'discount', 'subtotal', 'inventory_part']),
+    qbType: z.string().max(60), parentRef: stagedId.optional(),
+    incomeAccountRef: stagedId.optional(), expenseAccountRef: stagedId.optional(),
+    assetAccountRef: stagedId.optional(), cogsAccountRef: stagedId.optional(),
+    salesPrice: stagedRate.optional(), purchaseCost: stagedRate.optional(), pricePercent: stagedRate.optional(),
+    taxCodeRef: stagedId.optional(),
+  }).strict(),
+]);
+
+/** The transaction types the commit posts as typed documents; everything else is a `journal_entry` labelled with origType. */
+export const importStagedTxnTypeSchema = z.enum([
+  'invoice', 'credit_memo', 'cash_sale', 'customer_payment', 'deposit', 'bill', 'vendor_credit', 'bill_payment', 'journal_entry',
+]);
+
+/**
+ * A `txns` row: one transaction with its ledger lines exactly as the source posted them. A void posts with status
+ * void and no lines (voided decides it, never zero lines; its lines must all be 0). tax: sale rows on invoice,
+ * credit_memo and cash_sale (amount = its Sales Tax Payable effect, credit −  debit: Σ = that effect exactly);
+ * paid and adjustment rows on any other type (paid = Sales Tax Payable paid, adjustment = liability effect; Σ
+ * adjustment − Σ paid = the transaction's Sales Tax Payable effect exactly).
+ */
+export const importStagedTxnRowSchema = z.object({
+  sourceId: stagedId,
+  type: importStagedTxnTypeSchema,
+  /** The source's own transaction type (QuickBooks TxnType): the external id's sourceType and a fallback's label. */
+  origType: stagedType,
+  date: stagedDate,
+  number: z.string().min(1).max(50).optional(),
+  voided: z.boolean(),
+  contactRef: stagedId.optional(),
+  memo: z.string().max(4000).optional(),
+  header: z.object({
+    dueDate: stagedDate.optional(), termsRef: stagedId.optional(), poNumber: z.string().min(1).max(50).optional(),
+    vendorInvoiceNumber: z.string().min(1).max(100).optional(), salesTaxRef: stagedId.optional(),
+  }).strict().optional(),
+  lines: z.array(z.object({
+    accountRef: stagedId,
+    amount: stagedAmount,
+    contactRef: stagedId.optional(),
+    tagRef: stagedId.optional(),
+    itemRef: stagedId.optional(),
+    qty: stagedQty.optional(),
+    rate: stagedRate.optional(),
+    description: z.string().max(4000).optional(),
+    taxCodeRef: stagedId.optional(),
+    taxable: z.boolean().optional(),
+    /** Reconciled in the source (U-277 builds the opening reconciliation from it; not posted by U-276). */
+    reconciled: z.boolean().optional(),
+  }).strict()).max(5000),
+  tax: z.array(z.object({
+    kind: z.enum(['sale', 'paid', 'adjustment']),
+    taxItemRef: stagedId,
+    agencyRef: stagedId.optional(),
+    amount: stagedAmount,
+    base: stagedAmount.optional(),
+  }).strict()).max(200).optional(),
+}).strict();
+
+/**
+ * A `links` row, posted after every transaction. ar: a payment or credit (fromRef) settles an invoice or charge
+ * (toRef), inRef the transaction that applied a credit; ap: a bill payment settles a bill; vendor_credit: a vendor
+ * credit settles a bill inside a bill payment (inRef, required); deposit: a payment or receipt (fromRef) is in a
+ * deposit (toRef). amount = cash or credit used; discount (ar, ap) with discountAccountRef. date = the applying
+ * transaction's date (ap and vendor_credit: must be it, those links carry no date of their own).
+ */
+export const importStagedLinkRowSchema = z.object({
+  kind: z.enum(['ar', 'ap', 'vendor_credit', 'deposit']),
+  fromRef: stagedId,
+  toRef: stagedId,
+  inRef: stagedId.optional(),
+  amount: stagedAmountPos,
+  discount: stagedAmountPos.optional(),
+  discountAccountRef: stagedId.optional(),
+  date: stagedDate,
+}).strict();
+
+/**
+ * A `controls` row: a figure from the source's own reports, kept for the tie-out. inventory_valuation rows at the
+ * package's last date (key = the item's sourceId, quantity, amount = value) are also the opening stock U-276 posts.
+ */
+export const importStagedControlRowSchema = z.object({
+  kind: z.enum(['trial_balance', 'ar_aging', 'ap_aging', 'inventory_valuation', 'txn_count', 'sales_tax_liability', 'open_doc',
+    'cash_pl', 'reconciled', 'digest']),
+  asOf: stagedDate,
+  key: z.string().min(1).max(200),
+  keyName: z.string().max(1000).optional(),
+  parentKey: z.string().min(1).max(200).optional(),
+  amount: stagedAmount.optional(),
+  quantity: stagedQty.optional(),
+  count: z.number().int().min(0).optional(),
+  /** digest rows: the lowercase hex SHA-256. */
+  sha256: sha256Hex.optional(),
+}).strict();
+
+export type ImportStagedListRow = z.infer<typeof importStagedListRowSchema>;
+export type ImportStagedTxnRow = z.infer<typeof importStagedTxnRowSchema>;
+export type ImportStagedLinkRow = z.infer<typeof importStagedLinkRowSchema>;
+export type ImportStagedControlRow = z.infer<typeof importStagedControlRowSchema>;
+
+/** The row schema of each staged part. */
+export const importStagedRowSchemas = {
+  lists: importStagedListRowSchema, txns: importStagedTxnRowSchema, links: importStagedLinkRowSchema, controls: importStagedControlRowSchema,
+} as const;
+
+/** The stage body as documented (OpenAPI): rows typed per part. The route validates the loose body, then each row. */
+export const importStageDocSchema = z.object({
+  seq: z.number().int().min(0).max(1_000_000),
+  sha256: sha256Hex,
+  part: z.discriminatedUnion('type', [
+    z.object({ type: z.literal('lists'), rows: z.array(importStagedListRowSchema).min(1).max(IMPORT_STAGE_MAX_ROWS) }).strict(),
+    z.object({ type: z.literal('txns'), rows: z.array(importStagedTxnRowSchema).min(1).max(IMPORT_STAGE_MAX_ROWS) }).strict(),
+    z.object({ type: z.literal('links'), rows: z.array(importStagedLinkRowSchema).min(1).max(IMPORT_STAGE_MAX_ROWS) }).strict(),
+    z.object({ type: z.literal('controls'), rows: z.array(importStagedControlRowSchema).min(1).max(IMPORT_STAGE_MAX_ROWS) }).strict(),
+  ]),
+}).strict();
+
+/** U-276: the most transactions one qbd_sdk package may post (Q-P351n, the tested size). */
+export const IMPORT_HISTORICAL_MAX_TXNS = 100_000;
+
 export const importBatchCommitSchema = z.object({
   /** The verified backup the client took before the commit (its file name); kept on the batch record. */
   backupRef: z.string().min(1).max(500).nullable().optional(),

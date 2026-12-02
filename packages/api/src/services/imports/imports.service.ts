@@ -1589,7 +1589,8 @@ export const HISTORY_ACCOUNT_SPECS = {
 
 type HistorySide = keyof typeof HISTORY_ACCOUNT_SPECS;
 
-async function historyAccount(ctx: CommitSessionContext, side: HistorySide): Promise<string> {
+/** Found or made in the batch transaction (U-276 uses the inventory one too). */
+export async function historyAccount(ctx: CommitSessionContext, side: HistorySide): Promise<string> {
   const shared = ctx.shared;
   if (!shared) throw AppError.internal('Open items need the batch context.');
   const known = shared.historyAccounts[side];
