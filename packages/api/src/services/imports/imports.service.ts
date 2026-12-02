@@ -73,7 +73,7 @@ function sha256(buf: Buffer): string {
 }
 
 /** JSON with object keys sorted at every depth, so equal content gives equal text. */
-function canonicalJson(value: unknown): string {
+export function canonicalJson(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value ?? null);
   if (Array.isArray(value)) return `[${value.map((v) => canonicalJson(v)).join(',')}]`;
   const entries = Object.entries(value as Record<string, unknown>)
@@ -165,6 +165,12 @@ export async function assertNotAlreadyCommitted(
   }
 }
 
+/** U-274: the session kind of a staged QuickBooks Desktop SDK package (batch kind qbd_sdk). */
+export const QBD_SDK_PACKAGE_KIND = 'qbd_sdk_package';
+
+/** Session kinds whose dates may not overlap each other (journal files, U-266; SDK packages, U-274). */
+export const JOURNAL_SESSION_KINDS: readonly string[] = ['gl_transactions', QBD_SDK_PACKAGE_KIND];
+
 /**
  * U-263: 409 IMPORT_PERIOD_OVERLAP when a journal file's dates overlap a
  * journal file that a committed batch holds in this company (an undone batch
@@ -188,7 +194,8 @@ export async function assertNoCommittedOverlap(
     .where(and(
       eq(importSessions.tenantId, tenantId),
       eq(importSessions.companyId, companyId),
-      eq(importSessions.kind, 'gl_transactions'),
+      // U-274: a staged QuickBooks Desktop SDK package posts a whole history, so it counts as a journal.
+      inArray(importSessions.kind, [...JOURNAL_SESSION_KINDS]),
       eq(importSessions.activeCommit, true),
       sql`${importSessions.dateFrom} <= ${to} AND ${importSessions.dateTo} >= ${from}`,
       exceptSessionIds.length > 0 ? sql`${importSessions.id} NOT IN (${sql.join(exceptSessionIds.map((i) => sql`${i}`), sql`, `)})` : undefined,

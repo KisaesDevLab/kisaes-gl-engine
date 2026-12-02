@@ -157,6 +157,7 @@ describe('the agent allow-list (U-299)', () => {
       ['GET', '/api/v1/api-keys', undefined], ['GET', '/api/v1/auth/me', undefined], ['GET', '/api/v1/tenants', undefined],
       ['PUT', '/api/v1/company/settings', { lockDate: '2026-01-31' }], ['PUT', '/api/v1/accounts/bulk', { accounts: [] }],
       ['POST', '/api/v1/batch/save', {}], ['POST', '/api/v1/imports/upload', {}], ['POST', '/api/v1/banking/feed/import', {}],
+      ['POST', `/api/v1/imports/batches/${crypto.randomUUID()}/stage`, { seq: 0, sha256: '0'.repeat(64), part: { type: 'lists', rows: [{}] } }],
       ['GET', '/api/v1/accounts/export', undefined], ['GET', "/api/v1/bills/${crypto.randomUUID()}/no-such-action", undefined],
       ['GET', '/api/v2/accounts', undefined], ['POST', '/api/v1/integrity/checks', {}],
     ] as const) {

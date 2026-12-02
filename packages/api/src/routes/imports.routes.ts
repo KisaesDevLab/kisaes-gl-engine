@@ -34,6 +34,9 @@ import {
   importTieoutRequestSchema,
   importSpotCheckSchema,
   importBatchTransactionsQuerySchema,
+  importSessionKindSchema,
+  importStageSchema,
+  importCompanyStateQuerySchema,
 } from '@kis-books/shared';
 import { validate } from '../middleware/validate.js';
 import { describe } from '../middleware/describe.js';
@@ -176,7 +179,7 @@ const batchErrorSchema = z.object({
   details: z.record(z.unknown()).optional(),
 });
 const batchSessionSchema = z.object({
-  id: z.string().uuid(), kind: importKindSchema, sourceSystem: sourceSystemSchema, role: importSessionRoleSchema,
+  id: z.string().uuid(), kind: importSessionKindSchema, sourceSystem: sourceSystemSchema, role: importSessionRoleSchema,
   status: z.string(), originalFilename: z.string(), rowCount: z.number().int(), errorCount: z.number().int(),
   reportDate: z.string().nullable(), dateFrom: z.string().nullable(), dateTo: z.string().nullable(),
   commitResult: z.record(z.unknown()).nullable(), committedAt: z.string().nullable(),
@@ -231,7 +234,10 @@ importsRouter.post('/batches', validate(importBatchCreateSchema), describe({
     + '(imports-transactions-v1): a "transactions" file (kind transactions, Generic) posts its invoices, bills and journal '
     + 'entries through their services in the batch transaction (no sales tax); a reference the company lacks fails the '
     + 'commit with 422 IMPORT_UNKNOWN_REF {rowNumber, field, refs [{rowNumber, field, reason}], refCount}; such files are '
-    + 'never overlap-checked.',
+    + 'never overlap-checked. U-274 (imports-sdk-v1): kind qbd_sdk (sourceSystem quickbooks_desktop, else 400 '
+    + 'IMPORT_SOURCE_MISMATCH) takes no sessionIds and requires options.packageSha256 (the package\'s SHA-256; other kinds '
+    + 'may not send it, and need at least one session); its package is staged with POST /imports/batches/:id/stage. 409 '
+    + 'IMPORT_ALREADY_COMMITTED {batchId, sessionId, committedAt} when a committed batch holds the same package.',
   tags: ['Imports'],
   body: importBatchCreateSchema,
   response: z.object({ batch: batchSchema }),
@@ -260,6 +266,51 @@ importsRouter.get('/batches/:id', describe({
 }), async (req, res) => {
   const id = uuidParam.parse(req.params['id']);
   res.json(await batchService.getBatch(req.tenantId, req.companyId, id));
+});
+
+importsRouter.get('/company-state', describe({
+  summary: 'The company\'s books outside an import, for its preflight (imports-sdk-v1)',
+  description: 'U-274. {asOf, latestPostingDate, balanceSheetNonZero}: the latest date of a posted transaction of the '
+    + 'company (company-less ones count too), every source, without the postings of excludeBatchId when given (null: '
+    + 'none); with asOf, whether any asset, liability or equity account has a non-zero balance on asOf from those '
+    + 'postings (null without asOf). A preflight uses it to refuse a whole history over books that already exist '
+    + '(a P31 conversion registers no journal dates, so the overlap refusal alone can not see it).',
+  tags: ['Imports'],
+  query: importCompanyStateQuerySchema,
+  response: z.object({
+    asOf: z.string().nullable(), latestPostingDate: z.string().nullable(), balanceSheetNonZero: z.boolean().nullable(),
+  }),
+}), async (req, res) => {
+  const q = importCompanyStateQuerySchema.parse(req.query);
+  res.json(await batchService.companyPostingState(req.tenantId, req.companyId, q));
+});
+
+importsRouter.post('/batches/:id/stage', validate(importStageSchema), describe({
+  summary: 'Stage a chunk of a QuickBooks Desktop SDK package (imports-sdk-v1)',
+  description: 'U-274. Adds one chunk {seq, sha256, part {type lists|txns|links|controls, rows (1-500 objects)}} to a '
+    + 'qbd_sdk batch (draft or failed), with no file upload; the first chunk makes the batch\'s package session (kind '
+    + 'qbd_sdk_package, its row hash the batch\'s options.packageSha256). seq numbers the chunk in the package (0-based, '
+    + 'any order); sha256 is the client\'s hash of the chunk. A resend of the same seq with the same chunk answers again '
+    + 'with duplicate true and changes nothing; another chunk under a used seq is 409 IMPORT_STAGE_CONFLICT {batchId, seq}. '
+    + 'txns rows carry date (YYYY-MM-DD); the package keeps the first and last date, refused when they overlap a journal '
+    + 'file or package a committed batch holds (409 IMPORT_PERIOD_OVERLAP {batchId, sessionId, from, to}), and the commit\'s '
+    + 'closing-date check starts at the first. 409 IMPORT_BATCH_KIND_MISMATCH for another batch kind; 409 '
+    + 'IMPORT_BATCH_NOT_DRAFT once committing, committed or undone; 409 IMPORT_ALREADY_COMMITTED when a committed batch '
+    + 'holds the package; 413 IMPORT_STAGE_TOO_LARGE {seq, bytes, maxBytes} above 2 MB; 404 when the batch is not in this '
+    + 'company. Money inside rows is exact decimal strings. Committing a qbd_sdk batch is refused before the 202 with 422 '
+    + 'IMPORT_KIND_NOT_POSTABLE until the engine advertises the posting capability; DELETE /imports/:sessionId on the '
+    + 'package session discards what was staged.',
+  tags: ['Imports'],
+  body: importStageSchema,
+  response: z.object({
+    batchId: z.string().uuid(), sessionId: z.string().uuid(), seq: z.number().int(), duplicate: z.boolean(),
+    package: z.object({
+      chunks: z.number().int(), rowCount: z.number().int(), dateFrom: z.string().nullable(), dateTo: z.string().nullable(),
+    }),
+  }),
+}), async (req, res) => {
+  const id = uuidParam.parse(req.params['id']);
+  res.json(await batchService.stageChunk(req.tenantId, req.companyId, req.userId, id, req.body));
 });
 
 /**
