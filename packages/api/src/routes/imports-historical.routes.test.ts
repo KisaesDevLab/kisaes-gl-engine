@@ -162,6 +162,10 @@ function fullPackage(): Pkg {
       contactRef: 'C2', number: '1005', lines: [ln('A-AR', '106.00'), ln('A-SALES', '-100.00'), ln('A-STP', '-6.00')],
       tax: [{ kind: 'sale', taxItemRef: 'TR1', amount: '6.00', base: '100.00' }],
     }),
+    // "Adjust sales tax due" (a journal entry with a tax item): an adjustment line on a transaction that is not a payment.
+    txn('STA1', 'journal_entry', 'SalesTaxAdjustment', '2024-06-30', {
+      lines: [ln('A-EXP', '1.00'), ln('A-STP', '-1.00')], tax: [{ kind: 'adjustment', taxItemRef: 'TR1', agencyRef: 'AG1', amount: '1.00' }],
+    }),
     // A quantity-only inventory adjustment: no amount, not a void.
     txn('ADJ1', 'journal_entry', 'InventoryAdjustment', '2024-04-01'),
     // A journal entry straight to the inventory asset: QuickBooks' own gap between the asset and its valuation.
@@ -367,17 +371,22 @@ describe('historical posting of a staged package (U-276)', () => {
     const tbL = await booksTb('2024-12-31');
     expect([tbL.get(id('A-INV'))?.toFixed(2), tbL.get(hist)?.toFixed(2)]).toEqual(['70.00', '5.00']);
 
-    // Sales tax per agency (finding 2): owed AG1 = 21 + 6 - 18 - 3 = 6.00, AG2 = 3 - 3 = 0, nothing unassigned.
+    // Sales tax per agency (finding 2): owed AG1 = 27 collected - 21 paid + 1 adjusted = 7.00, AG2 = 3 - 3 = 0, nothing unassigned.
     const agencies = await db.execute(sql`SELECT a.id::text AS id, a.vendor_id::text AS v FROM sales_tax_agencies a WHERE a.tenant_id = ${c.tenantId}`);
     const agencyOf = new Map((agencies.rows as Array<{ id: string; v: string }>).map((x) => [x.v, x.id]));
     const owed = await salesTaxOwed(c.tenantId, c.companyId, '2024-12-31');
     expect(owed.unassigned).toBe('0.00');
     const total = (a: string) => owed.agencies.find((x) => x.agencyId === agencyOf.get(id(a)))?.total;
-    expect([total('AG1'), total('AG2') ?? '0.00']).toEqual(['6.00', '0.00']);
+    expect([total('AG1'), total('AG2') ?? '0.00']).toEqual(['7.00', '0.00']);
     const preview = await previewPayment(c.tenantId, c.companyId, {
       agencyId: agencyOf.get(id('AG1'))!, throughDate: '2024-12-31', date: '2024-12-31', bankAccountId: id('A-CHK'), method: 'electronic',
     });
-    expect(preview.owed).toBe('6.00');
+    expect(preview.owed).toBe('7.00');
+    // Owed plus unassigned equals the Sales Tax Payable balance: 27 + 3 collected - 24 paid + 1 adjusted = 7.00.
+    expect((await booksTb('2024-12-31')).get(id('A-STP'))?.toFixed(2)).toBe('-7.00');
+    const pl = await db.execute(sql`SELECT kind, amount::text AS a, transaction_id::text AS t FROM sales_tax_payment_lines
+      WHERE tenant_id = ${c.tenantId} AND kind = 'adjustment'`);
+    expect(pl.rows).toEqual([{ kind: 'adjustment', a: '1.0000', t: id('STA1') }]);
     expect(preview.problems.map((x) => x.code)).not.toContain('LEGACY_UNASSIGNED');
 
     // External ids for every created or matched record and every transaction.
