@@ -243,7 +243,7 @@ describe('qbd_sdk needs a company with no transactions (U-310, review B1)', () =
     sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [],
     options: { packageSha256: crypto.randomBytes(32).toString('hex'), sourceScope: `qbw-${crypto.randomUUID()}` },
   });
-  const part = { type: 'lists', rows: [{ sourceId: 'L1' }] };
+  const part = { type: 'lists', rows: [{ kind: 'terms', sourceType: 'Terms', sourceId: 'L1', name: 'Net 30', dateDriven: false, active: true }] };
   const sha = crypto.createHash('sha256').update(JSON.stringify(part)).digest('hex');
 
   it('create is refused once the company has any transaction, of any status', async () => {

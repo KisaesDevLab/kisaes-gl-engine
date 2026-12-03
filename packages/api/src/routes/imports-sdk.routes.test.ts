@@ -44,17 +44,21 @@ async function createSdkBatch(packageSha256 = pkg()) {
   return r.json['batch'] as Record<string, any>;
 }
 
+// U-276: rows in the documented staged shapes (importStagedRowSchemas).
 function txnsPart(dates: string[]) {
   return {
     type: 'txns',
     rows: dates.map((date, i) => ({
-      sourceId: `TXN-${date}-${i}`, type: 'JournalEntry', date,
-      ledger: [{ accountRef: 'A1', debit: '10.00' }, { accountRef: 'A2', credit: '10.00' }],
+      sourceId: `TXN-${date}-${i}`, type: 'journal_entry', origType: 'JournalEntry', date, voided: false,
+      lines: [{ accountRef: 'A1', amount: '10.00' }, { accountRef: 'A2', amount: '-10.00' }],
     })),
   };
 }
 
-const listsPart = { type: 'lists', rows: [{ listType: 'Account', sourceId: 'A1', name: 'Checking' }, { listType: 'Account', sourceId: 'A2', name: 'Sales' }] };
+const account = (sourceId: string, name: string, accountType: string) => ({
+  kind: 'account', sourceType: 'Account', sourceId, name, fullName: name, accountType, qbType: 'Other', active: true,
+});
+const listsPart = { type: 'lists', rows: [account('A1', 'SDK Checking', 'asset'), account('A2', 'SDK Sales', 'revenue')] };
 
 async function stage(batchId: string, seq: number, part: unknown, headers: Record<string, string> = {}) {
   return post(`/batches/${batchId}/stage`, { seq, sha256: sha(part), part }, headers);
@@ -102,8 +106,8 @@ describe('qbd_sdk batches (U-274)', () => {
     const rows = await db.select().from(importRows).where(eq(importRows.sessionId, sess!.id));
     expect(rows.map((x) => x.rowNo).sort()).toEqual([0, 1, 2]);
     // Amounts are kept exactly as sent (strings).
-    const chunk1 = rows.find((x) => x.rowNo === 1)!.data as { rows: Array<{ ledger: Array<{ debit?: string }> }> };
-    expect(chunk1.rows[0]!.ledger[0]!.debit).toBe('10.00');
+    const chunk1 = rows.find((x) => x.rowNo === 1)!.data as { rows: Array<{ lines: Array<{ amount?: string }> }> };
+    expect(chunk1.rows[0]!.lines[0]!.amount).toBe('10.00');
   });
 
   it('a resend of the same chunk is answered again and changes nothing', async () => {
@@ -212,15 +216,17 @@ describe('qbd_sdk batches (U-274)', () => {
     expect((await stage(b['id'], 1, txnsPart(['2024-01-01']))).status).toBe(200);
   });
 
-  it('commit is refused before the 202 until posting exists; an empty package is IMPORT_BATCH_EMPTY', async () => {
+  it('an empty package is IMPORT_BATCH_EMPTY; a staged one posts (U-276, imports-historical-v1)', async () => {
     const b = await createSdkBatch();
     const empty = await post(`/batches/${b['id']}/commit`, { backupRef: 'before.clb' }, { 'Idempotency-Key': key() });
     expect([empty.status, empty.json['error'].code]).toEqual([400, 'IMPORT_BATCH_EMPTY']);
-    await stage(b['id'], 0, txnsPart(['2024-01-02']));
+    await stage(b['id'], 0, listsPart);
+    await stage(b['id'], 1, txnsPart(['2024-01-02']));
     const r = await post(`/batches/${b['id']}/commit`, { backupRef: 'before.clb' }, { 'Idempotency-Key': key() });
-    expect(r.status).toBe(422);
-    expect(r.json['error']).toMatchObject({ code: 'IMPORT_KIND_NOT_POSTABLE', details: { batchId: b['id'], kind: 'qbd_sdk' } });
-    expect((await batchRow(b['id'])).status).toBe('draft');
+    expect(r.status, JSON.stringify(r.json)).toBe(202);
+    await batchService.__batchJobs.last;
+    const row = await batchRow(b['id']);
+    expect([row.status, row.error]).toEqual(['committed', null]);
   });
 
   it('a package a committed batch holds is refused at create, stage and commit; an undo frees it', async () => {

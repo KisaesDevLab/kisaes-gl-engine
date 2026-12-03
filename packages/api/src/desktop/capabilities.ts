@@ -2190,8 +2190,8 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * IMPORT_ALREADY_COMMITTED (create, stage and commit: a committed batch holds the package; undo frees it); 413
    * IMPORT_STAGE_TOO_LARGE above 2 MB. The package's date range counts as a journal file's: 409 IMPORT_PERIOD_OVERLAP
    * against committed journal files and packages (both ways, also at upload), and the commit's closing-date check starts
-   * at its first date. Batch session kind may be qbd_sdk_package. The commit of a qbd_sdk batch is refused before the
-   * 202 with 422 IMPORT_KIND_NOT_POSTABLE until the historical posting capability (imports-historical-v1) is advertised.
+   * at its first date. Batch session kind may be qbd_sdk_package. The commit of a qbd_sdk batch posts the package once
+   * imports-historical-v1 is advertised (before it: 422 IMPORT_KIND_NOT_POSTABLE).
    * GET /imports/company-state?asOf&excludeBatchId -> {asOf, latestPostingDate, balanceSheetNonZero}: the company's
    * posted books outside a batch (a P31 conversion registers no journal dates), for an import's preflight.
    */
@@ -2224,4 +2224,40 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * IMPORT_COMPANY_NOT_EMPTY at create, at every staged chunk and at commit.
    */
   'imports-fence-v1',
+  /**
+   * U-276 (ClientLedger P35.1; no migration). The commit of a qbd_sdk batch posts its staged package as history, in
+   * the batch job's ONE database transaction (fence, closed-period context, 100,000-transaction cap: 422
+   * IMPORT_TOO_MANY_TRANSACTIONS): lists matched or created with external ids; every transaction through the ledger
+   * in historical mode (lines as given, no default tags, no costing, numbers kept; invoices, credit memos, sales
+   * receipts, payments, deposits, bills, vendor credits and bill payments as documents, every other type a journal
+   * entry labelled with its source type, any number of A/R or A/P lines each with its name); voids as void with no
+   * lines; zero-amount transactions with their links; applications with discounts and credits used, deposits; open
+   * balance and status of each document from its links; explicit sales tax rows on sales documents and paid and
+   * adjustment lines on other transactions (each checked against the transaction's Sales Tax Payable effect: 422
+   * IMPORT_TAX_ROWS_MISMATCH); inventory asset history to "Inventory before conversion" and opening stock per item at
+   * the package's last date from its valuation controls. A refusal fails the batch with {code, rowNumber, part, seq,
+   * sourceId} and nothing posted. Staged rows are checked at stage against strict shapes (422 IMPORT_STAGE_ROW_INVALID).
+   * DELETE /imports/batches/:id deletes a draft or failed qbd_sdk batch; a qbd_sdk batch is never undone (409
+   * IMPORT_UNDO_USE_RESTORE). postTransaction's historical mode outside a qbd_sdk import job of the company is 403
+   * IMPORT_HISTORICAL_OUTSIDE_BATCH.
+   * Review fixes (same capability, before any release): an account matches by number only when its type and name
+   * match too, else by type and name; each company account takes one package account (system-role rows share their
+   * system account; else 422 IMPORT_ACCOUNT_CLAIMED). QuickBooks wins the number (owner 2026-12-02): when an unused
+   * starter account holds it (no system role, nothing names it, this company's or tenant-shared with no other company
+   * in the tenant), that account goes inactive without its number (audited) and the package account takes it
+   * (lists.accountsRenumberedStarter); otherwise the package account is made with none (lists.accountsWithoutNumber);
+   * accountNumbers {renumberedStarter, withoutNumber} lists their source ids (first 100 each). Contact rows may carry
+   * the contact's details (firstName, lastName, email, phone, billing and shipping Line1, Line2, City, State, Zip,
+   * Country, vendorAccountNumber, is1099Eligible, notes), written on a contact the commit creates. Items and tags never match one of the batch's own (two with one
+   * name: 422 IMPORT_LIST_ROW_INVALID field name; an item's name is its full name, parentRef information only).
+   * Sales documents read back as native ones: the head line first, subtotal and tax amount set, a sales receipt's or
+   * deposit's total what reached its deposit-to line; optional header.total checked (422
+   * IMPORT_HEADER_TOTAL_MISMATCH); a line's lineRole cogs or inventory_relief keeps the source's derived pair off the
+   * form and PDF. Deposit links: the source sits in Payments Clearing, deposited whole and once, within the deposit's
+   * Payments Clearing credit (422 IMPORT_LINK_DEPOSIT_SOURCE, IMPORT_LINK_DEPOSITED_TWICE, IMPORT_LINK_OVERAPPLIED);
+   * a vendor credit deposited is a vendor refund counted in the credit's use. Tax rows need an agency (422
+   * IMPORT_TAX_AGENCY_REQUIRED); Sales Tax Payable lines without tax rows are counted (salesTax.linesWithoutTaxRows).
+   * List and control refusals come before the 202. Balances are applied once per account at the end of the commit.
+   */
+  'imports-historical-v1',
 ];

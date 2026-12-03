@@ -33,7 +33,12 @@ import { AppError } from '../../utils/errors.js';
 
 export const IMPORT_RUNNING = 'IMPORT_RUNNING';
 
-interface ImportJobMarker { tenantId: string; companyId: string; batchId: string }
+/**
+ * kind: the batch kind, set only around the part of a job that posts a kind's
+ * own content (U-276: `qbd_sdk` around the staged package, the only kind the
+ * ledger's historical mode accepts).
+ */
+interface ImportJobMarker { tenantId: string; companyId: string; batchId: string; kind?: string }
 
 const jobStore = new AsyncLocalStorage<ImportJobMarker>();
 
