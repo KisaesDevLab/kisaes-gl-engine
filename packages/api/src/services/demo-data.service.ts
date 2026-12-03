@@ -31,6 +31,7 @@ import * as ledger from './ledger.service.js';
 import { seedDefaultsForNewTenant as seedFeatureFlags } from './feature-flags.service.js';
 import * as invoiceService from './invoice.service.js';
 import * as paymentService from './payment.service.js';
+import * as depositService from './deposit.service.js';
 import * as billService from './bill.service.js';
 import * as vendorCreditService from './vendor-credit.service.js';
 import * as billPaymentService from './bill-payment.service.js';
@@ -529,32 +530,31 @@ export async function createDemoTenant(
   }
 
   // ── 8. Monthly bank deposits sweeping Payments Clearing → Checking ──
-  for (const { year, month } of months) {
+  //
+  // Each month-end deposit goes through the Bank Deposit path and deposits
+  // the actual items waiting in Payments Clearing (payments and cash sales
+  // dated through the 28th), so Bank Deposit and the Payments Clearing
+  // register agree. (It used to post a plain journal entry for a random
+  // share of the balance, so Bank Deposit listed every payment ever
+  // received as still waiting.) The last month is left undeposited, so the
+  // demo has something to deposit.
+  for (const [i, { year, month }] of months.entries()) {
+    if (i === months.length - 1) break;
     const depositDate = dateStr(year, month, 28);
-    const result = await db.execute(sql`
-      SELECT COALESCE(SUM(debit) - SUM(credit), 0) AS balance
-      FROM journal_lines
-      WHERE tenant_id = ${tenant.id}
-        AND account_id = ${paymentsClearingAcct.id}
-        AND transaction_id IN (
-          SELECT id FROM transactions
-          WHERE tenant_id = ${tenant.id} AND txn_date <= ${depositDate} AND status = 'posted'
-        )
-    `);
-    const bal = parseFloat((result.rows[0] as { balance: string } | undefined)?.balance || '0');
-    if (bal <= 0) continue;
-    const depositAmount = (bal * (0.85 + rand() * 0.1)).toFixed(2);
-
+    rand(); // kept: one draw per month, so the rest of the demo data is unchanged
+    const pending = await paymentService.listPendingDepositItems(tenant.id, { companyId: demoCompanyId, to: depositDate });
+    if (pending.length === 0) continue;
     try {
-      await ledger.postTransaction(tenant.id, {
-        txnType: 'deposit',
+      await depositService.createDeposit(tenant.id, {
         txnDate: depositDate,
+        depositToAccountId: checkingAcct.id,
         memo: `Month-end bank deposit - ${year}-${String(month).padStart(2, '0')}`,
-        total: depositAmount,
-        lines: [
-          { accountId: checkingAcct.id, debit: depositAmount, credit: '0' },
-          { accountId: paymentsClearingAcct.id, debit: '0', credit: depositAmount },
-        ],
+        lines: pending.map((item) => ({
+          accountId: paymentsClearingAcct.id,
+          amount: item.amount,
+          contactId: item.contactId,
+          sourceTransactionId: item.transactionId,
+        })),
       }, undefined, demoCompanyId);
       counts.deposits++;
     } catch (err) {

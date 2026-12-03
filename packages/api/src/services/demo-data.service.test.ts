@@ -9,6 +9,9 @@
 //     Cash and Accounts Payable both overstated);
 //   - the transfers to savings are posted (the default chart has no
 //     savings account, so the step used to do nothing);
+//   - month-end deposits deposit the actual payments through Bank
+//     Deposit, so only the last month's items wait in Payments Clearing
+//     and the clearing balance equals what Bank Deposit lists;
 //   - vendor names are made up.
 
 import { describe, it, expect } from 'vitest';
@@ -18,9 +21,10 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { tenants, users, transactions, accounts, contacts } from '../db/schema/index.js';
 import { createDemoTenant } from './demo-data.service.js';
+import { getPendingDeposits } from './payment.service.js';
 
 describe('demo data', () => {
-  it('posts bill payments to the demo company, transfers to savings, and uses made-up vendors', async () => {
+  it('posts bill payments to the demo company, deposits real payments, transfers to savings, and uses made-up vendors', async () => {
     const [home] = await db.insert(tenants).values({ name: 'Demo test home', slug: `demo-home-${randomUUID().slice(0, 8)}` }).returning();
     const pw = await bcrypt.hash('x', 4);
     const [u] = await db.insert(users).values({ tenantId: home!.id, email: `demo-${randomUUID()}@ex.com`, passwordHash: pw, displayName: 'Demo', role: 'owner' }).returning();
@@ -44,6 +48,16 @@ describe('demo data', () => {
     const names = (await db.select({ n: contacts.displayName }).from(contacts).where(eq(contacts.tenantId, t))).map((r) => r.n);
     expect(names).toEqual(expect.arrayContaining(['Summit Office Supply', 'Lakeside Telecom']));
     expect(names.filter((n) => /Office Depot|AT&T/.test(n))).toEqual([]);
+
+    // Bank Deposit lists only the last month's items, and they are exactly
+    // what Payments Clearing holds.
+    const pending = await getPendingDeposits(t, { exact: true });
+    expect(pending.items.length).toBeGreaterThan(0);
+    const dates = pending.items.map((i) => i.date).sort();
+    expect(dates[0]!.slice(0, 7)).toBe(dates[dates.length - 1]!.slice(0, 7));
+    const [clearing] = await db.select().from(accounts).where(and(eq(accounts.tenantId, t), eq(accounts.systemTag, 'payments_clearing')));
+    expect(clearing?.balance).toBe(pending.paymentsClearingBalance);
+    expect(result.counts.deposits).toBeGreaterThan(10);
 
     // The books balance.
     const off = await db.execute(sql`SELECT count(*)::int AS n FROM (
