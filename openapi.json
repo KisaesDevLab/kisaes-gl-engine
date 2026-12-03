@@ -43556,6 +43556,9 @@
                                         "pattern": "^-?\\d{1,15}(\\.\\d{1,4})?$",
                                         "type": "string"
                                       },
+                                      "cleared": {
+                                        "type": "boolean"
+                                      },
                                       "contactRef": {
                                         "maxLength": 100,
                                         "minLength": 1,
@@ -45148,6 +45151,74 @@
             "required": false,
             "schema": {
               "maxLength": 40,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "check",
+            "required": false,
+            "schema": {
+              "enum": [
+                "digest",
+                "open_doc",
+                "outside_entries"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "accountId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "contactId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "lineItemId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dateFrom",
+            "required": false,
+            "schema": {
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dateTo",
+            "required": false,
+            "schema": {
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sourceId",
+            "required": false,
+            "schema": {
+              "maxLength": 100,
               "minLength": 1,
               "type": "string"
             }
