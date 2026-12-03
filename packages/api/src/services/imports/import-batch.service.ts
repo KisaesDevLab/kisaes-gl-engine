@@ -136,6 +136,16 @@ export function tieoutSummary(stored: unknown): Record<string, unknown> | null {
   if (!stored || typeof stored !== 'object') return null;
   const t = stored as Record<string, unknown>;
   const len = (k: string) => (Array.isArray(t[k]) ? (t[k] as unknown[]).length : 0);
+  if (t['version'] === 2) {
+    // U-309 (imports-tieout-v2): per check its status and count; the difference lists stay out of GET.
+    const checks = Array.isArray(t['checks']) ? (t['checks'] as Array<Record<string, unknown>>) : [];
+    return {
+      version: 2, asOf: t['asOf'] ?? null, computedAt: t['computedAt'] ?? null, books: t['books'] ?? null,
+      controlDates: t['controlDates'] ?? [], differenceCount: t['differenceCount'] ?? null, missingCount: t['missingCount'] ?? null,
+      allZero: t['allZero'] === true, verifiedAt: t['verifiedAt'] ?? null,
+      checks: checks.map((c) => ({ check: c['check'], required: c['required'], status: c['status'], differenceCount: c['differenceCount'] })),
+    };
+  }
   return {
     asOf: t['asOf'] ?? null, computedAt: t['computedAt'] ?? null, books: t['books'] ?? null,
     referenceTrialBalance: t['referenceTrialBalance'] ?? null, balanceRows: t['balanceRows'] ?? [], totals: t['totals'] ?? null,

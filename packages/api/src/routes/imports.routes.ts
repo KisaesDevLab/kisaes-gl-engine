@@ -534,14 +534,81 @@ const TIEOUT_DOC = 'asOf is the batch\'s conversionDate, else its reference tria
   + 'IMPORT_BATCH_NOT_COMMITTED / IMPORT_BATCH_UNDONE; 422 TIEOUT_NO_DATE, TIEOUT_REFERENCE_AMBIGUOUS. Error messages never '
   + 'name accounts or contacts.';
 
+// U-309 (imports-tieout-v2): the tie-out of a qbd_sdk batch (version 2).
+const v2Status = z.enum(['match', 'differs', 'not_supplied']);
+const v2CheckName = z.enum(['whole_company', 'trial_balance', 'ar_aging', 'ap_aging', 'inventory', 'open_doc', 'sales_tax_owed',
+  'sales_tax_unassigned', 'reconciled', 'digest', 'outside_entries', 'txn_count', 'cash_pl']);
+const v2DifferenceSchema = z.object({
+  check: v2CheckName, asOf: z.string(), sourceKeys: z.array(z.string()),
+  entityKind: z.enum(['account', 'account_group', 'contact', 'agency', 'item', 'transaction']).nullable(), entityId: z.string().uuid().nullable(),
+  group: z.enum(['inventory']).nullable(), reason: z.enum(['differs', 'books_only', 'source_only', 'unresolved_key', 'duplicate_control']),
+  sourceExact: exact.nullable(), booksExact: exact.nullable(), diffExact: exact.nullable(),
+  sourceQuantity: exact.nullable().optional(), booksQuantity: exact.nullable().optional(), quantityDiff: exact.nullable().optional(),
+  sourceCount: z.number().int().nullable().optional(), booksCount: z.number().int().nullable().optional(),
+  date: z.string().nullable().optional(), booksSha256: z.string().nullable().optional(), sourceSha256: z.string().nullable().optional(),
+  booksCanonical: z.string().nullable().optional(),
+});
+const tieoutV2Schema = z.object({
+  version: z.literal(2), batchId: z.string().uuid(), asOf: z.string(), firstDate: z.string().nullable(), computedAt: z.string(),
+  books: z.enum(['company', 'batch']), fiscalYearStartMonth: z.number().int(),
+  controlDates: z.array(z.object({ asOf: z.string(), fiscalYearEnd: z.boolean() })),
+  checks: z.array(z.object({
+    check: v2CheckName, required: z.boolean(), status: v2Status, code: z.string().nullable(),
+    dates: z.array(z.object({
+      asOf: z.string(), status: v2Status, sourceRows: z.number().int(), sourceTotalExact: exact.nullable(), booksTotalExact: exact.nullable(),
+      differenceCount: z.number().int(),
+    })),
+    differenceCount: z.number().int(), differences: z.array(v2DifferenceSchema), truncated: z.boolean(),
+  })),
+  info: z.object({
+    controlRows: z.record(z.number().int()),
+    salesTaxPayableWithoutTaxRows: z.object({ count: z.number().int(), amountExact: exact }),
+    clearedNotReconciled: z.number().int().nullable(),
+    openingReconciliations: z.object({ accounts: z.number().int(), lines: z.number().int(), otherAccountLines: z.number().int() }).nullable(),
+    historyInventoryAtLast: z.object({ accountId: z.string().uuid(), booksExact: exact }).nullable(),
+    entriesNotFromImport: z.number().int(),
+    keySets: z.array(z.object({
+      entityKind: z.enum(['account', 'contact', 'tag']), entityId: z.string().uuid(), group: z.enum(['inventory']).nullable(), sourceKeys: z.array(z.string()),
+    })),
+  }),
+  differenceCount: z.number().int(), missingCount: z.number().int(), allZero: z.boolean(), verifiedAt: z.string().nullable(),
+});
+const anyTieoutSchema = z.union([tieoutSchema, tieoutV2Schema]);
+
+const TIEOUT_V2_DOC = 'U-309 (imports-tieout-v2): a qbd_sdk batch answers version 2 (requireReference does not apply): the '
+  + 'package\'s staged controls against the whole company at every control date (each fiscal year-end from the one containing '
+  + 'the first date up to before the last date L, then L; controlDates). checks[] per check {check, required, status '
+  + 'match|differs|not_supplied, code (TIEOUT_CONTROL_MISSING when a date is not supplied), dates[{asOf, status, sourceRows, '
+  + 'sourceTotalExact, booksTotalExact, differenceCount}], differenceCount, differences (the first 100, by date then source key), '
+  + 'truncated}. Required: whole_company (empty at commit), trial_balance (every date; per account in trial balance '
+  + 'presentation: balance sheet cumulative, income and expense fiscal year to date, earlier years in retained earnings; debit '
+  + '- credit; merged source accounts one row; the inventory asset accounts with "Inventory before conversion" one group), '
+  + 'ar_aging and ap_aging (every date; per customer, jobs rolled up, debit positive; per vendor, credit positive), inventory '
+  + '(L; per item quantity and value), open_doc (L; per source transaction id, A/R debit positive, A/P credit positive), '
+  + 'sales_tax_owed (L, accrual; per agency = the parentKey of the per-item rows), sales_tax_unassigned (L; Sales Tax Payable '
+  + 'not owed to an agency: books balance - owed vs -(trial balance controls of the Sales Tax Payable accounts) - Σ owed '
+  + 'controls), reconciled (per bank or card account, the latest row per key), digest (L; per source transaction id, '
+  + 'SHA-256 of the canonical form in packages/shared/src/utils/import-digest.ts, golden vectors in '
+  + 'packages/shared/fixtures/import-digest-golden.json; a difference carries date, booksSha256, sourceSha256 and '
+  + 'booksCanonical), outside_entries (L; company transactions not from the batch dated on or before L: none). Information '
+  + '(never gating): txn_count (per source type and date), cash_pl (per account, fiscal year to date, cash basis; income credit '
+  + '- debit, expenses debit - credit), info {controlRows, salesTaxPayableWithoutTaxRows {count, amountExact}, '
+  + 'clearedNotReconciled, openingReconciliations, historyInventoryAtLast, entriesNotFromImport, keySets (engine records '
+  + 'several source records became: the digest key sets)}. not_supplied: no staged row of the check\'s kind on the date while '
+  + 'the books have something to compare. Every difference: {check, asOf, sourceKeys (source ids), entityKind, entityId '
+  + '(engine id), group, reason differs|books_only|source_only|unresolved_key|duplicate_control, sourceExact, booksExact, '
+  + 'diffExact (books - source), quantities for inventory, counts for reconciled and txn_count}; exact decimal strings, never '
+  + 'names. allZero only when every required check is match at every date.';
+
 importsRouter.post('/batches/:id/tieout', validate(importTieoutRequestSchema), describe({
-  summary: 'Tie out a committed import batch (imports-tieout-v1)',
+  summary: 'Tie out a committed import batch (imports-tieout-v1, imports-tieout-v2)',
   description: 'Compares the batch\'s source files with the books and keeps the result on the batch (GET shows its summary: '
-    + 'asOf, books, balanceRows, totals, differenceCount, allZero, counts, verifiedAt). A verified batch answers the tie-out '
-    + 'kept at verify (its source rows are deleted). ' + TIEOUT_DOC,
+    + 'asOf, books, balanceRows, totals, differenceCount, allZero, counts, verifiedAt; version 2: asOf, books, controlDates, '
+    + 'differenceCount, missingCount, allZero, verifiedAt, checks [{check, required, status, differenceCount}]). A verified '
+    + 'batch answers the tie-out kept at verify (its source rows are deleted). ' + TIEOUT_DOC + ' ' + TIEOUT_V2_DOC,
   tags: ['Imports'],
   body: importTieoutRequestSchema,
-  response: tieoutSchema,
+  response: anyTieoutSchema,
 }), async (req, res) => {
   const id = uuidParam.parse(req.params['id']);
   res.json(await tieoutService.runTieout(req.tenantId, req.companyId, id, req.body));
@@ -556,10 +623,14 @@ importsRouter.post('/batches/:id/verify', requireImportAdmin, validate(importTie
     + '(review S8); one audit row. Verifying a verified batch answers 200 with what it kept. 409 IMPORT_BUSY while another '
     + 'import or undo of the company runs (checked before the tie-out is computed: the tie-out is computed under the '
     + 'company import lock, in the transaction that marks the batch verified and deletes its rows; P31 review S2). '
-    + 'Owner or super admin only (403 IMPORT_ADMIN_REQUIRED). ' + TIEOUT_DOC,
+    + 'Owner or super admin only (403 IMPORT_ADMIN_REQUIRED). Version 2 (qbd_sdk, imports-tieout-v2): 409 '
+    + 'TIEOUT_CONTROL_MISSING when a required check is not supplied at some date, else 409 TIEOUT_NOT_ZERO while a required '
+    + 'check differs; details {batchId, differenceCount, missingCount, checks [{check, status, differenceCount}] (the failing '
+    + 'required checks), missing [{check, asOf}], firstDifferences [{check, asOf, sourceKeys, entityKind, entityId, reason, '
+    + 'diffExact, quantityDiff?}] (up to 20)}. ' + TIEOUT_DOC + ' ' + TIEOUT_V2_DOC,
   tags: ['Imports'],
   body: importTieoutRequestSchema,
-  response: z.object({ batch: batchSchema, tieout: tieoutSchema }),
+  response: z.object({ batch: batchSchema, tieout: anyTieoutSchema }),
 }), async (req, res) => {
   const id = uuidParam.parse(req.params['id']);
   res.json(await tieoutService.verifyBatch(req.tenantId, req.companyId, req.userId, id, req.body));
@@ -588,14 +659,19 @@ importsRouter.get('/batches/:id/transactions', describe({
   summary: 'List the transactions an import batch created (imports-tieout-v1)',
   description: 'U-271: by date then id, paged (pass nextCursor back as cursor; null on the last page); txnType filters '
     + '(e.g. invoice, bill, journal_entry). total counts every match (for sampling). Each: {id, txnType, txnDate, txnNumber, '
-    + 'vendorInvoiceNumber, status, contactId, contactName, total (exact; a journal entry\'s debits)}. Empty after undo.',
+    + 'vendorInvoiceNumber, status, contactId, contactName, total (exact; a journal entry\'s debits), sourceId (the source '
+    + 'transaction id, U-309)}. Empty after undo. U-309 (imports-tieout-v2) drill-down filters: accountId / itemId (a line '
+    + 'on it), contactId (the header or a line), dateFrom, dateTo, sourceId, and check: digest or open_doc (a qbd_sdk batch\'s '
+    + 'transactions the v2 tie-out finds different, recomputed; none once verified), outside_entries (the company\'s '
+    + 'transactions NOT from the batch dated on or before its last date). 422 TIEOUT_CHECK_UNAVAILABLE for check on a batch '
+    + 'that is not a committed qbd_sdk batch.',
   tags: ['Imports'],
   query: importBatchTransactionsQuerySchema,
   response: z.object({
     transactions: z.array(z.object({
       id: z.string().uuid(), txnType: z.string(), txnDate: z.string(), txnNumber: z.string().nullable(),
       vendorInvoiceNumber: z.string().nullable(), status: z.string(), contactId: z.string().uuid().nullable(),
-      contactName: z.string().nullable(), total: z.string(),
+      contactName: z.string().nullable(), total: z.string(), sourceId: z.string().nullable(),
     })),
     nextCursor: z.string().nullable(),
     total: z.number().int(),
