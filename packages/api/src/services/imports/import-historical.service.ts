@@ -752,7 +752,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     let pc = D(0);
     let stpLines = 0;
     let debits = D(0);
-    const ownReconciled: Array<{ lineOrder: number; accountId: string; amount: Decimal }> = [];
+    const ownReconciled: Array<{ line: BuiltLine; accountId: string; amount: Decimal }> = [];
     for (const [k, l] of r.lines.entries()) {
       const amt = D(l.amount);
       if (amt.isZero() && !keepZero) continue;
@@ -790,10 +790,6 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
       } else if (role === 'pc') {
         pc = pc.plus(amt);
       }
-      // U-277: a reconciled line becomes part of its account's opening reconciliation (the posted line order is its
-      // index among the posted lines); cleared but not reconciled arrives uncleared and is counted.
-      if (l.reconciled === true) ownReconciled.push({ lineOrder: built.length, accountId, amount: amt });
-      else if (l.cleared === true) bump('clearedNotReconciled');
       const item = l.itemRef ? need(itemRefs, l.itemRef, at, `lines.${k}.itemRef`) : null;
       // Costing never runs on history (slice A): an inventory part is not put on the line (its stock comes from the valuation).
       const itemId = item && item.id && item.itemType !== 'inventory_part' ? item.id : null;
@@ -810,9 +806,11 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
           ...(l.lineRole ? { lineRole: l.lineRole } : {}),
         },
       });
+      // U-277: a reconciled line becomes part of its account's opening reconciliation (its posted line order is its
+      // place once the head line goes first, below); cleared but not reconciled arrives uncleared and is counted.
+      if (l.reconciled === true) ownReconciled.push({ line: built[built.length - 1]!, accountId, amount: amt });
+      else if (l.cleared === true) bump('clearedNotReconciled');
     }
-    // U-277: the reconciled lines by their built entry (the head line moves first below, and a head may be added).
-    const reconciledBuilt = ownReconciled.map((x) => built[x.lineOrder]!);
     // The head line first, as the native writers put it (the document readers take line 1 as the head).
     let head = -1;
     if (HEAD_TYPES.has(r.type) && !r.voided) {
@@ -829,8 +827,6 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     }
     const ordered = head > 0 ? [built[head]!, ...built.filter((_, i) => i !== head)] : built;
     const lines = ordered.map((b) => b.value);
-    // U-277: each reconciled line's posted line order is its index in the posted order.
-    ownReconciled.forEach((x, i) => { x.lineOrder = ordered.indexOf(reconciledBuilt[i]!); });
 
     const salesTaxId = header.salesTaxRef ? need(taxItems, header.salesTaxRef, at, 'header.salesTaxRef').id : null;
     // Sales tax rows, as given (never recomputed); each under the document's sales tax (item or group) as the engine's writer files them.
@@ -924,7 +920,9 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
       await tx.insert(salesTaxPaymentLines).values(payLines.map((p) => ({ ...p, transactionId: txn.id })));
     }
     bump(r.voided ? 'voided' : typed ? 'typed' : 'journalEntries');
-    for (const x of ownReconciled) reconciledLines.push({ ...x, transactionId: txn.id, date: r.date });
+    for (const x of ownReconciled) {
+      reconciledLines.push({ lineOrder: ordered.indexOf(x.line), accountId: x.accountId, amount: x.amount, transactionId: txn.id, date: r.date });
+    }
     return { id: txn.id, type: r.type, date: r.date, voided: r.voided, contactId: headerContact, total, ar, ap, pc };
   }
 

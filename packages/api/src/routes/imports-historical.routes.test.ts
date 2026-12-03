@@ -900,6 +900,17 @@ describe('opening reconciliation from reconciled lines (U-277, imports-cleared-v
     expect(row.error).toMatchObject({ code: 'IMPORT_RECONCILED_MISMATCH', details: expect.objectContaining({ part: 'controls', sourceId: 'A-CC' }) });
     expect(await recons()).toEqual([]);
   });
+
+  it('a reconciled line keeps its posted place when the head line goes first (a deposit\'s bank line staged second)', async () => {
+    const p = recPackage([{ kind: 'reconciled', asOf: '2024-03-01', key: 'A-BNK', amount: '50.00' }]);
+    p.txns = [txn('D1', 'deposit', 'Deposit', '2024-03-01', { lines: [ln('A-SALES', '-50.00'), ln('A-BNK', '50.00', { reconciled: true })] })];
+    const { batchId, row } = await importPackage(p, { inventory: true });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    const ids = await extIds(batchId);
+    const cleared = await db.execute(sql`SELECT jl.line_order AS o, jl.account_id::text AS a, jl.debit::text AS dr FROM reconciliation_lines rl
+      JOIN journal_lines jl ON jl.id = rl.journal_line_id WHERE jl.tenant_id = ${c.tenantId}`);
+    expect(cleared.rows).toEqual([{ o: 0, a: ids.get('A-BNK'), dr: '50.0000' }]);
+  });
 });
 
 describe('U-276 review fixes', () => {
