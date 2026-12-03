@@ -142,4 +142,55 @@ describe('payroll upload duplicate warning', () => {
     expect(m[PayrollLineType.FIT_PAYABLE]).toBe(fit);
     expect(m[PayrollLineType.SIT_PAYABLE]).toBe(liab);
   });
+
+  it('takes the pay period and check date from the rows when none was given at upload', async () => {
+    const reg = await authService.register({
+      email: `payroll-dates-${Date.now()}-${Math.random().toString(36).slice(2, 6)}@example.com`, password: 'password123',
+      displayName: 'Owner', companyName: 'Payroll Dates Co',
+    });
+    const tenantId = reg.user.tenantId;
+    tenantIds.push(tenantId);
+    const [company] = await db.select().from(companies).where(eq(companies.tenantId, tenantId)).limit(1);
+    const csv = [
+      'Name,Start,End,Paid,Gross,Net',
+      'A Worker,2026-11-16,2026-11-30,2026-11-30,1000.00,900.00',
+      'B Worker,2026-11-15,2026-11-29,2026-11-30,800.00,700.00',
+    ].join('\n') + '\n';
+    const mappings = {
+      employee_name: { source: 'Name' }, pay_period_start: { source: 'Start' }, pay_period_end: { source: 'End' },
+      check_date: { source: 'Paid' }, gross_pay: { source: 'Gross' }, net_pay: { source: 'Net' },
+    };
+    const up = async (options: { checkDate?: string }) => {
+      const r = await importService.uploadPayrollFile(tenantId, company!.id,
+        { buffer: Buffer.from(csv), originalname: 'dates.csv' }, undefined, options, reg.user.id);
+      if (r.session.filePath) files.push(r.session.filePath);
+      return r.session.id;
+    };
+    const sessionOf = async (id: string) => (await db.select().from(payrollImportSessions).where(eq(payrollImportSessions.id, id)))[0]!;
+
+    const a = await up({});
+    await importService.applyMapping(tenantId, a, { header_row: 0, data_start_row: 1, mappings });
+    expect(await sessionOf(a)).toMatchObject({ payPeriodStart: '2026-11-15', payPeriodEnd: '2026-11-30', checkDate: '2026-11-30' });
+
+    // A re-map refreshes dates that came from the rows.
+    await importService.applyMapping(tenantId, a, { header_row: 0, data_start_row: 1, mappings: { ...mappings, check_date: { source: 'End' } } });
+    expect((await sessionOf(a)).checkDate).toBeNull(); // two different dates in that column
+
+    // A date typed at upload is kept.
+    const b = await up({ checkDate: '2026-12-01' });
+    await importService.applyMapping(tenantId, b, { header_row: 0, data_start_row: 1, mappings });
+    expect(await sessionOf(b)).toMatchObject({ checkDate: '2026-12-01', payPeriodStart: '2026-11-15' });
+  });
+});
+
+describe('payDatesFromRows', () => {
+  it('takes the earliest start, the latest end, and a check date only when there is one', () => {
+    expect(importService.payDatesFromRows([
+      { pay_period_start: '2026-11-16', pay_period_end: '2026-11-30', check_date: '2026-11-30' },
+      { pay_period_start: '2026-11-15', pay_period_end: '2026-11-29', check_date: '2026-11-30' },
+    ])).toEqual({ payPeriodStart: '2026-11-15', payPeriodEnd: '2026-11-30', checkDate: '2026-11-30' });
+    expect(importService.payDatesFromRows([{ check_date: '2026-11-15' }, { check_date: '2026-11-30' }]))
+      .toEqual({ payPeriodStart: null, payPeriodEnd: null, checkDate: null });
+    expect(importService.payDatesFromRows([{ check_date: '11/30/2026' }]).checkDate).toBeNull();
+  });
 });

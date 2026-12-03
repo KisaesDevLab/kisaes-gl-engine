@@ -407,17 +407,56 @@ export async function applyMapping(tenantId: string, sessionId: string, config: 
     }
   }
 
-  // Update session
+  // Update session. Pay dates typed at upload stay; when none were given,
+  // take them from the mapped rows so Import History and the overlap check
+  // show the period the file carries instead of a blank.
+  // Dates taken from rows are marked in metadata so a re-map refreshes them.
+  const fromRows = payDatesFromRows(mappedRows);
+  const meta = (session.metadata ?? {}) as Record<string, unknown>;
+  const rowDerived = new Set(Array.isArray(meta['payDatesFromRows']) ? meta['payDatesFromRows'] as string[] : []);
+  const pickDate = (field: 'payPeriodStart' | 'payPeriodEnd' | 'checkDate') => {
+    if (session[field] && !rowDerived.has(field)) return session[field];
+    if (fromRows[field]) rowDerived.add(field); else rowDerived.delete(field);
+    return fromRows[field];
+  };
+  const payPeriodStart = pickDate('payPeriodStart');
+  const payPeriodEnd = pickDate('payPeriodEnd');
+  const checkDate = pickDate('checkDate');
   await db.update(payrollImportSessions)
     .set({
       status: 'mapped',
       columnMapSnapshot: config,
       rowCount: mappedRows.length,
+      payPeriodStart,
+      payPeriodEnd,
+      checkDate,
+      metadata: { ...meta, payDatesFromRows: [...rowDerived] },
       updatedAt: new Date(),
     })
     .where(eq(payrollImportSessions.id, sessionId));
 
   return { mappedCount: mappedRows.length, skippedCount };
+}
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * The pay period and check date a set of mapped rows carries: the earliest
+ * period start, the latest period end, and the check date when every row
+ * has the same one (a file with several pay dates has no single one).
+ */
+export function payDatesFromRows(rows: ReadonlyArray<Record<string, unknown>>): {
+  payPeriodStart: string | null; payPeriodEnd: string | null; checkDate: string | null;
+} {
+  const pick = (field: string) => rows.map(r => String(r[field] ?? '').trim()).filter(v => ISO_DATE.test(v)).sort();
+  const starts = pick('pay_period_start');
+  const ends = pick('pay_period_end');
+  const checks = [...new Set(pick('check_date'))];
+  return {
+    payPeriodStart: starts[0] ?? null,
+    payPeriodEnd: ends[ends.length - 1] ?? null,
+    checkDate: checks.length === 1 ? checks[0]! : null,
+  };
 }
 
 // ── List Sessions ──
