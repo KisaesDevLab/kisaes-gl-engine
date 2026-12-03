@@ -169,13 +169,18 @@ export async function uploadPayrollFile(
   // Store file
   const { filePath, fileHash } = await storePayrollFile(file.buffer, file.originalname, UPLOAD_DIR);
 
-  // Check for duplicate
+  // Check for duplicate: the same rule as the hard check at post time (a
+  // posted, still-live import of this file for this company). An upload that
+  // was abandoned before posting, or a reversed import, is not a duplicate.
+  const hashConditions = [
+    eq(payrollImportSessions.tenantId, tenantId),
+    eq(payrollImportSessions.fileHash, fileHash),
+    eq(payrollImportSessions.status, 'posted'),
+  ];
+  if (companyId) hashConditions.push(eq(payrollImportSessions.companyId, companyId));
   const [existing] = await db.select({ id: payrollImportSessions.id })
     .from(payrollImportSessions)
-    .where(and(
-      eq(payrollImportSessions.tenantId, tenantId),
-      eq(payrollImportSessions.fileHash, fileHash),
-    ))
+    .where(and(...hashConditions))
     .limit(1);
   const isDuplicate = !!existing;
 
