@@ -35,6 +35,7 @@ import * as depositService from './deposit.service.js';
 import * as billService from './bill.service.js';
 import * as vendorCreditService from './vendor-credit.service.js';
 import * as billPaymentService from './bill-payment.service.js';
+import * as checkService from './check.service.js';
 
 export interface DemoTenantOptions {
   tenantName?: string;
@@ -72,9 +73,13 @@ export interface DemoTenantResult {
 const DEFAULT_TENANT_NAME = 'Demo Bookkeeping Co';
 const DEFAULT_SLUG = 'demo-co';
 
+interface DemoAddress { line1: string; city: string; state: string; zip: string }
+
 interface VendorSeed {
   displayName: string;
   email: string;
+  /** Made-up mailing address: checks and invoices print it. */
+  address: DemoAddress;
   defaultPaymentTerms?: string;
   is1099Eligible?: boolean;
 }
@@ -83,16 +88,16 @@ interface VendorSeed {
 // flow (rent, utilities, telco, insurance, office supplies). Vendors 5–8 are
 // AP-flow vendors that get billed via the bills/pay-bills workflow.
 const VENDOR_DATA: VendorSeed[] = [
-  { displayName: 'City Power & Light', email: 'billing@citypower.example.com' },
+  { displayName: 'City Power & Light', email: 'billing@citypower.example.com', address: { line1: '400 Grid Avenue', city: 'Springfield', state: 'IL', zip: '62701' } },
   // Made-up names only: demo screens end up in docs and videos.
-  { displayName: 'Summit Office Supply', email: 'accounts@summitoffice.example.com' },
-  { displayName: 'Lakeside Telecom', email: 'billing@lakesidetelecom.example.com' },
-  { displayName: 'Commercial Insurance Group', email: 'policy@cig.example.com' },
-  { displayName: 'Downtown Office Lease LLC', email: 'rent@downtownlease.example.com' },
-  { displayName: 'TechWorks IT Solutions', email: 'ar@techworks.example.com', defaultPaymentTerms: 'net_30', is1099Eligible: true },
-  { displayName: 'Crawford Legal LLP', email: 'billing@crawfordlegal.example.com', defaultPaymentTerms: 'net_15', is1099Eligible: true },
-  { displayName: 'BrightAds Marketing', email: 'accounts@brightads.example.com', defaultPaymentTerms: 'net_30', is1099Eligible: true },
-  { displayName: 'Cloudbase Software Inc', email: 'billing@cloudbase.example.com', defaultPaymentTerms: 'net_30' },
+  { displayName: 'Summit Office Supply', email: 'accounts@summitoffice.example.com', address: { line1: '88 Summit Parkway', city: 'Springfield', state: 'IL', zip: '62703' } },
+  { displayName: 'Lakeside Telecom', email: 'billing@lakesidetelecom.example.com', address: { line1: '1200 Lakeshore Drive, Suite 300', city: 'Springfield', state: 'IL', zip: '62704' } },
+  { displayName: 'Commercial Insurance Group', email: 'policy@cig.example.com', address: { line1: '55 Underwriter Plaza', city: 'Peoria', state: 'IL', zip: '61602' } },
+  { displayName: 'Downtown Office Lease LLC', email: 'rent@downtownlease.example.com', address: { line1: '10 Commerce Street', city: 'Springfield', state: 'IL', zip: '62701' } },
+  { displayName: 'TechWorks IT Solutions', email: 'ar@techworks.example.com', address: { line1: '742 Circuit Lane', city: 'Champaign', state: 'IL', zip: '61820' }, defaultPaymentTerms: 'net_30', is1099Eligible: true },
+  { displayName: 'Crawford Legal LLP', email: 'billing@crawfordlegal.example.com', address: { line1: '19 Courthouse Square, Floor 4', city: 'Springfield', state: 'IL', zip: '62701' }, defaultPaymentTerms: 'net_15', is1099Eligible: true },
+  { displayName: 'BrightAds Marketing', email: 'accounts@brightads.example.com', address: { line1: '2300 Market Street', city: 'Peoria', state: 'IL', zip: '61602' }, defaultPaymentTerms: 'net_30', is1099Eligible: true },
+  { displayName: 'Cloudbase Software Inc', email: 'billing@cloudbase.example.com', address: { line1: '500 Server Way', city: 'Bloomington', state: 'IL', zip: '61701' }, defaultPaymentTerms: 'net_30' },
 ];
 
 // Deterministic LCG — same call order produces the same demo data every run.
@@ -291,12 +296,12 @@ export async function createDemoTenant(
 
   // ── 4. Contacts ───────────────────────────────────────────────
   const customerData = [
-    { displayName: 'Acme Corporation', email: 'ap@acme.example.com' },
-    { displayName: 'Global Industries Inc', email: 'billing@global.example.com' },
-    { displayName: 'Smith & Associates', email: 'office@smithassoc.example.com' },
-    { displayName: 'Tech Solutions LLC', email: 'accounts@techsol.example.com' },
-    { displayName: 'Metro Design Studio', email: 'contact@metrodesign.example.com' },
-    { displayName: 'Sunrise Consulting', email: 'hello@sunrise.example.com' },
+    { displayName: 'Acme Corporation', email: 'ap@acme.example.com', address: { line1: '1 Industrial Way', city: 'Springfield', state: 'IL', zip: '62702' } },
+    { displayName: 'Global Industries Inc', email: 'billing@global.example.com', address: { line1: '3100 Harbor Boulevard', city: 'Peoria', state: 'IL', zip: '61603' } },
+    { displayName: 'Smith & Associates', email: 'office@smithassoc.example.com', address: { line1: '230 Oak Street', city: 'Springfield', state: 'IL', zip: '62704' } },
+    { displayName: 'Tech Solutions LLC', email: 'accounts@techsol.example.com', address: { line1: '900 Innovation Drive', city: 'Champaign', state: 'IL', zip: '61820' } },
+    { displayName: 'Metro Design Studio', email: 'contact@metrodesign.example.com', address: { line1: '45 Gallery Row', city: 'Peoria', state: 'IL', zip: '61602' } },
+    { displayName: 'Sunrise Consulting', email: 'hello@sunrise.example.com', address: { line1: '12 Daybreak Court', city: 'Bloomington', state: 'IL', zip: '61701' } },
   ];
   const vendorData = VENDOR_DATA;
 
@@ -307,6 +312,10 @@ export async function createDemoTenant(
       displayName: c.displayName,
       contactType: 'customer',
       email: c.email,
+      billingLine1: c.address.line1,
+      billingCity: c.address.city,
+      billingState: c.address.state,
+      billingZip: c.address.zip,
       isActive: true,
     }).returning();
     if (row) customers.push({ id: row.id, displayName: row.displayName });
@@ -318,6 +327,10 @@ export async function createDemoTenant(
       displayName: v.displayName,
       contactType: 'vendor',
       email: v.email,
+      billingLine1: v.address.line1,
+      billingCity: v.address.city,
+      billingState: v.address.state,
+      billingZip: v.address.zip,
       isActive: true,
       defaultPaymentTerms: v.defaultPaymentTerms || null,
       is1099Eligible: v.is1099Eligible || false,
@@ -659,6 +672,20 @@ export async function createDemoTenant(
   //     available — so the AP aging report shows credit balances too
   await seedAccountsPayable(tenant.id, vendors, expenseAccts, checkingAcct, counts, log, demoCompanyId, shift);
 
+  // Checks paid before the demo's last month were printed long ago. Print
+  // them in date order (numbers from the company's check counter) so Print
+  // Checks queues only the recent ones, as on a real install.
+  const lastMonth = demoToday.slice(0, 7);
+  const queued = await checkService.getPrintQueue(tenant.id, checkingAcct.id, demoCompanyId);
+  const printed = queued
+    .filter((q) => String(q.txnDate).slice(0, 7) < lastMonth)
+    .sort((x, y) => String(x.txnDate).localeCompare(String(y.txnDate)));
+  if (printed.length > 0 && demoCompanyId) {
+    const first = await checkService.peekNextCheckNumber(db, tenant.id, checkingAcct.id, demoCompanyId);
+    await checkService.printChecks(tenant.id, checkingAcct.id, printed.map((q) => q.id), first, 'voucher', undefined, undefined, demoCompanyId);
+    log(`Printed ${printed.length} older checks (from #${first})`);
+  }
+
   counts.total =
     counts.invoices +
     counts.customerPayments +
@@ -717,6 +744,10 @@ async function ensureApVendors(
         displayName: v.displayName,
         contactType: 'vendor',
         email: v.email,
+        billingLine1: v.address.line1,
+        billingCity: v.address.city,
+        billingState: v.address.state,
+        billingZip: v.address.zip,
         isActive: true,
         defaultPaymentTerms: v.defaultPaymentTerms || null,
         is1099Eligible: v.is1099Eligible || false,
