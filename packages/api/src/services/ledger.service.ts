@@ -749,21 +749,29 @@ export async function postTransaction(
   // void, a payment of 0.00 that applies a credit) is allowed. Only inside an
   // import batch job of the same company (403 IMPORT_HISTORICAL_OUTSIDE_BATCH).
   // Balanced, whole cents, the closed-period check and the audit row stay.
+  // deferBalances (historical only): the posted lines go to this callback
+  // instead of accounts.balance; the import applies one net update per
+  // account at the end of its commit (U-276 review S5: no system account row
+  // held from the first posting to the last).
   // U-311 (imports-inventory-freeze-v1): an import's opening stock (an
   // inventory adjustment) takes its value as given: no correction, no
   // residual, value at quantity 0 kept. Same import-job rule as historical.
-  opts: { historical?: boolean; inventoryAsGiven?: boolean } = {},
+  opts: {
+    historical?: boolean; inventoryAsGiven?: boolean;
+    deferBalances?: (lines: ReadonlyArray<{ accountId: string; debit?: string; credit?: string }>) => void;
+  } = {},
 ) {
   const historical = opts.historical === true;
   if (opts.inventoryAsGiven === true) {
     const job = currentImportJob();
-    if (!job || job.tenantId !== tenantId || !companyId || job.companyId !== companyId || input.txnType !== 'inventory_adjustment') {
+    if (!job || job.kind !== 'qbd_sdk' || job.tenantId !== tenantId || !companyId || job.companyId !== companyId
+      || input.txnType !== 'inventory_adjustment') {
       throw AppError.forbidden('Opening stock as given is only for an import batch of this company.', 'IMPORT_HISTORICAL_OUTSIDE_BATCH');
     }
   }
   if (historical) {
     const job = currentImportJob();
-    if (!job || job.tenantId !== tenantId || !companyId || job.companyId !== companyId) {
+    if (!job || job.kind !== 'qbd_sdk' || job.tenantId !== tenantId || !companyId || job.companyId !== companyId) {
       throw AppError.forbidden('Historical posting is only for an import batch of this company.', 'IMPORT_HISTORICAL_OUTSIDE_BATCH');
     }
   }
@@ -802,7 +810,10 @@ export async function postTransaction(
     // Units of measure (U-161): each line naming a unit gets its base quantity (400 UNIT_NOT_IN_SET /
     // UNIT_QUANTITY_TOO_SMALL); the units are share-locked so their factors can't change before commit.
     await resolveLineUnits(tx, tenantId, input.lines);
-    const costingLock = await costing.prepareNew(tx, tenantId, companyId ?? null, input.txnType, input.txnDate, input.lines);
+    // U-276: a historical line may carry the source's derived role (cogs, inventory_relief: hidden from the form as
+    // the costing walk's lines are); it moves no stock, so the costing guards see it without the role.
+    const costingLock = await costing.prepareNew(tx, tenantId, companyId ?? null, input.txnType, input.txnDate,
+      historical ? input.lines.map((l) => ({ ...l, lineRole: null })) : input.lines);
     if (historical && costingLock) {
       throw AppError.badRequest('Historical lines carry no inventory part.', 'IMPORT_HISTORICAL_ITEM_LINE');
     }
@@ -930,7 +941,8 @@ export async function postTransaction(
 
     // Update account balances (only for posted transactions)
     if (txn.status === 'posted') {
-      await updateAccountBalances(tx, tenantId, input.lines);
+      if (historical && opts.deferBalances) opts.deferBalances(input.lines);
+      else await updateAccountBalances(tx, tenantId, input.lines);
     }
     // Stock movements, the item walks and the derived COGS lines (U-157).
     const inventoryWarnings = costingLock && txn.status === 'posted'
