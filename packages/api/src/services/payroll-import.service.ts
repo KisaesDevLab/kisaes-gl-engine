@@ -844,8 +844,34 @@ export async function autoMapAccounts(tenantId: string, companyId: string) {
     }
   }
 
+  // Most small-business charts (including the default one) keep a single
+  // "Payroll Liabilities" account and one wages-and-taxes expense account.
+  // Withholdings and deductions with no account of their own fall back to
+  // the payroll liabilities match, and employer taxes to an expense account
+  // named for payroll or wage taxes, so a new company is not left with ten
+  // unmapped lines.
+  const liabilityFallback = suggestions[PayrollLineType.OTHER_TAX_PAYABLE];
+  if (liabilityFallback && accts.find(a => a.id === liabilityFallback)?.accountType === 'liability') {
+    for (const lineType of PAYROLL_WITHHOLDING_LINE_TYPES) {
+      if (!suggestions[lineType]) suggestions[lineType] = liabilityFallback;
+    }
+  }
+  if (!suggestions[PayrollLineType.EMPLOYER_TAX_EXPENSE]) {
+    const taxExpense = accts.find(a => a.accountType === 'expense'
+      && /\btax(es)?\b/i.test(a.name) && /\b(payroll|wages?|employee|employer)\b/i.test(a.name));
+    if (taxExpense) suggestions[PayrollLineType.EMPLOYER_TAX_EXPENSE] = taxExpense.id;
+  }
+
   return suggestions;
 }
+
+/** Withholding and deduction payables that may share one payroll liabilities account. */
+const PAYROLL_WITHHOLDING_LINE_TYPES: readonly string[] = [
+  PayrollLineType.FIT_PAYABLE, PayrollLineType.SIT_PAYABLE, PayrollLineType.LOCAL_TAX_PAYABLE,
+  PayrollLineType.SS_PAYABLE, PayrollLineType.MEDICARE_PAYABLE, PayrollLineType.FUTA_PAYABLE,
+  PayrollLineType.SUTA_PAYABLE, PayrollLineType.HEALTH_INS_PAYABLE, PayrollLineType.RETIREMENT_PAYABLE,
+  PayrollLineType.OTHER_DEDUCTION_PAYABLE,
+];
 
 // ── Duplicate File Guard (shared by Mode A + Mode B posting) ──
 

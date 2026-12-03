@@ -10,8 +10,9 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import fs from 'fs';
 import { and, eq, sql } from 'drizzle-orm';
+import { PayrollLineType } from '@kis-books/shared';
 import { db } from '../db/index.js';
-import { companies, payrollImportSessions, payrollProviderTemplates } from '../db/schema/index.js';
+import { accounts, companies, payrollImportSessions, payrollProviderTemplates } from '../db/schema/index.js';
 import * as authService from './auth.service.js';
 import * as importService from './payroll-import.service.js';
 import { seedPayrollTemplates } from './payroll-templates.seed.js';
@@ -95,5 +96,50 @@ describe('payroll upload duplicate warning', () => {
     expect(chosen.preview.detectedProvider).toBeNull();
     expect(chosen.session.detectedProvider).toBeNull();
     expect(chosen.preview.importMode).toBe('employee_level');
+  });
+
+  it('Auto-Map fills withholdings and employer taxes from a single payroll liabilities account', async () => {
+    const reg = await authService.register({
+      email: `payroll-map-${Date.now()}-${Math.random().toString(36).slice(2, 6)}@example.com`, password: 'password123',
+      displayName: 'Owner', companyName: 'Payroll Map Co',
+    });
+    const tenantId = reg.user.tenantId;
+    tenantIds.push(tenantId);
+    const [company] = await db.select().from(companies).where(eq(companies.tenantId, tenantId)).limit(1);
+    const mk = async (name: string, accountType: string, accountNumber: string) =>
+      (await db.insert(accounts).values({ tenantId, companyId: company!.id, name, accountType, accountNumber }).returning())[0]!.id;
+    // The default chart registration seeds: one "Payroll Liabilities"
+    // account and one "Employee Wages and Taxes" expense.
+    const byName = async (name: string) =>
+      (await db.select().from(accounts).where(and(eq(accounts.tenantId, tenantId), eq(accounts.name, name))).limit(1))[0]!.id;
+    const liab = await byName('Payroll Liabilities');
+    const wages = await byName('Employee Wages and Taxes');
+    void mk;
+
+    const m = await importService.autoMapAccounts(tenantId, company!.id);
+    expect(m[PayrollLineType.GROSS_WAGES_EXPENSE]).toBe(wages);
+    expect(m[PayrollLineType.EMPLOYER_TAX_EXPENSE]).toBe(wages);
+    for (const t of [PayrollLineType.FIT_PAYABLE, PayrollLineType.SIT_PAYABLE, PayrollLineType.SS_PAYABLE,
+      PayrollLineType.MEDICARE_PAYABLE, PayrollLineType.FUTA_PAYABLE, PayrollLineType.SUTA_PAYABLE,
+      PayrollLineType.HEALTH_INS_PAYABLE, PayrollLineType.RETIREMENT_PAYABLE, PayrollLineType.OTHER_TAX_PAYABLE]) {
+      expect(m[t]).toBe(liab);
+    }
+  });
+
+  it('Auto-Map keeps a specific payable account when there is one', async () => {
+    const reg = await authService.register({
+      email: `payroll-map2-${Date.now()}-${Math.random().toString(36).slice(2, 6)}@example.com`, password: 'password123',
+      displayName: 'Owner', companyName: 'Payroll Map Two Co',
+    });
+    const tenantId = reg.user.tenantId;
+    tenantIds.push(tenantId);
+    const [company] = await db.select().from(companies).where(eq(companies.tenantId, tenantId)).limit(1);
+    const mk = async (name: string, accountType: string, accountNumber: string) =>
+      (await db.insert(accounts).values({ tenantId, companyId: company!.id, name, accountType, accountNumber }).returning())[0]!.id;
+    const liab = (await db.select().from(accounts).where(and(eq(accounts.tenantId, tenantId), eq(accounts.name, 'Payroll Liabilities'))).limit(1))[0]!.id;
+    const fit = await mk('Federal Tax Payable', 'liability', '29410');
+    const m = await importService.autoMapAccounts(tenantId, company!.id);
+    expect(m[PayrollLineType.FIT_PAYABLE]).toBe(fit);
+    expect(m[PayrollLineType.SIT_PAYABLE]).toBe(liab);
   });
 });
