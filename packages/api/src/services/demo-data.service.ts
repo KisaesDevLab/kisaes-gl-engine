@@ -77,8 +77,9 @@ interface VendorSeed {
 // AP-flow vendors that get billed via the bills/pay-bills workflow.
 const VENDOR_DATA: VendorSeed[] = [
   { displayName: 'City Power & Light', email: 'billing@citypower.example.com' },
-  { displayName: 'Office Depot Supply', email: 'accounts@officedepot.example.com' },
-  { displayName: 'AT&T Business', email: 'commercial@att.example.com' },
+  // Made-up names only: demo screens end up in docs and videos.
+  { displayName: 'Summit Office Supply', email: 'accounts@summitoffice.example.com' },
+  { displayName: 'Lakeside Telecom', email: 'billing@lakesidetelecom.example.com' },
   { displayName: 'Commercial Insurance Group', email: 'policy@cig.example.com' },
   { displayName: 'Downtown Office Lease LLC', email: 'rent@downtownlease.example.com' },
   { displayName: 'TechWorks IT Solutions', email: 'ar@techworks.example.com', defaultPaymentTerms: 'net_30', is1099Eligible: true },
@@ -562,7 +563,16 @@ export async function createDemoTenant(
   }
 
   // ── 9. Transfers to savings ───────────────────────────────────
-  const savingsAcct = allAccounts.find((a) => a.accountNumber === '10120');
+  // The default chart has no savings account, so the demo adds one
+  // (before, this step looked for 10120 and silently did nothing).
+  let savingsAcct: { id: string } | undefined = allAccounts.find((a) => a.accountNumber === '10120');
+  if (!savingsAcct) {
+    try {
+      savingsAcct = await accountsService.create(tenant.id, { accountNumber: '10120', name: 'Savings', accountType: 'asset', detailType: 'bank' });
+    } catch (err) {
+      log(`  ✗ Could not add the savings account: ${(err as Error).message}`);
+    }
+  }
   if (savingsAcct) {
     for (const [year, month, amt] of [
       [2025, 3, '5000.00'],
@@ -1011,7 +1021,9 @@ async function seedAccountsPayable(
         printLater: group.method === 'check',
         bills: group.bills,
         credits,
-      });
+      // The company, as for the bills: without it the payments have no
+      // company and company-scoped reports (Balance Sheet, AP) leave them out.
+      }, undefined, companyId);
       counts.billPayments++;
     } catch (err) {
       log(`  ✗ Failed bill payment on ${group.txnDate}: ${(err as Error).message}`);
