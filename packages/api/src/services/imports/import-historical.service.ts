@@ -56,8 +56,10 @@ import type { DbOrTx, Tx } from '../../db/index.js';
 import {
   accounts, companies, contacts, items, tags, tagGroups, transactions, importRows, paymentApplications, billPaymentApplications,
   vendorCreditApplications, depositLines, salesTaxAgencies, salesTaxItems, salesTaxGroupMembers, salesTaxCodes,
-  salesTaxPaymentLines, inventoryMovements,
+  salesTaxPaymentLines, inventoryMovements, reconciliations, reconciliationLines,
 } from '../../db/schema/index.js';
+import { BANK_DETAIL_TYPES } from '../bank-account-types.js';
+import { pgArray } from './import-undo.service.js';
 import { AppError } from '../../utils/errors.js';
 import { auditLog } from '../../middleware/audit.js';
 import { postTransaction, assertWholeCentAmount, applyAccountDeltas } from '../ledger.service.js';
@@ -668,6 +670,8 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   let sawInventory = false;
   let systemAr: string | null = null;
   const posted = new Map<string, PostedTxn>();
+  // U-277: every posted line the source reconciled: (transaction, line order), its account, amount and date.
+  const reconciledLines: Array<{ transactionId: string; lineOrder: number; accountId: string; amount: Decimal; date: string }> = [];
   /** Payments whose staged header.total is checked once their links set their cash total. */
   const paymentTotals = new Map<string, { total: Decimal; at: RowAt }>();
   const toStamp: string[] = [];
@@ -748,6 +752,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     let pc = D(0);
     let stpLines = 0;
     let debits = D(0);
+    const ownReconciled: Array<{ line: BuiltLine; accountId: string; amount: Decimal }> = [];
     for (const [k, l] of r.lines.entries()) {
       const amt = D(l.amount);
       if (amt.isZero() && !keepZero) continue;
@@ -801,6 +806,10 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
           ...(l.lineRole ? { lineRole: l.lineRole } : {}),
         },
       });
+      // U-277: a reconciled line becomes part of its account's opening reconciliation (its posted line order is its
+      // place once the head line goes first, below); cleared but not reconciled arrives uncleared and is counted.
+      if (l.reconciled === true) ownReconciled.push({ line: built[built.length - 1]!, accountId, amount: amt });
+      else if (l.cleared === true) bump('clearedNotReconciled');
     }
     // The head line first, as the native writers put it (the document readers take line 1 as the head).
     let head = -1;
@@ -911,6 +920,9 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
       await tx.insert(salesTaxPaymentLines).values(payLines.map((p) => ({ ...p, transactionId: txn.id })));
     }
     bump(r.voided ? 'voided' : typed ? 'typed' : 'journalEntries');
+    for (const x of ownReconciled) {
+      reconciledLines.push({ lineOrder: ordered.indexOf(x.line), accountId: x.accountId, amount: x.amount, transactionId: txn.id, date: r.date });
+    }
     return { id: txn.id, type: r.type, date: r.date, voided: r.voided, contactId: headerContact, total, ar, ap, pc };
   }
 
@@ -1148,9 +1160,17 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
 
   // ── 4. Opening stock at the last date (slice A, Q-P351v) ─────────
   const valuation: Array<{ itemId: string; quantity: string; value: string; at: RowAt }> = [];
+  const reconciledControls = new Map<string, { asOf: string; amount: Decimal; at: RowAt }>();
   let valuationRows = 0;
   for await (const { row: c, at } of stagedRows<ImportStagedControlRow>(tx, input.sessionId, 'controls')) {
     bump('controls');
+    if (c.kind === 'reconciled') {
+      // U-277: the latest reconciled balance per account (checked against the reconciled lines below).
+      at.sourceId = c.key;
+      const prev = reconciledControls.get(c.key);
+      if (!prev || c.asOf >= prev.asOf) reconciledControls.set(c.key, { asOf: c.asOf, amount: D(c.amount), at: { ...at } });
+      continue;
+    }
     if (c.kind !== 'inventory_valuation' || !input.lastDate || c.asOf !== input.lastDate) continue;
     at.sourceId = c.key;
     valuationRows++;
@@ -1197,6 +1217,74 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     toStamp.push(...stocked);
     await stamp();
   }
+  // ── 5. Opening reconciliations (U-277, imports-cleared-v1) ───────
+  // Per bank or credit card account with reconciled lines: ONE completed reconciliation dated the latest reconciled
+  // line, beginning 0, ending = the sum of those lines (debit − credit: the GL orientation the reconciliation service
+  // keeps), with those lines cleared. The next reconciliation begins from it, and the register shows them reconciled.
+  // The account's `reconciled` control must equal the sum (422 IMPORT_RECONCILED_MISMATCH, nothing posts).
+  const recon = { accounts: 0, lines: 0, otherAccountLines: 0 };
+  {
+    const byAccount = new Map<string, typeof reconciledLines>();
+    for (const x of reconciledLines) {
+      const list = byAccount.get(x.accountId);
+      if (list) list.push(x); else byAccount.set(x.accountId, [x]);
+    }
+    const controlsByAccount = new Map<string, { amount: Decimal; at: RowAt }>();
+    for (const [sourceId, ctl] of reconciledControls) {
+      const accountId = acct.get(sourceId);
+      if (!accountId) throw rowError(422, 'IMPORT_REF_MISSING', 'A reconciled control names an account the package does not have.', ctl.at, { field: 'key' });
+      const e = controlsByAccount.get(accountId);
+      controlsByAccount.set(accountId, { amount: (e?.amount ?? D(0)).plus(ctl.amount), at: e?.at ?? ctl.at });
+    }
+    const ids = [...new Set([...byAccount.keys(), ...controlsByAccount.keys()])].sort();
+    const kinds = ids.length === 0 ? [] : await tx.select({ id: accounts.id, type: accounts.accountType, detail: accounts.detailType }).from(accounts)
+      .where(and(eq(accounts.tenantId, tenantId), inArray(accounts.id, ids)));
+    const reconcilable = new Set(kinds.filter((a) => (a.type === 'asset' && BANK_DETAIL_TYPES.includes(a.detail ?? ''))
+      || (a.type === 'liability' && a.detail === 'credit_card')).map((a) => a.id));
+    const mismatch = 'The reconciled lines of this account do not add up to its reconciled balance in the source.';
+    for (const accountId of ids) {
+      const lines = byAccount.get(accountId) ?? [];
+      if (!reconcilable.has(accountId)) {
+        // Reconciled lines on another kind of account (not a bank or credit card) arrive uncleared and are counted.
+        recon.otherAccountLines += lines.length;
+        continue;
+      }
+      const sum = lines.reduce((s, x) => s.plus(x.amount), D(0));
+      const ctl = controlsByAccount.get(accountId);
+      if (ctl ? !ctl.amount.equals(sum) : lines.length > 0) {
+        if (ctl) throw rowError(422, 'IMPORT_RECONCILED_MISMATCH', mismatch, ctl.at, { field: 'amount' });
+        const sourceId = [...acct].find(([, v]) => v === accountId)?.[0];
+        throw new AppError(422, `${mismatch} The package has no reconciled control for it.`, 'IMPORT_RECONCILED_MISMATCH',
+          { part: 'controls', field: 'key', ...(sourceId ? { sourceId } : {}) });
+      }
+      if (lines.length === 0) continue;
+      const statementDate = lines.reduce((m, x) => (x.date > m ? x.date : m), lines[0]!.date);
+      const lineIds: string[] = [];
+      for (let i = 0; i < lines.length; i += LINK_INSERT) {
+        const part = lines.slice(i, i + LINK_INSERT);
+        const r = await tx.execute(sql`SELECT jl.id::text AS id FROM journal_lines jl
+          JOIN unnest(${pgArray(part.map((x) => x.transactionId))}::uuid[], ${pgArray(part.map((x) => String(x.lineOrder)))}::int[]) AS v(t, o)
+            ON jl.transaction_id = v.t AND jl.line_order = v.o
+          WHERE jl.tenant_id = ${tenantId} AND jl.account_id = ${accountId}::uuid AND jl.is_void_reversal = false`);
+        if (r.rows.length !== part.length) throw AppError.internal('Import: a reconciled line was not found after posting.');
+        lineIds.push(...(r.rows as Array<{ id: string }>).map((x) => x.id));
+      }
+      const now = new Date();
+      const [rec] = await tx.insert(reconciliations).values({
+        tenantId, companyId, accountId, statementDate, statementEndingBalance: sum.toFixed(4), beginningBalance: '0',
+        clearedBalance: sum.toFixed(4), difference: '0', status: 'complete', completedAt: now, completedBy: userId ?? null,
+      }).returning({ id: reconciliations.id });
+      for (let i = 0; i < lineIds.length; i += LINK_INSERT) {
+        await tx.insert(reconciliationLines).values(lineIds.slice(i, i + LINK_INSERT)
+          .map((journalLineId) => ({ reconciliationId: rec!.id, journalLineId, isCleared: true, clearedAt: now })));
+      }
+      await auditLog(tenantId, 'create', 'reconciliation', rec!.id, null,
+        { accountId, statementDate, status: 'complete', source: HISTORICAL_SOURCE, batchId, clearedLines: lineIds.length }, userId, tx);
+      recon.accounts++;
+      recon.lines += lineIds.length;
+    }
+  }
+
   // U-311 (imports-inventory-freeze-v1): stock history up to the last date is fixed from now on: postings, edits, voids
   // and deletes that move stock on or before it are 409 INVENTORY_FROZEN_BEFORE, and every costing walk starts after it
   // from the opening stock above. Set after the opening stock posted (it is dated the last date); rolled back with a
@@ -1235,6 +1323,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     accountNumbers: numberNotes,
     openingStock: { items: valuation.length, value: stockValue.toFixed(2), date: valuation.length > 0 ? input.lastDate : null },
     inventoryFrozenThrough: frozenThrough,
+    reconciled: { ...recon, clearedNotReconciled: counts['clearedNotReconciled'] ?? 0 },
     externalIds: recorded,
   };
   await auditLog(tenantId, 'create', 'import_historical', batchId, null, { ...summary, companyId }, userId, tx);

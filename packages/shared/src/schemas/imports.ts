@@ -360,8 +360,13 @@ export const importStagedTxnRowSchema = z.object({
     description: z.string().max(4000).optional(),
     taxCodeRef: stagedId.optional(),
     taxable: z.boolean().optional(),
-    /** Reconciled in the source (U-277 builds the opening reconciliation from it; not posted by U-276). */
+    /**
+     * Reconciled in the source. U-277 (imports-cleared-v1): on a bank or credit card account these lines become one
+     * completed opening reconciliation per account, which must equal the account's `reconciled` control.
+     */
     reconciled: z.boolean().optional(),
+    /** Cleared but not reconciled in the source (U-277): the line arrives uncleared and is counted. */
+    cleared: z.boolean().optional(),
     /**
      * A line the source derived rather than the user entered (QuickBooks' cost of goods sold and inventory pair on a
      * sale): kept as the line's role, so the document's form, record and PDF leave it out as they do the engine's own
@@ -399,6 +404,8 @@ export const importStagedLinkRowSchema = z.object({
 /**
  * A `controls` row: a figure from the source's own reports, kept for the tie-out. inventory_valuation rows at the
  * package's last date (key = the item's sourceId, quantity, amount = value) are also the opening stock U-276 posts.
+ * reconciled rows (U-277): key = a bank or credit card account's sourceId, amount = the sum of its reconciled lines in
+ * the package's sign (debit − credit, so a credit card's is usually negative); the latest asOf per key counts.
  */
 export const importStagedControlRowSchema = z.object({
   kind: z.enum(['trial_balance', 'ar_aging', 'ap_aging', 'inventory_valuation', 'txn_count', 'sales_tax_liability', 'open_doc',

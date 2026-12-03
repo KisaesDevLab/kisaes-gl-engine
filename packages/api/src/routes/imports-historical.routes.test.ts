@@ -48,6 +48,8 @@ let c: Co;
 
 /** Rows the standard harness clean does not reach (sales tax, A/P applications, stock, external ids). */
 async function cleanHistorical(tenantId: string): Promise<void> {
+  await db.execute(sql`DELETE FROM reconciliation_lines WHERE reconciliation_id IN (SELECT id FROM reconciliations WHERE tenant_id = ${tenantId})`);
+  await db.execute(sql`DELETE FROM reconciliations WHERE tenant_id = ${tenantId}`);
   for (const t of ['sales_tax_payment_lines', 'transaction_tax_lines', 'sales_tax_group_members', 'sales_tax_items', 'sales_tax_agencies',
     'sales_tax_codes', 'bill_payment_applications', 'vendor_credit_applications', 'inventory_movements', 'import_external_ids']) {
     await db.execute(sql`DELETE FROM ${sql.raw(t)} WHERE tenant_id = ${tenantId}`);
@@ -806,6 +808,109 @@ describe('inventory freeze date and opening stock as given (U-311, imports-inven
     expect(await opening()).toEqual(before);
     await expectTie('after a re-walk');
   }, 120_000);
+});
+
+describe('opening reconciliation from reconciled lines (U-277, imports-cleared-v1)', () => {
+  const recPackage = (controls: Row[]): Pkg => ({
+    lists: [...baseLists(),
+      acc('A-BNK', 'Hist Recon Bank', 'asset', { qbType: 'Bank' }),
+      acc('A-SAV', 'Hist Recon Savings', 'asset', { qbType: 'Bank' }),
+      acc('A-CC', 'Hist Recon Card', 'liability', { qbType: 'CreditCard' })],
+    txns: [
+      txn('R1', 'journal_entry', 'Deposit', '2024-01-05', { lines: [ln('A-BNK', '100.00', { reconciled: true }), ln('A-SALES', '-100.00')] }),
+      txn('R2', 'journal_entry', 'Check', '2024-01-20', { lines: [ln('A-EXP', '30.00'), ln('A-BNK', '-30.00', { reconciled: true })] }),
+      txn('R3', 'journal_entry', 'CreditCardCharge', '2024-01-25', { lines: [ln('A-EXP', '40.00'), ln('A-CC', '-40.00', { reconciled: true })] }),
+      txn('R4', 'journal_entry', 'Check', '2024-02-01', { lines: [ln('A-CC', '25.00', { reconciled: true }), ln('A-BNK', '-25.00', { reconciled: true })] }),
+      // Cleared, not reconciled: arrives uncleared, counted.
+      txn('R5', 'journal_entry', 'Check', '2024-02-10', { lines: [ln('A-EXP', '10.00'), ln('A-BNK', '-10.00', { cleared: true })] }),
+      // Nothing; and a reconciled flag on an expense line (not a bank or card account): counted, left uncleared.
+      txn('R6', 'journal_entry', 'Check', '2024-02-15', { lines: [ln('A-EXP', '5.00', { reconciled: true }), ln('A-BNK', '-5.00')] }),
+      txn('R7', 'journal_entry', 'Deposit', '2024-02-16', { lines: [ln('A-SAV', '7.00'), ln('A-SALES', '-7.00')] }),
+    ],
+    links: [],
+    controls,
+  });
+  const goodControls = (): Row[] => [
+    { kind: 'reconciled', asOf: '2023-12-31', key: 'A-BNK', amount: '0.00' },
+    { kind: 'reconciled', asOf: '2024-02-01', key: 'A-BNK', amount: '45.00' },
+    { kind: 'reconciled', asOf: '2024-02-01', key: 'A-CC', amount: '-15.00' },
+  ];
+  const recons = async () => (await db.execute(sql`SELECT r.account_id::text AS a, r.company_id::text AS co, r.statement_date::text AS d,
+      r.statement_ending_balance::text AS e, r.beginning_balance::text AS b, r.cleared_balance::text AS cb, r.difference::text AS diff, r.status,
+      (SELECT count(*)::int FROM reconciliation_lines rl WHERE rl.reconciliation_id = r.id AND rl.is_cleared) AS n
+    FROM reconciliations r WHERE r.tenant_id = ${c.tenantId} ORDER BY r.statement_ending_balance DESC`)).rows;
+
+  it('is advertised', () => {
+    expect(DESKTOP_CAPABILITIES).toContain('imports-cleared-v1');
+  });
+
+  it('one completed reconciliation per bank and card account; the next one begins from the control; the register shows R; undo is refused', async () => {
+    const { batchId, row } = await importPackage(recPackage(goodControls()), { inventory: true });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    const ids = await extIds(batchId);
+    const id = (s: string) => ids.get(s)!;
+    // The savings account has no reconciled lines: no reconciliation.
+    expect(await recons()).toEqual([
+      { a: id('A-BNK'), co: c.companyId, d: '2024-02-01', e: '45.0000', b: '0.0000', cb: '45.0000', diff: '0.0000', status: 'complete', n: 3 },
+      { a: id('A-CC'), co: c.companyId, d: '2024-02-01', e: '-15.0000', b: '0.0000', cb: '-15.0000', diff: '0.0000', status: 'complete', n: 2 },
+    ]);
+    const sessionResult = Object.values((row.result as { sessions: Record<string, { historical: unknown }> }).sessions)[0]!;
+    expect(sessionResult.historical).toMatchObject({ reconciled: { accounts: 2, lines: 5, otherAccountLines: 1, clearedNotReconciled: 1 } });
+
+    // The first real reconciliation begins from the control (bank as is; a card statement typed as printed, flipped).
+    const reconciliation = await import('../services/reconciliation.service.js');
+    const bank = await reconciliation.start(c.tenantId, id('A-BNK'), '2024-03-31', '30.00', { companyId: c.companyId, userId: c.userId });
+    expect(bank.beginningBalance).toBe('45.0000');
+    const worksheet = await db.execute(sql`SELECT jl.debit::text AS dr, jl.credit::text AS cr FROM reconciliation_lines rl
+      JOIN journal_lines jl ON jl.id = rl.journal_line_id WHERE rl.reconciliation_id = ${bank.id}::uuid ORDER BY jl.credit`);
+    // Only the lines not reconciled in the source are on it (the cleared-only one arrives uncleared).
+    expect(worksheet.rows).toEqual([{ dr: '0.0000', cr: '5.0000' }, { dr: '0.0000', cr: '10.0000' }]);
+    const card = await reconciliation.start(c.tenantId, id('A-CC'), '2024-03-31', '15.00', { companyId: c.companyId, userId: c.userId });
+    expect(card.beginningBalance).toBe('-15.0000');
+
+    // The register: reconciled lines show reconciled, the rest uncleared.
+    const status = await db.execute(sql`SELECT t.source_id AS s,
+        COALESCE(BOOL_OR(rl.is_cleared AND r.status = 'complete'), false) AS rec, COALESCE(BOOL_OR(rl.is_cleared), false) AS clr
+      FROM journal_lines jl JOIN transactions t ON t.id = jl.transaction_id
+      LEFT JOIN reconciliation_lines rl ON rl.journal_line_id = jl.id LEFT JOIN reconciliations r ON r.id = rl.reconciliation_id
+      WHERE jl.tenant_id = ${c.tenantId} AND jl.account_id = ${id('A-BNK')}::uuid GROUP BY t.source_id ORDER BY t.source_id`);
+    expect(status.rows).toEqual([
+      { s: 'R1', rec: true, clr: true }, { s: 'R2', rec: true, clr: true }, { s: 'R4', rec: true, clr: true },
+      { s: 'R5', rec: false, clr: false }, { s: 'R6', rec: false, clr: false },
+    ]);
+
+    // A qbd_sdk batch is never undone: restore the backup.
+    const undo = await post(`/batches/${batchId}/undo`, { backupRef: 'x.clb' });
+    expect([undo.status, undo.json['error']?.code]).toEqual([409, 'IMPORT_UNDO_USE_RESTORE']);
+  });
+
+  it('a control that does not equal the reconciled lines fails the commit naming its row; nothing posts, no reconciliation', async () => {
+    const controls = goodControls();
+    controls[1] = { ...controls[1]!, amount: '44.00' };
+    const { row } = await importPackage(recPackage(controls), { inventory: true });
+    expect(row.status).toBe('failed');
+    expect(row.error).toMatchObject({ code: 'IMPORT_RECONCILED_MISMATCH', rowNumber: 2, details: expect.objectContaining({ part: 'controls', field: 'amount' }) });
+    expect(await recons()).toEqual([]);
+    const n = await db.select({ id: transactions.id }).from(transactions).where(eq(transactions.companyId, c.companyId));
+    expect(n).toEqual([]);
+  });
+
+  it('reconciled lines with no control fail the commit naming the account', async () => {
+    const { row } = await importPackage(recPackage(goodControls().filter((x) => x['key'] !== 'A-CC')), { inventory: true });
+    expect(row.error).toMatchObject({ code: 'IMPORT_RECONCILED_MISMATCH', details: expect.objectContaining({ part: 'controls', sourceId: 'A-CC' }) });
+    expect(await recons()).toEqual([]);
+  });
+
+  it('a reconciled line keeps its posted place when the head line goes first (a deposit\'s bank line staged second)', async () => {
+    const p = recPackage([{ kind: 'reconciled', asOf: '2024-03-01', key: 'A-BNK', amount: '50.00' }]);
+    p.txns = [txn('D1', 'deposit', 'Deposit', '2024-03-01', { lines: [ln('A-SALES', '-50.00'), ln('A-BNK', '50.00', { reconciled: true })] })];
+    const { batchId, row } = await importPackage(p, { inventory: true });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    const ids = await extIds(batchId);
+    const cleared = await db.execute(sql`SELECT jl.line_order AS o, jl.account_id::text AS a, jl.debit::text AS dr FROM reconciliation_lines rl
+      JOIN journal_lines jl ON jl.id = rl.journal_line_id WHERE jl.tenant_id = ${c.tenantId}`);
+    expect(cleared.rows).toEqual([{ o: 0, a: ids.get('A-BNK'), dr: '50.0000' }]);
+  });
 });
 
 describe('U-276 review fixes', () => {
