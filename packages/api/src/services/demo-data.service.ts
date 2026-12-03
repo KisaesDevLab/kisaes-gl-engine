@@ -815,8 +815,8 @@ async function seedAccountsPayable(
     },
     {
       date: '2025-03-18', vendor: marketingVendor, accountId: marketingAcct.id,
-      amount: '3850.00', description: 'Q1 digital ad campaign',
-      vendorInvoiceNumber: 'BA-Q1-2025', paymentTerms: 'net_30',
+      amount: '3850.00', description: 'Digital ad campaign',
+      vendorInvoiceNumber: 'BA-25031', paymentTerms: 'net_30',
       pay: { after: 18, method: 'ach' },
     },
     {
@@ -993,7 +993,7 @@ async function seedAccountsPayable(
     await vendorCreditService.createVendorCredit(tenantId, {
       contactId: marketingVendor.id,
       txnDate: shift('2026-03-15'),
-      memo: 'Q1 spend over-billing - partial refund',
+      memo: 'Ad spend over-billing - partial refund',
       lines: [{ accountId: marketingAcct.id, amount: '250.00', description: 'Pricing adjustment' }],
     }, undefined, companyId);
     counts.vendorCredits++;
