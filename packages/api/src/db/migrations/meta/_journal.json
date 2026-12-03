@@ -2094,6 +2094,13 @@
       "when": 1796356606000,
       "tag": "0298_import_external_ids",
       "breakpoints": true
+    },
+    {
+      "idx": 299,
+      "version": "7",
+      "when": 1796456606000,
+      "tag": "0299_inventory_frozen_through",
+      "breakpoints": true
     }
   ]
 }

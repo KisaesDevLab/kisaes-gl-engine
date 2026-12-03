@@ -46,7 +46,8 @@ const rules = 'inventory-adjust-v1: one line per inventory item {itemId, quantit
   + 'Quantity only: the units go in or out at average cost (the walk writes the asset / adjustment account pair, inventoryLines). With a value: '
   + 'the asset account moves by it; a value-only line needs the item on hand at its date (400 INVENTORY_NO_STOCK, Q-P24s). adjustmentAccountId: '
   + 'an active account of the company that is not an inventory asset account (400 VALIDATION_ERROR). Inventory off: 400 INVENTORY_OFF. Dated on '
-  + 'or before the closing date (for an edit, the old or the new date): 409 INVENTORY_PERIOD_CLOSED, closingPassword or not. 409 RETRY after a '
+  + 'or before the closing date (for an edit, the old or the new date): 409 INVENTORY_PERIOD_CLOSED, closingPassword or not. On or before the company\'s '
+  + 'inventory freeze date (imports-inventory-freeze-v1): 409 INVENTORY_FROZEN_BEFORE {date}. 409 RETRY after a '
   + 'deadlock or lock timeout (nothing saved). The reply\'s warnings[] carries NEGATIVE_STOCK {code, itemId, date, onHand} when an item\'s on hand '
   + 'newly went below 0. Record: {id, date, adjustmentAccountId, memo, status, updatedAt, lines: [{itemId, quantityChange, valueChange, value '
   + '(as costed), movementId}], inventoryLines: [{role, accountId, amount, movementId}]}. Units (units-of-measure-v1): a line may take unitId, the '
@@ -147,6 +148,7 @@ inventoryRouter.post('/counts', closingPasswordLimiter, lockContextMiddleware, i
     + 'details.items [{itemId, sheetOnHand, onHand}] for every such line, and nothing is saved. Otherwise one adjustment dated asOf moves each '
     + 'item by countedQuantity - onHand at average cost (lines with no difference are left out): Response 201 {adjustment}; with no difference '
     + 'at all nothing is posted, Response 201 {adjustment: null}. asOf on or before the closing date: 409 INVENTORY_PERIOD_CLOSED. '
+    + 'asOf on or before the inventory freeze date (imports-inventory-freeze-v1): 409 INVENTORY_FROZEN_BEFORE {date}. '
     + 'adjustmentAccountId as for adjustments. A line may take unitId (units-of-measure-v1): countedQuantity is in that unit of the item\'s set and '
     + 'counts as round4(countedQuantity x factor) base units (400 UNIT_NOT_IN_SET, 400 UNIT_QUANTITY_TOO_SMALL); sheetOnHand stays in the base unit.',
   body: inventoryCountSchema,

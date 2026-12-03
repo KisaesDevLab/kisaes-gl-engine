@@ -394,6 +394,39 @@ describe('the import re-walks every item (PR-4 RB1: documents that tie on date a
   }, 600_000);
 });
 
+describe('the inventory freeze date in tenant archives (U-311, imports-inventory-freeze-v1)', () => {
+  it('the date comes across; the import re-walk keeps the figures of rows on or before it, even when their order flips', async () => {
+    expect(callerId).not.toBe('');
+    const co = await stockedTenant('freeze');
+    // Sold short, then a bill and a sale tied on date and created_at: without a freeze date the flipped import re-costs the sale.
+    await sell(co, '2026-04-01', '2', 'FS0');
+    await bill(co, '2026-04-02', '4', '2.00', '8.00', 'F1');
+    const sale = await sell(co, '2026-04-03', '2', 'FS');
+    const late = await bill(co, '2026-04-03', '4', '8.00', '32.00', 'F2');
+    const lateId = (late as { id: string }).id;
+    const tied = '2026-04-03T12:00:00.000Z';
+    await q(`UPDATE transactions SET created_at = $1::timestamptz WHERE id IN ($2, $3)`, [tied, sale.id, lateId]);
+    await q(`UPDATE inventory_movements SET txn_created_at = $1::timestamptz WHERE transaction_id IN ($2, $3)`, [tied, sale.id, lateId]);
+    await db.transaction(async (tx) => { await rewalkCompany(tx, co.tenantId, co.companyId, 'test'); });
+    await q(`UPDATE companies SET inventory_frozen_through = '2026-04-03' WHERE id = $1`, [co.companyId]);
+    await bill(co, '2026-04-10', '1', '5.00', '5.00', 'F3');
+    await invariantsHold(co.tenantId);
+    const figures = async (tid: string) => q(`SELECT COALESCE(t.txn_number, t.vendor_invoice_number) AS doc, m.value::text AS v, m.correction::text AS c,
+      m.residual::text AS r, m.correction_share::text AS cs FROM inventory_movements m JOIN transactions t ON t.id = m.transaction_id
+      WHERE m.tenant_id = $1 AND m.movement_date <= '2026-04-03' ORDER BY 1`, [tid]);
+    const before = await figures(co.tenantId);
+    const file = (await runExport(co.tenantId, callerId, { passphrase: PASS, host: { app: 'ClientLedger', kind: 'backup' } })).path!;
+    const imported = await importFlipped(file, [sale.id, lateId]);
+    const [frozen] = await q<{ f: string | null }>(`SELECT inventory_frozen_through::text AS f FROM companies WHERE tenant_id = $1`, [imported.tenantId]);
+    expect(frozen!.f).toBe('2026-04-03');
+    // Every row on or before the freeze date keeps its figures; no document on or before it was re-costed.
+    expect(await figures(imported.tenantId)).toEqual(before);
+    await invariantsHold(imported.tenantId);
+    // And the freeze holds on the imported tenant.
+    await expect(bill(await companyOf(imported.tenantId), '2026-04-02', '1', '1.00', '1.00', 'F4')).rejects.toMatchObject({ code: 'INVENTORY_FROZEN_BEFORE' });
+  }, 600_000);
+});
+
 describe('order-preserving ids make the import re-walk a no-op (U-283, B2, T2)', () => {
   it('two documents with the same date and created_at but different costs: totals match and nothing is re-costed', async () => {
     expect(callerId).not.toBe('');

@@ -27,8 +27,9 @@ export const INVENTORY_ASSET_NAME = 'Inventory Asset';
 export const DEFAULT_COGS_NAME = 'Cost of Goods Sold';
 
 /** The inventory fields of GET/PUT /company/settings (U-25; company-inventory-flag-v1). Stored NULL = off. */
-export function inventorySettings(company: { inventoryEnabled?: boolean | null }) {
-  return { inventoryEnabled: company.inventoryEnabled === true };
+export function inventorySettings(company: { inventoryEnabled?: boolean | null; inventoryFrozenThrough?: string | null }) {
+  // U-311: read-only; set only by the commit of a QuickBooks Desktop SDK import (stock on or before it is fixed).
+  return { inventoryEnabled: company.inventoryEnabled === true, inventoryFrozenThrough: company.inventoryFrozenThrough ?? null };
 }
 
 /** Whether the company has inventory turned on (NULL = off). */

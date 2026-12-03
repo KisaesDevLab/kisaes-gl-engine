@@ -75,6 +75,14 @@ export interface WalkRow {
    * running state are taken as they are, never recomputed.
    */
   fixed?: { fig: RowFigures; after: WalkState };
+  /**
+   * U-311: a given-value row taken exactly as given: no negative-stock
+   * correction and no zero-quantity residual (an import's opening stock,
+   * QuickBooks' own quantity and value, possibly value at quantity 0 or of
+   * the opposite sign). Never set on a row a later walk recomputes: those
+   * rows sit on or before the inventory freeze date.
+   */
+  asGiven?: boolean;
 }
 
 export interface RowFigures {
@@ -134,6 +142,12 @@ export function inflowAtCost(s: WalkState, r: Dec, fallbackCost: Dec | null): De
 /** The figures of one row from state s, and the state after it. */
 export function stepRow(s: WalkState, row: WalkRow): { fig: RowFigures; after: WalkState } {
   const qty = row.quantity;
+  if (row.asGiven && row.valueMode === 'given') {
+    const value = row.given ?? ZERO;
+    const q = s.q.plus(qty);
+    const v = s.v.plus(value);
+    return { fig: { value, correction: ZERO, residual: ZERO }, after: { q, v, l: q.greaterThan(0) && v.greaterThan(0) ? round6(v.dividedBy(q)) : s.l } };
+  }
   let value: Dec;
   if (row.valueMode === 'given') {
     value = row.given ?? ZERO;

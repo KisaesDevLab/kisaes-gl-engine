@@ -25,7 +25,9 @@
  *      checked (ends, customer or vendor, never over-applied), then the open
  *      balance and status of each typed document;
  *   4. opening stock per item at the package's last date from its
- *      inventory_valuation controls, exactly (IMPORT_VALUATION_MISMATCH).
+ *      inventory_valuation controls, exactly (IMPORT_VALUATION_MISMATCH),
+ *      as given (U-311: value at quantity 0, opposite signs, no correction,
+ *      no residual); then the company's inventory freeze date = that date.
  *
  * Any refusal throws an AppError with details.rowNumber (1-based within its
  * part), part, seq and sourceId, never a name or an amount; the job rolls all
@@ -40,7 +42,7 @@ import {
 } from '@kis-books/shared';
 import type { DbOrTx, Tx } from '../../db/index.js';
 import {
-  accounts, contacts, items, tags, tagGroups, transactions, importRows, paymentApplications, billPaymentApplications,
+  accounts, companies, contacts, items, tags, tagGroups, transactions, importRows, paymentApplications, billPaymentApplications,
   vendorCreditApplications, depositLines, salesTaxAgencies, salesTaxItems, salesTaxGroupMembers, salesTaxCodes,
   salesTaxPaymentLines, inventoryMovements,
 } from '../../db/schema/index.js';
@@ -750,12 +752,8 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     const quantity = D(c.quantity).toFixed();
     const value = D(c.amount).toFixed(2);
     if (D(quantity).isZero() && D(value).isZero()) continue;
-    // Opening stock the inventory walk can not take as given yet (U-311 lifts these): value with no quantity, or
-    // quantity and value of opposite signs. Refused here so the row is named.
-    if (D(quantity).isZero() || (!D(value).isZero() && D(quantity).isNegative() !== D(value).isNegative())) {
-      throw rowError(422, 'IMPORT_VALUATION_UNSUPPORTED', 'This opening stock row can not post exactly yet.', at,
-        { field: D(quantity).isZero() ? 'quantity' : 'amount' });
-    }
+    // U-311: every row posts exactly as given (value at quantity 0, opposite signs): the walk takes it with no
+    // correction and no residual, and the freeze date keeps it the fixed starting point of every later walk.
     valuation.push({ itemId: item.id, quantity, value, at });
   }
   if (sawInventory && valuationRows === 0) {
@@ -774,8 +772,8 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
         txnId = (await postAdjustment(tenantId, companyId, {
           txnDate: input.lastDate!, adjustmentAccountId: offset,
           memo: `Opening inventory from the imported books (valuation as of ${input.lastDate})`,
-          lines: chunk.map((v) => ({ itemId: v.itemId, quantityChange: v.quantity, valueChange: v.value })),
-        }, userId, tx, { openingZero: true })).id;
+          lines: chunk.map((v) => ({ itemId: v.itemId, ...(D(v.quantity).isZero() ? {} : { quantityChange: v.quantity }), valueChange: v.value })),
+        }, userId, tx, { openingZero: true, asGiven: true })).id;
       } catch (e) { atRow(e, chunk[0]!.at); }
       const mv = await tx.select({ itemId: inventoryMovements.itemId, quantity: inventoryMovements.quantity, value: inventoryMovements.value })
         .from(inventoryMovements).where(and(eq(inventoryMovements.tenantId, tenantId), eq(inventoryMovements.transactionId, txnId)));
@@ -791,6 +789,15 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     }
     toStamp.push(...stocked);
     await stamp();
+  }
+  // U-311 (imports-inventory-freeze-v1): stock history up to the last date is fixed from now on: postings, edits, voids
+  // and deletes that move stock on or before it are 409 INVENTORY_FROZEN_BEFORE, and every costing walk starts after it
+  // from the opening stock above. Set after the opening stock posted (it is dated the last date); rolled back with a
+  // failed commit. Company data, so restoring the company from its pre-import backup clears it.
+  const frozenThrough = input.lastDate;
+  if (frozenThrough) {
+    await tx.update(companies).set({ inventoryFrozenThrough: frozenThrough, updatedAt: new Date() })
+      .where(and(eq(companies.tenantId, tenantId), eq(companies.id, companyId)));
   }
 
   // Records the source keeps inactive go inactive now that everything that names them has posted.
@@ -814,6 +821,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     lists: Object.fromEntries(Object.entries(counts).filter(([k]) => /^(accounts|contacts|items|tags|tax|jobs|names|paymentMethods)/.test(k))),
     links: { ar: counts['arLinks'] ?? 0, ap: counts['apLinks'] ?? 0, vendorCredit: counts['vendor_creditLinks'] ?? 0, deposit: counts['depositLinks'] ?? 0, zero: counts['linksZero'] ?? 0 },
     openingStock: { items: valuation.length, value: stockValue.toFixed(2), date: valuation.length > 0 ? input.lastDate : null },
+    inventoryFrozenThrough: frozenThrough,
     externalIds: recorded,
   };
   await auditLog(tenantId, 'create', 'import_historical', batchId, null, { ...summary, companyId }, userId, tx);

@@ -749,9 +749,18 @@ export async function postTransaction(
   // void, a payment of 0.00 that applies a credit) is allowed. Only inside an
   // import batch job of the same company (403 IMPORT_HISTORICAL_OUTSIDE_BATCH).
   // Balanced, whole cents, the closed-period check and the audit row stay.
-  opts: { historical?: boolean } = {},
+  // U-311 (imports-inventory-freeze-v1): an import's opening stock (an
+  // inventory adjustment) takes its value as given: no correction, no
+  // residual, value at quantity 0 kept. Same import-job rule as historical.
+  opts: { historical?: boolean; inventoryAsGiven?: boolean } = {},
 ) {
   const historical = opts.historical === true;
+  if (opts.inventoryAsGiven === true) {
+    const job = currentImportJob();
+    if (!job || job.tenantId !== tenantId || !companyId || job.companyId !== companyId || input.txnType !== 'inventory_adjustment') {
+      throw AppError.forbidden('Opening stock as given is only for an import batch of this company.', 'IMPORT_HISTORICAL_OUTSIDE_BATCH');
+    }
+  }
   if (historical) {
     const job = currentImportJob();
     if (!job || job.tenantId !== tenantId || !companyId || job.companyId !== companyId) {
@@ -797,6 +806,7 @@ export async function postTransaction(
     if (historical && costingLock) {
       throw AppError.badRequest('Historical lines carry no inventory part.', 'IMPORT_HISTORICAL_ITEM_LINE');
     }
+    if (costingLock && opts.inventoryAsGiven === true) costingLock.asGiven = true;
     if (noAmount && !costingLock && !historical) throw AppError.badRequest('Transaction must have non-zero amounts');
     // AJEs bypass the closing-date lock by design (TB module D10 /
     // CLAUDE.md TB5): AJE CRUD is firm-only at all times — the tb

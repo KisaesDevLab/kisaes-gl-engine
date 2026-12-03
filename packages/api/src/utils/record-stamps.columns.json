@@ -279,7 +279,8 @@
     "sales_tax_enabled",
     "sales_tax_basis",
     "sales_tax_ssuta",
-    "inventory_enabled"
+    "inventory_enabled",
+    "inventory_frozen_through"
   ],
   "recurring_schedules": [
     "id",

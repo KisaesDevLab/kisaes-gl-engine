@@ -86,8 +86,12 @@ async function assertAdjustmentAccount(executor: DbOrTx, tenantId: string, compa
   }
 }
 
-/** The journal lines of an adjustment (one or two per item line). `openingZero`: the opening path's given value of 0.00. */
-async function adjustmentLines(executor: DbOrTx, tenantId: string, companyId: string | undefined, input: AdjustmentInput, opts: { openingZero?: boolean } = {}) {
+/**
+ * The journal lines of an adjustment (one or two per item line). `openingZero`: the opening path's given value of 0.00.
+ * `asGiven` (U-311, an import's opening stock only): quantity and value may have opposite signs.
+ */
+async function adjustmentLines(executor: DbOrTx, tenantId: string, companyId: string | undefined, input: AdjustmentInput,
+  opts: { openingZero?: boolean; asGiven?: boolean } = {}) {
   if (input.lines.length === 0) throw AppError.badRequest('An adjustment needs at least one line', 'VALIDATION_ERROR');
   const ids = [...new Set(input.lines.map((l) => l.itemId))];
   if (ids.length !== input.lines.length) throw AppError.badRequest('One line per item', 'VALIDATION_ERROR');
@@ -110,7 +114,7 @@ async function adjustmentLines(executor: DbOrTx, tenantId: string, companyId: st
     if (hasValue) {
       const v = parseValueChange(l.valueChange, `lines[${i}].valueChange`, opts.openingZero === true);
       // PR-4 N4: units and value move the same way (units out with value in is refused).
-      if (qty && !v.isZero() && new Decimal(qty).isNegative() !== v.isNegative()) {
+      if (!opts.asGiven && qty && !v.isZero() && new Decimal(qty).isNegative() !== v.isNegative()) {
         throw AppError.badRequest(`lines[${i}]: quantityChange and valueChange must have the same sign`, 'VALIDATION_ERROR', { lineIndex: i, field: `lines[${i}].valueChange` });
       }
       const amt = v.abs().toFixed(2);
@@ -125,16 +129,19 @@ async function adjustmentLines(executor: DbOrTx, tenantId: string, companyId: st
   return lines;
 }
 
-/** Posts an inventory adjustment (one line per part) through the ledger core; `outerTx`: inside the caller's transaction. */
+/**
+ * Posts an inventory adjustment (one line per part) through the ledger core; `outerTx`: inside the caller's transaction.
+ * `asGiven` (U-311): an import job's opening stock, each row exactly as given (see ledger.postTransaction).
+ */
 export async function postAdjustment(tenantId: string, companyId: string | undefined, input: AdjustmentInput, userId?: string, outerTx?: Tx,
-  opts: { openingZero?: boolean } = {}) {
+  opts: { openingZero?: boolean; asGiven?: boolean } = {}) {
   const run = async (tx: Tx) => {
     await claimIdempotency(tx);
     await assertInventoryOn(tx, tenantId, companyId);
     const lines = await adjustmentLines(tx, tenantId, companyId, input, opts);
     return ledger.postTransaction(tenantId, {
       txnType: 'inventory_adjustment', txnDate: input.txnDate, memo: input.memo, lines,
-    } as never, userId, companyId, tx);
+    } as never, userId, companyId, tx, opts.asGiven ? { inventoryAsGiven: true } : {});
   };
   return outerTx ? run(outerTx) : db.transaction(run);
 }
