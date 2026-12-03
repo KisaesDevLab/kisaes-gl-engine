@@ -26,6 +26,7 @@ import { companies, importRows, importSessions } from '../db/schema/index.js';
 import { importsRouter } from './imports.routes.js';
 import * as batchService from '../services/imports/import-batch.service.js';
 import * as ledger from '../services/ledger.service.js';
+import { __tieoutV2Timings } from '../services/imports/import-tieout-v2.service.js';
 import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
 import { Harness, type Co, key } from './receivables.test-support.js';
 import { cleanImports, batchRow } from './imports-batch.test-support.js';
@@ -612,13 +613,18 @@ describe.runIf(process.env['TIEOUT_PERF'] === '1')('tie-out v2 performance (U-30
     const t1 = Date.now();
     const { t, statuses } = await tieout(batchId);
     const t2 = Date.now();
+    const first = { ...__tieoutV2Timings };
     expect(statuses).toEqual(ALL_MATCH);
     expect(t.allZero).toBe(true);
-    const v = await verify(batchId);
+    await tieout(batchId);
     const t3 = Date.now();
+    const second = { ...__tieoutV2Timings };
+    const v = await verify(batchId);
+    const t4 = Date.now();
     expect(v.status).toBe(200);
     // eslint-disable-next-line no-console
     console.log(`U-309 perf: ${txns.length} transactions, ${p.controls.length} controls, ${DATES.length} control dates: `
-      + `stage+commit ${((t1 - t0) / 1000).toFixed(1)} s, tie-out ${((t2 - t1) / 1000).toFixed(1)} s, verify (tie-out again + purge) ${((t3 - t2) / 1000).toFixed(1)} s`);
+      + `stage+commit ${((t1 - t0) / 1000).toFixed(1)} s, tie-out ${((t2 - t1) / 1000).toFixed(1)} s, again ${((t3 - t2) / 1000).toFixed(1)} s, `
+      + `verify (tie-out + purge) ${((t4 - t3) / 1000).toFixed(1)} s\n first ${JSON.stringify(first)}\n second ${JSON.stringify(second)}`);
   }, 3_600_000);
 });

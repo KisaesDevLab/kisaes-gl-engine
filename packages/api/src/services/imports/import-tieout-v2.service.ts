@@ -58,9 +58,10 @@
  * verify like a difference.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { sql, type SQL } from 'drizzle-orm';
 import DecimalLib from 'decimal.js';
-import { db } from '../../db/index.js';
+import { db, type DbOrTx } from '../../db/index.js';
 import { arOpenItemsAsOf } from '../ar-open-items.js';
 import { apOpenItemsAsOf } from '../ap-open-items.js';
 import { getFiscalYearStart, cashBasisLinesWith, executeCashBasis } from '../report.service.js';
@@ -73,6 +74,21 @@ type Dec = InstanceType<typeof Decimal>;
 
 type BatchRow = typeof importBatches.$inferSelect;
 type SessionRow = typeof importSessions.$inferSelect;
+
+/**
+ * Where the tie-out reads: one read transaction with nested loops and JIT off (as executeCashBasis), else the pool.
+ * Right after a large commit the tables' statistics are stale and the planner's nested loops took 30-40 s for one
+ * check on 10,000 transactions (under 0.3 s once analyzed); hash joins keep every check fast either way.
+ */
+const readStore = new AsyncLocalStorage<DbOrTx>();
+const X = (): DbOrTx => readStore.getStore() ?? db;
+
+export async function withTieoutReads<T>(fn: () => Promise<T>): Promise<T> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT set_config('enable_nestloop', 'off', true), set_config('jit', 'off', true)`);
+    return readStore.run(tx, fn);
+  });
+}
 
 export const TIEOUT_V2_CHECKS = [
   'whole_company', 'trial_balance', 'ar_aging', 'ap_aging', 'inventory', 'open_doc', 'sales_tax_owed', 'sales_tax_unassigned',
@@ -174,6 +190,16 @@ export interface TieoutV2 {
 
 export const TIEOUT_V2_LIST_LIMIT = 100;
 
+/** Test hook (NODE_ENV=test only): milliseconds per section of the last computeTieoutV2 (the perf test reports them). */
+export const __tieoutV2Timings: Record<string, number> = {};
+let mark = 0;
+const lap = (name: string) => {
+  if (process.env['NODE_ENV'] !== 'test') return;
+  const now = Date.now();
+  __tieoutV2Timings[name] = (__tieoutV2Timings[name] ?? 0) + (now - mark);
+  mark = now;
+};
+
 const ZERO = new Decimal(0);
 const D = (x: unknown): Dec => new Decimal(x === null || x === undefined || x === '' ? '0' : String(x));
 /** Exact, at least 2 places. */
@@ -219,7 +245,7 @@ export function controlDates(first: string | null, last: string, startMonth: num
 interface Control { kind: string; asOf: string; key: string; parentKey: string | null; amount: string | null; quantity: string | null; count: number | null }
 
 async function loadControls(sessionId: string): Promise<Control[]> {
-  const r = await db.execute(sql`
+  const r = await X().execute(sql`
     SELECT e->>'kind' AS kind, e->>'asOf' AS as_of, e->>'key' AS key, e->>'parentKey' AS parent_key, e->>'amount' AS amount,
       e->>'quantity' AS quantity, (e->>'count')::bigint AS count
     FROM import_rows r CROSS JOIN LATERAL jsonb_array_elements(r.data->'rows') e
@@ -242,7 +268,7 @@ class ExtMap {
 
   static async load(s: Scope): Promise<ExtMap> {
     const m = new ExtMap();
-    const r = await db.execute(sql`
+    const r = await X().execute(sql`
       SELECT DISTINCT entity_kind, entity_id::text AS entity_id, source_id FROM import_external_ids
       WHERE tenant_id = ${s.tenantId} AND company_id = ${s.companyId} AND source_system = ${s.sourceSystem}
         AND source_scope = ${s.sourceScope} AND entity_kind IN ('account', 'contact', 'item', 'tag')`);
@@ -271,7 +297,7 @@ async function txnSources(s: Scope, opts: { entityIds?: string[]; sourceIds?: st
   const ids = opts.entityIds ?? [];
   const src = opts.sourceIds ?? [];
   if (ids.length === 0 && src.length === 0) return [];
-  const r = await db.execute(sql`
+  const r = await X().execute(sql`
     SELECT entity_id::text AS entity_id, source_id, source_type FROM import_external_ids
     WHERE tenant_id = ${s.tenantId} AND company_id = ${s.companyId} AND source_system = ${s.sourceSystem}
       AND source_scope = ${s.sourceScope} AND entity_kind = 'transaction'
@@ -371,7 +397,7 @@ const add = (m: Map<string, Side>, k: string, amount: Dec, quantity?: Dec | null
 
 /** Trial balance per account as of asOf (balance sheet cumulative, P&L from fyStart); prior = earlier P&L (debit − credit). */
 async function trialBalance(tenantId: string, companyId: string, asOf: string, fyStart: string): Promise<{ nets: Map<string, Dec>; prior: Dec }> {
-  const r = await db.execute(sql`
+  const r = await X().execute(sql`
     SELECT jl.account_id::text AS id,
       COALESCE(SUM(CASE WHEN a.account_type IN ('asset', 'liability', 'equity') OR t.txn_date >= ${fyStart}::date
         THEN jl.debit - jl.credit ELSE 0 END), 0)::text AS net,
@@ -403,7 +429,7 @@ export async function digestComparison(
   s: Scope, batchId: string, sessionId: string, historyInventoryId: string | null, inventoryAccountIds: string[], limit: number | null,
 ): Promise<{ books: number; staged: number; mismatches: number; rows: DigestRow[] }> {
   const esc = (x: SQL) => SQL_ESC(x);
-  const r = await db.execute(sql`
+  const r = await X().execute(sql`
     WITH ext AS (
       SELECT entity_kind, entity_id, source_id, source_type FROM import_external_ids
       WHERE tenant_id = ${s.tenantId} AND company_id = ${s.companyId} AND source_system = ${s.sourceSystem} AND source_scope = ${s.sourceScope}
@@ -491,8 +517,8 @@ const OPEN_DOC_TYPES = new Set(['invoice', 'credit_memo', 'bill', 'vendor_credit
 async function openByTxn(tenantId: string, companyId: string, asOf: string): Promise<Map<string, { amount: Dec; type: string }>> {
   const out = new Map<string, { amount: Dec; type: string }>();
   const put = (id: string, type: string, v: string) => out.set(id, { amount: (out.get(id)?.amount ?? ZERO).plus(D(v)), type });
-  for (const o of await arOpenItemsAsOf(db, { tenantId, companyId, asOf })) put(o.txnId, o.txnType, o.openExact);
-  for (const o of await apOpenItemsAsOf(db, { tenantId, companyId, asOf })) put(o.txnId, o.txnType, o.openExact);
+  for (const o of await arOpenItemsAsOf(X(), { tenantId, companyId, asOf })) put(o.txnId, o.txnType, o.openExact);
+  for (const o of await apOpenItemsAsOf(X(), { tenantId, companyId, asOf })) put(o.txnId, o.txnType, o.openExact);
   return out;
 }
 
@@ -515,7 +541,7 @@ export async function tieoutV2Context(b: BatchRow, sessions: SessionRow[]): Prom
   return {
     scope: { tenantId: b.tenantId, companyId: b.companyId, sourceSystem: b.sourceSystem, sourceScope: options.sourceScope ?? '' },
     batchId: b.id, pkg, lastDate: pkg.dateTo, historyInventoryId: history.inventory ?? null,
-    inventoryAccountIds: await inventoryAssetAccountIds(db, b.tenantId, b.companyId),
+    inventoryAccountIds: await inventoryAssetAccountIds(X(), b.tenantId, b.companyId),
   };
 }
 
@@ -554,6 +580,12 @@ export async function openDocDifferences(ctx: TieoutV2Context, controls?: Contro
 // ── Compute ───────────────────────────────────────────────────────
 
 export async function computeTieoutV2(b: BatchRow, sessions: SessionRow[]): Promise<TieoutV2> {
+  return withTieoutReads(() => computeIn(b, sessions));
+}
+
+async function computeIn(b: BatchRow, sessions: SessionRow[]): Promise<TieoutV2> {
+  mark = Date.now();
+  for (const k of Object.keys(__tieoutV2Timings)) delete __tieoutV2Timings[k];
   const ctx = await tieoutV2Context(b, sessions);
   const { tenantId, companyId, id: batchId } = b;
   const fyMonth = await getFiscalYearStart(tenantId, companyId);
@@ -585,12 +617,13 @@ export async function computeTieoutV2(b: BatchRow, sessions: SessionRow[]): Prom
   const controls = await loadControls(ctx.pkg.id);
   for (const c of controls) info.controlRows[c.kind] = (info.controlRows[c.kind] ?? 0) + 1;
   const ext = await ExtMap.load(scope);
+  lap('controls');
   const at = (kind: string, asOf: string) => controls.filter((c) => c.kind === kind && c.asOf === asOf);
 
   // Accounts: the inventory group, retained earnings, Sales Tax Payable.
   const inv = new Set(ctx.inventoryAccountIds);
   if (ctx.historyInventoryId) inv.add(ctx.historyInventoryId);
-  const acctRows = await db.execute(sql`SELECT id::text AS id, system_tag FROM accounts
+  const acctRows = await X().execute(sql`SELECT id::text AS id, system_tag FROM accounts
     WHERE tenant_id = ${tenantId} AND (company_id = ${companyId} OR company_id IS NULL) AND system_tag IN ('retained_earnings', 'sales_tax_payable')
     ORDER BY created_at, id`);
   const tagged = acctRows.rows as Array<{ id: string; system_tag: string }>;
@@ -635,6 +668,7 @@ export async function computeTieoutV2(b: BatchRow, sessions: SessionRow[]): Prom
     }
   }
   checks.push(tb.build());
+  lap('trial_balance');
   if (ctx.historyInventoryId && historyAtL) info.historyInventoryAtLast = { accountId: ctx.historyInventoryId, booksExact: fmt(historyAtL) };
 
   // ── A/R and A/P per customer and vendor, every date ──
@@ -642,8 +676,8 @@ export async function computeTieoutV2(b: BatchRow, sessions: SessionRow[]): Prom
     const cb = new CheckBuilder(side);
     for (const d of dates) {
       const items = side === 'ar_aging'
-        ? await arOpenItemsAsOf(db, { tenantId, companyId, asOf: d.asOf })
-        : await apOpenItemsAsOf(db, { tenantId, companyId, asOf: d.asOf });
+        ? await arOpenItemsAsOf(X(), { tenantId, companyId, asOf: d.asOf })
+        : await apOpenItemsAsOf(X(), { tenantId, companyId, asOf: d.asOf });
       const groups = new Map<string, Group>();
       const source = new Map<string, Side>();
       const books = new Map<string, Side>();
@@ -666,16 +700,17 @@ export async function computeTieoutV2(b: BatchRow, sessions: SessionRow[]): Prom
     checks.push(cb.build());
   }
 
+  lap('aging');
   // ── Inventory per item at L ──
   {
     const cb = new CheckBuilder('inventory');
     const groups = new Map<string, Group>();
     const source = new Map<string, Side>();
     const books = new Map<string, Side>();
-    const [co] = (await db.execute(sql`SELECT inventory_enabled FROM companies WHERE tenant_id = ${tenantId} AND id = ${companyId}`)).rows as Array<{ inventory_enabled: boolean | null }>;
+    const [co] = (await X().execute(sql`SELECT inventory_enabled FROM companies WHERE tenant_id = ${tenantId} AND id = ${companyId}`)).rows as Array<{ inventory_enabled: boolean | null }>;
     if (co?.inventory_enabled) {
       const { valuationSummary } = await import('../inventory-report.service.js');
-      for (const r of (await valuationSummary(tenantId, lastDate, companyId)).rows) {
+      for (const r of (await valuationSummary(tenantId, lastDate, companyId, X())).rows) {
         if (D(r.onHand).isZero() && D(r.value).isZero()) continue;
         groups.set(r.itemId, { entityKind: 'item', entityId: r.itemId, group: null, sourceKeys: new Set(ext.sources('item', r.itemId)) });
         add(books, r.itemId, D(r.value), D(r.onHand));
@@ -693,6 +728,7 @@ export async function computeTieoutV2(b: BatchRow, sessions: SessionRow[]): Prom
     checks.push(cb.build());
   }
 
+  lap('inventory');
   // ── Open balance per document at L ──
   {
     const od = await openDocDifferences(ctx, controls);
@@ -709,11 +745,12 @@ export async function computeTieoutV2(b: BatchRow, sessions: SessionRow[]): Prom
     checks.push(cb.build());
   }
 
+  lap('open_doc');
   // ── Sales tax per agency and the unassigned balance at L (accrual) ──
   {
     const { buildSalesTaxLiabilityV2 } = await import('../sales-tax-report.service.js');
     const liab = await buildSalesTaxLiabilityV2(tenantId, lastDate, lastDate, companyId, { basis: 'accrual' });
-    const ag = await db.execute(sql`SELECT id::text AS id, vendor_id::text AS vendor_id FROM sales_tax_agencies WHERE tenant_id = ${tenantId} AND company_id = ${companyId}`);
+    const ag = await X().execute(sql`SELECT id::text AS id, vendor_id::text AS vendor_id FROM sales_tax_agencies WHERE tenant_id = ${tenantId} AND company_id = ${companyId}`);
     const vendorOf = new Map((ag.rows as Array<{ id: string; vendor_id: string }>).map((x) => [x.id, x.vendor_id]));
     const groups = new Map<string, Group>();
     const source = new Map<string, Side>();
@@ -756,7 +793,7 @@ export async function computeTieoutV2(b: BatchRow, sessions: SessionRow[]): Prom
     checks.push(un.build());
 
     // U-276 review M1: Sales Tax Payable lines on transactions with no sales tax rows or payment lines.
-    const m1 = await db.execute(sql`
+    const m1 = await X().execute(sql`
       SELECT count(*)::int AS n, COALESCE(SUM(jl.credit - jl.debit), 0)::text AS amt
       FROM journal_lines jl
       JOIN transactions t ON t.id = jl.transaction_id AND t.tenant_id = jl.tenant_id
@@ -769,9 +806,10 @@ export async function computeTieoutV2(b: BatchRow, sessions: SessionRow[]): Prom
     info.salesTaxPayableWithoutTaxRows = { count: m1r?.n ?? 0, amountExact: fmt(D(m1r?.amt)) };
   }
 
+  lap('sales_tax');
   // ── Reconciled per bank and card account ──
   {
-    const r = await db.execute(sql`
+    const r = await X().execute(sql`
       SELECT jl.account_id::text AS id, COALESCE(SUM(jl.debit - jl.credit), 0)::text AS amt, count(*)::int AS n
       FROM reconciliation_lines rl
       JOIN reconciliations rc ON rc.id = rl.reconciliation_id
@@ -802,6 +840,7 @@ export async function computeTieoutV2(b: BatchRow, sessions: SessionRow[]): Prom
     checks.push(cb.build());
   }
 
+  lap('reconciled');
   // ── Digest per transaction ──
   {
     const dg = await digestComparison(scope, batchId, ctx.pkg.id, ctx.historyInventoryId, ctx.inventoryAccountIds, TIEOUT_V2_LIST_LIMIT);
@@ -823,9 +862,10 @@ export async function computeTieoutV2(b: BatchRow, sessions: SessionRow[]): Prom
     checks.push(c);
   }
 
+  lap('digest');
   // ── Entries not from this import dated on or before L ──
   {
-    const r = await db.execute(sql`
+    const r = await X().execute(sql`
       SELECT count(*) FILTER (WHERE t.txn_date <= ${lastDate}::date)::int AS before, count(*)::int AS any,
         COALESCE((SELECT json_agg(x) FROM (SELECT t2.id::text AS id, to_char(t2.txn_date, 'YYYY-MM-DD') AS date FROM transactions t2
           WHERE t2.tenant_id = ${tenantId} AND t2.company_id = ${companyId} AND t2.import_batch_id IS DISTINCT FROM ${batchId}::uuid
@@ -846,11 +886,12 @@ export async function computeTieoutV2(b: BatchRow, sessions: SessionRow[]): Prom
     checks.push(c);
   }
 
+  lap('outside_entries');
   // ── Information: transaction counts per source type, cash-basis P&L ──
   {
     const cb = new CheckBuilder('txn_count');
     for (const d of dates) {
-      const r = await db.execute(sql`
+      const r = await X().execute(sql`
         SELECT e.source_type AS type, count(*)::int AS n
         FROM transactions t JOIN import_external_ids e ON e.entity_kind = 'transaction' AND e.entity_id = t.id
           AND e.tenant_id = ${tenantId} AND e.company_id = ${companyId} AND e.source_system = ${scope.sourceSystem} AND e.source_scope = ${scope.sourceScope}
@@ -906,6 +947,7 @@ export async function computeTieoutV2(b: BatchRow, sessions: SessionRow[]): Prom
     checks.push(cb.build());
   }
 
+  lap('information');
   // ── Information from the commit and the key sets ──
   const result = (b.result as { sessions?: Record<string, { historical?: { reconciled?: { accounts: number; lines: number; otherAccountLines: number; clearedNotReconciled: number } } }> } | null) ?? {};
   const rec = result.sessions?.[ctx.pkg.id]?.historical?.reconciled;

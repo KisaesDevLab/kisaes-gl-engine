@@ -50,7 +50,7 @@ import {
   loadBatch, loadSessions, tryCompanyImportLock, toBatchDto, type BatchOptions, type BatchDto,
 } from './import-batch.service.js';
 import {
-  computeTieoutV2, refusalV2, tieoutV2Context, digestComparison, openDocDifferences, type TieoutV2,
+  computeTieoutV2, refusalV2, tieoutV2Context, digestComparison, openDocDifferences, withTieoutReads, type TieoutV2,
 } from './import-tieout-v2.service.js';
 
 type BatchRow = typeof importBatches.$inferSelect;
@@ -645,10 +645,10 @@ export async function listBatchTransactions(
       // Verified: every required check matched, and the controls are gone (S8).
       ids = [];
     } else if (q.check === 'digest') {
-      ids = (await digestComparison(ctx.scope, batchId, ctx.pkg.id, ctx.historyInventoryId, ctx.inventoryAccountIds, null)).rows
+      ids = (await withTieoutReads(() => digestComparison(ctx.scope, batchId, ctx.pkg.id, ctx.historyInventoryId, ctx.inventoryAccountIds, null))).rows
         .map((x) => x.id).filter((x): x is string => !!x);
     } else {
-      ids = (await openDocDifferences(ctx)).diffs.map((d) => d.entityId).filter((x): x is string => !!x);
+      ids = (await withTieoutReads(() => openDocDifferences(ctx))).diffs.map((d) => d.entityId).filter((x): x is string => !!x);
     }
     if (q.check !== 'outside_entries') checkFilter = sql`AND t.id = ANY(${`{${ids.join(',')}}`}::uuid[])`;
   }
