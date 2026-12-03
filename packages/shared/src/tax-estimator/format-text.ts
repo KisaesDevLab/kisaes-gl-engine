@@ -51,7 +51,8 @@ const COMPARISON_WORD = /\b(more_than|at_least)\b/g;
 const DOUBLED_PREFIX_ANY = /^([A-Z]{2}|[A-Za-z]+): (?:\1: )+/;
 const HARBOR_FRACTION_TEXT = /harbor is (\d+(?:\.\d+)?) of prior-year tax/g;
 // QA D19: the state gate note "Tax 7590.29 less withholding 2000 and credits 0 = 5590.29; threshold 100 (at_least)".
-const GATE_MONEY = /(\b(?:Tax|withholding|credits|threshold)|=) (-?\d+(?:\.\d+)?)(?![\d.,]*\d)/g;
+// "... = 0 is below 1000: no estimated payments are required" (vouchers' minimum-balance note) too.
+const GATE_MONEY = /(\b(?:Tax|withholding|credits|threshold|is below)|=) (-?\d+(?:\.\d+)?)(?![\d.,]*[\d%])/g;
 const THRESHOLD_CMP = /threshold (\$[\d,.]+) \((more than|at least)\)/g;
 const DOUBLE_PERIOD = /(?<!\.)\.\.(?!\.)/g;
 const BASE_KEYS: Record<string, string> = { federal_agi: 'federal AGI', federal_taxable: 'federal taxable income' };
