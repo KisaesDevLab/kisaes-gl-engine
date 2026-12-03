@@ -232,6 +232,8 @@ const stagedAmountPos = z.string().regex(/^\d{1,15}(\.\d{1,4})?$/, 'Expected a n
 /** A quantity or a price: signed, at most 4 places for a quantity, 6 for a rate or price. */
 const stagedQty = z.string().regex(/^-?\d{1,8}(\.\d{1,4})?$/, 'Expected a quantity with at most 4 decimal places');
 const stagedRate = z.string().regex(/^-?\d{1,13}(\.\d{1,6})?$/, 'Expected a decimal string with at most 6 decimal places');
+/** A line's unit price: at most 4 places (journal_lines.unit_price is numeric(19,4); review M4). */
+const stagedPrice = z.string().regex(/^-?\d{1,15}(\.\d{1,4})?$/, 'Expected a price with at most 4 decimal places');
 const stagedDate = isoDate.refine((d) => !Number.isNaN(Date.parse(`${d}T00:00:00Z`))
   && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d, 'Not a calendar date');
 const listBase = { sourceType: stagedType, sourceId: stagedId, active: z.boolean() };
@@ -278,6 +280,11 @@ export const importStagedListRowSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('tax_code'), ...listBase, code: z.string().min(1).max(8), name: z.string().min(1).max(100), taxable: z.boolean(),
   }).strict(),
+  /**
+   * name: the item's FULL name (QuickBooks FullName, "Parent:Child"): the engine's items are flat and unique by name
+   * in the tenant, so two staged items with the same name are refused (IMPORT_LIST_ROW_INVALID, field name).
+   * parentRef: information only (the engine has no sub-items); when present it must name an item staged before it.
+   */
   z.object({
     kind: z.literal('item'), ...listBase, name: z.string().min(1).max(255),
     itemType: z.enum(['service', 'non_inventory', 'other_charge', 'discount', 'subtotal', 'inventory_part']),
@@ -314,6 +321,12 @@ export const importStagedTxnRowSchema = z.object({
   header: z.object({
     dueDate: stagedDate.optional(), termsRef: stagedId.optional(), poNumber: z.string().min(1).max(50).optional(),
     vendorInvoiceNumber: z.string().min(1).max(100).optional(), salesTaxRef: stagedId.optional(),
+    /**
+     * The source's own document total (QuickBooks TotalAmount), whole cents. When present the commit refuses a
+     * document whose posted total differs (422 IMPORT_HEADER_TOTAL_MISMATCH), and it picks the deposit-to line of a
+     * sales receipt or deposit when more than one line could be it.
+     */
+    total: stagedAmountPos.optional(),
   }).strict().optional(),
   lines: z.array(z.object({
     accountRef: stagedId,
@@ -322,12 +335,18 @@ export const importStagedTxnRowSchema = z.object({
     tagRef: stagedId.optional(),
     itemRef: stagedId.optional(),
     qty: stagedQty.optional(),
-    rate: stagedRate.optional(),
+    rate: stagedPrice.optional(),
     description: z.string().max(4000).optional(),
     taxCodeRef: stagedId.optional(),
     taxable: z.boolean().optional(),
     /** Reconciled in the source (U-277 builds the opening reconciliation from it; not posted by U-276). */
     reconciled: z.boolean().optional(),
+    /**
+     * A line the source derived rather than the user entered (QuickBooks' cost of goods sold and inventory pair on a
+     * sale): kept as the line's role, so the document's form, record and PDF leave it out as they do the engine's own
+     * costing lines. Absent: a form line.
+     */
+    lineRole: z.enum(['cogs', 'inventory_relief']).optional(),
   }).strict()).max(5000),
   tax: z.array(z.object({
     kind: z.enum(['sale', 'paid', 'adjustment']),

@@ -264,6 +264,17 @@ async function importPackage(p: Pkg, opts: { inventory?: boolean; scope?: string
   return { batchId: b, row: await commit(b) };
 }
 
+/** A package the commit refuses before the 202 (review S6): 422, the batch still a draft. */
+async function refusedAtCommit(p: Pkg, opts: { inventory?: boolean } = {}) {
+  if (opts.inventory) await db.update(companies).set({ inventoryEnabled: true }).where(eq(companies.id, c.companyId));
+  const b = await createSdk();
+  await stage(b, p);
+  const r = await post(`/batches/${b}/commit`, { backupRef: 'before-history.clb' });
+  expect(r.status, JSON.stringify(r.json)).toBe(422);
+  expect((await batchRow(b)).status).toBe('draft');
+  return { batchId: b, error: r.json['error'] as { code: string; details: Record<string, unknown> } };
+}
+
 /** sourceId -> engine id of the batch's external ids. */
 async function extIds(batchId: string): Promise<Map<string, string>> {
   const r = await db.execute(sql`SELECT source_id, entity_id::text AS id FROM import_external_ids
@@ -579,9 +590,10 @@ describe('historical posting refusals (U-276)', () => {
         { kind: 'inventory_valuation', asOf: '2024-01-10', key: 'I-PART', quantity: '0', amount: '0.03' },
       ],
     };
-    const { batchId, row } = await importPackage(p, { inventory: true });
+    // Refused before the 202 (review S6): the batch stays a draft, nothing posted.
+    const { batchId, error } = await refusedAtCommit(p, { inventory: true });
     // The row at an earlier date is information only; the one at the last date is the opening stock.
-    expect(row.error).toMatchObject({ code: 'IMPORT_VALUATION_UNSUPPORTED', rowNumber: 2, details: expect.objectContaining({ part: 'controls', field: 'quantity' }) });
+    expect(error).toMatchObject({ code: 'IMPORT_VALUATION_UNSUPPORTED', details: expect.objectContaining({ rowNumber: 2, part: 'controls', field: 'quantity' }) });
     await expectNothingPosted(batchId);
   });
 

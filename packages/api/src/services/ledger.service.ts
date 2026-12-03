@@ -749,12 +749,16 @@ export async function postTransaction(
   // void, a payment of 0.00 that applies a credit) is allowed. Only inside an
   // import batch job of the same company (403 IMPORT_HISTORICAL_OUTSIDE_BATCH).
   // Balanced, whole cents, the closed-period check and the audit row stay.
-  opts: { historical?: boolean } = {},
+  // deferBalances (historical only): the posted lines go to this callback
+  // instead of accounts.balance; the import applies one net update per
+  // account at the end of its commit (U-276 review S5: no system account row
+  // held from the first posting to the last).
+  opts: { historical?: boolean; deferBalances?: (lines: ReadonlyArray<{ accountId: string; debit?: string; credit?: string }>) => void } = {},
 ) {
   const historical = opts.historical === true;
   if (historical) {
     const job = currentImportJob();
-    if (!job || job.tenantId !== tenantId || !companyId || job.companyId !== companyId) {
+    if (!job || job.kind !== 'qbd_sdk' || job.tenantId !== tenantId || !companyId || job.companyId !== companyId) {
       throw AppError.forbidden('Historical posting is only for an import batch of this company.', 'IMPORT_HISTORICAL_OUTSIDE_BATCH');
     }
   }
@@ -920,7 +924,8 @@ export async function postTransaction(
 
     // Update account balances (only for posted transactions)
     if (txn.status === 'posted') {
-      await updateAccountBalances(tx, tenantId, input.lines);
+      if (historical && opts.deferBalances) opts.deferBalances(input.lines);
+      else await updateAccountBalances(tx, tenantId, input.lines);
     }
     // Stock movements, the item walks and the derived COGS lines (U-157).
     const inventoryWarnings = costingLock && txn.status === 'posted'
