@@ -621,19 +621,16 @@ describe('historical posting refusals (U-276)', () => {
     expect(row.error).toMatchObject({ code: 'IMPORT_TAX_ROWS_MISMATCH', rowNumber: 1 });
   });
 
-  it('opening stock the walk can not take as given yet (quantity 0 with value) is refused naming its row (U-311 lifts it)', async () => {
+  it('a failed commit leaves no inventory freeze date (U-311)', async () => {
     const p: Pkg = {
-      lists: baseLists(), txns: [je('E1', '1.00')], links: [],
-      controls: [
-        { kind: 'inventory_valuation', asOf: '2023-12-31', key: 'I-PART', quantity: '0', amount: '0.03' },
-        { kind: 'inventory_valuation', asOf: '2024-01-10', key: 'I-PART', quantity: '0', amount: '0.03' },
-      ],
+      lists: baseLists(), txns: [je('E1', '1.00')], links: [{ kind: 'ar', fromRef: 'NOPE', toRef: 'E1', amount: '1.00', date: '2024-01-10' }],
+      controls: [{ kind: 'inventory_valuation', asOf: '2024-01-10', key: 'I-PART', quantity: '1', amount: '10.00' }],
     };
-    // Refused before the 202 (review S6): the batch stays a draft, nothing posted.
-    const { batchId, error } = await refusedAtCommit(p, { inventory: true });
-    // The row at an earlier date is information only; the one at the last date is the opening stock.
-    expect(error).toMatchObject({ code: 'IMPORT_VALUATION_UNSUPPORTED', details: expect.objectContaining({ rowNumber: 2, part: 'controls', field: 'quantity' }) });
+    const { batchId, row } = await importPackage(p, { inventory: true });
+    expect(row.status).toBe('failed');
     await expectNothingPosted(batchId);
+    const [co] = await db.select({ f: companies.inventoryFrozenThrough }).from(companies).where(eq(companies.id, c.companyId));
+    expect(co!.f).toBeNull();
   });
 
   it('an A/R line of a journal entry with no name is refused', async () => {
@@ -669,6 +666,146 @@ describe('historical posting refusals (U-276)', () => {
     const missing = await h.request('DELETE', `/api/v1/imports/batches/${b}`, c.token);
     expect(missing.status).toBe(404);
   });
+});
+
+describe('inventory freeze date and opening stock as given (U-311, imports-inventory-freeze-v1)', () => {
+  const L = '2024-06-30';
+  const part = (sourceId: string, name: string): Row => ({
+    kind: 'item', sourceType: 'Item', sourceId, name, itemType: 'inventory_part', qbType: 'ItemInventory',
+    incomeAccountRef: 'A-SALES', assetAccountRef: 'A-INV', cogsAccountRef: 'A-COGS', expenseAccountRef: 'A-COGS', purchaseCost: '5', active: true,
+  });
+  const val = (key: string, quantity: string, amount: string): Row => ({ kind: 'inventory_valuation', asOf: L, key, quantity, amount });
+  /** History ending on L; opening stock: normal, value at quantity 0, sold short, quantity and value of opposite signs. */
+  const stockPackage = (): Pkg => ({
+    lists: [...baseLists(), part('I-P0', 'Hist Dust'), part('I-NEG', 'Hist Short'), part('I-OPP', 'Hist Odd')],
+    txns: [
+      txn('E0', 'journal_entry', 'GeneralJournal', '2024-01-10', { lines: [ln('A-INV', '50.00'), ln('A-EQ', '-50.00')] }),
+      txn('E1', 'journal_entry', 'GeneralJournal', L, { lines: [ln('A-CHK', '1.00'), ln('A-SALES', '-1.00')] }),
+    ],
+    links: [],
+    controls: [val('I-PART', '10', '100.00'), val('I-P0', '0', '0.03'), val('I-NEG', '-2', '-20.00'), val('I-OPP', '3', '-1.50')],
+  });
+
+  let ids = new Map<string, string>();
+  const id = (s: string) => ids.get(s)!;
+  const bill = (item: string, date: string, qty: string, amount: string) => ledger.postTransaction(c.tenantId, {
+    txnType: 'bill', txnDate: date, contactId: id('V1'), total: amount, balanceDue: amount, amountPaid: '0', billStatus: 'unpaid',
+    lines: [{ accountId: id('A-INV'), itemId: id(item), quantity: qty, debit: amount, credit: '0' }, { accountId: id('A-AP'), contactId: id('V1'), debit: '0', credit: amount }],
+  } as never, c.userId, c.companyId);
+  const sell = (item: string, date: string, qty: string, amount: string) => ledger.postTransaction(c.tenantId, {
+    txnType: 'invoice', txnDate: date, contactId: id('C1'), total: amount, balanceDue: amount, amountPaid: '0',
+    lines: [{ accountId: id('A-AR'), contactId: id('C1'), debit: amount, credit: '0' }, { accountId: id('A-SALES'), itemId: id(item), quantity: qty, debit: '0', credit: amount }],
+  } as never, c.userId, c.companyId);
+  /** Per item: the latest running quantity and value (what the item list shows). */
+  const stock = async () => {
+    const r = await db.execute(sql`SELECT DISTINCT ON (m.item_id) m.item_id::text AS item, m.running_qty::text AS q, m.running_value::text AS v, m.last_cost::text AS l
+      FROM inventory_movements m WHERE m.tenant_id = ${c.tenantId} AND m.voided = false
+      ORDER BY m.item_id, m.movement_date DESC, m.txn_created_at DESC, m.transaction_id DESC, m.id DESC`);
+    return new Map((r.rows as Array<{ item: string; q: string; v: string; l: string }>).map((x) => [x.item, x]));
+  };
+  /** Per-item value summed against the inventory asset account's posted lines (the tie). */
+  const expectTie = async (when: string) => {
+    const s = await stock();
+    const items = [...s.values()].reduce((a, x) => a.plus(x.v), new Decimal(0));
+    const gl = await db.execute(sql`SELECT COALESCE(SUM(jl.debit - jl.credit), 0)::text AS gl FROM journal_lines jl
+      JOIN transactions t ON t.id = jl.transaction_id WHERE jl.tenant_id = ${c.tenantId} AND jl.account_id = ${id('A-INV')}::uuid AND t.status = 'posted'`);
+    expect(items.toFixed(2), when).toBe(new Decimal((gl.rows[0] as { gl: string }).gl).toFixed(2));
+    // And per item: each movement's running value is the sum of its own and earlier figures (I1).
+    const i1 = await db.execute(sql`SELECT count(*)::int AS n FROM (SELECT m.running_value, SUM(m.value + m.correction + m.residual) OVER (PARTITION BY m.item_id
+      ORDER BY m.movement_date, m.txn_created_at, m.transaction_id, m.id) AS s FROM inventory_movements m WHERE m.tenant_id = ${c.tenantId} AND m.voided = false) x
+      WHERE x.running_value <> x.s`);
+    expect((i1.rows[0] as { n: number }).n, when).toBe(0);
+  };
+  /** The opening stock: its movements and journal lines, to compare before and after later postings. */
+  const opening = async () => {
+    const mv = await db.execute(sql`SELECT m.item_id::text AS item, m.kind, m.quantity::text AS q, m.value::text AS v, m.correction::text AS c, m.residual::text AS r,
+        m.running_qty::text AS rq, m.running_value::text AS rv, m.correction_share::text AS cs, m.movement_date::text AS d, t.id::text AS t
+      FROM inventory_movements m JOIN transactions t ON t.id = m.transaction_id
+      WHERE m.tenant_id = ${c.tenantId} AND t.txn_type = 'inventory_adjustment' ORDER BY m.item_id`);
+    const lines = await db.execute(sql`SELECT jl.account_id::text AS a, jl.item_id::text AS i, jl.debit::text AS dr, jl.credit::text AS cr, jl.line_role AS role
+      FROM journal_lines jl JOIN transactions t ON t.id = jl.transaction_id
+      WHERE jl.tenant_id = ${c.tenantId} AND t.txn_type = 'inventory_adjustment' ORDER BY jl.line_order`);
+    return { mv: mv.rows as Array<Record<string, string>>, lines: lines.rows };
+  };
+
+  it('is advertised', () => {
+    expect(DESKTOP_CAPABILITIES).toContain('imports-inventory-freeze-v1');
+  });
+
+  it('the commit sets the freeze date; opening stock posts exactly as given; later postings cost from it; history never changes; value ties', async () => {
+    const { batchId, row } = await importPackage(stockPackage(), { inventory: true });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    ids = await extIds(batchId);
+    const [co] = await db.select({ f: companies.inventoryFrozenThrough }).from(companies).where(eq(companies.id, c.companyId));
+    expect(co!.f).toBe(L);
+    const sessionResult = Object.values((row.result as { sessions: Record<string, { historical: unknown }> }).sessions)[0]!;
+    expect(sessionResult.historical).toMatchObject({ inventoryFrozenThrough: L, openingStock: { items: 4, value: '78.53', date: L } });
+    const { getSettings } = await import('../services/company.service.js');
+    expect((await getSettings(c.tenantId, c.companyId) as { inventoryFrozenThrough: string | null }).inventoryFrozenThrough).toBe(L);
+
+    // Opening stock as given: value at quantity 0 stays (no residual), opposite signs, sold short; no correction anywhere.
+    const before = await opening();
+    const byItem = new Map(before.mv.map((m) => [m['item'], m]));
+    expect(['I-PART', 'I-P0', 'I-NEG', 'I-OPP'].map((s) => { const m = byItem.get(id(s))!; return [s, m['q'], m['v'], m['c'], m['r'], m['rq'], m['rv']]; })).toEqual([
+      ['I-PART', '10.0000', '100.0000', '0.0000', '0.0000', '10.0000', '100.0000'],
+      ['I-P0', '0.0000', '0.0300', '0.0000', '0.0000', '0.0000', '0.0300'],
+      ['I-NEG', '-2.0000', '-20.0000', '0.0000', '0.0000', '-2.0000', '-20.0000'],
+      ['I-OPP', '3.0000', '-1.5000', '0.0000', '0.0000', '3.0000', '-1.5000'],
+    ]);
+    expect(before.lines.some((l) => (l as { role: string | null }).role !== null)).toBe(false); // no derived lines on the opening stock
+    await expectTie('after the import');
+    // Every account's balance equals its posted lines: the history's deferred balances plus the opening stock's.
+    expect(await balanceGaps()).toEqual([]);
+
+    // A backdated bill for an imported item dated inside history (or on the last date) is refused; nothing posts.
+    for (const date of ['2024-06-15', L]) {
+      await expect(bill('I-PART', date, '1', '10.00')).rejects.toMatchObject({ statusCode: 409, code: 'INVENTORY_FROZEN_BEFORE', details: { date: L } });
+    }
+    // A posting with no inventory part inside history is not affected (the closing date's rules are unchanged; none is set).
+    await expect(ledger.postTransaction(c.tenantId, {
+      txnType: 'journal_entry', txnDate: '2024-06-15', lines: [{ accountId: id('A-CHK'), debit: '2.00', credit: '0' }, { accountId: id('A-SALES'), debit: '0', credit: '2.00' }],
+    } as never, c.userId, c.companyId)).resolves.toBeTruthy();
+    // The opening stock itself can't be voided or deleted (it is dated the last date).
+    const openingTxn = before.mv[0]!['t']!;
+    await expect(ledger.voidTransaction(c.tenantId, openingTxn, 'test', c.userId)).rejects.toMatchObject({ code: 'INVENTORY_FROZEN_BEFORE' });
+    await expect(ledger.deleteTransaction(c.tenantId, openingTxn, { userId: c.userId } as never)).rejects.toMatchObject({ code: 'INVENTORY_FROZEN_BEFORE' });
+
+    // After the freeze date, average cost continues from QuickBooks' quantity and value.
+    await bill('I-PART', '2024-07-05', '5', '60.00');
+    let s = await stock();
+    expect([s.get(id('I-PART'))!.q, s.get(id('I-PART'))!.v, s.get(id('I-PART'))!.l]).toEqual(['15.0000', '160.0000', '10.666667']);
+    await sell('I-PART', '2024-07-10', '1', '20.00');
+    s = await stock();
+    expect([s.get(id('I-PART'))!.q, s.get(id('I-PART'))!.v]).toEqual(['14.0000', '149.3300']); // relief round2(160 / 15) = 10.67
+    // Sold short in QuickBooks: the receipt that cures it carries the correction (24.00 - 20.00), dated after the freeze.
+    const cure = await bill('I-NEG', '2024-07-05', '5', '60.00');
+    const cureMv = await db.execute(sql`SELECT correction::text AS c, running_qty::text AS rq, running_value::text AS rv FROM inventory_movements
+      WHERE tenant_id = ${c.tenantId} AND transaction_id = ${cure.id}::uuid`);
+    expect(cureMv.rows).toEqual([{ c: '-4.0000', rq: '3.0000', rv: '36.0000' }]);
+    // Value at quantity 0: a receipt adds to it, a sale of everything takes it all.
+    await bill('I-P0', '2024-07-05', '1', '5.00');
+    await sell('I-P0', '2024-07-06', '1', '9.00');
+    s = await stock();
+    expect([s.get(id('I-P0'))!.q, s.get(id('I-P0'))!.v]).toEqual(['0.0000', '0.0000']);
+    // Opposite signs: selling the 3 units brings the -1.50 back to 0.
+    await sell('I-OPP', '2024-07-06', '3', '9.00');
+    s = await stock();
+    expect([s.get(id('I-OPP'))!.q, s.get(id('I-OPP'))!.v]).toEqual(['0.0000', '0.0000']);
+    // An edit that would move a later document into history is refused too (the new date counts).
+    const late = await bill('I-PART', '2024-07-20', '1', '11.00');
+    const { updateBill } = await import('../services/bill.service.js');
+    await expect(updateBill(c.tenantId, late.id, {
+      contactId: id('V1'), txnDate: '2024-06-20', lines: [{ accountId: id('A-INV'), amount: '11.00', itemId: id('I-PART'), quantity: '1', unitPrice: '11.00' }],
+    } as never, c.userId, c.companyId)).rejects.toMatchObject({ code: 'INVENTORY_FROZEN_BEFORE' });
+    await expectTie('after the later postings');
+
+    // History is untouched: the opening stock's movements and lines are exactly as imported, also after a full re-walk.
+    expect(await opening()).toEqual(before);
+    const { rewalkCompany } = await import('../services/inventory-costing.service.js');
+    await db.transaction(async (tx) => { await rewalkCompany(tx, c.tenantId, c.companyId, 'test'); });
+    expect(await opening()).toEqual(before);
+    await expectTie('after a re-walk');
+  }, 120_000);
 });
 
 describe('U-276 review fixes', () => {

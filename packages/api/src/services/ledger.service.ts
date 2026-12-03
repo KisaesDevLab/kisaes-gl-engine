@@ -753,9 +753,22 @@ export async function postTransaction(
   // instead of accounts.balance; the import applies one net update per
   // account at the end of its commit (U-276 review S5: no system account row
   // held from the first posting to the last).
-  opts: { historical?: boolean; deferBalances?: (lines: ReadonlyArray<{ accountId: string; debit?: string; credit?: string }>) => void } = {},
+  // U-311 (imports-inventory-freeze-v1): an import's opening stock (an
+  // inventory adjustment) takes its value as given: no correction, no
+  // residual, value at quantity 0 kept. Same import-job rule as historical.
+  opts: {
+    historical?: boolean; inventoryAsGiven?: boolean;
+    deferBalances?: (lines: ReadonlyArray<{ accountId: string; debit?: string; credit?: string }>) => void;
+  } = {},
 ) {
   const historical = opts.historical === true;
+  if (opts.inventoryAsGiven === true) {
+    const job = currentImportJob();
+    if (!job || job.kind !== 'qbd_sdk' || job.tenantId !== tenantId || !companyId || job.companyId !== companyId
+      || input.txnType !== 'inventory_adjustment') {
+      throw AppError.forbidden('Opening stock as given is only for an import batch of this company.', 'IMPORT_HISTORICAL_OUTSIDE_BATCH');
+    }
+  }
   if (historical) {
     const job = currentImportJob();
     if (!job || job.kind !== 'qbd_sdk' || job.tenantId !== tenantId || !companyId || job.companyId !== companyId) {
@@ -804,6 +817,7 @@ export async function postTransaction(
     if (historical && costingLock) {
       throw AppError.badRequest('Historical lines carry no inventory part.', 'IMPORT_HISTORICAL_ITEM_LINE');
     }
+    if (costingLock && opts.inventoryAsGiven === true) costingLock.asGiven = true;
     if (noAmount && !costingLock && !historical) throw AppError.badRequest('Transaction must have non-zero amounts');
     // AJEs bypass the closing-date lock by design (TB module D10 /
     // CLAUDE.md TB5): AJE CRUD is firm-only at all times — the tb

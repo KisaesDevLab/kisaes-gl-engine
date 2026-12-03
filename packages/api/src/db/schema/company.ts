@@ -70,6 +70,10 @@ export const companies = pgTable('companies', {
   salesTaxSsuta: boolean('sales_tax_ssuta').notNull().default(false),
   // Inventory (U-25 inventory half, migration 0258): NULL = off.
   inventoryEnabled: boolean('inventory_enabled'),
+  // Inventory freeze date (U-311, migration 0299): stock movements dated on
+  // or before it are fixed (409 INVENTORY_FROZEN_BEFORE). Set by the commit
+  // of a QuickBooks Desktop SDK package to its last date; NULL = none.
+  inventoryFrozenThrough: date('inventory_frozen_through'),
   // Prefix and next number per document type other than invoices (U-111,
   // migration 0240): {cash_sale|credit_memo|statement: {prefix, next}}.
   documentNumbers: jsonb('document_numbers').$type<Record<string, { prefix?: string; next?: number }>>().notNull().default({}),

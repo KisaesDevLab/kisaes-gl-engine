@@ -2260,4 +2260,19 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * List and control refusals come before the 202. Balances are applied once per account at the end of the commit.
    */
   'imports-historical-v1',
+  /**
+   * U-311 (ClientLedger P35.1; migration 0299). The inventory freeze date: companies.inventory_frozen_through, set by
+   * the commit of a qbd_sdk batch to the package's last date (in the commit transaction, so a failed commit leaves
+   * none; company data, so a restore of the company brings back the backup's value; carried by tenant archives).
+   * Shown read-only as inventoryFrozenThrough (YYYY-MM-DD or null) in GET and PUT /company/settings. Any posting,
+   * edit, void or delete that would add or change a stock movement dated on or before it (old or new date) is 409
+   * INVENTORY_FROZEN_BEFORE {date} "Stock history up to <date> came from the imported books and can't change. Date
+   * this after <date>." (no password lifts it; INVENTORY_PERIOD_CLOSED is checked first and is unchanged); postings
+   * without inventory parts are not affected. Costing walks never start on or before it, and the tenant-import
+   * re-walk keeps the figures of rows on or before it (as for the closing date). The package's opening stock rows
+   * post exactly as given: value at quantity 0 stays in the asset (no residual), quantity and value may have opposite
+   * signs, and a sold-short opening row is never corrected (a later receipt's correction is on the receipt); U-276's
+   * IMPORT_VALUATION_UNSUPPORTED is no longer raised. Per item, the running value equals the inventory asset lines.
+   */
+  'imports-inventory-freeze-v1',
 ];
