@@ -797,7 +797,10 @@ export async function postTransaction(
     // Units of measure (U-161): each line naming a unit gets its base quantity (400 UNIT_NOT_IN_SET /
     // UNIT_QUANTITY_TOO_SMALL); the units are share-locked so their factors can't change before commit.
     await resolveLineUnits(tx, tenantId, input.lines);
-    const costingLock = await costing.prepareNew(tx, tenantId, companyId ?? null, input.txnType, input.txnDate, input.lines);
+    // U-276: a historical line may carry the source's derived role (cogs, inventory_relief: hidden from the form as
+    // the costing walk's lines are); it moves no stock, so the costing guards see it without the role.
+    const costingLock = await costing.prepareNew(tx, tenantId, companyId ?? null, input.txnType, input.txnDate,
+      historical ? input.lines.map((l) => ({ ...l, lineRole: null })) : input.lines);
     if (historical && costingLock) {
       throw AppError.badRequest('Historical lines carry no inventory part.', 'IMPORT_HISTORICAL_ITEM_LINE');
     }

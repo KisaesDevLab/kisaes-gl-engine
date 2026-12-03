@@ -675,7 +675,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   function headIndex(r: ImportStagedTxnRow, built: BuiltLine[], headerContact: string | null, at: RowAt): number {
     if (r.type === 'invoice' || r.type === 'credit_memo') return built.findIndex((b) => b.role === 'ar' && b.contactId === headerContact);
     if (built.length === 0) return -1;
-    const asset = (b: BuiltLine) => !b.amt.isNegative() && b.accountType === 'asset' && b.role !== 'ar' && !b.inventory
+    const asset = (b: BuiltLine) => !b.amt.lessThan(0) && b.accountType === 'asset' && b.role !== 'ar' && !b.inventory
       && !(r.type === 'deposit' && b.role === 'pc');
     const pick = (f: (b: BuiltLine) => boolean) => built.map((b, i) => (f(b) ? i : -1)).filter((i) => i >= 0);
     let c = pick((b) => asset(b) && (b.role === 'pc' || b.bank));
@@ -832,7 +832,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
         : r.type === 'cash_sale' || r.type === 'deposit' ? headAmt
           : r.type === 'bill' ? apHeader : r.type === 'vendor_credit' ? apHeader.negated()
             : debits;
-    if (typed && total.isNegative()) {
+    if (typed && total.lessThan(0)) {
       throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'This document\'s Accounts Receivable or Payable amount has the wrong sign for its type.', at);
     }
     // Tax as the document's liability effect (a credit memo's sale rows are negative): positive on every sales document.
@@ -915,7 +915,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
           // credit's balance and A/P open items count it (deposit_lines).
           const vendor = from.contactId!;
           const room = to.ap.get(vendor) ?? D(0);
-          if (!room.isPositive()) {
+          if (!room.greaterThan(0)) {
             throw rowError(422, 'IMPORT_LINK_CONTACT_MISMATCH', 'A vendor refund\'s deposit needs an Accounts Payable line for the credit\'s vendor.', at);
           }
           const fk = `${from.id}|${vendor}`;
@@ -929,7 +929,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
         } else {
           // Native deposit grouping (U-52): the source sits in Payments Clearing, is deposited whole and once, and a
           // deposit takes no more than its Payments Clearing credit.
-          if (!from.pc.isPositive()) {
+          if (!from.pc.greaterThan(0)) {
             throw rowError(422, 'IMPORT_LINK_DEPOSIT_SOURCE', 'Only something waiting in Payments Clearing (Undeposited Funds) can be deposited.', at, { field: 'fromRef' });
           }
           if (!amount.equals(from.pc)) {
@@ -951,7 +951,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
       // The customer or vendor both ends carry on the control account: credit at the source, debit (A/R) or credit (A/P) owed at the target.
       const fromAmt = (c: string) => (side === 'ar' ? from.ar : from.ap).get(c) ?? D(0);
       const toAmt = (c: string) => (side === 'ar' ? to.ar : to.ap).get(c) ?? D(0);
-      const contact = [...(side === 'ar' ? to.ar : to.ap).keys()].find((c) => toAmt(c).isPositive() && fromAmt(c).isNegative());
+      const contact = [...(side === 'ar' ? to.ar : to.ap).keys()].find((c) => toAmt(c).greaterThan(0) && fromAmt(c).lessThan(0));
       if (!contact) {
         throw rowError(422, 'IMPORT_LINK_CONTACT_MISMATCH', 'The two ends of a link do not share a customer or vendor on the control account.', at);
       }
