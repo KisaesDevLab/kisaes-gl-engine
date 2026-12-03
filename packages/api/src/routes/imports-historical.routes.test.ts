@@ -38,7 +38,7 @@ import { contactsRouter } from './contacts.routes.js';
 import { getCreditMemoRecord, getSalesReceiptRecord } from '../services/sales-docs.service.js';
 import { getInvoice } from '../services/invoice.service.js';
 import { getInvoiceHtml } from '../services/pdf.service.js';
-import { buildSalesTaxLiability } from '../services/report.service.js';
+import { buildSalesByItem, buildSalesTaxLiability } from '../services/report.service.js';
 import { runAsImportJob } from '../services/imports/import-fence.js';
 import { Harness, type Co, key } from './receivables.test-support.js';
 import { cleanImports, batchRow, stamped } from './imports-batch.test-support.js';
@@ -450,8 +450,9 @@ describe('historical posting of a staged package (U-276)', () => {
     expect(je2.map((l) => [l.contactId, l.debit])).toEqual([[c1, '10.0000'], [c2, '20.0000'], [c1, '5.0000'], [null, '0.0000']]);
     expect(je2[0]!.accountId).toBe(je2[1]!.accountId); // the second A/R account merged into the system one
     expect((await lines('JE3')).map((l) => l.contactId)).toEqual([null, null]);
-    // Inventory parts never sit on a line (costing off), and inventory asset history went to the history account.
-    expect((await lines('INV4')).every((l) => l.itemId === null)).toBe(true);
+    // Inventory parts stay on their lines and move no stock; inventory asset history went to the history account.
+    expect((await lines('INV4')).filter((l) => l.quantity !== null).map((l) => [l.itemId, l.quantity, l.unitPrice, l.inventoryMovementId]))
+      .toEqual([[id('I-PART'), '3.0000', '20.0000', null]]);
     expect((await lines('BILL2')).map((l) => l.accountId)).toContain(hist);
 
     // Inventory slice A (finding 4): per-item stock equals the valuation; the asset account equals its total.
@@ -808,10 +809,85 @@ describe('inventory freeze date and opening stock as given (U-311, imports-inven
     expect(await opening()).toEqual(before);
     await expectTie('after a re-walk');
   }, 120_000);
+
+  it('imported documents keep the inventory part, quantity and rate on their lines; stock, value and the asset account are unchanged by it', async () => {
+    const p = stockPackage();
+    // QuickBooks' derived pair on a sale names the item too and stays hidden.
+    const pair = (amount: string) => [ln('A-COGS', amount, { itemRef: 'I-PART', lineRole: 'cogs' }),
+      ln('A-INV', new Decimal(amount).negated().toFixed(2), { itemRef: 'I-PART', lineRole: 'inventory_relief' })];
+    const item = (qty: string) => ({ itemRef: 'I-PART', qty, rate: '20' });
+    p.txns.push(
+      txn('INVP', 'invoice', 'Invoice', '2024-02-01', { contactRef: 'C1', number: 'P-1', lines: [ln('A-AR', '60.00'), ln('A-SALES', '-60.00', item('3')), ...pair('30.00')] }),
+      txn('SRP', 'cash_sale', 'SalesReceipt', '2024-02-02', { contactRef: 'C1', number: 'P-2', lines: [ln('A-CHK', '40.00'), ln('A-SALES', '-40.00', item('2')), ...pair('20.00')] }),
+      txn('CMP', 'credit_memo', 'CreditMemo', '2024-02-03', { contactRef: 'C1', number: 'P-3', lines: [ln('A-AR', '-20.00'), ln('A-SALES', '20.00', item('1')), ...pair('-10.00')] }),
+      txn('BILLP', 'bill', 'Bill', '2024-02-04', { contactRef: 'V1', number: 'P-4', lines: [ln('A-INV', '100.00', { itemRef: 'I-PART', qty: '10', rate: '10' }), ln('A-AP', '-100.00')] }),
+    );
+    const { batchId, row } = await importPackage(p, { inventory: true });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    ids = await extIds(batchId);
+    const part = id('I-PART');
+
+    // Read back through the document readers.
+    const inv = await getInvoice(c.tenantId, id('INVP'), c.companyId);
+    expect(inv.lines.filter((l) => l.itemId).map((l) => [l.itemId, l.quantity, l.unitPrice, l.credit])).toEqual([[part, '3.0000', '20.0000', '60.0000']]);
+    const shown = (ls: ReadonlyArray<{ itemId: string | null; quantity: string | null; unitPrice: string | null; amount: string }>) =>
+      ls.map((l) => [l.itemId, l.quantity, l.unitPrice, l.amount]);
+    expect(shown((await getSalesReceiptRecord(db, c.tenantId, id('SRP'), c.companyId)).lines)).toEqual([[part, '2.0000', '20.0000', '40.00']]);
+    expect(shown((await getCreditMemoRecord(db, c.tenantId, id('CMP'), c.companyId)).lines)).toEqual([[part, '1.0000', '20.0000', '20.00']]);
+    const billLines = (await ledger.getTransaction(c.tenantId, id('BILLP'), c.companyId)).lines;
+    expect(billLines.filter((l) => l.itemId).map((l) => [l.itemId, l.quantity, l.unitPrice, l.debit])).toEqual([[part, '10.0000', '10.0000', '100.0000']]);
+    const html = await getInvoiceHtml(c.tenantId, id('INVP'));
+    expect(html).toContain('20.00');
+    const sales = (await buildSalesByItem(c.tenantId, '2024-01-01', L, c.companyId)).data as Array<{ item_id: string | null; total: string }>;
+    expect(new Decimal(sales.find((x) => x.item_id === part)!.total).toFixed(2)).toBe('80.00'); // 60 + 40 - 20
+
+    // Only the opening stock moved anything: one movement per item, on the adjustment.
+    const movements = async () => (await db.execute(sql`SELECT t.txn_type AS type, count(*)::int AS n FROM inventory_movements m
+      JOIN transactions t ON t.id = m.transaction_id WHERE m.tenant_id = ${c.tenantId} GROUP BY 1`)).rows;
+    const expectOpening = async (when: string) => {
+      expect(await movements(), when).toEqual([{ type: 'inventory_adjustment', n: 4 }]);
+      const s = (await stock()).get(part)!;
+      expect([s.q, s.v], when).toEqual(['10.0000', '100.0000']);
+      await expectTie(when);
+      expect(await balanceGaps(), when).toEqual([]);
+    };
+    await expectOpening('after the import');
+
+    // An edit can't cost a history document, at its own date, moved past the freeze date, or with the part taken off.
+    const editLines = (itemId: string | null) => [{ accountId: id('A-AR'), contactId: id('C1'), debit: '60.00', credit: '0' },
+      { accountId: id('A-SALES'), ...(itemId ? { itemId, quantity: '3' } : {}), debit: '0', credit: '60.00' }];
+    for (const [date, itemId] of [['2024-02-01', part], ['2024-07-15', part], ['2024-07-15', null]] as const) {
+      await expect(ledger.updateTransaction(c.tenantId, id('INVP'), {
+        txnType: 'invoice', txnDate: date, contactId: id('C1'), total: '60.00', balanceDue: '60.00', lines: editLines(itemId),
+      } as never, c.userId, c.companyId)).rejects.toMatchObject({ statusCode: 409, code: 'INVENTORY_FROZEN_BEFORE', details: { date: L } });
+    }
+    const { updateBill } = await import('../services/bill.service.js');
+    await expect(updateBill(c.tenantId, id('BILLP'), {
+      contactId: id('V1'), txnDate: '2024-07-15', lines: [{ accountId: id('A-INV'), amount: '100.00', itemId: part, quantity: '10', unitPrice: '10.00' }],
+    } as never, c.userId, c.companyId)).rejects.toMatchObject({ code: 'INVENTORY_FROZEN_BEFORE' });
+    // It can't be memorized either (as a native document with parts).
+    const { snapshotTransaction } = await import('../services/templates/snapshot.js');
+    const [billRow] = await db.select().from(transactions).where(eq(transactions.id, id('BILLP')));
+    await expect(snapshotTransaction(db, c.tenantId, billRow!)).rejects.toMatchObject({ code: 'INVENTORY_DOCUMENT' });
+    // A void mirrors the document's lines and moves no stock.
+    await ledger.voidTransaction(c.tenantId, id('SRP'), 'test', c.userId);
+    await expectOpening('after the refused edits and a void');
+
+    // Later postings cost from the opening stock alone, as without the history lines.
+    const before = await opening();
+    await bill('I-PART', '2024-07-05', '5', '60.00');
+    await sell('I-PART', '2024-07-10', '1', '20.00');
+    const later = (await stock()).get(part)!;
+    expect([later.q, later.v]).toEqual(['14.0000', '149.3300']);
+    const { rewalkCompany } = await import('../services/inventory-costing.service.js');
+    expect((await db.transaction((tx) => rewalkCompany(tx, c.tenantId, c.companyId, 'test'))).changedDocuments).toBe(0);
+    expect((await stock()).get(part)).toEqual(later);
+    expect(await opening()).toEqual(before);
+    await expectTie('after later postings and a re-walk');
+  }, 120_000);
 });
 
-describe('opening reconciliation from reconciled lines (U-277, imports-cleared-v1)', () => {
-  const recPackage = (controls: Row[]): Pkg => ({
+describe('opening reconciliation from reconciled lines (U-277, imports-cleared-v1)', () => {  const recPackage = (controls: Row[]): Pkg => ({
     lists: [...baseLists(),
       acc('A-BNK', 'Hist Recon Bank', 'asset', { qbType: 'Bank' }),
       acc('A-SAV', 'Hist Recon Savings', 'asset', { qbType: 'Bank' }),

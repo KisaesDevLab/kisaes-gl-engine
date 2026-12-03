@@ -146,6 +146,11 @@ async function partsOf(tx: DbOrTx, tenantId: string, itemIds: readonly (string |
   return new Map(rows.map((r) => [r.id, r]));
 }
 
+/** Whether any of these items is an inventory part (an imported document's part lines have no stock movement). */
+export async function hasInventoryPart(tx: DbOrTx, tenantId: string, itemIds: readonly (string | null | undefined)[]): Promise<boolean> {
+  return (await partsOf(tx, tenantId, itemIds)).size > 0;
+}
+
 /**
  * The parts among a posting's line items, read FOR KEY SHARE in id order
  * (every item a line names, parts or not). An item edit takes its row FOR
@@ -427,9 +432,34 @@ export async function prepareNew(tx: Tx, tenantId: string, companyId: string | n
   return held;
 }
 
+/**
+ * An imported document with inventory parts (U-276, U-311) has no stock
+ * movements: its stock is inside the opening valuation. An edit would cost it
+ * again (dated after the freeze date) or drop the source's own cost lines, so
+ * it is 409 INVENTORY_FROZEN_BEFORE whatever the new date and lines. A void or
+ * delete mirrors its lines and moves no stock, so it stays allowed.
+ */
+async function assertNotFrozenHistory(tx: Tx, tenantId: string, txnId: string) {
+  const r = await tx.execute(sql`
+    SELECT c.inventory_frozen_through::text AS frozen
+    FROM transactions t JOIN companies c ON c.id = t.company_id AND c.tenant_id = t.tenant_id
+    WHERE t.tenant_id = ${tenantId} AND t.id = ${txnId} AND t.txn_date <= c.inventory_frozen_through AND EXISTS (
+      SELECT 1 FROM journal_lines jl LEFT JOIN items i ON i.id = jl.item_id AND i.tenant_id = jl.tenant_id
+      WHERE jl.tenant_id = t.tenant_id AND jl.transaction_id = t.id AND jl.is_void_reversal = false AND jl.inventory_movement_id IS NULL
+        AND (i.item_type = 'inventory_part' OR jl.line_role IN ('cogs', 'inventory_relief')))`);
+  const frozen = (r.rows[0] as { frozen: string } | undefined)?.frozen;
+  if (frozen) {
+    throw AppError.conflict(
+      `This transaction has inventory items and came from the imported books. Stock history up to ${frozen} can't change, so it can't be edited.`,
+      'INVENTORY_FROZEN_BEFORE', { date: frozen },
+    );
+  }
+}
+
 /** Before an edit writes anything: the guards on the new lines, then the lock over old and new parts. */
 export async function prepareEdit(tx: Tx, tenantId: string, companyId: string | null | undefined, txnId: string, txnType: string,
   oldDate: string, newDate: string, lines: readonly InputLine[]): Promise<CostingLock | null> {
+  await assertNotFrozenHistory(tx, tenantId, txnId);
   const parts = await lineParts(tx, tenantId, lines.map((l) => l.itemId));
   await assertLines(tx, tenantId, txnType, lines, parts);
   const old = await movementItemIds(tx, tenantId, txnId);
@@ -1164,7 +1194,7 @@ export const INVENTORY_ROUTE_NOTE = 'Inventory parts (inventory-costing-v1): bil
   + 'is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting '
   + 'a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 '
   + 'SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword '
-  + 'or not; on or before the company\'s inventory freeze date (old or new date, imports-inventory-freeze-v1) 409 INVENTORY_FROZEN_BEFORE {date}; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document '
+  + 'or not; on or before the company\'s inventory freeze date (old or new date, imports-inventory-freeze-v1) 409 INVENTORY_FROZEN_BEFORE {date}, also any edit of an imported document with parts dated on or before it; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document '
   + 'with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines '
   + '[{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply\'s warnings[] carries '
   + '{code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 '
@@ -1196,6 +1226,10 @@ export async function previewInventoryWarnings(executor: DbOrTx, tenantId: strin
   }
   const co = companyId ? companyId : ((await executor.execute(sql`SELECT id FROM companies WHERE tenant_id = ${tenantId} ORDER BY created_at, id LIMIT 1`)).rows[0] as { id: string } | undefined)?.id;
   if (!co) return [];
+  // U-311: nothing moves stock on or before the freeze date (an imported document's parts included), so nothing to warn.
+  const frozen = (await executor.execute(sql`SELECT 1 FROM companies WHERE tenant_id = ${tenantId} AND id = ${co}
+    AND inventory_frozen_through >= ${doc.txnDate}::date`)).rows.length > 0;
+  if (frozen) return [];
   let createdAt = new Date();
   const oldByItem = new Map<string, { date: string; created: Date }>();
   const selfId = doc.editingId ?? 'ffffffff-ffff-ffff-ffff-ffffffffffff';

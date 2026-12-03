@@ -137,7 +137,7 @@ function sourceTxns(): Row[] {
     txn('JEM1', 'journal_entry', 'GeneralJournal', '2023-08-01', { lines: [ln('A-EXP', '2.00'), ln('A-STP', '-2.00')] }),
     txn('VOID1', 'invoice', 'Invoice', '2023-09-01', { contactRef: 'C2', number: '1006', voided: true, lines: [ln('A-AR', '0.00'), ln('A-SALES', '0.00')] }),
     txn('INV6', 'invoice', 'Invoice', '2024-02-01', {
-      contactRef: 'C2', number: '1007', lines: [ln('A-AR', '80.00'), ln('A-SALES', '-80.00', { tagRef: 'T-EAST' }),
+      contactRef: 'C2', number: '1007', lines: [ln('A-AR', '80.00'), ln('A-SALES', '-80.00', { tagRef: 'T-EAST', itemRef: 'I-PART', qty: '3', rate: '26.6667' }),
         ln('A-COGS', '30.00', { itemRef: 'I-PART' }), ln('A-INV', '-30.00', { itemRef: 'I-PART' })],
     }),
     txn('BILL2', 'bill', 'Bill', '2024-03-01', { contactRef: 'V1', number: 'V-2', lines: [ln('A-EXP', '70.00'), ln('A-AP', '-70.00')] }),
