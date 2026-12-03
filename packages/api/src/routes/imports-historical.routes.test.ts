@@ -33,6 +33,13 @@ import { apOpenItemsAsOf } from '../services/ap-open-items.js';
 import { previewPayment } from '../services/sales-tax-pay.service.js';
 import { salesTaxOwed } from '../services/sales-tax-report.service.js';
 import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
+import { creditMemosRouter } from './credit-memos.routes.js';
+import { contactsRouter } from './contacts.routes.js';
+import { getCreditMemoRecord, getSalesReceiptRecord } from '../services/sales-docs.service.js';
+import { getInvoice } from '../services/invoice.service.js';
+import { getInvoiceHtml } from '../services/pdf.service.js';
+import { buildSalesTaxLiability } from '../services/report.service.js';
+import { runAsImportJob } from '../services/imports/import-fence.js';
 import { Harness, type Co, key } from './receivables.test-support.js';
 import { cleanImports, batchRow, stamped } from './imports-batch.test-support.js';
 
@@ -49,7 +56,8 @@ async function cleanHistorical(tenantId: string): Promise<void> {
 
 beforeEach(async () => {
   h.extraCleanup = [cleanImports, cleanHistorical];
-  await h.start([['/api/v1/imports', importsRouter], ['/api/v1/transactions', transactionsRouter], ['/api/v1/payments', paymentsRouter]]);
+  await h.start([['/api/v1/imports', importsRouter], ['/api/v1/transactions', transactionsRouter], ['/api/v1/payments', paymentsRouter],
+    ['/api/v1/credit-memos', creditMemosRouter], ['/api/v1/contacts', contactsRouter]]);
   c = await h.company();
 });
 afterEach(async () => { await h.stop(); });
@@ -229,10 +237,10 @@ function sourceTb(txns: Row[], asOf: string): Map<string, string> {
 
 // ── Staging and committing ───────────────────────────────────────
 
-async function createSdk(scope = `qbw-${crypto.randomUUID()}`): Promise<string> {
+async function createSdk(scope = `qbw-${crypto.randomUUID()}`, options: Row = {}): Promise<string> {
   const r = await post('/batches', {
     sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [],
-    options: { packageSha256: crypto.randomBytes(32).toString('hex'), sourceScope: scope },
+    options: { packageSha256: crypto.randomBytes(32).toString('hex'), sourceScope: scope, ...options },
   }, null);
   expect(r.status, JSON.stringify(r.json)).toBe(201);
   return r.json['batch']['id'] as string;
@@ -257,11 +265,22 @@ async function commit(batchId: string) {
   return batchRow(batchId);
 }
 
-async function importPackage(p: Pkg, opts: { inventory?: boolean; scope?: string } = {}) {
+async function importPackage(p: Pkg, opts: { inventory?: boolean; scope?: string; options?: Row } = {}) {
   if (opts.inventory) await db.update(companies).set({ inventoryEnabled: true }).where(eq(companies.id, c.companyId));
-  const b = await createSdk(opts.scope);
+  const b = await createSdk(opts.scope, opts.options);
   await stage(b, p);
   return { batchId: b, row: await commit(b) };
+}
+
+/** A package the commit refuses before the 202 (review S6): 422, the batch still a draft. */
+async function refusedAtCommit(p: Pkg, opts: { inventory?: boolean; status?: number } = {}) {
+  if (opts.inventory) await db.update(companies).set({ inventoryEnabled: true }).where(eq(companies.id, c.companyId));
+  const b = await createSdk();
+  await stage(b, p);
+  const r = await post(`/batches/${b}/commit`, { backupRef: 'before-history.clb' });
+  expect(r.status, JSON.stringify(r.json)).toBe(opts.status ?? 422);
+  expect((await batchRow(b)).status).toBe('draft');
+  return { batchId: b, error: r.json['error'] as { code: string; details: Record<string, unknown> } };
 }
 
 /** sourceId -> engine id of the batch's external ids. */
@@ -293,6 +312,31 @@ function controlTb(p: Pkg, ids: Map<string, string>, asOf: string, group: Map<st
   }
   for (const [k, v] of out) if (v.isZero()) out.delete(k);
   return out;
+}
+
+/** A failed commit left no row of the batch, no transaction and no external id. */
+async function expectNothingLeft(batchId: string) {
+  expect(await stamped(c, batchId)).toEqual({ accounts: 0, contacts: 0, transactions: 0, tags: 0 });
+  const n = await db.select({ id: transactions.id }).from(transactions).where(eq(transactions.companyId, c.companyId));
+  expect(n).toEqual([]);
+  const ext = await db.execute(sql`SELECT count(*)::int AS n FROM import_external_ids WHERE tenant_id = ${c.tenantId}`);
+  expect((ext.rows[0] as { n: number }).n).toBe(0);
+}
+
+/** Accounts of the tenant whose stored balance differs from the sum of their posted lines. */
+async function balanceGaps(): Promise<Array<{ id: string; bal: string; sum: string }>> {
+  const r = await db.execute(sql`
+    SELECT a.id::text AS id, a.balance::text AS bal, COALESCE((SELECT SUM(jl.debit - jl.credit) FROM journal_lines jl
+      JOIN transactions t ON t.id = jl.transaction_id AND t.tenant_id = jl.tenant_id
+      WHERE jl.account_id = a.id AND jl.tenant_id = a.tenant_id AND t.status = 'posted'), 0)::text AS sum
+    FROM accounts a WHERE a.tenant_id = ${c.tenantId}`);
+  return (r.rows as Array<{ id: string; bal: string; sum: string }>).filter((x) => !new Decimal(x.bal).equals(x.sum));
+}
+
+/** The historical summary of a committed package (batch result → its one session). */
+function summaryOf(row: { result: unknown }): Record<string, Record<string, unknown>> {
+  const sessions = (row.result as { sessions: Record<string, { historical: Record<string, Record<string, unknown>> }> }).sessions;
+  return Object.values(sessions)[0]!.historical;
 }
 
 const fix = (m: Map<string, Decimal>) => Object.fromEntries([...m].map(([k, v]) => [k, v.toFixed(2)]).sort());
@@ -380,6 +424,16 @@ describe('historical posting of a staged package (U-276)', () => {
     // A deposit link.
     const dep = await db.execute(sql`SELECT source_transaction_id::text AS s, amount::text AS a FROM deposit_lines WHERE deposit_id = ${id('DEP1')}::uuid`);
     expect(dep.rows).toEqual([{ s: id('PAY1'), a: '250.0000' }]);
+    // The deposit's Payments Clearing line carries its source, as a native deposit's does (review S4).
+    const depLines = await db.select({ s: journalLines.sourceTransactionId, credit: journalLines.credit }).from(journalLines)
+      .where(and(eq(journalLines.transactionId, id('DEP1')), eq(journalLines.credit, '250.0000')));
+    expect(depLines).toEqual([{ s: id('PAY1'), credit: '250.0000' }]);
+    // Review S5: balances applied once per account at the end equal the ledger's sum per account, exactly.
+    expect(await balanceGaps()).toEqual([]);
+    const summary = summaryOf(row);
+    expect(summary['links']).toMatchObject({ deposit: 1, depositLineUnmarked: 0, vendorRefund: 0 });
+    // JE posting to Sales Tax Payable with no tax rows: none in this package.
+    expect(summary['salesTax']).toEqual({ linesWithoutTaxRows: 0 });
 
     // Lines as given: tags only where staged (no defaults), A/R lines named, the employee line without a contact.
     const lines = async (s: string) => db.select().from(journalLines).where(eq(journalLines.transactionId, id(s))).orderBy(journalLines.lineOrder);
@@ -487,11 +541,7 @@ describe('historical posting refusals (U-276)', () => {
     txn(sourceId, 'journal_entry', 'GeneralJournal', '2024-01-10', { lines: [ln(accountRef, amount), ln('A-SALES', new Decimal(amount).negated().toFixed())] });
 
   async function expectNothingPosted(batchId: string) {
-    expect(await stamped(c, batchId)).toEqual({ accounts: 0, contacts: 0, transactions: 0, tags: 0 });
-    const n = await db.select({ id: transactions.id }).from(transactions).where(eq(transactions.companyId, c.companyId));
-    expect(n).toEqual([]);
-    const ext = await db.execute(sql`SELECT count(*)::int AS n FROM import_external_ids WHERE tenant_id = ${c.tenantId}`);
-    expect((ext.rows[0] as { n: number }).n).toBe(0);
+    await expectNothingLeft(batchId);
     // The fence is gone: an ordinary posting goes through.
     const memo = await h.request('POST', '/api/v1/transactions', c.token, {
       txnType: 'credit_memo', txnDate: '2025-06-15', contactId: c.customer,
@@ -704,6 +754,8 @@ describe('inventory freeze date and opening stock as given (U-311, imports-inven
     ]);
     expect(before.lines.some((l) => (l as { role: string | null }).role !== null)).toBe(false); // no derived lines on the opening stock
     await expectTie('after the import');
+    // Every account's balance equals its posted lines: the history's deferred balances plus the opening stock's.
+    expect(await balanceGaps()).toEqual([]);
 
     // A backdated bill for an imported item dated inside history (or on the last date) is refused; nothing posts.
     for (const date of ['2024-06-15', L]) {
@@ -754,6 +806,465 @@ describe('inventory freeze date and opening stock as given (U-311, imports-inven
     expect(await opening()).toEqual(before);
     await expectTie('after a re-walk');
   }, 120_000);
+});
+
+describe('U-276 review fixes', () => {
+  const lists = () => baseLists().filter((r) => r['sourceId'] !== 'I-PART');
+  const pkg = (txns: Row[], links: Row[] = [], extra: Partial<Pkg> = {}): Pkg => ({ lists: lists(), txns, links, controls: [], ...extra });
+  const je = (sourceId: string, lines: Row[], date = '2024-01-10') => txn(sourceId, 'journal_entry', 'GeneralJournal', date, { lines });
+  const seeded = async (num: string) => (await db.select({ id: accounts.id, name: accounts.name, type: accounts.accountType })
+    .from(accounts).where(and(eq(accounts.tenantId, c.tenantId), eq(accounts.accountNumber, num))))[0];
+  const numberOf = async (accountId: string) => (await db.select({ n: accounts.accountNumber }).from(accounts).where(eq(accounts.id, accountId)))[0]?.n;
+  const docOf = async (accountId: string) => (await db.select().from(transactions).where(eq(transactions.id, accountId)))[0]!;
+  const inv = (sourceId: string, date: string, amount = '100.00', contactRef = 'C1') =>
+    txn(sourceId, 'invoice', 'Invoice', date, { contactRef, lines: [ln('A-AR', amount), ln('A-SALES', new Decimal(amount).negated().toFixed(2))] });
+  const pay = (sourceId: string, date: string, amount: string, contactRef = 'C1') =>
+    txn(sourceId, 'customer_payment', 'ReceivePayment', date, { contactRef, lines: [ln('A-UF', amount), ln('A-AR', new Decimal(amount).negated().toFixed(2))] });
+  const deposit = (sourceId: string, date: string, amount: string) =>
+    txn(sourceId, 'deposit', 'Deposit', date, { lines: [ln('A-CHK', amount), ln('A-UF', new Decimal(amount).negated().toFixed(2))] });
+  const bill = (sourceId: string, date: string, amount: string) =>
+    txn(sourceId, 'bill', 'Bill', date, { contactRef: 'V1', lines: [ln('A-EXP', amount), ln('A-AP', new Decimal(amount).negated().toFixed(2))] });
+  const vcredit = (sourceId: string, date: string, amount: string) =>
+    txn(sourceId, 'vendor_credit', 'VendorCredit', date, { contactRef: 'V1', lines: [ln('A-AP', amount), ln('A-EXP', new Decimal(amount).negated().toFixed(2))] });
+
+  const accountRow = async (accountId: string) => (await db.select().from(accounts).where(eq(accounts.id, accountId)))[0]!;
+
+  it('B1: QuickBooks wins the number from an unused starter account; a system, referenced or matched holder keeps it', async () => {
+    const bad = await seeded('60200');
+    const ap = await seeded('20100');
+    expect([bad, ap].every(Boolean), 'the seeded chart has 60200 and 20100').toBe(true);
+    // The seeded chart is tenant-shared (company NULL); this tenant has this one company.
+    expect((await db.select({ co: accounts.companyId }).from(accounts).where(eq(accounts.id, bad!.id)))[0]!.co).toBeNull();
+    // A starter account the company settings name: never moved.
+    const [refd] = await db.select({ id: accounts.id, number: accounts.accountNumber, name: accounts.name, type: accounts.accountType }).from(accounts)
+      .where(and(eq(accounts.tenantId, c.tenantId), eq(accounts.accountType, 'expense'), eq(accounts.isSystem, false), sql`${accounts.accountNumber} NOT IN ('60200')`))
+      .orderBy(accounts.accountNumber).limit(1);
+    await db.update(companies).set({ writeOffAccountId: refd!.id }).where(eq(companies.id, c.companyId));
+    // A starter account matched by number, type and name: the package's own.
+    const [same] = await db.select({ id: accounts.id, number: accounts.accountNumber, name: accounts.name, type: accounts.accountType }).from(accounts)
+      .where(and(eq(accounts.tenantId, c.tenantId), eq(accounts.accountType, 'expense'), eq(accounts.isSystem, false),
+        sql`${accounts.accountNumber} NOT IN ('60200', ${refd!.number})`)).orderBy(accounts.accountNumber).limit(1);
+    const p = pkg([je('E1', [ln('A-AUTO', '10.00'), ln('A-CONS', '-10.00'), ln('A-REF', '5.00'), ln('A-SAME', '1.00'), ln('A-SALES', '-6.00')])]);
+    p.lists.push(
+      acc('A-AUTO', 'Automobile Expense', 'expense', { number: '60200' }),
+      acc('A-CONS', 'Hist Consulting Income', 'revenue', { number: '20100' }),
+      acc('A-REF', 'Hist Referenced', 'expense', { number: refd!.number }),
+      acc('A-SAME', same!.name, same!.type, { number: same!.number }),
+    );
+    const { batchId, row } = await importPackage(p);
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    const ids = await extIds(batchId);
+    // "60200 Automobile Expense" owns the number; the starter "Bad Debt" is inactive without one.
+    const auto = await accountRow(ids.get('A-AUTO')!);
+    expect([auto.accountNumber, auto.name]).toEqual(['60200', 'Automobile Expense']);
+    const starter = await accountRow(bad!.id);
+    expect([starter.accountNumber, starter.isActive]).toEqual([null, false]);
+    // The system account and the referenced one keep their numbers; the package's accounts go without.
+    expect(ids.get('A-CONS')).not.toBe(ap!.id);
+    expect([await numberOf(ap!.id), await numberOf(ids.get('A-CONS')!)]).toEqual(['20100', null]);
+    expect([await numberOf(refd!.id), await numberOf(ids.get('A-REF')!)]).toEqual([refd!.number, null]);
+    expect(ids.get('A-SAME')).toBe(same!.id);
+    const s = summaryOf(row);
+    expect([s['lists']!['accountsRenumberedStarter'], s['lists']!['accountsWithoutNumber']]).toEqual([1, 2]);
+    expect(s['accountNumbers']).toEqual({ renumberedStarter: ['A-AUTO'], withoutNumber: ['A-CONS', 'A-REF'] });
+    expect(await balanceGaps()).toEqual([]);
+  });
+
+  it('B1: a failed commit leaves the starter account as it was', async () => {
+    const bad = await seeded('60200');
+    const p = pkg([je('E1', [ln('A-AUTO', '10.00'), ln('A-SALES', '-10.00')]), je('E2', [ln('A-EXP', '1.005'), ln('A-SALES', '-1.005')])]);
+    p.lists.push(acc('A-AUTO', 'Automobile Expense', 'expense', { number: '60200' }));
+    const { batchId, row } = await importPackage(p);
+    expect(row.error).toMatchObject({ code: 'AMOUNT_SUBCENT', rowNumber: 2 });
+    await expectNothingLeft(batchId);
+    const starter = await accountRow(bad!.id);
+    expect([starter.accountNumber, starter.isActive, starter.name]).toEqual(['60200', true, bad!.name]);
+  });
+
+  it('B1: with another company in the tenant, tenant-shared and other-company numbers stay; the package accounts go without', async () => {
+    const bad = await seeded('60200');
+    const [co2] = await db.insert(companies).values({ tenantId: c.tenantId, businessName: 'Other Books', setupComplete: true }).returning();
+    await db.insert(accounts).values({ tenantId: c.tenantId, companyId: co2!.id, accountNumber: '77777', name: 'Other Co Account', accountType: 'expense' });
+    const p = pkg([je('E1', [ln('A-AUTO', '10.00'), ln('A-OTH', '5.00'), ln('A-NEWX', '1.00'), ln('A-SALES', '-16.00')])]);
+    p.lists.push(
+      acc('A-AUTO', 'Automobile Expense', 'expense', { number: '60200' }),
+      acc('A-OTH', 'Hist Other', 'expense', { number: '77777' }),
+      // Would match the seeded account by number, type and name, but the batch's map says create.
+      acc('A-NEWX', bad!.name, bad!.type, { number: '60200' }),
+    );
+    const { batchId, row } = await importPackage(p, { options: { accountMap: { 'A-NEWX': 'create' } } });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    const ids = await extIds(batchId);
+    for (const s of ['A-AUTO', 'A-OTH', 'A-NEWX']) expect(await numberOf(ids.get(s)!), s).toBeNull();
+    expect(ids.get('A-NEWX')).not.toBe(bad!.id);
+    const starter = await accountRow(bad!.id);
+    expect([starter.accountNumber, starter.isActive]).toEqual(['60200', true]);
+    expect(summaryOf(row)['accountNumbers']).toEqual({ renumberedStarter: [], withoutNumber: ['A-AUTO', 'A-OTH', 'A-NEWX'] });
+  });
+
+  it('contacts bring their details; a value the contact record refuses is refused at stage naming the row and field', async () => {
+    // Refused at stage first (a committed package leaves the company non-empty).
+    const b = await createSdk();
+    const part = { type: 'lists', rows: [
+      { kind: 'contact', sourceType: 'Customer', sourceId: 'X1', contactType: 'customer', displayName: 'X', taxAgency: false, active: true, phone: '5'.repeat(31) },
+      { kind: 'contact', sourceType: 'Customer', sourceId: 'X2', contactType: 'customer', displayName: 'Y', taxAgency: false, active: true, email: 'not-an-email' },
+      { kind: 'contact', sourceType: 'Vendor', sourceId: 'X3', contactType: 'vendor', displayName: 'Z', taxAgency: false, active: true, taxId: '12-3456789' },
+    ] };
+    const r = await post(`/batches/${b}/stage`, { seq: 0, sha256: crypto.createHash('sha256').update(JSON.stringify(part)).digest('hex'), part });
+    expect([r.status, r.json['error']?.code]).toEqual([422, 'IMPORT_STAGE_ROW_INVALID']);
+    expect(r.json['error'].details.errors.map((e: { index: number; path: string }) => [e.index, e.path]))
+      .toEqual([[0, 'phone'], [1, 'email'], [2, '']]);
+    expect(JSON.stringify(r.json)).not.toContain('12-3456789');
+    await db.delete(importBatches).where(eq(importBatches.id, b));
+
+    const p = pkg([je('E1', [ln('A-EXP', '1.00'), ln('A-SALES', '-1.00')])]);
+    const details = {
+      firstName: 'Pat', lastName: 'Lee', email: 'pat@example.com', phone: '555-0100',
+      billingLine1: '1 Main St', billingLine2: 'Suite 2', billingCity: 'Springfield', billingState: 'IL', billingZip: '62701', billingCountry: 'US',
+      shippingLine1: '2 Dock Rd', shippingLine2: 'Bay 3', shippingCity: 'Shelbyville', shippingState: 'IL', shippingZip: '62565', shippingCountry: 'US',
+      notes: 'Prefers email.',
+    };
+    p.lists.push(
+      { kind: 'contact', sourceType: 'Customer', sourceId: 'C-FULL', contactType: 'customer', displayName: 'Hist Full Customer', taxAgency: false, active: true, ...details },
+      { kind: 'contact', sourceType: 'Vendor', sourceId: 'V-1099', contactType: 'vendor', displayName: 'Hist 1099 Vendor', taxAgency: false, active: true,
+        ...details, email: 'ap@example.com', vendorAccountNumber: ' ACCT-0042 ', is1099Eligible: true },
+    );
+    const { batchId, row } = await importPackage(p);
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    const ids = await extIds(batchId);
+    const get = async (s: string) => {
+      const r = await h.request('GET', `/api/v1/contacts/${ids.get(s)}`, c.token);
+      expect(r.status, JSON.stringify(r.json)).toBe(200);
+      return (r.json['contact'] ?? r.json) as Record<string, unknown>;
+    };
+    const cust = await get('C-FULL');
+    expect(cust).toMatchObject({ ...details, is1099Eligible: false });
+    const vend = await get('V-1099');
+    expect(vend).toMatchObject({ ...details, email: 'ap@example.com', vendorAccountNumber: 'ACCT-0042', is1099Eligible: true });
+  });
+
+  it('B1: two package accounts landing on one company account are refused naming the row; a map to an unknown account too', async () => {
+    const bad = await seeded('60200');
+    const p = pkg([je('E1', [ln('A-EXP', '1.00'), ln('A-SALES', '-1.00')])]);
+    p.lists.push(acc('A-S1', bad!.name, bad!.type, { number: '60200' }));
+    const { row } = await importPackage(p, { options: { accountMap: { 'A-EXP': bad!.id } } });
+    expect(row.error).toMatchObject({ code: 'IMPORT_ACCOUNT_CLAIMED', rowNumber: p.lists.length, details: expect.objectContaining({ part: 'lists', field: 'number' }) });
+    // A map to an account the company does not have is refused when the batch is made (the job checks again).
+    const r = await post('/batches', {
+      sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [],
+      options: { packageSha256: crypto.randomBytes(32).toString('hex'), sourceScope: `qbw-${crypto.randomUUID()}`, accountMap: { 'A-EXP': crypto.randomUUID() } },
+    }, null);
+    expect([r.status, r.json['error']?.code]).toEqual([400, 'IMPORT_ACCOUNT_MAP_INVALID']);
+  });
+
+  it('S1, S2: sales documents read back as the native ones: head first, subtotal, tax, total; derived lines hidden; PDF and Sales Tax Liability', async () => {
+    const p: Pkg = {
+      lists: baseLists(),
+      txns: [
+        txn('INVX', 'invoice', 'Invoice', '2024-02-01', {
+          contactRef: 'C1', number: 'X-1', header: { total: '106.00' },
+          lines: [
+            ln('A-SALES', '-100.00', { itemRef: 'I-SVC', qty: '1', rate: '100', taxable: true, description: 'SALE-LINE-X' }),
+            ln('A-STP', '-6.00'),
+            ln('A-COGS', '30.00', { lineRole: 'cogs', description: 'COGS-LINE-X' }),
+            ln('A-INV', '-30.00', { lineRole: 'inventory_relief', description: 'RELIEF-LINE-X' }),
+            ln('A-AR', '106.00'),
+          ],
+          tax: [{ kind: 'sale', taxItemRef: 'TR1', amount: '6.00', base: '100.00' }],
+        }),
+        // A discount item on a sales receipt: total 95.40 went into the bank, not the 105.40 of debits.
+        txn('SRX', 'cash_sale', 'SalesReceipt', '2024-02-02', {
+          contactRef: 'C2', number: 'S-X', header: { total: '95.40' },
+          lines: [ln('A-SALES', '-100.00', { itemRef: 'I-SVC' }), ln('A-SALES', '10.00', { itemRef: 'I-DISC' }), ln('A-STP', '-5.40'), ln('A-CHK', '95.40'),
+            ln('A-COGS', '4.00', { lineRole: 'cogs' }), ln('A-INV', '-4.00', { lineRole: 'inventory_relief' })],
+          tax: [{ kind: 'sale', taxItemRef: 'TR1', amount: '5.40', base: '90.00' }],
+        }),
+        txn('CMX', 'credit_memo', 'CreditMemo', '2024-02-03', {
+          contactRef: 'C2', number: 'CM-X', header: { total: '53.00' },
+          lines: [ln('A-SALES', '50.00', { itemRef: 'I-SVC' }), ln('A-STP', '3.00'), ln('A-AR', '-53.00')],
+          tax: [{ kind: 'sale', taxItemRef: 'TR1', amount: '-3.00', base: '-50.00' }],
+        }),
+        // $0 invoices: one with no A/R line (the engine adds one at 0.00), one with its 0.00 A/R line last.
+        txn('INV0', 'invoice', 'Invoice', '2024-02-04', { contactRef: 'C1', lines: [ln('A-SALES', '-10.00', { itemRef: 'I-SVC' }), ln('A-SALES', '10.00', { itemRef: 'I-DISC' })] }),
+        txn('INV0B', 'invoice', 'Invoice', '2024-02-05', { contactRef: 'C1', lines: [ln('A-SALES', '-10.00', { itemRef: 'I-SVC' }), ln('A-SALES', '10.00', { itemRef: 'I-DISC' }), ln('A-AR', '0.00')] }),
+        // A deposit with cash back (to an expense): its total is what reached the bank.
+        txn('DEPX', 'deposit', 'Deposit', '2024-02-06', { lines: [ln('A-EXP', '20.00'), ln('A-EQ', '-95.40'), ln('A-CHK', '75.40')] }),
+      ],
+      links: [],
+      controls: [{ kind: 'inventory_valuation', asOf: '2024-02-06', key: 'I-PART', quantity: '0', amount: '0.00' }],
+    };
+    const { batchId, row } = await importPackage(p, { inventory: true });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    const ids = await extIds(batchId);
+    const id = (s: string) => ids.get(s)!;
+
+    const invx = await getInvoice(c.tenantId, id('INVX'), c.companyId);
+    expect([invx.subtotal, invx.taxAmount, invx.total]).toEqual(['100.0000', '6.0000', '106.0000']);
+    expect(invx.lines[0]!.accountSystemTag).toBe('accounts_receivable');
+    // The invoice view leaves the derived pair out of its lines, as it does the costing walk's.
+    expect(invx.lines.map((l) => l.description)).not.toContain('COGS-LINE-X');
+    expect(invx.lines.map((l) => l.description)).not.toContain('RELIEF-LINE-X');
+    const roles = await db.select({ role: journalLines.lineRole, d: journalLines.description }).from(journalLines)
+      .where(eq(journalLines.transactionId, id('INVX'))).orderBy(journalLines.lineOrder);
+    expect(roles.map((x) => x.role)).toEqual([null, null, null, 'cogs', 'inventory_relief']);
+    const html = await getInvoiceHtml(c.tenantId, id('INVX'));
+    expect(html).toContain('SALE-LINE-X');
+    expect(html).not.toContain('COGS-LINE-X');
+    expect(html).not.toContain('RELIEF-LINE-X');
+    expect(html).toContain('100.00');
+
+    const sr = await getSalesReceiptRecord(db, c.tenantId, id('SRX'), c.companyId);
+    expect(sr.totals).toEqual({ subtotal: '90.00', taxTotal: '5.40', total: '95.40' });
+    expect(sr.depositToAccountId).toBe(id('A-CHK'));
+    expect(sr.lines.map((l) => l.amount)).toEqual(['100.00', '-10.00']);
+    // The source's derived pair reads as the record's inventory lines, never as form lines.
+    expect(sr.inventoryLines.length).toBe(2);
+    const srHtml = await getInvoiceHtml(c.tenantId, id('SRX'));
+    expect(srHtml).not.toContain('Hist COGS');
+
+    const cm = await getCreditMemoRecord(db, c.tenantId, id('CMX'), c.companyId);
+    expect([cm.totals, cm.remaining]).toEqual([{ subtotal: '50.00', taxTotal: '3.00', total: '53.00' }, '53.00']);
+    expect(cm.lines.map((l) => l.amount)).toEqual(['50.00']);
+
+    // The two $0 invoices show both their form lines (the head is the A/R line, never a form line).
+    for (const s of ['INV0', 'INV0B']) {
+      const zero = await getInvoice(c.tenantId, id(s), c.companyId);
+      expect([zero.total, zero.lines[0]!.accountSystemTag, zero.lines.length], s).toEqual(['0.0000', 'accounts_receivable', 3]);
+    }
+    expect((await docOf(id('DEPX'))).total).toBe('75.4000');
+
+    // The legacy Sales Tax Liability report reads the headers: 6.00 + 5.40 - 3.00, on 100 + 90 - 50 of sales.
+    const stl = await buildSalesTaxLiability(c.tenantId, '2024-01-01', '2024-12-31', c.companyId);
+    expect([new Decimal(String(stl.totalTax)).toFixed(2), new Decimal(String(stl.totalSales)).toFixed(2)]).toEqual(['8.40', '140.00']);
+    expect(await balanceGaps()).toEqual([]);
+  });
+
+  it('S1: a staged header.total that differs from what posted is refused naming the row (document, then payment)', async () => {
+    const bad = txn('I1', 'invoice', 'Invoice', '2024-01-05', { contactRef: 'C1', header: { total: '107.00' }, lines: [ln('A-AR', '106.00'), ln('A-SALES', '-106.00')] });
+    const { row } = await importPackage(pkg([je('E0', [ln('A-EXP', '1.00'), ln('A-SALES', '-1.00')]), bad]));
+    expect(row.error).toMatchObject({ code: 'IMPORT_HEADER_TOTAL_MISMATCH', rowNumber: 2, details: expect.objectContaining({ part: 'txns', field: 'header.total' }) });
+    const p2 = pkg([inv('I1', '2024-01-05'), { ...pay('P1', '2024-01-06', '100.00'), header: { total: '99.00' } }],
+      [{ kind: 'ar', fromRef: 'P1', toRef: 'I1', amount: '100.00', date: '2024-01-06' }]);
+    const { row: row2 } = await importPackage(p2);
+    expect(row2.error).toMatchObject({ code: 'IMPORT_HEADER_TOTAL_MISMATCH', rowNumber: 2, details: expect.objectContaining({ part: 'txns', sourceId: 'P1' }) });
+    // With a discount the payment's total is its cash: 95 of 100 settled.
+    const p3 = pkg([inv('I1', '2024-01-05'), { ...txn('P1', 'customer_payment', 'ReceivePayment', '2024-01-06', {
+      contactRef: 'C1', lines: [ln('A-UF', '95.00'), ln('A-DISC', '5.00'), ln('A-AR', '-100.00')] }), header: { total: '95.00' } }],
+    [{ kind: 'ar', fromRef: 'P1', toRef: 'I1', amount: '95.00', discount: '5.00', discountAccountRef: 'A-DISC', date: '2024-01-06' }]);
+    expect((await importPackage(p3)).row.status).toBe('committed');
+  });
+
+  it('S1: a sales receipt or deposit whose deposit-to line can not be told is refused unless header.total picks it', async () => {
+    const two = (header: Row) => txn('S1', 'cash_sale', 'SalesReceipt', '2024-01-05', {
+      contactRef: 'C1', header, lines: [ln('A-CHK', '60.00'), ln('A-UF', '40.00'), ln('A-SALES', '-100.00')] });
+    const { row } = await importPackage(pkg([two({})]));
+    expect(row.error).toMatchObject({ code: 'IMPORT_TYPED_DOC_MISMATCH', rowNumber: 1, details: expect.objectContaining({ field: 'lines' }) });
+    const { batchId, row: ok } = await importPackage(pkg([two({ total: '40.00' })]));
+    expect(ok.status).toBe('committed');
+    const ids = await extIds(batchId);
+    expect((await getSalesReceiptRecord(db, c.tenantId, ids.get('S1')!, c.companyId)).depositToAccountId).toBe(ids.get('A-UF'));
+  });
+
+  it('S3: two items or two tags with one name are refused before the 202, naming the row; parentRef must resolve', async () => {
+    const p = pkg([je('E1', [ln('A-EXP', '1.00'), ln('A-SALES', '-1.00')])]);
+    p.lists.push({ kind: 'item', sourceType: 'Item', sourceId: 'I-L1', name: 'Labor', itemType: 'service', qbType: 'ItemService', incomeAccountRef: 'A-SALES', active: true });
+    p.lists.push({ kind: 'item', sourceType: 'Item', sourceId: 'I-L2', name: 'Labor', itemType: 'service', qbType: 'ItemService', incomeAccountRef: 'A-SALES', parentRef: 'I-L1', active: true });
+    const { error } = await refusedAtCommit(p);
+    expect(error).toMatchObject({ code: 'IMPORT_LIST_ROW_INVALID', details: expect.objectContaining({ rowNumber: p.lists.length, part: 'lists', field: 'name', sourceId: 'I-L2' }) });
+    const p2 = pkg([je('E1', [ln('A-EXP', '1.00'), ln('A-SALES', '-1.00')])]);
+    p2.lists.push({ kind: 'tag', sourceType: 'Class', sourceId: 'T-EAST2', name: 'EAST', groupRef: 'Class', active: true });
+    expect((await refusedAtCommit(p2)).error).toMatchObject({ code: 'IMPORT_LIST_ROW_INVALID', details: expect.objectContaining({ field: 'name', sourceId: 'T-EAST2' }) });
+    // An item that exists in the company already is matched once; parentRef naming nothing staged is refused.
+    const p3 = pkg([je('E1', [ln('A-EXP', '1.00'), ln('A-SALES', '-1.00')])]);
+    p3.lists.push({ kind: 'item', sourceType: 'Item', sourceId: 'I-L3', name: 'Hist Labor:Sub', itemType: 'service', qbType: 'ItemService', incomeAccountRef: 'A-SALES', parentRef: 'I-NOPE', active: true });
+    const { row } = await importPackage(p3);
+    expect(row.error).toMatchObject({ code: 'IMPORT_REF_MISSING', details: expect.objectContaining({ field: 'parentRef', sourceId: 'I-L3' }) });
+  });
+
+  it('S4: deposits take a payment from Payments Clearing whole and once, within their own Payments Clearing credit', async () => {
+    const base = () => [inv('I1', '2024-01-05'), pay('P1', '2024-01-06', '100.00'), pay('P2', '2024-01-06', '50.00')];
+    const dlink = (fromRef: string, toRef: string, amount: string) => ({ kind: 'deposit', fromRef, toRef, amount, date: '2024-01-07' });
+    const cases: Array<[string, Pkg, string, string?]> = [
+      ['twice', pkg([...base(), deposit('D1', '2024-01-07', '100.00'), deposit('D2', '2024-01-07', '100.00')], [dlink('P1', 'D1', '100.00'), dlink('P1', 'D2', '100.00')]),
+        'IMPORT_LINK_DEPOSITED_TWICE'],
+      ['partial', pkg([...base(), deposit('D1', '2024-01-07', '60.00')], [dlink('P1', 'D1', '60.00')]), 'IMPORT_LINK_DEPOSIT_SOURCE', 'amount'],
+      ['invoice', pkg([...base(), deposit('D1', '2024-01-07', '100.00')], [dlink('I1', 'D1', '100.00')]), 'IMPORT_LINK_DEPOSIT_SOURCE', 'fromRef'],
+      ['over', pkg([...base(), deposit('D1', '2024-01-07', '100.00')], [dlink('P1', 'D1', '100.00'), dlink('P2', 'D1', '50.00')]), 'IMPORT_LINK_OVERAPPLIED'],
+      ['before', pkg([...base(), deposit('D1', '2024-01-05', '100.00')], [dlink('P1', 'D1', '100.00')]), 'IMPORT_LINK_DATE', 'date'],
+    ];
+    for (const [name, p, code, field] of cases) {
+      const { batchId, row } = await importPackage(p);
+      expect(row.error, name).toMatchObject({ code, details: expect.objectContaining({ part: 'links', ...(field ? { field } : {}) }) });
+      await expectNothingLeft(batchId);
+    }
+  });
+
+  it('S4: a vendor refund through a deposit uses up the vendor credit: balance due and A/P open items agree', async () => {
+    const refund = txn('D1', 'deposit', 'Deposit', '2024-02-01', { lines: [ln('A-CHK', '15.00'), ln('A-AP', '-15.00', { contactRef: 'V1' })] });
+    // More than the credit holds is refused (first: a committed package leaves the company non-empty).
+    const over = pkg([vcredit('VC1', '2024-01-05', '10.00'), refund], [{ kind: 'deposit', fromRef: 'VC1', toRef: 'D1', amount: '15.00', date: '2024-02-01' }]);
+    expect((await importPackage(over)).row.error).toMatchObject({ code: 'IMPORT_LINK_OVERAPPLIED' });
+    const p = pkg([vcredit('VC1', '2024-01-05', '40.00'), refund], [{ kind: 'deposit', fromRef: 'VC1', toRef: 'D1', amount: '15.00', date: '2024-02-01' }]);
+    const { batchId, row } = await importPackage(p);
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    const ids = await extIds(batchId);
+    const vc = await docOf(ids.get('VC1')!);
+    expect([vc.creditsApplied, vc.balanceDue, vc.billStatus]).toEqual(['15.0000', '25.0000', 'unpaid']);
+    const open = await apOpenItemsAsOf(db, { tenantId: c.tenantId, companyId: c.companyId, asOf: '2024-12-31' });
+    expect(open.map((i) => [i.txnId, new Decimal(i.openExact).abs().toFixed(4)])).toEqual([[ids.get('VC1'), vc.balanceDue]]);
+    expect(summaryOf(row)['links']).toMatchObject({ vendorRefund: 1, deposit: 0 });
+  });
+
+  it('S6: duplicate list ids, a valuation of a non-inventory item, and inventory history with no valuation are refused before the 202', async () => {
+    const p = pkg([je('E1', [ln('A-EXP', '1.00'), ln('A-SALES', '-1.00')])]);
+    p.lists.push(acc('A-EXP', 'Hist Expense Again', 'expense'));
+    expect((await refusedAtCommit(p)).error).toMatchObject({ code: 'IMPORT_DUPLICATE_SOURCE_ID', details: expect.objectContaining({ rowNumber: p.lists.length, part: 'lists', sourceId: 'A-EXP' }) });
+    // A customer and a job share the contact ids.
+    const pj = pkg([je('E1', [ln('A-EXP', '1.00'), ln('A-SALES', '-1.00')])]);
+    pj.lists.push({ kind: 'job', sourceType: 'Customer', sourceId: 'C2', customerRef: 'C1', name: 'Hist Acme:Again', active: true });
+    expect((await refusedAtCommit(pj)).error).toMatchObject({ code: 'IMPORT_DUPLICATE_SOURCE_ID', details: expect.objectContaining({ sourceId: 'C2' }) });
+    const p2: Pkg = { ...pkg([je('E1', [ln('A-EXP', '1.00'), ln('A-SALES', '-1.00')])]), controls: [{ kind: 'inventory_valuation', asOf: '2024-01-10', key: 'I-SVC', quantity: '1', amount: '5.00' }] };
+    expect((await refusedAtCommit(p2, { inventory: true })).error).toMatchObject({ code: 'IMPORT_ITEM_NOT_INVENTORY', details: expect.objectContaining({ rowNumber: 1, part: 'controls', field: 'key' }) });
+    const p3: Pkg = { lists: baseLists(), txns: [bill('B1', '2024-01-10', '10.00'), je('E1', [ln('A-INV', '10.00'), ln('A-EQ', '-10.00')])], links: [], controls: [] };
+    expect((await refusedAtCommit(p3, { inventory: true })).error).toMatchObject({ code: 'IMPORT_VALUATION_REQUIRED' });
+    const p4: Pkg = { lists: baseLists(), txns: [je('E1', [ln('A-INV', '10.00'), ln('A-EQ', '-10.00')])], links: [],
+      controls: [{ kind: 'inventory_valuation', asOf: '2024-01-10', key: 'I-PART', quantity: '1', amount: '10.005' }] };
+    expect((await refusedAtCommit(p4, { inventory: true, status: 400 })).error).toMatchObject({ code: 'AMOUNT_SUBCENT', details: expect.objectContaining({ part: 'controls', rowNumber: 1 }) });
+  });
+
+  it('S7: each row-level refusal names its code and row, and leaves nothing', async () => {
+    const vat = { kind: 'tax_rate', sourceType: 'Item', sourceId: 'TR9', name: 'Hist No Agency', ratePercent: '5', active: true };
+    const cases: Array<[string, Pkg, string, Record<string, unknown>]> = [
+      ['void with an amount', pkg([{ ...inv('I1', '2024-01-05'), voided: true }]), 'IMPORT_VOID_HAS_AMOUNTS', { rowNumber: 1, part: 'txns' }],
+      ['sale row on a journal entry', pkg([{ ...je('E1', [ln('A-EXP', '1.00'), ln('A-STP', '-1.00')]), tax: [{ kind: 'sale', taxItemRef: 'TR1', amount: '1.00' }] }]),
+        'IMPORT_TAX_ROW_KIND', { rowNumber: 1 }],
+      ['paid row that is not the payment', pkg([{ ...je('E1', [ln('A-STP', '18.00'), ln('A-CHK', '-18.00')]), tax: [{ kind: 'paid', taxItemRef: 'TR1', agencyRef: 'AG1', amount: '17.00' }] }]),
+        'IMPORT_TAX_ROWS_MISMATCH', { rowNumber: 1 }],
+      ['tax row with no agency', { ...pkg([txn('I1', 'invoice', 'Invoice', '2024-01-05', { contactRef: 'C1',
+        lines: [ln('A-AR', '105.00'), ln('A-SALES', '-100.00'), ln('A-STP', '-5.00')], tax: [{ kind: 'sale', taxItemRef: 'TR9', amount: '5.00', base: '100.00' }] })]),
+      lists: [...lists(), vat] }, 'IMPORT_TAX_AGENCY_REQUIRED', { field: 'tax.0.agencyRef' }],
+      ['sub-cent tax row', pkg([txn('I1', 'invoice', 'Invoice', '2024-01-05', { contactRef: 'C1',
+        lines: [ln('A-AR', '106.00'), ln('A-SALES', '-100.00'), ln('A-STP', '-6.00')], tax: [{ kind: 'sale', taxItemRef: 'TR1', amount: '6.005', base: '100.00' }] })]),
+      'AMOUNT_SUBCENT', { rowNumber: 1, part: 'txns' }],
+      ['sub-cent link', pkg([inv('I1', '2024-01-05'), pay('P1', '2024-01-06', '100.00')], [{ kind: 'ar', fromRef: 'P1', toRef: 'I1', amount: '10.005', date: '2024-01-06' }]),
+        'AMOUNT_SUBCENT', { rowNumber: 1, part: 'links' }],
+      ['two transactions with one id', pkg([je('E1', [ln('A-EXP', '1.00'), ln('A-SALES', '-1.00')]), je('E1', [ln('A-EXP', '1.00'), ln('A-SALES', '-1.00')])]),
+        'IMPORT_DUPLICATE_SOURCE_ID', { rowNumber: 2 }],
+      ['credit memo with the sign of an invoice', pkg([txn('CM1', 'credit_memo', 'CreditMemo', '2024-01-05', { contactRef: 'C1', lines: [ln('A-AR', '10.00'), ln('A-SALES', '-10.00')] })]),
+        'IMPORT_TYPED_DOC_MISMATCH', { rowNumber: 1 }],
+      ['link to a void', pkg([{ ...inv('I1', '2024-01-05', '0.00'), voided: true }, pay('P1', '2024-01-06', '100.00')], [{ kind: 'ar', fromRef: 'P1', toRef: 'I1', amount: '100.00', date: '2024-01-06' }]),
+        'IMPORT_LINK_VOID_END', { rowNumber: 1, part: 'links' }],
+      ['A/P link dated off its payment', pkg([bill('B1', '2024-01-05', '100.00'), txn('BP1', 'bill_payment', 'BillPaymentCheck', '2024-01-08', {
+        contactRef: 'V1', lines: [ln('A-AP', '100.00'), ln('A-CHK', '-100.00')] })], [{ kind: 'ap', fromRef: 'BP1', toRef: 'B1', amount: '100.00', date: '2024-01-07' }]),
+      'IMPORT_LINK_DATE', { field: 'date' }],
+      ['vendor credit link with no bill payment', pkg([bill('B1', '2024-01-05', '100.00'), vcredit('VC1', '2024-01-05', '40.00')],
+        [{ kind: 'vendor_credit', fromRef: 'VC1', toRef: 'B1', amount: '40.00', date: '2024-01-07' }]), 'IMPORT_LINK_IN_REQUIRED', { field: 'inRef' }],
+      ['vendor credit applied in a customer payment', pkg([bill('B1', '2024-01-05', '100.00'), vcredit('VC1', '2024-01-05', '40.00'), pay('P1', '2024-01-07', '0.00')],
+        [{ kind: 'vendor_credit', fromRef: 'VC1', toRef: 'B1', inRef: 'P1', amount: '40.00', date: '2024-01-07' }]), 'IMPORT_LINK_KIND', { field: 'inRef' }],
+      ['discount on a credit memo', pkg([inv('I1', '2024-01-05'), txn('CM1', 'credit_memo', 'CreditMemo', '2024-01-05', { contactRef: 'C1', lines: [ln('A-AR', '-50.00'), ln('A-SALES', '50.00')] })],
+        [{ kind: 'ar', fromRef: 'CM1', toRef: 'I1', amount: '40.00', discount: '5.00', discountAccountRef: 'A-DISC', date: '2024-01-06' }]), 'IMPORT_LINK_KIND', { field: 'discount' }],
+      ['discount with no account', pkg([inv('I1', '2024-01-05'), txn('P1', 'customer_payment', 'ReceivePayment', '2024-01-06', {
+        contactRef: 'C1', lines: [ln('A-UF', '95.00'), ln('A-DISC', '5.00'), ln('A-AR', '-100.00')] })],
+      [{ kind: 'ar', fromRef: 'P1', toRef: 'I1', amount: '95.00', discount: '5.00', date: '2024-01-06' }]), 'IMPORT_LINK_DISCOUNT_ACCOUNT', { field: 'discountAccountRef' }],
+      ['zero link naming nothing', pkg([inv('I1', '2024-01-05')], [{ kind: 'ar', fromRef: 'P-NOPE', toRef: 'I1', amount: '0.00', date: '2024-01-06' }]),
+        'IMPORT_REF_MISSING', { field: 'fromRef', part: 'links' }],
+    ];
+    for (const [name, p, code, all] of cases) {
+      const { batchId, row } = await importPackage(p);
+      expect(row.status, name).toBe('failed');
+      // The stored batch error: code and row number on top, the rest in details.
+      const { rowNumber, ...details } = all;
+      expect(row.error, name).toMatchObject({ code, ...(rowNumber ? { rowNumber } : {}), details: expect.objectContaining(details) });
+      await expectNothingLeft(batchId);
+    }
+  });
+
+  it('S7: a negative opening stock (quantity and value both negative) posts exactly', async () => {
+    const p: Pkg = { lists: baseLists(), txns: [je('E1', [ln('A-INV', '-20.00'), ln('A-EQ', '20.00')])], links: [],
+      controls: [{ kind: 'inventory_valuation', asOf: '2024-01-10', key: 'I-PART', quantity: '-2', amount: '-20.00' }] };
+    const { batchId, row } = await importPackage(p, { inventory: true });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    const ids = await extIds(batchId);
+    const mv = await db.execute(sql`SELECT SUM(quantity)::text AS q, SUM(value)::text AS v FROM inventory_movements WHERE tenant_id = ${c.tenantId} AND item_id = ${ids.get('I-PART')}::uuid`);
+    const stock = mv.rows[0] as { q: string; v: string };
+    expect([new Decimal(stock.q).toFixed(4), new Decimal(stock.v).toFixed(2)]).toEqual(['-2.0000', '-20.00']);
+    expect(await balanceGaps()).toEqual([]);
+  });
+
+  it('S7: a $0 credit-only bill payment settles its bill with the vendor credit', async () => {
+    const p = pkg([bill('B1', '2024-01-05', '40.00'), vcredit('VC1', '2024-01-06', '40.00'),
+      txn('BP0', 'bill_payment', 'BillPaymentCheck', '2024-01-07', { contactRef: 'V1' })],
+    [{ kind: 'vendor_credit', fromRef: 'VC1', toRef: 'B1', inRef: 'BP0', amount: '40.00', date: '2024-01-07' }]);
+    const { batchId, row } = await importPackage(p);
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    const ids = await extIds(batchId);
+    const b1 = await docOf(ids.get('B1')!);
+    expect([b1.creditsApplied, b1.balanceDue, b1.billStatus]).toEqual(['40.0000', '0.0000', 'paid']);
+    const vc = await docOf(ids.get('VC1')!);
+    expect([vc.balanceDue, vc.billStatus]).toEqual(['0.0000', 'paid']);
+    expect((await docOf(ids.get('BP0')!)).total).toBe('0.0000');
+    expect(await apOpenItemsAsOf(db, { tenantId: c.tenantId, companyId: c.companyId, asOf: '2024-12-31' })).toEqual([]);
+  });
+
+  it('S7: an imported unapplied payment and an unused credit memo apply through the native routes', async () => {
+    const p = pkg([inv('I1', '2024-01-05', '100.00'), pay('P1', '2024-01-06', '60.00'),
+      txn('CM1', 'credit_memo', 'CreditMemo', '2024-01-07', { contactRef: 'C1', lines: [ln('A-AR', '-30.00'), ln('A-SALES', '30.00')] })]);
+    const { batchId, row } = await importPackage(p);
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    const ids = await extIds(batchId);
+    const a = await h.request('POST', `/api/v1/payments/${ids.get('P1')}/apply`, c.token,
+      { date: '2025-01-10', applications: [{ invoiceId: ids.get('I1'), amount: '60.00' }] }, { 'Idempotency-Key': key() });
+    expect(a.status, JSON.stringify(a.json)).toBe(200);
+    const m = await h.request('POST', `/api/v1/credit-memos/${ids.get('CM1')}/apply`, c.token,
+      { date: '2025-01-10', applications: [{ invoiceId: ids.get('I1'), amount: '30.00' }] }, { 'Idempotency-Key': key() });
+    expect(m.status, JSON.stringify(m.json)).toBe(200);
+    const i1 = await docOf(ids.get('I1')!);
+    expect([i1.balanceDue, i1.invoiceStatus]).toEqual(['10.0000', 'partial']);
+    expect((await getCreditMemoRecord(db, c.tenantId, ids.get('CM1')!, c.companyId)).remaining).toBe('0.00');
+    const ar = await arByCustomer('2025-01-31');
+    expect(ar.by.get(ids.get('C1')!)?.toFixed(2)).toBe('10.00');
+  });
+
+  it('M1: journal entry lines on Sales Tax Payable with no tax rows are counted', async () => {
+    const { row } = await importPackage(pkg([je('E1', [ln('A-EXP', '2.00'), ln('A-STP', '-1.00'), ln('A-STP', '-1.00')])]));
+    expect(row.status).toBe('committed');
+    expect(summaryOf(row)['salesTax']).toEqual({ linesWithoutTaxRows: 2 });
+  });
+
+  it('M2: historical posting needs a qbd_sdk job of this company', async () => {
+    const post0 = () => ledger.postTransaction(c.tenantId, { txnType: 'journal_entry', txnDate: '2024-01-10', lines: [] } as never,
+      c.userId, c.companyId, undefined, { historical: true });
+    const batchId = crypto.randomUUID();
+    await expect(runAsImportJob({ tenantId: c.tenantId, companyId: c.companyId, batchId }, post0)).rejects.toMatchObject({ code: 'IMPORT_HISTORICAL_OUTSIDE_BATCH' });
+    await expect(runAsImportJob({ tenantId: c.tenantId, companyId: c.companyId, batchId, kind: 'single' }, post0)).rejects.toMatchObject({ code: 'IMPORT_HISTORICAL_OUTSIDE_BATCH' });
+    await expect(runAsImportJob({ tenantId: c.tenantId, companyId: crypto.randomUUID(), batchId, kind: 'qbd_sdk' }, post0)).rejects.toMatchObject({ code: 'IMPORT_HISTORICAL_OUTSIDE_BATCH' });
+  });
+
+  it('M4: a line rate with more than 4 places is refused at stage', async () => {
+    const b = await createSdk();
+    const part = { type: 'txns', rows: [je('E1', [ln('A-SALES', '-1.00', { itemRef: 'I-SVC', qty: '3', rate: '0.33333' }), ln('A-AR', '1.00', { contactRef: 'C1' })])] };
+    const r = await post(`/batches/${b}/stage`, { seq: 0, sha256: crypto.createHash('sha256').update(JSON.stringify(part)).digest('hex'), part });
+    expect([r.status, r.json['error']?.code, r.json['error']?.details?.errors?.[0]?.path]).toEqual([422, 'IMPORT_STAGE_ROW_INVALID', 'lines.0.rate']);
+  });
+
+  it('M4: paid_at is the date of the last application', async () => {
+    const p = pkg([inv('I1', '2024-01-05'), pay('P1', '2024-01-06', '40.00'), pay('P2', '2024-02-09', '60.00')],
+      [{ kind: 'ar', fromRef: 'P1', toRef: 'I1', amount: '40.00', date: '2024-01-06' }, { kind: 'ar', fromRef: 'P2', toRef: 'I1', amount: '60.00', date: '2024-02-09' }]);
+    const { batchId } = await importPackage(p);
+    const i1 = await docOf((await extIds(batchId)).get('I1')!);
+    expect([i1.invoiceStatus, i1.paidAt?.toISOString().slice(0, 10)]).toEqual(['paid', '2024-02-09']);
+  });
+
+  it('DELETE refuses another batch kind and a committing package', async () => {
+    const [single] = await db.insert(importBatches).values({ tenantId: c.tenantId, companyId: c.companyId, sourceSystem: 'quickbooks_desktop', kind: 'single' }).returning();
+    const r = await h.request('DELETE', `/api/v1/imports/batches/${single!.id}`, c.token);
+    expect([r.status, r.json['error']?.code]).toEqual([409, 'IMPORT_BATCH_KIND_MISMATCH']);
+    const b = await createSdk();
+    await db.update(importBatches).set({ status: 'committing' }).where(eq(importBatches.id, b));
+    const r2 = await h.request('DELETE', `/api/v1/imports/batches/${b}`, c.token);
+    expect([r2.status, r2.json['error']?.code]).toEqual([409, 'IMPORT_BATCH_NOT_DRAFT']);
+    await db.update(importBatches).set({ status: 'failed' }).where(eq(importBatches.id, b));
+  });
 });
 
 describe.runIf(process.env['IMPORT_PERF'] === '1')('historical posting performance (U-276, IMPORT_PERF=1)', () => {

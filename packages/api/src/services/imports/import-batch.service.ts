@@ -45,7 +45,7 @@ import {
 } from './import-undo.service.js';
 import { runAsImportJob, setStaleImportSettler } from './import-fence.js';
 import { assertScopeNotCommitted } from './import-external-ids.service.js';
-import { commitHistoricalPackage, packageFacts, assertTxnCap } from './import-historical.service.js';
+import { commitHistoricalPackage, packageFacts, assertTxnCap, checkPackageRows } from './import-historical.service.js';
 import {
   sortSessionsForCommit, commitSessionInBatch, assertNotAlreadyCommitted, assertNoCommittedOverlap,
   toSessionDto, newBatchShared, batchSharedResult, loadParsedRows, assertValuationNotNeeded, type BatchPriorValues,
@@ -334,7 +334,8 @@ async function assertInventoryReady(tenantId: string, companyId: string, session
 /**
  * U-276: a staged package's refusals before the 202 (the job checks the cap
  * again): 400 IMPORT_BATCH_EMPTY when nothing was staged; 422
- * IMPORT_TOO_MANY_TRANSACTIONS above the cap; with inventory parts or a
+ * IMPORT_TOO_MANY_TRANSACTIONS above the cap; the list and control refusals
+ * of checkPackageRows (review S6), naming the row; with inventory parts or a
  * valuation, 409 IMPORT_INVENTORY_OFF while company inventory is off, and 409
  * INVENTORY_PERIOD_CLOSED when the opening stock date (the package's last
  * date) is on or before the closing date (no password lifts it).
@@ -344,6 +345,8 @@ async function assertPackageReady(tenantId: string, companyId: string, sessions:
   if (!pkg || pkg.rowCount === 0) throw AppError.badRequest('Nothing was staged for this import.', 'IMPORT_BATCH_EMPTY');
   const facts = await packageFacts(db, pkg.id);
   assertTxnCap(facts.txns);
+  // Review S6: the list and control refusals, named by row, before the 202 (the job runs them again).
+  await checkPackageRows(db, pkg.id, pkg.dateTo);
   if (!facts.inventoryParts && !facts.valuation) return;
   const [co] = await db.select({ on: companies.inventoryEnabled, lockDate: companies.lockDate }).from(companies)
     .where(and(eq(companies.tenantId, tenantId), eq(companies.id, companyId)));
@@ -1174,16 +1177,19 @@ export async function runCommitJob(req: CommitRequest): Promise<Record<string, I
     for (const s of posting) {
       currentSession = s.id;
       setProgress(batchId, s.kind, done, posting.length);
+      const pkg = s.kind === QBD_SDK_PACKAGE_KIND;
       const sessionCtx = {
         tx, tenantId, companyId, userId, batchId, priorValues, shared,
-        progress: (step: string, d: number, t: number) => setProgress(batchId, `${step} ${d}/${t}`, d, t),
+        // A package reports its own steps' counts (U-276); a file session keeps the batch's session count.
+        progress: (step: string, d: number, t: number) => setProgress(batchId, `${step} ${d}/${t}`, pkg ? d : done, pkg ? t : posting.length),
       };
-      // U-276 (imports-historical-v1): the staged package posts as history.
-      const r = s.kind === QBD_SDK_PACKAGE_KIND
-        ? await commitHistoricalPackage(sessionCtx, {
+      // U-276 (imports-historical-v1): the staged package posts as history, under a job marker that carries the
+      // batch kind (the ledger's historical mode takes only a qbd_sdk job of the company).
+      const r = pkg
+        ? await runAsImportJob({ tenantId, companyId, batchId, kind: b.kind }, () => commitHistoricalPackage(sessionCtx, {
           sessionId: s.id, sourceSystem: b.sourceSystem, sourceScope: options.sourceScope ?? '', lastDate: s.dateTo,
           ...(options.accountMap ? { accountMap: options.accountMap } : {}),
-        })
+        }))
         : await commitSessionInBatch(sessionCtx, s);
       results[s.id] = r;
       const now = new Date();
