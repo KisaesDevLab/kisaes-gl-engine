@@ -25,21 +25,31 @@ import {
   userTenantAccess,
   accounts,
   contacts,
+  reconciliationLines,
 } from '../db/schema/index.js';
 import * as accountsService from './accounts.service.js';
 import * as ledger from './ledger.service.js';
 import { seedDefaultsForNewTenant as seedFeatureFlags } from './feature-flags.service.js';
 import * as invoiceService from './invoice.service.js';
 import * as paymentService from './payment.service.js';
+import * as depositService from './deposit.service.js';
 import * as billService from './bill.service.js';
 import * as vendorCreditService from './vendor-credit.service.js';
 import * as billPaymentService from './bill-payment.service.js';
+import * as checkService from './check.service.js';
+import * as reconciliationService from './reconciliation.service.js';
 
 export interface DemoTenantOptions {
   tenantName?: string;
   slug?: string;
   /** Logger for progress updates. Defaults to console.log. */
   log?: (line: string) => void;
+  /**
+   * The last month of demo activity, 'YYYY-MM'. Default: the month before
+   * the current one, so the demo always looks recent (dashboard charts,
+   * "last 90 days", aging) and nothing is dated in the future.
+   */
+  anchorMonth?: string;
 }
 
 export interface DemoTenantResult {
@@ -65,9 +75,13 @@ export interface DemoTenantResult {
 const DEFAULT_TENANT_NAME = 'Demo Bookkeeping Co';
 const DEFAULT_SLUG = 'demo-co';
 
+interface DemoAddress { line1: string; city: string; state: string; zip: string }
+
 interface VendorSeed {
   displayName: string;
   email: string;
+  /** Made-up mailing address: checks and invoices print it. */
+  address: DemoAddress;
   defaultPaymentTerms?: string;
   is1099Eligible?: boolean;
 }
@@ -76,15 +90,16 @@ interface VendorSeed {
 // flow (rent, utilities, telco, insurance, office supplies). Vendors 5–8 are
 // AP-flow vendors that get billed via the bills/pay-bills workflow.
 const VENDOR_DATA: VendorSeed[] = [
-  { displayName: 'City Power & Light', email: 'billing@citypower.example.com' },
-  { displayName: 'Office Depot Supply', email: 'accounts@officedepot.example.com' },
-  { displayName: 'AT&T Business', email: 'commercial@att.example.com' },
-  { displayName: 'Commercial Insurance Group', email: 'policy@cig.example.com' },
-  { displayName: 'Downtown Office Lease LLC', email: 'rent@downtownlease.example.com' },
-  { displayName: 'TechWorks IT Solutions', email: 'ar@techworks.example.com', defaultPaymentTerms: 'net_30', is1099Eligible: true },
-  { displayName: 'Crawford Legal LLP', email: 'billing@crawfordlegal.example.com', defaultPaymentTerms: 'net_15', is1099Eligible: true },
-  { displayName: 'BrightAds Marketing', email: 'accounts@brightads.example.com', defaultPaymentTerms: 'net_30', is1099Eligible: true },
-  { displayName: 'Cloudbase Software Inc', email: 'billing@cloudbase.example.com', defaultPaymentTerms: 'net_30' },
+  { displayName: 'City Power & Light', email: 'billing@citypower.example.com', address: { line1: '400 Grid Avenue', city: 'Springfield', state: 'IL', zip: '62701' } },
+  // Made-up names only: demo screens end up in docs and videos.
+  { displayName: 'Summit Office Supply', email: 'accounts@summitoffice.example.com', address: { line1: '88 Summit Parkway', city: 'Springfield', state: 'IL', zip: '62703' } },
+  { displayName: 'Lakeside Telecom', email: 'billing@lakesidetelecom.example.com', address: { line1: '1200 Lakeshore Drive, Suite 300', city: 'Springfield', state: 'IL', zip: '62704' } },
+  { displayName: 'Commercial Insurance Group', email: 'policy@cig.example.com', address: { line1: '55 Underwriter Plaza', city: 'Peoria', state: 'IL', zip: '61602' } },
+  { displayName: 'Downtown Office Lease LLC', email: 'rent@downtownlease.example.com', address: { line1: '10 Commerce Street', city: 'Springfield', state: 'IL', zip: '62701' } },
+  { displayName: 'TechWorks IT Solutions', email: 'ar@techworks.example.com', address: { line1: '742 Circuit Lane', city: 'Champaign', state: 'IL', zip: '61820' }, defaultPaymentTerms: 'net_30', is1099Eligible: true },
+  { displayName: 'Crawford Legal LLP', email: 'billing@crawfordlegal.example.com', address: { line1: '19 Courthouse Square, Floor 4', city: 'Springfield', state: 'IL', zip: '62701' }, defaultPaymentTerms: 'net_15', is1099Eligible: true },
+  { displayName: 'BrightAds Marketing', email: 'accounts@brightads.example.com', address: { line1: '2300 Market Street', city: 'Peoria', state: 'IL', zip: '61602' }, defaultPaymentTerms: 'net_30', is1099Eligible: true },
+  { displayName: 'Cloudbase Software Inc', email: 'billing@cloudbase.example.com', address: { line1: '500 Server Way', city: 'Bloomington', state: 'IL', zip: '61701' }, defaultPaymentTerms: 'net_30' },
 ];
 
 // Deterministic LCG — same call order produces the same demo data every run.
@@ -102,6 +117,41 @@ function dateStr(year: number, month: number, day: number): string {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
+// The demo data is written for January 2025 through April 2026, with
+// "today" on 2026-04-06. It is moved forward by whole months so that its
+// last month is the anchor month.
+const BASE_LAST_MONTH = '2026-04';
+const BASE_TODAY = '2026-04-06';
+
+function monthIndex(ym: string): number {
+  const [y, m] = ym.split('-').map(Number);
+  return y! * 12 + (m! - 1);
+}
+
+/** Months to move the demo forward for this anchor (never backwards). */
+export function demoMonthOffset(anchorMonth?: string, now: Date = new Date()): number {
+  const anchor = anchorMonth ?? (() => {
+    const prev = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+    return `${prev.getUTCFullYear()}-${String(prev.getUTCMonth() + 1).padStart(2, '0')}`;
+  })();
+  return Math.max(0, monthIndex(anchor) - monthIndex(BASE_LAST_MONTH));
+}
+
+/**
+ * An ISO date moved forward by whole months. A month-end date stays at
+ * month end (payroll on the 28th of February moves to the 31st of March);
+ * other days are clamped to the target month's length.
+ */
+export function shiftIsoDate(iso: string, months: number): string {
+  if (months === 0) return iso;
+  const [y, m, d] = iso.split('-').map(Number);
+  const daysIn = (yy: number, mm: number) => new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+  const idx = y! * 12 + (m! - 1) + months;
+  const ny = Math.floor(idx / 12), nm = (idx % 12) + 1;
+  const day = d! === daysIn(y!, m!) ? daysIn(ny, nm) : Math.min(d!, daysIn(ny, nm));
+  return dateStr(ny, nm, day);
+}
+
 export async function createDemoTenant(
   adminUserId: string,
   options: DemoTenantOptions = {},
@@ -109,6 +159,15 @@ export async function createDemoTenant(
   const tenantName = options.tenantName ?? DEFAULT_TENANT_NAME;
   const slug = options.slug ?? DEFAULT_SLUG;
   const log = options.log ?? ((line: string) => console.log(line));
+  const monthShift = demoMonthOffset(options.anchorMonth);
+  const shift = (iso: string) => shiftIsoDate(iso, monthShift);
+  const onDay = (year: number, month: number, d: number): string => shift(dateStr(year, month, d));
+  // The month a description names, after the shift: "11/2026", "2026-11".
+  const shownMonth = (year: number, month: number) => {
+    const iso = onDay(year, month, 1);
+    return { y: Number(iso.slice(0, 4)), m: Number(iso.slice(5, 7)), ym: iso.slice(0, 7) };
+  };
+  const demoToday = shift(BASE_TODAY);
 
   const rand = createRng(1);
   const pick = <T>(arr: T[]): T => arr[Math.floor(rand() * arr.length)]!;
@@ -237,19 +296,23 @@ export async function createDemoTenant(
   };
   const checkingAcct = byTag('cash_on_hand');
   const paymentsClearingAcct = byTag('payments_clearing');
-  const revenueAccts = allAccounts.filter((a) => a.accountType === 'revenue' && !a.isSystem);
+  // Sales go to income accounts, never a contra account: the default chart's
+  // "Refunds & Discounts" took a third of the demo's sales, so November's
+  // P&L showed refunds as income.
+  const revenueAccts = allAccounts.filter((a) => a.accountType === 'revenue' && !a.isSystem
+    && !/refund|discount|return|allowance/i.test(a.name));
   const expenseAccts = allAccounts.filter((a) => a.accountType === 'expense' && !a.isSystem);
   if (revenueAccts.length === 0) throw new Error('No revenue accounts in COA');
   if (expenseAccts.length === 0) throw new Error('No expense accounts in COA');
 
   // ── 4. Contacts ───────────────────────────────────────────────
   const customerData = [
-    { displayName: 'Acme Corporation', email: 'ap@acme.example.com' },
-    { displayName: 'Global Industries Inc', email: 'billing@global.example.com' },
-    { displayName: 'Smith & Associates', email: 'office@smithassoc.example.com' },
-    { displayName: 'Tech Solutions LLC', email: 'accounts@techsol.example.com' },
-    { displayName: 'Metro Design Studio', email: 'contact@metrodesign.example.com' },
-    { displayName: 'Sunrise Consulting', email: 'hello@sunrise.example.com' },
+    { displayName: 'Acme Corporation', email: 'ap@acme.example.com', address: { line1: '1 Industrial Way', city: 'Springfield', state: 'IL', zip: '62702' } },
+    { displayName: 'Global Industries Inc', email: 'billing@global.example.com', address: { line1: '3100 Harbor Boulevard', city: 'Peoria', state: 'IL', zip: '61603' } },
+    { displayName: 'Smith & Associates', email: 'office@smithassoc.example.com', address: { line1: '230 Oak Street', city: 'Springfield', state: 'IL', zip: '62704' } },
+    { displayName: 'Tech Solutions LLC', email: 'accounts@techsol.example.com', address: { line1: '900 Innovation Drive', city: 'Champaign', state: 'IL', zip: '61820' } },
+    { displayName: 'Metro Design Studio', email: 'contact@metrodesign.example.com', address: { line1: '45 Gallery Row', city: 'Peoria', state: 'IL', zip: '61602' } },
+    { displayName: 'Sunrise Consulting', email: 'hello@sunrise.example.com', address: { line1: '12 Daybreak Court', city: 'Bloomington', state: 'IL', zip: '61701' } },
   ];
   const vendorData = VENDOR_DATA;
 
@@ -260,6 +323,10 @@ export async function createDemoTenant(
       displayName: c.displayName,
       contactType: 'customer',
       email: c.email,
+      billingLine1: c.address.line1,
+      billingCity: c.address.city,
+      billingState: c.address.state,
+      billingZip: c.address.zip,
       isActive: true,
     }).returning();
     if (row) customers.push({ id: row.id, displayName: row.displayName });
@@ -271,6 +338,10 @@ export async function createDemoTenant(
       displayName: v.displayName,
       contactType: 'vendor',
       email: v.email,
+      billingLine1: v.address.line1,
+      billingCity: v.address.city,
+      billingState: v.address.state,
+      billingZip: v.address.zip,
       isActive: true,
       defaultPaymentTerms: v.defaultPaymentTerms || null,
       is1099Eligible: v.is1099Eligible || false,
@@ -301,23 +372,23 @@ export async function createDemoTenant(
   const insuranceIdx = Math.max(0, expenseAccts.findIndex((a) => /insurance/i.test(a.name)));
 
   for (const { year, month } of months) {
-    plans.push({ kind: 'rent', date: dateStr(year, month, 1), amount: '2500.00' });
+    plans.push({ kind: 'rent', date: onDay(year, month, 1), amount: '2500.00' });
 
     plans.push({
       kind: 'expense',
-      date: dateStr(year, month, 15),
+      date: onDay(year, month, 15),
       vendorIdx: 0,
       amount: money(180, 260),
-      description: `Electricity - ${month}/${year}`,
+      description: `Electricity - ${shownMonth(year, month).m}/${shownMonth(year, month).y}`,
       accountIdx: utilIdx,
     });
 
     plans.push({
       kind: 'expense',
-      date: dateStr(year, month, 10),
+      date: onDay(year, month, 10),
       vendorIdx: 2,
       amount: money(85, 95),
-      description: `Internet service - ${month}/${year}`,
+      description: `Internet service - ${shownMonth(year, month).m}/${shownMonth(year, month).y}`,
       accountIdx: phoneIdx,
     });
 
@@ -326,7 +397,7 @@ export async function createDemoTenant(
       const day = 2 + Math.floor(rand() * 27);
       plans.push({
         kind: 'invoice',
-        date: dateStr(year, month, day),
+        date: onDay(year, month, day),
         customerIdx: Math.floor(rand() * customers.length),
         amount: money(800, 6500),
         description: pick([
@@ -347,7 +418,7 @@ export async function createDemoTenant(
       const day = 5 + Math.floor(rand() * 24);
       plans.push({
         kind: 'cash_sale',
-        date: dateStr(year, month, day),
+        date: onDay(year, month, day),
         customerIdx: Math.floor(rand() * customers.length),
         amount: money(150, 900),
         description: 'Over-the-counter sale',
@@ -355,14 +426,14 @@ export async function createDemoTenant(
       });
     }
 
-    plans.push({ kind: 'payroll', date: dateStr(year, month, 15), amount: '4250.00' });
+    plans.push({ kind: 'payroll', date: onDay(year, month, 15), amount: '4250.00' });
     const lastDay = new Date(year, month, 0).getDate();
-    plans.push({ kind: 'payroll', date: dateStr(year, month, lastDay), amount: '4250.00' });
+    plans.push({ kind: 'payroll', date: onDay(year, month, lastDay), amount: '4250.00' });
 
     if (rand() > 0.3) {
       plans.push({
         kind: 'expense',
-        date: dateStr(year, month, 8 + Math.floor(rand() * 20)),
+        date: onDay(year, month, 8 + Math.floor(rand() * 20)),
         vendorIdx: 1,
         amount: money(40, 220),
         description: 'Office supplies',
@@ -373,10 +444,10 @@ export async function createDemoTenant(
     if (month % 3 === 1) {
       plans.push({
         kind: 'expense',
-        date: dateStr(year, month, 5),
+        date: onDay(year, month, 5),
         vendorIdx: 3,
         amount: '850.00',
-        description: `Business insurance premium - Q${Math.ceil(month / 3)} ${year}`,
+        description: 'Quarterly business insurance premium',
         accountIdx: insuranceIdx,
       });
     }
@@ -401,6 +472,25 @@ export async function createDemoTenant(
 
   type Invoice = { id: string; total: number; contactId: string; date: string };
   const createdInvoices: Invoice[] = [];
+
+  // The owner opens the business account with capital on the first day, so
+  // Cash never runs negative (it went to -$73,000 without it) and every
+  // month-end reconciliation below has a real balance to agree to.
+  const ownerCapital = allAccounts.find((a) => a.accountType === 'equity' && /owner'?s capital|owner contribution/i.test(a.name))
+    ?? allAccounts.find((a) => a.accountType === 'equity' && !a.systemTag);
+  if (ownerCapital) {
+    await ledger.postTransaction(tenant.id, {
+      txnType: 'journal_entry',
+      txnDate: onDay(months[0]!.year, months[0]!.month, 1),
+      memo: 'Owner capital contribution to open the business account',
+      total: '120000.00',
+      lines: [
+        { accountId: checkingAcct.id, debit: '120000.00', credit: '0' },
+        { accountId: ownerCapital.id, debit: '0', credit: '120000.00' },
+      ],
+    }, undefined, demoCompanyId);
+    counts.journalEntries++;
+  }
 
   for (const plan of plans) {
     try {
@@ -496,17 +586,21 @@ export async function createDemoTenant(
   // ── 7. Pay most invoices (leave the newest ones open for AR aging) ──
   for (const inv of createdInvoices) {
     const ageInDays = Math.floor(
-      (Date.parse('2026-04-06') - Date.parse(inv.date)) / (86400 * 1000),
+      (Date.parse(demoToday) - Date.parse(inv.date)) / (86400 * 1000),
     );
     if (ageInDays < 20 && rand() < 0.6) continue;
 
     try {
       const paymentDate = new Date(Date.parse(inv.date) + (5 + Math.floor(rand() * 20)) * 86400 * 1000);
-      const today = new Date('2026-04-06');
+      const today = new Date(demoToday);
       if (paymentDate > today) paymentDate.setTime(today.getTime());
       const paymentDateStr = paymentDate.toISOString().split('T')[0]!;
       const partial = rand() < 0.15;
       const amount = (partial ? inv.total / 2 : inv.total).toFixed(2);
+      // An invoice dated after the demo's "today" stays open: paying it on
+      // "today" put the payment before the invoice. (Skipped after the
+      // draws above, so the rest of the demo data is unchanged.)
+      if (inv.date > demoToday) continue;
 
       await paymentService.receivePayment(
         tenant.id,
@@ -528,32 +622,31 @@ export async function createDemoTenant(
   }
 
   // ── 8. Monthly bank deposits sweeping Payments Clearing → Checking ──
-  for (const { year, month } of months) {
-    const depositDate = dateStr(year, month, 28);
-    const result = await db.execute(sql`
-      SELECT COALESCE(SUM(debit) - SUM(credit), 0) AS balance
-      FROM journal_lines
-      WHERE tenant_id = ${tenant.id}
-        AND account_id = ${paymentsClearingAcct.id}
-        AND transaction_id IN (
-          SELECT id FROM transactions
-          WHERE tenant_id = ${tenant.id} AND txn_date <= ${depositDate} AND status = 'posted'
-        )
-    `);
-    const bal = parseFloat((result.rows[0] as { balance: string } | undefined)?.balance || '0');
-    if (bal <= 0) continue;
-    const depositAmount = (bal * (0.85 + rand() * 0.1)).toFixed(2);
-
+  //
+  // Each month-end deposit goes through the Bank Deposit path and deposits
+  // the actual items waiting in Payments Clearing (payments and cash sales
+  // dated through the 28th), so Bank Deposit and the Payments Clearing
+  // register agree. (It used to post a plain journal entry for a random
+  // share of the balance, so Bank Deposit listed every payment ever
+  // received as still waiting.) The last month is left undeposited, so the
+  // demo has something to deposit.
+  for (const [i, { year, month }] of months.entries()) {
+    if (i === months.length - 1) break;
+    const depositDate = onDay(year, month, 28);
+    rand(); // kept: one draw per month, so the rest of the demo data is unchanged
+    const pending = await paymentService.listPendingDepositItems(tenant.id, { companyId: demoCompanyId, to: depositDate });
+    if (pending.length === 0) continue;
     try {
-      await ledger.postTransaction(tenant.id, {
-        txnType: 'deposit',
+      await depositService.createDeposit(tenant.id, {
         txnDate: depositDate,
-        memo: `Month-end bank deposit - ${year}-${String(month).padStart(2, '0')}`,
-        total: depositAmount,
-        lines: [
-          { accountId: checkingAcct.id, debit: depositAmount, credit: '0' },
-          { accountId: paymentsClearingAcct.id, debit: '0', credit: depositAmount },
-        ],
+        depositToAccountId: checkingAcct.id,
+        memo: `Month-end bank deposit - ${shownMonth(year, month).ym}`,
+        lines: pending.map((item) => ({
+          accountId: paymentsClearingAcct.id,
+          amount: item.amount,
+          contactId: item.contactId,
+          sourceTransactionId: item.transactionId,
+        })),
       }, undefined, demoCompanyId);
       counts.deposits++;
     } catch (err) {
@@ -562,7 +655,16 @@ export async function createDemoTenant(
   }
 
   // ── 9. Transfers to savings ───────────────────────────────────
-  const savingsAcct = allAccounts.find((a) => a.accountNumber === '10120');
+  // The default chart has no savings account, so the demo adds one
+  // (before, this step looked for 10120 and silently did nothing).
+  let savingsAcct: { id: string } | undefined = allAccounts.find((a) => a.accountNumber === '10120');
+  if (!savingsAcct) {
+    try {
+      savingsAcct = await accountsService.create(tenant.id, { accountNumber: '10120', name: 'Savings', accountType: 'asset', detailType: 'bank' });
+    } catch (err) {
+      log(`  ✗ Could not add the savings account: ${(err as Error).message}`);
+    }
+  }
   if (savingsAcct) {
     for (const [year, month, amt] of [
       [2025, 3, '5000.00'],
@@ -572,7 +674,7 @@ export async function createDemoTenant(
       try {
         await ledger.postTransaction(tenant.id, {
           txnType: 'transfer',
-          txnDate: dateStr(year, month, 20),
+          txnDate: onDay(year, month, 20),
           memo: 'Transfer to savings',
           total: amt,
           lines: [
@@ -598,7 +700,45 @@ export async function createDemoTenant(
   //   - A few bills are left open: some current, some overdue
   //   - Two vendor credits — one applied during a payment, one still
   //     available — so the AP aging report shows credit balances too
-  await seedAccountsPayable(tenant.id, vendors, expenseAccts, checkingAcct, counts, log, demoCompanyId);
+  await seedAccountsPayable(tenant.id, vendors, expenseAccts, checkingAcct, counts, log, demoCompanyId, shift);
+
+  // Checks paid before the demo's last month were printed long ago. Print
+  // them in date order (numbers from the company's check counter) so Print
+  // Checks queues only the recent ones, as on a real install.
+  const lastMonth = demoToday.slice(0, 7);
+  const queued = await checkService.getPrintQueue(tenant.id, checkingAcct.id, demoCompanyId);
+  const printed = queued
+    .filter((q) => String(q.txnDate).slice(0, 7) < lastMonth)
+    .sort((x, y) => String(x.txnDate).localeCompare(String(y.txnDate)));
+  if (printed.length > 0 && demoCompanyId) {
+    const first = await checkService.peekNextCheckNumber(db, tenant.id, checkingAcct.id, demoCompanyId);
+    await checkService.printChecks(tenant.id, checkingAcct.id, printed.map((q) => q.id), first, 'voucher', undefined, undefined, demoCompanyId);
+    log(`Printed ${printed.length} older checks (from #${first})`);
+  }
+
+  // Cash is reconciled at every month end before the last month, as a kept
+  // set of books would be: the statement balance is the books' balance that
+  // day and every line through it clears. Last month is left to reconcile.
+  const firstMonth = shownMonth(months[0]!.year, months[0]!.month).ym;
+  let reconciled = 0;
+  for (let ym = firstMonth; ym < lastMonth; ym = shiftIsoDate(`${ym}-01`, 1).slice(0, 7)) {
+    // Day 0 of the next month is this month's last day.
+    const endDate = new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0)).toISOString().slice(0, 10);
+    const bookRes = await db.execute(sql`
+      SELECT COALESCE(SUM(jl.debit - jl.credit), 0)::numeric(19,2)::text AS bal
+      FROM journal_lines jl JOIN transactions t ON t.id = jl.transaction_id
+      WHERE jl.tenant_id = ${tenant.id} AND jl.account_id = ${checkingAcct.id}
+        AND t.status = 'posted' AND t.txn_date <= ${endDate}`);
+    const endBalance = (bookRes.rows[0] as { bal: string }).bal;
+    const recon = await reconciliationService.start(tenant.id, checkingAcct.id, endDate, endBalance, { companyId: demoCompanyId });
+    const lines = await db.select({ journalLineId: reconciliationLines.journalLineId }).from(reconciliationLines)
+      .where(eq(reconciliationLines.reconciliationId, recon.id));
+    await reconciliationService.updateLines(tenant.id, recon.id,
+      lines.map((l) => ({ journalLineId: l.journalLineId, isCleared: true })), demoCompanyId);
+    await reconciliationService.complete(tenant.id, recon.id, undefined, demoCompanyId);
+    reconciled++;
+  }
+  log(`Reconciled Cash for ${reconciled} months, through the month before ${lastMonth}`);
 
   counts.total =
     counts.invoices +
@@ -658,6 +798,10 @@ async function ensureApVendors(
         displayName: v.displayName,
         contactType: 'vendor',
         email: v.email,
+        billingLine1: v.address.line1,
+        billingCity: v.address.city,
+        billingState: v.address.state,
+        billingZip: v.address.zip,
         isActive: true,
         defaultPaymentTerms: v.defaultPaymentTerms || null,
         is1099Eligible: v.is1099Eligible || false,
@@ -693,6 +837,8 @@ async function seedAccountsPayable(
   counts: { bills: number; vendorCredits: number; billPayments: number },
   log: (line: string) => void,
   companyId?: string,
+  // Moves the written-in 2025-2026 dates forward (see shiftIsoDate).
+  shift: (iso: string) => string = (iso) => iso,
 ) {
   // Vendor lookup — relies on the order in vendorData. The first 5 vendors
   // (utility, office supply, telco, insurance, landlord) are still owned by
@@ -754,8 +900,8 @@ async function seedAccountsPayable(
     },
     {
       date: '2025-03-18', vendor: marketingVendor, accountId: marketingAcct.id,
-      amount: '3850.00', description: 'Q1 digital ad campaign',
-      vendorInvoiceNumber: 'BA-Q1-2025', paymentTerms: 'net_30',
+      amount: '3850.00', description: 'Digital ad campaign',
+      vendorInvoiceNumber: 'BA-25031', paymentTerms: 'net_30',
       pay: { after: 18, method: 'ach' },
     },
     {
@@ -876,6 +1022,8 @@ async function seedAccountsPayable(
     },
   ];
 
+  for (const spec of billSpecs) spec.date = shift(spec.date);
+
   // ── Create the bills ──────────────────────────────────────────
   type CreatedBill = {
     id: string;
@@ -916,7 +1064,7 @@ async function seedAccountsPayable(
   try {
     const techCredit = await vendorCreditService.createVendorCredit(tenantId, {
       contactId: techVendor.id,
-      txnDate: '2025-08-15',
+      txnDate: shift('2025-08-15'),
       memo: 'Returned defective workstation',
       lines: [{ accountId: itAcct.id, amount: '375.00', description: 'Returned defective workstation' }],
     }, undefined, companyId);
@@ -929,8 +1077,8 @@ async function seedAccountsPayable(
   try {
     await vendorCreditService.createVendorCredit(tenantId, {
       contactId: marketingVendor.id,
-      txnDate: '2026-03-15',
-      memo: 'Q1 spend over-billing - partial refund',
+      txnDate: shift('2026-03-15'),
+      memo: 'Ad spend over-billing - partial refund',
       lines: [{ accountId: marketingAcct.id, amount: '250.00', description: 'Pricing adjustment' }],
     }, undefined, companyId);
     counts.vendorCredits++;
@@ -1011,7 +1159,9 @@ async function seedAccountsPayable(
         printLater: group.method === 'check',
         bills: group.bills,
         credits,
-      });
+      // The company, as for the bills: without it the payments have no
+      // company and company-scoped reports (Balance Sheet, AP) leave them out.
+      }, undefined, companyId);
       counts.billPayments++;
     } catch (err) {
       log(`  ✗ Failed bill payment on ${group.txnDate}: ${(err as Error).message}`);
