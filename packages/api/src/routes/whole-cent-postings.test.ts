@@ -450,4 +450,65 @@ describe('server mode keeps stored sub-cent amounts; new ones stay refused', () 
     const desktop = await call('PUT', `/api/v1/bills/${bill.id}`, body('10.005', 'again'));
     expect([desktop.status, desktop.json['error']?.code]).toEqual([400, 'AMOUNT_SUBCENT']);
   });
+
+  /** A bill written before U-303: 100.005, open in full (seeded directly, as old data would be). */
+  async function legacyBill(): Promise<string> {
+    const billService = await import('../services/bill.service.js');
+    const bill = await billService.createBill(tenantId, { contactId: ids.vendor, txnDate: '2026-07-08', lines: [{ accountId: ids.expense, amount: '100.00' }] } as never, ownerId, companyId);
+    await q(`UPDATE journal_lines SET debit = CASE WHEN debit > 0 THEN 100.005 ELSE 0 END, credit = CASE WHEN credit > 0 THEN 100.005 ELSE 0 END
+      WHERE transaction_id = $1`, [bill.id]);
+    await q('UPDATE transactions SET total = 100.005, subtotal = 100.005, balance_due = 100.005 WHERE id = $1', [bill.id]);
+    await rebalance();
+    return bill.id;
+  }
+  const billState = async (id: string) => (await q<{ b: string; s: string }>(
+    'SELECT balance_due::text AS b, bill_status AS s FROM transactions WHERE id = $1', [id]))[0]!;
+  const pay = (billId: string, amount: string, extra: Record<string, unknown> = {}) => call('POST', '/api/v1/bill-payments', {
+    bankAccountId: ids.bank, txnDate: '2026-07-20', method: 'ach', printLater: false, bills: [{ billId, amount }], ...extra,
+  });
+  const unbalanced = async () => (await q<{ n: number }>(`SELECT count(*)::int AS n FROM (SELECT transaction_id FROM journal_lines jl
+    JOIN transactions t ON t.id = jl.transaction_id WHERE t.tenant_id = $1 GROUP BY transaction_id HAVING sum(debit) <> sum(credit)) x`, [tenantId]))[0]!.n;
+
+  it('paying a legacy sub-cent bill: the last fraction is written off to the discount account and the bill closes', async () => {
+    const billId = await legacyBill();
+    await serverRule(async () => {
+      // A partial payment leaves more than a cent: nothing is written off.
+      const part = await pay(billId, '50.00');
+      expect(part.status, JSON.stringify(part.json)).toBe(201);
+      expect((await billState(billId)).b).toBe('50.0050');
+
+      // The rest in whole cents leaves 0.005: it needs an account to go to.
+      const noAccount = await pay(billId, '50.00');
+      expect([noAccount.status, noAccount.json['error']?.code]).toEqual([400, 'DISCOUNT_ACCOUNT_REQUIRED']);
+      expect(String(noAccount.json['error']?.message)).toMatch(/fraction of a cent/);
+
+      const rest = await pay(billId, '50.00', { discountAccountId: ids.revenue });
+      expect(rest.status, JSON.stringify(rest.json)).toBe(201);
+      const payment = rest.json['payments'][0] as { id: string; netPayment: string; discountTotal: string };
+      expect([payment.netPayment, payment.discountTotal]).toEqual(['50.0000', '0.0050']);
+      expect(await billState(billId)).toEqual({ b: '0.0000', s: 'paid' });
+
+      // The bank line is whole cents; only the write-off pair carries the fraction.
+      const lines = await linesOf(payment.id);
+      expect(lines.find((l) => l.a === ids.bank)).toMatchObject({ d: '0.0000', c: '50.0000' });
+      expect(lines.filter((l) => l.a === ids.revenue).map((l) => [l.d, l.c])).toEqual([['0.0000', '0.0050']]);
+      expect(await unbalanced()).toBe(0);
+
+      // Paying a cent more than the stored balance is still refused.
+      const voided = await call('POST', `/api/v1/bill-payments/${payment.id}/void`, { reason: 'test' });
+      expect(voided.status, JSON.stringify(voided.json)).toBe(200);
+      expect((await billState(billId)).b).toBe('50.0050');
+      const over = await pay(billId, '50.01', { discountAccountId: ids.revenue });
+      expect(over.status).toBe(400);
+      expect(await unbalanced()).toBe(0);
+    });
+  });
+
+  it('desktop mode: no write-off; the fraction stays open on the bill', async () => {
+    const billId = await legacyBill();
+    const r = await pay(billId, '100.00', { discountAccountId: ids.revenue });
+    expect(r.status, JSON.stringify(r.json)).toBe(201);
+    expect((r.json['payments'][0] as { discountTotal: string }).discountTotal).toBe('0.0000');
+    expect((await billState(billId)).b).toBe('0.0050');
+  });
 });

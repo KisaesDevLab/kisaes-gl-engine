@@ -2119,7 +2119,9 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * amount that is ALREADY stored may be kept. An edit (PUT /transactions/:id for a journal entry, expense, transfer or
    * deposit; PUT /bills/:id, /vendor-credits/:id, /checks/:id) may send a stored line (same account, debit and credit) or a
    * stored document amount back unchanged; Duplicate and the recurring copy of a stored document carry its amounts. A new
-   * or changed sub-cent amount is refused as above. Desktop mode keeps the strict rule.
+   * or changed sub-cent amount is refused as above. Paying such a bill in server mode: a whole-cent payment that leaves less
+   * than a cent writes that remainder off to the bill discount account (DISCOUNT_ACCOUNT_REQUIRED without one; discountTotal
+   * includes it) and the bill closes; the bank line stays whole cents. Desktop mode keeps the strict rule.
    */
   'whole-cent-postings-v1',
   /**
