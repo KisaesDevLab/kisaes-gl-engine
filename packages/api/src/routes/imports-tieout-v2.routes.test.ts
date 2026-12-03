@@ -1,0 +1,636 @@
+// Copyright 2026 Kisaes LLC
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
+//
+// U-309 (imports-tieout-v2; ClientLedger P35.1): the tie-out of a staged
+// package at every control date (two fiscal year-ends and the last date). A
+// clean import matches every check and verifies; then one seeded defect per
+// check is caught and named: a wrong trial balance control at an early
+// year-end, a payment applied to the wrong invoice (A/R per customer still
+// ties; the open-document check names both invoices), a date, a class, a
+// reconciled flag and a number the mapper got wrong (four digest mismatches,
+// the four original checks still zero), a wrong per-agency sales tax control,
+// a wrong reconciled control, a missing required control, a job's row, merged
+// accounts, entries not from the import; verify refuses each and accepts the
+// clean one. The controls are built here from the package (as the desktop
+// builds them from QuickBooks), never from the books.
+
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import 'express-async-errors';
+import crypto from 'node:crypto';
+import { eq, sql } from 'drizzle-orm';
+import { Decimal } from 'decimal.js';
+import { importDigestCanonical, type ImportDigestLine } from '@kis-books/shared';
+import { db } from '../db/index.js';
+import { companies, importRows, importSessions } from '../db/schema/index.js';
+import { importsRouter } from './imports.routes.js';
+import * as batchService from '../services/imports/import-batch.service.js';
+import * as ledger from '../services/ledger.service.js';
+import { __tieoutV2Timings } from '../services/imports/import-tieout-v2.service.js';
+import { buildSalesTaxLiabilityV2 } from '../services/sales-tax-report.service.js';
+import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
+import { Harness, type Co, key } from './receivables.test-support.js';
+import { cleanImports, batchRow } from './imports-batch.test-support.js';
+
+const h = new Harness();
+let c: Co;
+
+async function cleanHistorical(tenantId: string): Promise<void> {
+  await db.execute(sql`DELETE FROM reconciliation_lines WHERE reconciliation_id IN (SELECT id FROM reconciliations WHERE tenant_id = ${tenantId})`);
+  await db.execute(sql`DELETE FROM reconciliations WHERE tenant_id = ${tenantId}`);
+  for (const t of ['sales_tax_payment_lines', 'transaction_tax_lines', 'sales_tax_group_members', 'sales_tax_items', 'sales_tax_agencies',
+    'sales_tax_codes', 'bill_payment_applications', 'vendor_credit_applications', 'inventory_movements', 'import_external_ids']) {
+    await db.execute(sql`DELETE FROM ${sql.raw(t)} WHERE tenant_id = ${tenantId}`);
+  }
+}
+
+beforeEach(async () => {
+  h.extraCleanup = [cleanImports, cleanHistorical];
+  await h.start([['/api/v1/imports', importsRouter]]);
+  c = await h.company();
+});
+afterEach(async () => { await h.stop(); });
+
+const post = (p: string, body: unknown, k: string | null = key()) =>
+  h.request('POST', `/api/v1/imports${p}`, c.token, body, k ? { 'Idempotency-Key': k } : {});
+const get = (p: string) => h.request('GET', `/api/v1/imports${p}`, c.token);
+
+type Row = Record<string, unknown>;
+interface Pkg { lists: Row[]; txns: Row[]; links: Row[]; controls: Row[] }
+
+// ── The package ───────────────────────────────────────────────────
+
+const L = '2024-06-30';
+const DATES = ['2022-12-31', '2023-12-31', L];
+const acc = (sourceId: string, name: string, accountType: string, extra: Row = {}): Row => ({
+  kind: 'account', sourceType: 'Account', sourceId, name, fullName: name, accountType, qbType: 'Other', active: true, ...extra,
+});
+const ln = (accountRef: string, amount: string, extra: Row = {}): Row => ({ accountRef, amount, ...extra });
+const txn = (sourceId: string, type: string, origType: string, date: string, extra: Row = {}): Row => ({
+  sourceId, type, origType, date, voided: false, lines: [], ...extra,
+});
+
+function lists(): Row[] {
+  return [
+    acc('A-AR', 'Accounts Receivable', 'asset', { qbType: 'AccountsReceivable', systemRole: 'accounts_receivable' }),
+    // A second A/R account: merges into the company's one A/R account (compared as one row with both ids).
+    acc('A-AR2', 'Retail Receivables', 'asset', { qbType: 'AccountsReceivable', systemRole: 'accounts_receivable' }),
+    acc('A-AP', 'Accounts Payable', 'liability', { qbType: 'AccountsPayable', systemRole: 'accounts_payable' }),
+    acc('A-STP', 'Sales Tax Payable', 'liability', { qbType: 'OtherCurrentLiability', systemRole: 'sales_tax_payable' }),
+    acc('A-UF', 'Undeposited Funds', 'asset', { qbType: 'OtherCurrentAsset', systemRole: 'payments_clearing' }),
+    acc('A-RE', 'Retained Earnings', 'equity', { qbType: 'Equity', systemRole: 'retained_earnings' }),
+    acc('A-CHK', 'Tie Checking', 'asset', { qbType: 'Bank' }),
+    acc('A-SALES', 'Tie Sales', 'revenue'),
+    acc('A-EXP', 'Tie Expense', 'expense'),
+    acc('A-INV', 'Tie Inventory Asset', 'asset'),
+    acc('A-COGS', 'Tie COGS', 'cogs'),
+    acc('A-EQ', 'Tie Owner Equity', 'equity'),
+    { kind: 'tag_group', sourceType: 'ClassGroup', sourceId: 'Class', name: 'Class', active: true },
+    { kind: 'tag', sourceType: 'Class', sourceId: 'T-EAST', name: 'Tie East', groupRef: 'Class', active: true },
+    { kind: 'tag', sourceType: 'Class', sourceId: 'T-WEST', name: 'Tie West', groupRef: 'Class', active: true },
+    { kind: 'contact', sourceType: 'Customer', sourceId: 'C1', contactType: 'customer', displayName: 'Tie Acme', taxAgency: false, active: true },
+    { kind: 'contact', sourceType: 'Customer', sourceId: 'C2', contactType: 'customer', displayName: 'Tie Birch', taxAgency: false, active: true },
+    { kind: 'contact', sourceType: 'Vendor', sourceId: 'V1', contactType: 'vendor', displayName: 'Tie Vendor', taxAgency: false, active: true },
+    { kind: 'contact', sourceType: 'Vendor', sourceId: 'AG1', contactType: 'vendor', displayName: 'Tie State DOR', taxAgency: true, active: true },
+    { kind: 'job', sourceType: 'Customer', sourceId: 'J1', customerRef: 'C1', name: 'Tie Acme:Kitchen', active: true },
+    { kind: 'name', sourceType: 'Employee', sourceId: 'EMP1', displayName: 'Tie Employee', active: true },
+    { kind: 'tax_rate', sourceType: 'Item', sourceId: 'TR1', name: 'Tie State 6', ratePercent: '6', agencyRef: 'AG1', active: true },
+    { kind: 'item', sourceType: 'Item', sourceId: 'I-PART', name: 'Tie Widget', itemType: 'inventory_part', qbType: 'ItemInventory',
+      incomeAccountRef: 'A-SALES', assetAccountRef: 'A-INV', cogsAccountRef: 'A-COGS', expenseAccountRef: 'A-COGS', purchaseCost: '10', active: true },
+  ];
+}
+
+/** The source books: 2022-01-02 to 2024-06-30, calendar fiscal years (control dates 2022-12-31, 2023-12-31, L). */
+function sourceTxns(): Row[] {
+  return [
+    txn('E0', 'journal_entry', 'GeneralJournal', '2022-01-02', { lines: [ln('A-CHK', '1000.00'), ln('A-EQ', '-1000.00')] }),
+    txn('INV1', 'invoice', 'Invoice', '2022-03-01', {
+      contactRef: 'C1', number: '1001', lines: [ln('A-AR', '106.00'), ln('A-SALES', '-100.00', { tagRef: 'T-EAST' }), ln('A-STP', '-6.00')],
+      tax: [{ kind: 'sale', taxItemRef: 'TR1', amount: '6.00', base: '100.00' }],
+    }),
+    txn('PAY1', 'customer_payment', 'ReceivePayment', '2022-04-01', { contactRef: 'C1', lines: [ln('A-UF', '106.00'), ln('A-AR', '-106.00')] }),
+    txn('DEP1', 'deposit', 'Deposit', '2022-04-02', { lines: [ln('A-CHK', '106.00', { reconciled: true }), ln('A-UF', '-106.00')] }),
+    txn('BILL1', 'bill', 'Bill', '2022-05-01', {
+      contactRef: 'V1', number: 'V-1', lines: [ln('A-INV', '50.00', { itemRef: 'I-PART', qty: '5', rate: '10' }), ln('A-AP', '-50.00')],
+    }),
+    txn('INV2', 'invoice', 'Invoice', '2022-11-15', { contactRef: 'J1', number: '1002', lines: [ln('A-AR', '200.00'), ln('A-SALES', '-200.00')] }),
+    txn('INV3', 'invoice', 'Invoice', '2023-02-01', { contactRef: 'C1', number: '1003', lines: [ln('A-AR', '100.00'), ln('A-SALES', '-100.00')] }),
+    txn('INV4', 'invoice', 'Invoice', '2023-02-15', { contactRef: 'C1', number: '1004', lines: [ln('A-AR', '100.00'), ln('A-SALES', '-100.00')] }),
+    txn('PAY2', 'customer_payment', 'ReceivePayment', '2023-03-01', { contactRef: 'C1', lines: [ln('A-UF', '60.00'), ln('A-AR', '-60.00')] }),
+    // Separators and a non-ASCII letter in the number: the SQL form escapes exactly as the shared serializer.
+    txn('CHK1', 'journal_entry', 'Check', '2023-03-10', {
+      contactRef: 'V1', number: 'A|1,2;3+4%5 ü', lines: [ln('A-EXP', '30.00', { tagRef: 'T-WEST', contactRef: 'V1' }), ln('A-CHK', '-30.00', { reconciled: true })],
+    }),
+    txn('JE2', 'journal_entry', 'GeneralJournal', '2023-04-01', { number: 'J-2', lines: [ln('A-AR2', '20.00', { contactRef: 'C2' }), ln('A-SALES', '-20.00')] }),
+    txn('STP1', 'journal_entry', 'SalesTaxPaymentCheck', '2023-05-01', {
+      contactRef: 'AG1', lines: [ln('A-STP', '6.00'), ln('A-CHK', '-6.00')], tax: [{ kind: 'paid', taxItemRef: 'TR1', agencyRef: 'AG1', amount: '6.00' }],
+    }),
+    txn('INV5', 'invoice', 'Invoice', '2023-06-01', {
+      contactRef: 'C2', number: '1005', lines: [ln('A-AR', '53.00'), ln('A-SALES', '-50.00'), ln('A-STP', '-3.00')],
+      tax: [{ kind: 'sale', taxItemRef: 'TR1', amount: '3.00', base: '50.00' }],
+    }),
+    txn('BP1', 'bill_payment', 'BillPaymentCheck', '2023-06-15', {
+      contactRef: 'V1', number: '5001', lines: [ln('A-AP', '50.00'), ln('A-CHK', '-50.00', { reconciled: true })],
+    }),
+    txn('PR1', 'journal_entry', 'Paycheck', '2023-07-01', { lines: [ln('A-EXP', '40.00', { contactRef: 'EMP1' }), ln('A-CHK', '-40.00')] }),
+    // A journal entry to Sales Tax Payable with no tax rows (U-276 review M1): unassigned, counted.
+    txn('JEM1', 'journal_entry', 'GeneralJournal', '2023-08-01', { lines: [ln('A-EXP', '2.00'), ln('A-STP', '-2.00')] }),
+    txn('VOID1', 'invoice', 'Invoice', '2023-09-01', { contactRef: 'C2', number: '1006', voided: true, lines: [ln('A-AR', '0.00'), ln('A-SALES', '0.00')] }),
+    txn('INV6', 'invoice', 'Invoice', '2024-02-01', {
+      contactRef: 'C2', number: '1007', lines: [ln('A-AR', '80.00'), ln('A-SALES', '-80.00', { tagRef: 'T-EAST' }),
+        ln('A-COGS', '30.00', { itemRef: 'I-PART' }), ln('A-INV', '-30.00', { itemRef: 'I-PART' })],
+    }),
+    txn('BILL2', 'bill', 'Bill', '2024-03-01', { contactRef: 'V1', number: 'V-2', lines: [ln('A-EXP', '70.00'), ln('A-AP', '-70.00')] }),
+    // QuickBooks' own gap between the inventory asset and its valuation.
+    txn('JEINV', 'journal_entry', 'GeneralJournal', L, { lines: [ln('A-INV', '5.00'), ln('A-EQ', '-5.00')] }),
+  ];
+}
+
+function sourceLinks(payTo = 'INV3'): Row[] {
+  return [
+    { kind: 'ar', fromRef: 'PAY1', toRef: 'INV1', amount: '106.00', date: '2022-04-01' },
+    { kind: 'deposit', fromRef: 'PAY1', toRef: 'DEP1', amount: '106.00', date: '2022-04-02' },
+    { kind: 'ar', fromRef: 'PAY2', toRef: payTo, amount: '60.00', date: '2023-03-01' },
+    { kind: 'ap', fromRef: 'BP1', toRef: 'BILL1', amount: '50.00', date: '2023-06-15' },
+  ];
+}
+
+// ── Controls, as the desktop builds them (from the source, never from the books) ──
+
+const D = (x: unknown) => new Decimal(String(x ?? '0'));
+const BS = new Set(['asset', 'liability', 'equity']);
+const fyStart = (d: string) => `${d.slice(0, 4)}-01-01`;
+
+function accountsOf(p: Pkg) { return new Map(p.lists.filter((r) => r['kind'] === 'account').map((r) => [r['sourceId'] as string, r])); }
+
+/** Trial balance per source account on a date as QuickBooks reports it: P&L fiscal year to date, earlier income in retained earnings. */
+function tbControls(p: Pkg, asOf: string): Row[] {
+  const acct = accountsOf(p);
+  const by = new Map<string, Decimal>();
+  const re = [...acct.values()].find((a) => a['systemRole'] === 'retained_earnings')!['sourceId'] as string;
+  for (const t of p.txns) {
+    if ((t['date'] as string) > asOf || t['voided']) continue;
+    for (const l of t['lines'] as Row[]) {
+      const a = l['accountRef'] as string;
+      const pl = !BS.has(acct.get(a)!['accountType'] as string);
+      const k = pl && (t['date'] as string) < fyStart(asOf) ? re : a;
+      by.set(k, (by.get(k) ?? D(0)).plus(D(l['amount'])));
+    }
+  }
+  return [...by].filter(([, v]) => !v.isZero()).map(([k, v]) => ({ kind: 'trial_balance', asOf, key: k, amount: v.toFixed(2) }));
+}
+
+/** A/R per customer or job (job rows carry the customer as parentKey) and A/P per vendor: the aging totals. */
+function agingControls(p: Pkg, asOf: string): Row[] {
+  const acct = accountsOf(p);
+  const job = new Map(p.lists.filter((r) => r['kind'] === 'job').map((r) => [r['sourceId'] as string, r['customerRef'] as string]));
+  const ar = new Map<string, Decimal>(), ap = new Map<string, Decimal>();
+  for (const t of p.txns) {
+    if ((t['date'] as string) > asOf || t['voided']) continue;
+    for (const l of t['lines'] as Row[]) {
+      const role = acct.get(l['accountRef'] as string)!['systemRole'];
+      const name = (l['contactRef'] ?? t['contactRef']) as string;
+      if (role === 'accounts_receivable') ar.set(name, (ar.get(name) ?? D(0)).plus(D(l['amount'])));
+      if (role === 'accounts_payable') ap.set(name, (ap.get(name) ?? D(0)).minus(D(l['amount'])));
+    }
+  }
+  const rows = (kind: string, m: Map<string, Decimal>) => [...m].filter(([, v]) => !v.isZero())
+    .map(([k, v]) => ({ kind, asOf, key: k, ...(job.has(k) ? { parentKey: job.get(k) } : {}), amount: v.toFixed(2) }));
+  return [...rows('ar_aging', ar), ...rows('ap_aging', ap)];
+}
+
+function txnCountControls(p: Pkg, asOf: string): Row[] {
+  const by = new Map<string, number>();
+  for (const t of p.txns) if ((t['date'] as string) <= asOf) by.set(t['origType'] as string, (by.get(t['origType'] as string) ?? 0) + 1);
+  return [...by].map(([k, n]) => ({ kind: 'txn_count', asOf, key: k, count: n }));
+}
+
+/** The per-transaction digests from the source books (packages/shared import-digest; key sets as the desktop derives them). */
+function digestControls(p: Pkg): Row[] {
+  const acct = accountsOf(p);
+  const sets = new Map<string, string[]>();
+  const byRole = new Map<string, string[]>();
+  for (const a of acct.values()) if (a['systemRole']) byRole.set(a['systemRole'] as string, [...(byRole.get(a['systemRole'] as string) ?? []), a['sourceId'] as string]);
+  const invAccts = p.lists.filter((r) => r['kind'] === 'item' && r['itemType'] === 'inventory_part').map((r) => r['assetAccountRef'] as string);
+  for (const a of acct.values()) {
+    const id = a['sourceId'] as string;
+    sets.set(`a:${id}`, invAccts.includes(id) ? invAccts : a['systemRole'] ? byRole.get(a['systemRole'] as string)! : [id]);
+  }
+  for (const r of p.lists) {
+    if (r['kind'] === 'contact') {
+      const jobs = p.lists.filter((j) => j['kind'] === 'job' && j['customerRef'] === r['sourceId']).map((j) => j['sourceId'] as string);
+      sets.set(`c:${r['sourceId']}`, [r['sourceId'] as string, ...jobs]);
+      for (const j of jobs) sets.set(`c:${j}`, [r['sourceId'] as string, ...jobs]);
+    }
+    if (r['kind'] === 'name') sets.set(`c:${r['sourceId']}`, []);
+    if (r['kind'] === 'tag') sets.set(`t:${r['sourceId']}`, [r['sourceId'] as string]);
+  }
+  const bank = (a: string) => ['Bank', 'CreditCard'].includes(acct.get(a)!['qbType'] as string);
+  return p.txns.map((t) => {
+    const lines: ImportDigestLine[] = (t['lines'] as Row[]).map((l) => {
+      const a = l['accountRef'] as string;
+      const role = acct.get(a)!['systemRole'];
+      // An A/R or A/P line with no name takes the transaction's (typed documents).
+      const name = (l['contactRef'] as string | undefined)
+        ?? ((role === 'accounts_receivable' || role === 'accounts_payable') && t['type'] !== 'journal_entry' ? t['contactRef'] as string : undefined);
+      return {
+        account: sets.get(`a:${a}`)!, name: name ? sets.get(`c:${name}`)! : [], tag: l['tagRef'] ? sets.get(`t:${l['tagRef']}`)! : [],
+        amount: l['amount'] as string, reconciled: l['reconciled'] === true && bank(a),
+      };
+    });
+    const canonical = importDigestCanonical({
+      sourceId: t['sourceId'] as string, sourceType: t['origType'] as string, date: t['date'] as string,
+      number: (t['number'] as string | undefined) ?? null, voided: t['voided'] === true, lines,
+    });
+    return { kind: 'digest', asOf: L, key: t['sourceId'], sha256: crypto.createHash('sha256').update(canonical, 'utf8').digest('hex') };
+  });
+}
+
+function reconciledControls(p: Pkg): Row[] {
+  const acct = accountsOf(p);
+  const by = new Map<string, { date: string; sum: Decimal; n: number }>();
+  for (const t of p.txns) {
+    for (const l of t['lines'] as Row[]) {
+      const a = l['accountRef'] as string;
+      if (l['reconciled'] !== true || !['Bank', 'CreditCard'].includes(acct.get(a)!['qbType'] as string)) continue;
+      const e = by.get(a) ?? { date: '', sum: D(0), n: 0 };
+      by.set(a, { date: (t['date'] as string) > e.date ? t['date'] as string : e.date, sum: e.sum.plus(D(l['amount'])), n: e.n + 1 });
+    }
+  }
+  return [...by].map(([k, v]) => ({ kind: 'reconciled', asOf: v.date, key: k, amount: v.sum.toFixed(2), count: v.n }));
+}
+
+/** Every control of the source books. Hand figures: open documents, valuation and the sales tax liability at L. */
+function controlsOf(p: Pkg, openTo: { INV3: string; INV4: string } = { INV3: '40.00', INV4: '100.00' }): Row[] {
+  return [
+    ...DATES.flatMap((d) => [...tbControls(p, d), ...agingControls(p, d), ...txnCountControls(p, d)]),
+    { kind: 'inventory_valuation', asOf: L, key: 'I-PART', quantity: '2', amount: '20.00' },
+    { kind: 'open_doc', asOf: L, key: 'INV2', amount: '200.00' },
+    { kind: 'open_doc', asOf: L, key: 'INV3', amount: openTo.INV3 },
+    { kind: 'open_doc', asOf: L, key: 'INV4', amount: openTo.INV4 },
+    { kind: 'open_doc', asOf: L, key: 'INV5', amount: '53.00' },
+    { kind: 'open_doc', asOf: L, key: 'INV6', amount: '80.00' },
+    { kind: 'open_doc', asOf: L, key: 'BILL2', amount: '70.00' },
+    // Per tax item, the agency as parentKey: collected 6 + 3, paid 6.
+    { kind: 'sales_tax_liability', asOf: L, key: 'TR1', parentKey: 'AG1', amount: '3.00' },
+    ...reconciledControls(p),
+    ...digestControls(p),
+  ];
+}
+
+function cleanPackage(): Pkg {
+  const p: Pkg = { lists: lists(), txns: sourceTxns(), links: sourceLinks(), controls: [] };
+  p.controls = controlsOf(p);
+  return p;
+}
+
+// ── Staging, committing, tie-out ──────────────────────────────────
+
+async function stage(batchId: string, p: Pkg, size = 500): Promise<void> {
+  let seq = 0;
+  for (const type of ['lists', 'txns', 'links', 'controls'] as const) {
+    for (let i = 0; i < p[type].length; i += size) {
+      const part = { type, rows: p[type].slice(i, i + size) };
+      const sha256 = crypto.createHash('sha256').update(JSON.stringify(part)).digest('hex');
+      const r = await post(`/batches/${batchId}/stage`, { seq: seq++, sha256, part });
+      expect(r.status, JSON.stringify(r.json).slice(0, 2000)).toBe(200);
+    }
+  }
+}
+
+async function importPackage(p: Pkg): Promise<string> {
+  await db.update(companies).set({ inventoryEnabled: true }).where(eq(companies.id, c.companyId));
+  const r = await post('/batches', {
+    sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [],
+    options: { packageSha256: crypto.randomBytes(32).toString('hex'), sourceScope: `qbw-${crypto.randomUUID()}` },
+  }, null);
+  expect(r.status, JSON.stringify(r.json)).toBe(201);
+  const batchId = r.json['batch']['id'] as string;
+  await stage(batchId, p);
+  const cm = await post(`/batches/${batchId}/commit`, { backupRef: 'before-history.clb' });
+  expect(cm.status, JSON.stringify(cm.json)).toBe(202);
+  await batchService.__batchJobs.last;
+  const row = await batchRow(batchId);
+  expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+  return batchId;
+}
+
+type Check = { check: string; required: boolean; status: string; code: string | null; differenceCount: number; dates: Array<{ asOf: string; status: string }>; differences: Array<Record<string, unknown>> };
+
+async function tieout(batchId: string) {
+  const r = await post(`/batches/${batchId}/tieout`, {});
+  expect(r.status, JSON.stringify(r.json).slice(0, 3000)).toBe(200);
+  const t = r.json as { version: number; allZero: boolean; checks: Check[]; differenceCount: number; missingCount: number } & Record<string, unknown>;
+  const check = (name: string) => t.checks.find((x) => x.check === name)!;
+  const statuses = Object.fromEntries(t.checks.map((x) => [x.check, x.status]));
+  return { t, check, statuses };
+}
+
+const ALL_MATCH = {
+  whole_company: 'match', trial_balance: 'match', ar_aging: 'match', ap_aging: 'match', inventory: 'match', open_doc: 'match',
+  sales_tax_owed: 'match', sales_tax_unassigned: 'match', reconciled: 'match', digest: 'match', outside_entries: 'match', txn_count: 'match',
+  cash_pl: 'not_supplied',
+};
+
+/** sourceId -> engine id. */
+async function extIds(): Promise<Map<string, string>> {
+  const r = await db.execute(sql`SELECT source_id, entity_id::text AS id FROM import_external_ids WHERE tenant_id = ${c.tenantId} AND company_id = ${c.companyId}`);
+  return new Map((r.rows as Array<{ source_id: string; id: string }>).map((x) => [x.source_id, x.id]));
+}
+
+/** Rewrites staged controls (a control a commit check would refuse can only be wrong after the commit). */
+async function editControls(batchId: string, edit: (r: Row) => Row | null): Promise<void> {
+  const [s] = await db.select({ id: importSessions.id }).from(importSessions).where(eq(importSessions.batchId, batchId));
+  const chunks = await db.select({ rowNo: importRows.rowNo, data: importRows.data }).from(importRows).where(eq(importRows.sessionId, s!.id));
+  for (const ch of chunks) {
+    const d = ch.data as { type: string; rows: Row[] };
+    if (d.type !== 'controls') continue;
+    const rows = d.rows.map(edit).filter((x): x is Row => x !== null);
+    await db.execute(sql`UPDATE import_rows SET data = ${JSON.stringify({ ...d, rows })}::jsonb WHERE session_id = ${s!.id}::uuid AND row_no = ${ch.rowNo}`);
+  }
+}
+
+async function verify(batchId: string) { return post(`/batches/${batchId}/verify`, {}); }
+
+// ── Tests ─────────────────────────────────────────────────────────
+
+describe('import tie-out v2 at every control date (U-309)', () => {
+  it('is advertised', () => {
+    expect(DESKTOP_CAPABILITIES).toContain('imports-tieout-v2');
+  });
+
+  it('a clean import matches every required check at both year-ends and the last date, and verifies', async () => {
+    const batchId = await importPackage(cleanPackage());
+    const { t, check, statuses } = await tieout(batchId);
+    expect(t.version).toBe(2);
+    expect(t['controlDates']).toEqual([
+      { asOf: '2022-12-31', fiscalYearEnd: true }, { asOf: '2023-12-31', fiscalYearEnd: true }, { asOf: L, fiscalYearEnd: false },
+    ]);
+    expect(statuses).toEqual(ALL_MATCH);
+    expect([t.allZero, t.differenceCount, t.missingCount, t['books']]).toEqual([true, 0, 0, 'company']);
+    for (const name of ['trial_balance', 'ar_aging', 'ap_aging']) expect(check(name).dates.map((d) => d.asOf), name).toEqual(DATES);
+    expect(check('cash_pl').required).toBe(false);
+    expect(check('txn_count').required).toBe(false);
+    const ids = await extIds();
+    const info = t['info'] as Record<string, unknown>;
+    // M1: the journal entry to Sales Tax Payable with no tax rows is counted (and is the unassigned 2.00).
+    expect(info['salesTaxPayableWithoutTaxRows']).toEqual({ count: 1, amountExact: '2.00' });
+    expect(check('sales_tax_unassigned').dates[0]).toMatchObject({ sourceTotalExact: '2.00', booksTotalExact: '2.00' });
+    // Owed per agency is the Sales Tax Liability report's (accrual, as of L).
+    const liab = await buildSalesTaxLiabilityV2(c.tenantId, L, L, c.companyId, { basis: 'accrual' });
+    expect(liab.agencies.map((a) => a.totals.owedAtEnd)).toEqual(['3.00']);
+    expect(liab.balanceCheck?.stpBalance).toBe('5.00');
+    expect(check('sales_tax_owed').dates[0]).toMatchObject({ status: 'match', sourceTotalExact: '3.00', booksTotalExact: '3.00' });
+    expect(info['historyInventoryAtLast']).toMatchObject({ booksExact: '5.00' });
+    expect(info['entriesNotFromImport']).toBe(0);
+    expect(info['openingReconciliations']).toEqual({ accounts: 1, lines: 3, otherAccountLines: 0 });
+    // The key sets: the merged A/R accounts, the customer with its job, the inventory group.
+    const sets = (info['keySets'] as Array<{ entityKind: string; entityId: string; group: string | null; sourceKeys: string[] }>);
+    expect(sets).toEqual(expect.arrayContaining([
+      { entityKind: 'account', entityId: ids.get('A-AR'), group: null, sourceKeys: ['A-AR', 'A-AR2'] },
+      { entityKind: 'contact', entityId: ids.get('C1'), group: null, sourceKeys: ['C1', 'J1'] },
+      expect.objectContaining({ entityKind: 'account', group: 'inventory', sourceKeys: ['A-INV'] }),
+    ]));
+
+    // GET shows the summary; verify accepts and keeps it; the controls are gone; verify again answers the same.
+    const g = await get(`/batches/${batchId}`);
+    expect(g.json['batch']['tieout']).toMatchObject({ version: 2, allZero: true, differenceCount: 0 });
+    const v = await verify(batchId);
+    expect(v.status, JSON.stringify(v.json).slice(0, 2000)).toBe(200);
+    expect(v.json['tieout']).toMatchObject({ version: 2, allZero: true, verifiedAt: expect.any(String) });
+    const left = await db.execute(sql`SELECT count(*)::int AS n FROM import_rows r JOIN import_sessions s ON s.id = r.session_id WHERE s.batch_id = ${batchId}::uuid`);
+    expect((left.rows[0] as { n: number }).n).toBe(0);
+    expect((await verify(batchId)).status).toBe(200);
+  }, 120_000);
+
+  it('a wrong trial balance control at the early year-end only differs there, naming the account; verify refuses', async () => {
+    const p = cleanPackage();
+    p.controls = p.controls.map((x) => (x['kind'] === 'trial_balance' && x['asOf'] === '2022-12-31' && x['key'] === 'A-EQ'
+      ? { ...x, amount: D(x['amount']).plus('-0.01').toFixed(2) } : x));
+    const batchId = await importPackage(p);
+    const { check, statuses } = await tieout(batchId);
+    expect(statuses).toEqual({ ...ALL_MATCH, trial_balance: 'differs' });
+    expect(check('trial_balance').dates.map((d) => d.status)).toEqual(['differs', 'match', 'match']);
+    const ids = await extIds();
+    expect(check('trial_balance').differences).toEqual([expect.objectContaining({
+      check: 'trial_balance', asOf: '2022-12-31', sourceKeys: ['A-EQ'], entityKind: 'account', entityId: ids.get('A-EQ'), reason: 'differs',
+      sourceExact: '-1000.01', booksExact: '-1000.00', diffExact: '0.01',
+    })]);
+    const v = await verify(batchId);
+    expect([v.status, v.json['error']?.code]).toEqual([409, 'TIEOUT_NOT_ZERO']);
+    expect(v.json['error']?.details).toMatchObject({
+      differenceCount: 1, missingCount: 0, checks: [{ check: 'trial_balance', status: 'differs', differenceCount: 1 }],
+      firstDifferences: [{ check: 'trial_balance', asOf: '2022-12-31', sourceKeys: ['A-EQ'], entityId: ids.get('A-EQ'), diffExact: '0.01' }],
+    });
+    expect((await batchRow(batchId)).verifiedAt).toBeNull();
+  }, 120_000);
+
+  it('merged accounts are one row with both ids; the inventory asset accounts one group with Inventory before conversion', async () => {
+    const p = cleanPackage();
+    p.controls = p.controls.map((x) => {
+      if (x['kind'] !== 'trial_balance' || x['asOf'] !== L) return x;
+      if (x['key'] === 'A-AR2') return { ...x, amount: '21.00' };
+      if (x['key'] === 'A-INV') return { ...x, amount: '24.00' };
+      return x;
+    });
+    const batchId = await importPackage(p);
+    const { check } = await tieout(batchId);
+    const ids = await extIds();
+    const diffs = check('trial_balance').differences;
+    expect(diffs).toHaveLength(2);
+    expect(diffs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ asOf: L, sourceKeys: ['A-AR', 'A-AR2'], entityKind: 'account', entityId: ids.get('A-AR'), diffExact: '-1.00' }),
+      expect.objectContaining({ asOf: L, sourceKeys: ['A-INV'], entityKind: 'account_group', entityId: null, group: 'inventory', sourceExact: '24.00', booksExact: '25.00' }),
+    ]));
+  }, 120_000);
+
+  it('a payment applied to the wrong invoice of the same customer: A/R per customer ties, the open-document check names both invoices', async () => {
+    // The mapper linked PAY2 to INV4; QuickBooks applied it to INV3 (its remaining balances say so).
+    const p = cleanPackage();
+    p.links = sourceLinks('INV4');
+    const batchId = await importPackage(p);
+    const { check, statuses } = await tieout(batchId);
+    expect(statuses).toEqual({ ...ALL_MATCH, open_doc: 'differs' });
+    const ids = await extIds();
+    expect(check('open_doc').differences.map((d) => [d['sourceKeys'], d['entityId'], d['sourceExact'], d['booksExact']])).toEqual([
+      [['INV3'], ids.get('INV3'), '40.00', '100.00'],
+      [['INV4'], ids.get('INV4'), '100.00', '40.00'],
+    ]);
+    // The drill-down lists both.
+    const dd = await get(`/batches/${batchId}/transactions?check=open_doc`);
+    expect(dd.json['transactions'].map((x: { sourceId: string }) => x.sourceId)).toEqual(['INV3', 'INV4']);
+    expect((await verify(batchId)).json['error']?.code).toBe('TIEOUT_NOT_ZERO');
+  }, 120_000);
+
+  it('a date, a class, a reconciled flag and a number the mapper got wrong: four digest differences, the original four checks zero', async () => {
+    const truth = cleanPackage();
+    const p: Pkg = JSON.parse(JSON.stringify(truth)) as Pkg;
+    const t = (id: string) => p.txns.find((x) => x['sourceId'] === id)!;
+    t('INV3')['date'] = '2023-05-01';
+    ((t('INV6')['lines'] as Row[])[1]!)['tagRef'] = 'T-WEST';
+    ((t('BP1')['lines'] as Row[])[1]!)['reconciled'] = false;
+    t('INV5')['number'] = '1500';
+    // What the commit checks follows the mapped rows (the reconciled control is computed from them); the digests are QuickBooks'.
+    p.controls = [...truth.controls.filter((x) => x['kind'] !== 'reconciled'), ...reconciledControls(p)];
+    const batchId = await importPackage(p);
+    const { check, statuses } = await tieout(batchId);
+    expect(statuses).toEqual({ ...ALL_MATCH, digest: 'differs' });
+    const ids = await extIds();
+    const diffs = check('digest').differences;
+    // By date in the books, then source id.
+    expect(diffs.map((d) => [d['sourceKeys'], d['entityId'], d['reason'], d['date']])).toEqual([
+      [['INV3'], ids.get('INV3'), 'differs', '2023-05-01'], [['INV5'], ids.get('INV5'), 'differs', '2023-06-01'],
+      [['BP1'], ids.get('BP1'), 'differs', '2023-06-15'], [['INV6'], ids.get('INV6'), 'differs', '2024-02-01'],
+    ]);
+    // The books' canonical form shows what posted: the client compares it with its own to name the field.
+    const canon = Object.fromEntries(diffs.map((d) => [(d['sourceKeys'] as string[])[0], d['booksCanonical'] as string]));
+    expect(canon['INV3']).toContain('|2023-05-01|1003|P|');
+    expect(canon['INV5']).toContain('|2023-06-01|1500|P|');
+    expect(canon['INV6']).toContain('A-SALES,,T-WEST,-80.00,0');
+    expect(canon['BP1']).toContain('A-CHK,,,-50.00,0');
+    expect(canon['INV3']!.startsWith('v1|INV3|Invoice|')).toBe(true);
+    const dd = await get(`/batches/${batchId}/transactions?check=digest`);
+    expect(dd.json['transactions'].map((x: { sourceId: string }) => x.sourceId).sort()).toEqual(['BP1', 'INV3', 'INV5', 'INV6']);
+    expect(dd.json['total']).toBe(4);
+    const v = await verify(batchId);
+    expect([v.status, v.json['error']?.code, v.json['error']?.details?.checks]).toEqual([409, 'TIEOUT_NOT_ZERO', [{ check: 'digest', status: 'differs', differenceCount: 4 }]]);
+  }, 120_000);
+
+  it('a wrong per-agency sales tax control names the agency; a wrong reconciled control names the account', async () => {
+    const batchId = await importPackage(cleanPackage());
+    await editControls(batchId, (x) => {
+      if (x['kind'] === 'sales_tax_liability') return { ...x, amount: '3.50' };
+      if (x['kind'] === 'reconciled') return { ...x, amount: '25.00' };
+      return x;
+    });
+    const { check, statuses } = await tieout(batchId);
+    expect(statuses).toEqual({ ...ALL_MATCH, sales_tax_owed: 'differs', sales_tax_unassigned: 'differs', reconciled: 'differs' });
+    const ids = await extIds();
+    expect(check('sales_tax_owed').differences).toEqual([expect.objectContaining({
+      sourceKeys: ['AG1'], entityKind: 'agency', sourceExact: '3.50', booksExact: '3.00', diffExact: '-0.50',
+    })]);
+    expect(check('sales_tax_owed').differences[0]!['entityId']).toEqual(expect.any(String));
+    expect(check('reconciled').differences).toEqual([expect.objectContaining({
+      sourceKeys: ['A-CHK'], entityKind: 'account', entityId: ids.get('A-CHK'), sourceExact: '25.00', booksExact: '26.00', sourceCount: 3, booksCount: 3,
+    })]);
+    expect((await verify(batchId)).json['error']?.code).toBe('TIEOUT_NOT_ZERO');
+  }, 120_000);
+
+  it('a job row rolls up to its customer: a wrong job figure names the customer with its job', async () => {
+    const p = cleanPackage();
+    p.controls = p.controls.map((x) => (x['kind'] === 'ar_aging' && x['key'] === 'J1' && x['asOf'] === '2023-12-31' ? { ...x, amount: '199.00' } : x));
+    expect(p.controls.filter((x) => x['kind'] === 'ar_aging' && x['asOf'] === '2023-12-31' && ['C1', 'J1'].includes(x['key'] as string)))
+      .toEqual([expect.objectContaining({ key: 'C1', amount: '140.00' }), expect.objectContaining({ key: 'J1', parentKey: 'C1', amount: '199.00' })]);
+    const batchId = await importPackage(p);
+    const { check, statuses } = await tieout(batchId);
+    expect(statuses).toEqual({ ...ALL_MATCH, ar_aging: 'differs' });
+    const ids = await extIds();
+    expect(check('ar_aging').differences).toEqual([expect.objectContaining({
+      asOf: '2023-12-31', sourceKeys: ['C1', 'J1'], entityKind: 'contact', entityId: ids.get('C1'), sourceExact: '339.00', booksExact: '340.00',
+    })]);
+  }, 120_000);
+
+  it('a missing required control is not acceptable: not_supplied with TIEOUT_CONTROL_MISSING, verify refused', async () => {
+    const p = cleanPackage();
+    p.controls = p.controls.filter((x) => !(x['kind'] === 'ap_aging' && x['asOf'] === L) && x['kind'] !== 'digest');
+    const batchId = await importPackage(p);
+    const { t, check, statuses } = await tieout(batchId);
+    expect(statuses).toEqual({ ...ALL_MATCH, ap_aging: 'not_supplied', digest: 'not_supplied' });
+    expect([t.allZero, t.missingCount]).toEqual([false, 2]);
+    expect(check('ap_aging')).toMatchObject({ code: 'TIEOUT_CONTROL_MISSING', dates: [{ status: 'match' }, { status: 'match' }, { asOf: L, status: 'not_supplied' }] });
+    const v = await verify(batchId);
+    expect([v.status, v.json['error']?.code]).toEqual([409, 'TIEOUT_CONTROL_MISSING']);
+    expect(v.json['error']?.details?.missing).toEqual([{ check: 'ap_aging', asOf: L }, { check: 'digest', asOf: L }]);
+  }, 120_000);
+
+  it('a digest control for a transaction the books lack, and one transaction without its control, are both named', async () => {
+    const batchId = await importPackage(cleanPackage());
+    await editControls(batchId, (x) => (x['kind'] === 'digest' && x['key'] === 'JE2' ? { ...x, key: 'JE-GONE' } : x));
+    const { check } = await tieout(batchId);
+    const ids = await extIds();
+    expect(check('digest').differences.map((d) => [d['sourceKeys'], d['entityId'], d['reason']])).toEqual([
+      [['JE2'], ids.get('JE2'), 'books_only'], [['JE-GONE'], null, 'source_only'],
+    ]);
+  }, 120_000);
+
+  it('an entry not from the import dated on or before the last date fails outside_entries; the drill-down lists it', async () => {
+    const batchId = await importPackage(cleanPackage());
+    const ids = await extIds();
+    const posted = await ledger.postTransaction(c.tenantId, {
+      txnType: 'journal_entry', txnDate: '2024-05-01', lines: [
+        { accountId: ids.get('A-EXP')!, debit: '1.00', credit: '0' }, { accountId: ids.get('A-EQ')!, debit: '0', credit: '1.00' },
+      ],
+    } as never, c.userId, c.companyId);
+    const { t, check, statuses } = await tieout(batchId);
+    expect(statuses['outside_entries']).toBe('differs');
+    expect(check('outside_entries').differences).toEqual([expect.objectContaining({ entityKind: 'transaction', entityId: posted.id, date: '2024-05-01' })]);
+    expect((t['info'] as Record<string, unknown>)['entriesNotFromImport']).toBe(1);
+    const dd = await get(`/batches/${batchId}/transactions?check=outside_entries`);
+    expect(dd.json['transactions'].map((x: { id: string }) => x.id)).toEqual([posted.id]);
+  }, 120_000);
+
+  it('the drill-down filters by account, name, date and source id; an unknown batch is 404', async () => {
+    const batchId = await importPackage(cleanPackage());
+    const ids = await extIds();
+    const q = async (s: string) => (await get(`/batches/${batchId}/transactions?limit=200&${s}`)).json['transactions'].map((x: { sourceId: string }) => x.sourceId);
+    expect(await q('sourceId=INV5')).toEqual(['INV5']);
+    expect(await q(`accountId=${ids.get('A-STP')}`)).toEqual(['INV1', 'STP1', 'INV5', 'JEM1']);
+    expect(await q(`contactId=${ids.get('C1')}&dateFrom=2023-01-01&dateTo=2023-12-31`)).toEqual(['INV3', 'INV4', 'PAY2']);
+    expect(await q(`accountId=${ids.get('A-CHK')}&dateTo=2022-12-31`)).toEqual(['E0', 'DEP1']);
+    expect((await get(`/batches/${crypto.randomUUID()}/transactions?check=digest`)).status).toBe(404);
+  }, 120_000);
+
+  it('a check on a batch that is not a committed package import is 422 TIEOUT_CHECK_UNAVAILABLE', async () => {
+    const draft = await post('/batches', {
+      sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [],
+      options: { packageSha256: crypto.randomBytes(32).toString('hex'), sourceScope: `qbw-${crypto.randomUUID()}` },
+    }, null);
+    expect(draft.status, JSON.stringify(draft.json)).toBe(201);
+    const r = await get(`/batches/${draft.json['batch']['id']}/transactions?check=digest`);
+    expect([r.status, r.json['error']?.code]).toEqual([422, 'TIEOUT_CHECK_UNAVAILABLE']);
+    // Without a check, the list answers as before (nothing posted yet).
+    expect((await get(`/batches/${draft.json['batch']['id']}/transactions`)).json).toEqual({ transactions: [], nextCursor: null, total: 0 });
+  }, 120_000);
+});
+
+describe.runIf(process.env['TIEOUT_PERF'] === '1')('tie-out v2 performance (U-309, TIEOUT_PERF=1)', () => {
+  it('10,000 transactions at three control dates', async () => {
+    const N = 10_000;
+    const base = cleanPackage();
+    const txns: Row[] = [...base.txns];
+    const links: Row[] = [...base.links];
+    for (let i = 0; i < N / 2; i++) {
+      const d = `${2022 + (i % 2)}-${String(1 + (i % 12)).padStart(2, '0')}-${String(1 + (i % 28)).padStart(2, '0')}`;
+      const who = i % 3 === 0 ? 'J1' : i % 2 ? 'C1' : 'C2';
+      txns.push(txn(`P-INV-${i}`, 'invoice', 'Invoice', d, {
+        contactRef: who, number: `P${i}`,
+        lines: [ln('A-AR', '106.00'), ln('A-SALES', '-100.00', { tagRef: i % 2 ? 'T-EAST' : 'T-WEST' }), ln('A-STP', '-6.00')],
+        tax: [{ kind: 'sale', taxItemRef: 'TR1', amount: '6.00', base: '100.00' }],
+      }));
+      txns.push(txn(`P-PAY-${i}`, 'customer_payment', 'ReceivePayment', d, {
+        contactRef: who === 'J1' ? 'C1' : who, lines: [ln('A-UF', '106.00'), ln('A-AR', '-106.00')],
+      }));
+      links.push({ kind: 'ar', fromRef: `P-PAY-${i}`, toRef: `P-INV-${i}`, amount: '106.00', date: d });
+    }
+    const p: Pkg = { lists: base.lists, txns, links, controls: [] };
+    p.controls = controlsOf(p).map((x) => (x['kind'] === 'sales_tax_liability' ? { ...x, amount: D(x['amount']).plus(N / 2 * 6).toFixed(2) } : x));
+    const t0 = Date.now();
+    const batchId = await importPackage(p);
+    const t1 = Date.now();
+    const { t, statuses } = await tieout(batchId);
+    const t2 = Date.now();
+    const first = { ...__tieoutV2Timings };
+    expect(statuses).toEqual(ALL_MATCH);
+    expect(t.allZero).toBe(true);
+    await tieout(batchId);
+    const t3 = Date.now();
+    const second = { ...__tieoutV2Timings };
+    const v = await verify(batchId);
+    const t4 = Date.now();
+    expect(v.status).toBe(200);
+    // eslint-disable-next-line no-console
+    console.log(`U-309 perf: ${txns.length} transactions, ${p.controls.length} controls, ${DATES.length} control dates: `
+      + `stage+commit ${((t1 - t0) / 1000).toFixed(1)} s, tie-out ${((t2 - t1) / 1000).toFixed(1)} s, again ${((t3 - t2) / 1000).toFixed(1)} s, `
+      + `verify (tie-out + purge) ${((t4 - t3) / 1000).toFixed(1)} s\n first ${JSON.stringify(first)}\n second ${JSON.stringify(second)}`);
+  }, 3_600_000);
+});

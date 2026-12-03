@@ -2289,4 +2289,20 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * otherAccountLines (reconciled lines on other kinds of account, left uncleared), clearedNotReconciled}.
    */
   'imports-cleared-v1',
+  /**
+   * U-309 (ClientLedger P35.1; no migration). The tie-out of a qbd_sdk batch (POST /imports/batches/:id/tieout and
+   * /verify answer version 2; P31 kinds keep imports-tieout-v1's): the staged controls against the whole company at every
+   * control date (each fiscal year-end from the first date, then the last date L). Required checks: whole_company,
+   * trial_balance (every date, trial balance presentation, merged accounts one row, inventory asset accounts with
+   * "Inventory before conversion" one group), ar_aging / ap_aging (every date, jobs rolled up), inventory (L, per item
+   * quantity and value), open_doc (L, per source transaction id), sales_tax_owed (L, accrual, per agency),
+   * sales_tax_unassigned (L), reconciled (per bank or card account), digest (L, per source transaction id: the canonical
+   * form of packages/shared/src/utils/import-digest.ts, golden vectors in packages/shared/fixtures/import-digest-golden.json),
+   * outside_entries (none dated on or before L). Information: txn_count, cash_pl, info (Sales Tax Payable lines without tax
+   * rows, entries not from the import, key sets). Status match | differs | not_supplied per check and date; verify 409
+   * TIEOUT_CONTROL_MISSING when a required check was not supplied, TIEOUT_NOT_ZERO while one differs. GET
+   * /imports/batches/:id/transactions gains filters check (digest | open_doc | outside_entries), accountId, contactId,
+   * lineItemId (a line's item), dateFrom, dateTo, sourceId, and each row its sourceId.
+   */
+  'imports-tieout-v2',
 ];

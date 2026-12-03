@@ -1,0 +1,191 @@
+{
+  "_comment": "U-309 (imports-tieout-v2): the per-transaction digest of an imported package. Shared by the engine (vitest: packages/api/src/services/imports/import-digest.test.ts, the SQL books-side form and the shared serializer) and ClientLedger (cl-qbd unit test). canonical = \"v1|\" txnId \"|\" txnType \"|\" date \"|\" number \"|\" (V|P) \"|\" lines; see packages/shared/src/utils/import-digest.ts. sha256 = lowercase hex SHA-256 of the canonical string as UTF-8.",
+  "cases": [
+    {
+      "name": "invoice: merged A/R key, customer with its job, a class, unsorted lines",
+      "txn": {
+        "sourceId": "1A2B-1071509876",
+        "sourceType": "Invoice",
+        "date": "2024-03-10",
+        "number": "1005",
+        "voided": false,
+        "lines": [
+          {
+            "account": [
+              "80000030-1071509876"
+            ],
+            "name": [],
+            "tag": [],
+            "amount": "-6.00",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "80000002-1071509876",
+              "80000001-1071509876"
+            ],
+            "name": [
+              "80000009-1071509876",
+              "80000005-1071509876"
+            ],
+            "tag": [],
+            "amount": "106",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "80000010-1071509876"
+            ],
+            "name": [],
+            "tag": [
+              "80000020-1071509876"
+            ],
+            "amount": "-100.0000",
+            "reconciled": false
+          }
+        ]
+      },
+      "canonical": "v1|1A2B-1071509876|Invoice|2024-03-10|1005|P|80000001-1071509876+80000002-1071509876,80000005-1071509876+80000009-1071509876,,106.00,0;80000010-1071509876,,80000020-1071509876,-100.00,0;80000030-1071509876,,,-6.00,0",
+      "sha256": "005609d55c73afa8d1b05d01008f34639047df99741cc83255330139dcaa8782"
+    },
+    {
+      "name": "a void: no lines whatever the source lines say",
+      "txn": {
+        "sourceId": "1A2C-1071509876",
+        "sourceType": "Invoice",
+        "date": "2023-06-01",
+        "number": "1003",
+        "voided": true,
+        "lines": [
+          {
+            "account": [
+              "80000001-1071509876"
+            ],
+            "name": [
+              "80000006-1071509876"
+            ],
+            "tag": [],
+            "amount": "0.00",
+            "reconciled": false
+          }
+        ]
+      },
+      "canonical": "v1|1A2C-1071509876|Invoice|2023-06-01|1003|V|",
+      "sha256": "7d9865268718bdc6632968a4ed725a0236b693a0c0a09ba4947217fcbe66a8e7"
+    },
+    {
+      "name": "a check: reconciled bank line, a cent amount, a zero line dropped, no number",
+      "txn": {
+        "sourceId": "1A2D-1071509876",
+        "sourceType": "Check",
+        "date": "2024-01-05",
+        "number": null,
+        "voided": false,
+        "lines": [
+          {
+            "account": [
+              "80000040-1071509876"
+            ],
+            "name": [
+              "80000007-1071509876"
+            ],
+            "tag": [],
+            "amount": "-0.5",
+            "reconciled": true
+          },
+          {
+            "account": [
+              "80000050-1071509876"
+            ],
+            "name": [
+              "80000007-1071509876"
+            ],
+            "tag": [],
+            "amount": "0.50",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "80000051-1071509876"
+            ],
+            "name": [],
+            "tag": [],
+            "amount": "-0.00",
+            "reconciled": false
+          }
+        ]
+      },
+      "canonical": "v1|1A2D-1071509876|Check|2024-01-05||P|80000040-1071509876,80000007-1071509876,,-0.50,1;80000050-1071509876,80000007-1071509876,,0.50,0",
+      "sha256": "0c882a27c98921a164ac65fb26f50e0ae7a938e76e44fa346988dd03ceeb2397"
+    },
+    {
+      "name": "escaping of separators in ids, type and number",
+      "txn": {
+        "sourceId": "T|1;2",
+        "sourceType": "General,Journal",
+        "date": "2024-12-31",
+        "number": "A|B,C;D+E%F",
+        "voided": false,
+        "lines": [
+          {
+            "account": [
+              "X+1",
+              "X%2"
+            ],
+            "name": [
+              "N,1"
+            ],
+            "tag": [
+              "C;1"
+            ],
+            "amount": "12.3400",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "Y|1"
+            ],
+            "name": [],
+            "tag": [],
+            "amount": "-12.34",
+            "reconciled": false
+          }
+        ]
+      },
+      "canonical": "v1|T%7C1%3B2|General%2CJournal|2024-12-31|A%7CB%2CC%3BD%2BE%25F|P|X%252+X%2B1,N%2C1,C%3B1,12.34,0;Y%7C1,,,-12.34,0",
+      "sha256": "2a76d8ce5b40251690e011815e02061f601240f58f28c6ff6b2208df3303f7f7"
+    },
+    {
+      "name": "UTF-8 byte order (not UTF-16): U+FF5E sorts before U+1F600",
+      "txn": {
+        "sourceId": "U-1",
+        "sourceType": "GeneralJournal",
+        "date": "2024-02-29",
+        "number": "Nº 7",
+        "voided": false,
+        "lines": [
+          {
+            "account": [
+              "😀"
+            ],
+            "name": [],
+            "tag": [],
+            "amount": "1.00",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "～"
+            ],
+            "name": [],
+            "tag": [],
+            "amount": "-1.00",
+            "reconciled": false
+          }
+        ]
+      },
+      "canonical": "v1|U-1|GeneralJournal|2024-02-29|Nº 7|P|～,,,-1.00,0;😀,,,1.00,0",
+      "sha256": "d525d5d56d091e6a380744e031d2ea3949c6453105d579897f4b066b0b8522f0"
+    }
+  ]
+}

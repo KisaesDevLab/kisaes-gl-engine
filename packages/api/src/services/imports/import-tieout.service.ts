@@ -30,7 +30,7 @@
  * exactly zero. Errors carry codes and ids, never names.
  */
 
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { Decimal } from 'decimal.js';
 import { db } from '../../db/index.js';
 import { importBatches, importSessions, importRows, transactions, accounts } from '../../db/schema/index.js';
@@ -49,6 +49,9 @@ import {
 import {
   loadBatch, loadSessions, tryCompanyImportLock, toBatchDto, type BatchOptions, type BatchDto,
 } from './import-batch.service.js';
+import {
+  computeTieoutV2, refusalV2, tieoutV2Context, digestComparison, openDocDifferences, withTieoutReads, type TieoutV2,
+} from './import-tieout-v2.service.js';
 
 type BatchRow = typeof importBatches.$inferSelect;
 type SessionRow = typeof importSessions.$inferSelect;
@@ -483,11 +486,21 @@ export function differences(t: Tieout): TieoutDifference[] {
  * batch (the latest one). A verified batch's source rows are gone: it answers
  * the tie-out kept at verify.
  */
-export async function runTieout(tenantId: string, companyId: string, batchId: string, opts: { requireReference: boolean }): Promise<Tieout> {
+/**
+ * U-309 (imports-tieout-v2): a qbd_sdk batch ties out against its staged
+ * package's controls at every control date (import-tieout-v2.service.ts);
+ * every other kind keeps the v1 tie-out above. requireReference does not
+ * apply to v2 (the controls are the reference).
+ */
+async function computeAny(b: BatchRow, sessions: SessionRow[], opts: { requireReference: boolean }): Promise<Tieout | TieoutV2> {
+  return b.kind === 'qbd_sdk' ? computeTieoutV2(b, sessions) : computeTieout(b, sessions, opts);
+}
+
+export async function runTieout(tenantId: string, companyId: string, batchId: string, opts: { requireReference: boolean }): Promise<Tieout | TieoutV2> {
   const b = await loadBatch(db, tenantId, companyId, batchId);
   assertCommitted(b);
-  if (b.verifiedAt && b.tieout) return b.tieout as Tieout;
-  const t = await computeTieout(b, await loadSessions(db, batchId), opts);
+  if (b.verifiedAt && b.tieout) return b.tieout as Tieout | TieoutV2;
+  const t = await computeAny(b, await loadSessions(db, batchId), opts);
   await db.update(importBatches).set({ tieout: t as never, updatedAt: new Date() }).where(and(
     eq(importBatches.id, batchId), eq(importBatches.status, 'committed'), sql`${importBatches.verifiedAt} IS NULL`,
   ));
@@ -507,25 +520,25 @@ export const __tieoutTestHooks: { beforeVerifyLock?: (info: { batchId: string })
 
 export async function verifyBatch(
   tenantId: string, companyId: string, userId: string, batchId: string, opts: { requireReference: boolean },
-): Promise<{ batch: BatchDto; tieout: Tieout }> {
+): Promise<{ batch: BatchDto; tieout: Tieout | TieoutV2 }> {
   const b = await loadBatch(db, tenantId, companyId, batchId);
   assertCommitted(b);
-  if (b.verifiedAt && b.tieout) return { batch: toBatchDto(b, await loadSessions(db, batchId)), tieout: b.tieout as Tieout };
+  if (b.verifiedAt && b.tieout) return { batch: toBatchDto(b, await loadSessions(db, batchId)), tieout: b.tieout as Tieout | TieoutV2 };
   if (process.env['NODE_ENV'] === 'test' && __tieoutTestHooks.beforeVerifyLock) await __tieoutTestHooks.beforeVerifyLock({ batchId });
-  const out = await db.transaction(async (tx): Promise<{ done: { batch: BatchDto; tieout: Tieout } } | { notZero: Tieout }> => {
+  const out = await db.transaction(async (tx): Promise<{ done: { batch: BatchDto; tieout: Tieout | TieoutV2 } } | { notZero: Tieout | TieoutV2 }> => {
     if (!(await tryCompanyImportLock(tx, companyId))) {
       throw AppError.conflict('Another import or undo is running for this company. Try again when it has finished.', 'IMPORT_BUSY', { batchId });
     }
     const locked = await loadBatch(tx, tenantId, companyId, batchId, true);
     assertCommitted(locked);
     const sessions = await loadSessions(tx, batchId, true);
-    if (locked.verifiedAt && locked.tieout) return { done: { batch: toBatchDto(locked, sessions), tieout: locked.tieout as Tieout } };
+    if (locked.verifiedAt && locked.tieout) return { done: { batch: toBatchDto(locked, sessions), tieout: locked.tieout as Tieout | TieoutV2 } };
     // P31 review S2: the tie-out is computed here, under the company import lock with the batch and its
     // sessions locked, so the figures kept as verified are the ones checked, and the source rows are
     // deleted in the same transaction. A posting committed before this point is in the figures. (The
     // reports read on their own connections: a posting that commits while they run is like one made
     // just after the verify.)
-    const t = await computeTieout(locked, sessions, opts);
+    const t = await computeAny(locked, sessions, opts);
     if (!t.allZero) {
       await tx.update(importBatches).set({ tieout: t as never, updatedAt: new Date() }).where(eq(importBatches.id, batchId));
       return { notZero: t };
@@ -547,6 +560,12 @@ export async function verifyBatch(
     return { done: { batch: toBatchDto(after!, await loadSessions(tx, batchId)), tieout: t } };
   });
   if ('notZero' in out) {
+    if ('version' in out.notZero) {
+      // U-309: 409 TIEOUT_CONTROL_MISSING when a required check was not supplied (at any date), else TIEOUT_NOT_ZERO.
+      const r = refusalV2(out.notZero, FIRST_DIFFERENCES);
+      throw AppError.conflict(r.code === 'TIEOUT_CONTROL_MISSING' ? 'The import is missing figures it must be checked against.'
+        : 'The import does not tie out yet.', r.code, r.details);
+    }
     const diffs = differences(out.notZero);
     throw AppError.conflict('The import does not tie out yet.', 'TIEOUT_NOT_ZERO', {
       batchId, differenceCount: diffs.length, firstDifferences: diffs.slice(0, FIRST_DIFFERENCES),
@@ -585,24 +604,71 @@ function decodeCursor(cursor: string): { date: string; id: string } {
 export interface BatchTransaction {
   id: string; txnType: string; txnDate: string; txnNumber: string | null; vendorInvoiceNumber: string | null;
   status: string; contactId: string | null; contactName: string | null; total: string;
+  /** U-309: the source transaction id (external id map), null when the transaction has none. */
+  sourceId: string | null;
+}
+
+export interface BatchTransactionsQuery {
+  limit: number; cursor?: string; txnType?: string;
+  /** U-309 drill-down: digest | open_doc (qbd_sdk batches: the transactions that check names) | outside_entries. */
+  check?: 'digest' | 'open_doc' | 'outside_entries';
+  accountId?: string; contactId?: string; lineItemId?: string; dateFrom?: string; dateTo?: string; sourceId?: string;
 }
 
 /**
  * GET /imports/batches/:id/transactions: the transactions the batch created,
  * by date then id, paged by cursor; total counts them all (for sampling).
  * total is the document total, else (journal entries) the sum of debits.
+ * U-309 filters: a line on accountId / contactId (line or header) / itemId,
+ * dateFrom..dateTo, sourceId (the source transaction id), and check: digest
+ * or open_doc lists the batch's transactions the v2 tie-out finds different
+ * (recomputed now); outside_entries lists the company's transactions NOT from
+ * the batch dated on or before the package's last date.
  */
 export async function listBatchTransactions(
-  tenantId: string, companyId: string, batchId: string, q: { limit: number; cursor?: string; txnType?: string },
+  tenantId: string, companyId: string, batchId: string, q: BatchTransactionsQuery,
 ): Promise<{ transactions: BatchTransaction[]; nextCursor: string | null; total: number }> {
-  await loadBatch(db, tenantId, companyId, batchId);
+  const b = await loadBatch(db, tenantId, companyId, batchId);
   const after = q.cursor ? decodeCursor(q.cursor) : null;
-  const where = sql`t.tenant_id = ${tenantId} AND t.company_id = ${companyId} AND t.import_batch_id = ${batchId}
-    ${q.txnType ? sql`AND t.txn_type = ${q.txnType}` : sql``}`;
+  const options = (b.options as BatchOptions | null) ?? {};
+  let checkFilter = sql``;
+  let base = sql`AND t.import_batch_id = ${batchId}`;
+  if (q.check) {
+    const ctx = b.kind === 'qbd_sdk' && b.status === 'committed' ? await tieoutV2Context(b, await loadSessions(db, batchId)) : null;
+    if (!ctx) {
+      throw AppError.unprocessableEntity('Only a committed package import has this check.', 'TIEOUT_CHECK_UNAVAILABLE', { batchId, check: q.check });
+    }
+    let ids: string[] = [];
+    if (q.check === 'outside_entries') {
+      base = sql`AND t.import_batch_id IS DISTINCT FROM ${batchId}::uuid AND t.txn_date <= ${ctx.lastDate}::date`;
+    } else if (b.verifiedAt) {
+      // Verified: every required check matched, and the controls are gone (S8).
+      ids = [];
+    } else if (q.check === 'digest') {
+      ids = (await withTieoutReads(() => digestComparison(ctx.scope, batchId, ctx.pkg.id, ctx.historyInventoryId, ctx.inventoryAccountIds, null))).rows
+        .map((x) => x.id).filter((x): x is string => !!x);
+    } else {
+      ids = (await withTieoutReads(() => openDocDifferences(ctx))).diffs.map((d) => d.entityId).filter((x): x is string => !!x);
+    }
+    if (q.check !== 'outside_entries') checkFilter = sql`AND t.id = ANY(${`{${ids.join(',')}}`}::uuid[])`;
+  }
+  const ext = sql`(SELECT e.source_id FROM import_external_ids e WHERE e.tenant_id = t.tenant_id AND e.company_id = t.company_id
+    AND e.entity_kind = 'transaction' AND e.entity_id = t.id AND e.source_system = ${b.sourceSystem} AND e.source_scope = ${options.sourceScope ?? ''}
+    ORDER BY e.created_at LIMIT 1)`;
+  const line = (cond: SQL) => sql`AND EXISTS (SELECT 1 FROM journal_lines jl WHERE jl.transaction_id = t.id AND jl.tenant_id = t.tenant_id AND ${cond})`;
+  const where = sql`t.tenant_id = ${tenantId} AND t.company_id = ${companyId} ${base}
+    ${q.txnType ? sql`AND t.txn_type = ${q.txnType}` : sql``} ${checkFilter}
+    ${q.accountId ? line(sql`jl.account_id = ${q.accountId}::uuid`) : sql``}
+    ${q.lineItemId ? line(sql`jl.item_id = ${q.lineItemId}::uuid`) : sql``}
+    ${q.contactId ? sql`AND (t.contact_id = ${q.contactId}::uuid OR EXISTS (SELECT 1 FROM journal_lines jl WHERE jl.transaction_id = t.id
+      AND jl.tenant_id = t.tenant_id AND jl.contact_id = ${q.contactId}::uuid))` : sql``}
+    ${q.dateFrom ? sql`AND t.txn_date >= ${q.dateFrom}::date` : sql``} ${q.dateTo ? sql`AND t.txn_date <= ${q.dateTo}::date` : sql``}
+    ${q.sourceId ? sql`AND ${ext} = ${q.sourceId}` : sql``}`;
   const r = await db.execute(sql`
     SELECT t.id::text AS id, t.txn_type, t.txn_date::text AS txn_date, t.txn_number, t.vendor_invoice_number, t.status,
       t.contact_id::text AS contact_id, c.display_name,
-      COALESCE(t.total, (SELECT SUM(jl.debit) FROM journal_lines jl WHERE jl.transaction_id = t.id), 0)::text AS total
+      COALESCE(t.total, (SELECT SUM(jl.debit) FROM journal_lines jl WHERE jl.transaction_id = t.id), 0)::text AS total,
+      ${ext} AS source_id
     FROM transactions t LEFT JOIN contacts c ON c.id = t.contact_id
     WHERE ${where} ${after ? sql`AND (t.txn_date, t.id) > (${after.date}::date, ${after.id}::uuid)` : sql``}
     ORDER BY t.txn_date, t.id LIMIT ${q.limit + 1}`);
@@ -615,6 +681,7 @@ export async function listBatchTransactions(
       id: x['id']!, txnType: x['txn_type']!, txnDate: x['txn_date']!, txnNumber: x['txn_number'] ?? null,
       vendorInvoiceNumber: x['vendor_invoice_number'] ?? null, status: x['status']!,
       contactId: x['contact_id'] ?? null, contactName: x['display_name'] ?? null, total: fmt(D(x['total'])),
+      sourceId: x['source_id'] ?? null,
     })),
     nextCursor: rows.length > q.limit && last ? encodeCursor(last['txn_date']!, last['id']!) : null,
     total: n,
