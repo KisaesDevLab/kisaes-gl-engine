@@ -127,7 +127,7 @@ const keyedBillById = idempotent({
   replay: async (req) => ({ bill: await billService.getBill(req.tenantId, req.params['id']!, req.companyId) }),
 });
 
-billsRouter.put('/:id', closingPasswordLimiter, lockContextMiddleware, keyedBillById, validate(updateBillSchema), describe({
+billsRouter.put('/:id', closingPasswordLimiter, lockContextMiddleware, keyedBillById, validate(updateBillSchema, { edit: true }), describe({
   summary: 'Edit a bill',
   description: `Response 200 {bill} as committed (its updatedAt is the next expectedUpdatedAt). ${closedPeriodNote} ` +
     'expectedUpdatedAt (ap-edit-v1): mismatch 409 STALE (details.updatedAt), nothing changes. ' +

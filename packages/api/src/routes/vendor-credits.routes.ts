@@ -84,7 +84,7 @@ vendorCreditsRouter.get('/:id', describe({ summary: 'Get a vendor credit', param
 });
 
 // U-84 (ap-edit-v1): edit with the create body.
-vendorCreditsRouter.put('/:id', closingPasswordLimiter, lockContextMiddleware, keyedCreditById, validate(createVendorCreditSchema), describe({
+vendorCreditsRouter.put('/:id', closingPasswordLimiter, lockContextMiddleware, keyedCreditById, validate(createVendorCreditSchema, { edit: true }), describe({
   summary: 'Edit a vendor credit',
   description: `Response 200 {credit} as committed. ${closedPeriodNote} ${lineRules} ` +
     'Refused while a bill payment applies it or a deposit refunds it: 409 CREDIT_APPLIED (details.applications, details.refundDepositIds). ' +
