@@ -483,7 +483,7 @@ export const importSpotCheckSchema = z.object({
 /**
  * U-271: GET /imports/batches/:id/transactions, the batch's created transactions, paged. U-309 (imports-tieout-v2)
  * drill-down filters: check (digest | open_doc: the batch's transactions that check finds different; outside_entries:
- * the company's transactions not from the batch dated on or before its last date), a line's accountId / itemId, a
+ * the company's transactions not from the batch dated on or before its last date), a line's accountId / lineItemId, a
  * line's or the header's contactId, dateFrom..dateTo, sourceId (the source transaction id).
  */
 export const importBatchTransactionsQuerySchema = z.object({
@@ -493,7 +493,7 @@ export const importBatchTransactionsQuerySchema = z.object({
   check: z.enum(['digest', 'open_doc', 'outside_entries']).optional(),
   accountId: z.string().uuid().optional(),
   contactId: z.string().uuid().optional(),
-  itemId: z.string().uuid().optional(),
+  lineItemId: z.string().uuid().optional(),
   dateFrom: isoDate.optional(),
   dateTo: isoDate.optional(),
   sourceId: z.string().min(1).max(100).optional(),

@@ -2302,7 +2302,7 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * rows, entries not from the import, key sets). Status match | differs | not_supplied per check and date; verify 409
    * TIEOUT_CONTROL_MISSING when a required check was not supplied, TIEOUT_NOT_ZERO while one differs. GET
    * /imports/batches/:id/transactions gains filters check (digest | open_doc | outside_entries), accountId, contactId,
-   * itemId, dateFrom, dateTo, sourceId, and each row its sourceId.
+   * lineItemId (a line's item), dateFrom, dateTo, sourceId, and each row its sourceId.
    */
   'imports-tieout-v2',
 ];

@@ -612,7 +612,7 @@ export interface BatchTransactionsQuery {
   limit: number; cursor?: string; txnType?: string;
   /** U-309 drill-down: digest | open_doc (qbd_sdk batches: the transactions that check names) | outside_entries. */
   check?: 'digest' | 'open_doc' | 'outside_entries';
-  accountId?: string; contactId?: string; itemId?: string; dateFrom?: string; dateTo?: string; sourceId?: string;
+  accountId?: string; contactId?: string; lineItemId?: string; dateFrom?: string; dateTo?: string; sourceId?: string;
 }
 
 /**
@@ -659,7 +659,7 @@ export async function listBatchTransactions(
   const where = sql`t.tenant_id = ${tenantId} AND t.company_id = ${companyId} ${base}
     ${q.txnType ? sql`AND t.txn_type = ${q.txnType}` : sql``} ${checkFilter}
     ${q.accountId ? line(sql`jl.account_id = ${q.accountId}::uuid`) : sql``}
-    ${q.itemId ? line(sql`jl.item_id = ${q.itemId}::uuid`) : sql``}
+    ${q.lineItemId ? line(sql`jl.item_id = ${q.lineItemId}::uuid`) : sql``}
     ${q.contactId ? sql`AND (t.contact_id = ${q.contactId}::uuid OR EXISTS (SELECT 1 FROM journal_lines jl WHERE jl.transaction_id = t.id
       AND jl.tenant_id = t.tenant_id AND jl.contact_id = ${q.contactId}::uuid))` : sql``}
     ${q.dateFrom ? sql`AND t.txn_date >= ${q.dateFrom}::date` : sql``} ${q.dateTo ? sql`AND t.txn_date <= ${q.dateTo}::date` : sql``}

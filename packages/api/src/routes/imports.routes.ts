@@ -667,7 +667,7 @@ importsRouter.get('/batches/:id/transactions', describe({
   description: 'U-271: by date then id, paged (pass nextCursor back as cursor; null on the last page); txnType filters '
     + '(e.g. invoice, bill, journal_entry). total counts every match (for sampling). Each: {id, txnType, txnDate, txnNumber, '
     + 'vendorInvoiceNumber, status, contactId, contactName, total (exact; a journal entry\'s debits), sourceId (the source '
-    + 'transaction id, U-309)}. Empty after undo. U-309 (imports-tieout-v2) drill-down filters: accountId / itemId (a line '
+    + 'transaction id, U-309)}. Empty after undo. U-309 (imports-tieout-v2) drill-down filters: accountId / lineItemId (a line'
     + 'on it), contactId (the header or a line), dateFrom, dateTo, sourceId, and check: digest or open_doc (a qbd_sdk batch\'s '
     + 'transactions the v2 tie-out finds different, recomputed; none once verified), outside_entries (the company\'s '
     + 'transactions NOT from the batch dated on or before its last date). 422 TIEOUT_CHECK_UNAVAILABLE for check on a batch '
