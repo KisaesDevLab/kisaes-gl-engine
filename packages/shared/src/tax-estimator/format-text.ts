@@ -79,7 +79,7 @@ export function presentEngineText(text: string): string {
     .replace(DOUBLED_PREFIX_ANY, '$1: ')
     .replace(COMPARISON_GATE, (_m, _method: string, threshold: string, cmp: string) => `(required when the tax is ${cmp === 'more_than' ? 'more than' : 'at least'} $${moneyText(threshold)})`)
     .replace(COMPARISON_WORD, (w) => (w === 'more_than' ? 'more than' : 'at least'))
-    .replace(GATE_MONEY, (_m, word: string, n: string) => `${word} $${moneyText(n)}`)
+    .replace(GATE_MONEY, (_m, word: string, n: string) => (n.startsWith('-') ? `${word} -$${moneyText(n.slice(1))}` : `${word} $${moneyText(n)}`))
     .replace(THRESHOLD_CMP, (_m, amount: string, cmp: string) => `threshold: ${cmp} ${amount}`)
     .replace(BASE_KEY, (_m, k: string) => BASE_KEYS[k] ?? k)
     .replace(HARBOR_FRACTION_TEXT, (_m, f: string) => `harbor is ${pctOf(f)} of prior-year tax`)
