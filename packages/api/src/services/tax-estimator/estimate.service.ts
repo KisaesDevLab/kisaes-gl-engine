@@ -395,7 +395,9 @@ async function runEntities(scope: FirmScope, req: EstimateRequest, g: Gathered, 
       out.push({ company: c, pl: null, dto: { ...base, skippedReason: err.message }, engine: null });
       continue;
     }
-    warnings.push(...pl.warnings.map((w) => ({ ...w, details: { ...(w.details ?? {}), companyId: c.companyId, companyName: pl.companyName } })));
+    // Named like the engine's own copy (allocateEntity re-emits each entity warning as
+    // "<company>: <message>"), so dedupeWarnings keeps one: this one, with its details.
+    warnings.push(...pl.warnings.map((w) => ({ ...w, message: `${pl.companyName}: ${w.message}`, details: { ...(w.details ?? {}), companyId: c.companyId, companyName: pl.companyName } })));
     const dto: EstimateEntityDTO = {
       ...base, companyName: pl.companyName, entityType: pl.entityType, throughMonth: pl.throughMonth, throughMonthSource: pl.throughMonthSource,
       monthsElapsed: pl.monthsElapsed, monthsRemaining: pl.monthsRemaining, glVersionStamp: pl.glVersionStamp, providerCached: pl.cached,

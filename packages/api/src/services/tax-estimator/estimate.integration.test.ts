@@ -271,6 +271,13 @@ describe('Rivera estimate through the services (rivera_expected.json)', () => {
     expect(fe.penalty!.total).toBe(String(SH['penalty_total_if_q4_paid_on_time']));
     expect(r.parametersUsed.some((u) => u.key === 'penalty.underpayment_rate')).toBe(true);
     expect(r.warnings.some((w) => w.code === 'TE_PARAM_UNVERIFIED')).toBe(true); // D12a surfaces
+    // A linked company's books warnings appear once, named for the company (the engine's
+    // "<company>: <message>" copy used to sit beside the service's bare copy).
+    const fromBooks = r.warnings.filter((w) => typeof w.details?.['companyName'] === 'string');
+    expect(fromBooks.length).toBeGreaterThan(0);
+    for (const w of fromBooks) expect(w.message.startsWith(`${String(w.details!['companyName'])}: `)).toBe(true);
+    const keys = r.warnings.map((w) => `${w.code}|${w.message}`);
+    expect(new Set(keys).size).toBe(keys.length);
   }, 120_000);
 
   it('Missouri vouchers: 90% current 6,831 vs 100% prior 7,050 → 6,831; 1,208 per installment from estimates; AR not required', async () => {
