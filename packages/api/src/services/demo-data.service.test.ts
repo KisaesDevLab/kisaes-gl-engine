@@ -73,6 +73,17 @@ describe('demo data', () => {
     const span = await db.execute(sql`SELECT to_char(max(txn_date), 'YYYY-MM') AS last FROM transactions WHERE tenant_id = ${t}`);
     expect((span.rows[0] as { last: string }).last).toBe(prev);
 
+    // Contacts have mailing addresses (checks and invoices print them).
+    const noAddress = await db.execute(sql`SELECT count(*)::int AS n FROM contacts WHERE tenant_id = ${t} AND (billing_line1 IS NULL OR billing_zip IS NULL)`);
+    expect((noAddress.rows[0] as { n: number }).n).toBe(0);
+
+    // Only last month's checks wait in the print queue; older ones are printed with numbers.
+    const queue = await db.execute(sql`SELECT to_char(min(txn_date), 'YYYY-MM') AS first, count(*)::int AS n FROM transactions WHERE tenant_id = ${t} AND print_status = 'queue' AND status = 'posted'`);
+    const q = queue.rows[0] as { first: string | null; n: number };
+    if (q.n > 0) expect(q.first).toBe(prev);
+    const printedChecks = await db.execute(sql`SELECT count(*)::int AS n FROM transactions WHERE tenant_id = ${t} AND print_status = 'printed' AND check_number IS NOT NULL`);
+    expect((printedChecks.rows[0] as { n: number }).n).toBeGreaterThan(0);
+
     // The books balance.
     const off = await db.execute(sql`SELECT count(*)::int AS n FROM (
       SELECT transaction_id FROM journal_lines WHERE tenant_id = ${t}
