@@ -334,10 +334,14 @@ class CheckBuilder {
     });
   }
 
+  /** Lists pushed already in their order (by date in the books, then source id) are kept so. */
+  private presorted = false;
+
   /** A date with a computed status (no per-key comparison). */
   push(d: TieoutV2Date, diffs: TieoutV2Difference[] = []): void {
     this.dates.push(d);
     this.diffs.push(...diffs);
+    if (diffs.length > 0) this.presorted = true;
   }
 
   build(): TieoutV2Check {
@@ -345,8 +349,8 @@ class CheckBuilder {
     const status: TieoutV2Status = this.dates.some((d) => d.status === 'not_supplied') ? 'not_supplied'
       : this.dates.some((d) => d.status === 'differs') ? 'differs' : 'match';
     const differenceCount = this.dates.reduce((s, d) => s + d.differenceCount, 0);
-    const sorted = this.diffs.slice().sort((a, b) => a.asOf.localeCompare(b.asOf) || byUtf8(a.sourceKeys.join('+'), b.sourceKeys.join('+'))
-      || String(a.entityId).localeCompare(String(b.entityId)));
+    const sorted = this.presorted ? this.diffs : this.diffs.slice().sort((a, b) => a.asOf.localeCompare(b.asOf)
+      || byUtf8(a.sourceKeys.join('+'), b.sourceKeys.join('+')) || String(a.entityId).localeCompare(String(b.entityId)));
     return {
       check: this.check, required, status, code: status === 'not_supplied' ? 'TIEOUT_CONTROL_MISSING' : null, dates: this.dates,
       differenceCount, differences: sorted.slice(0, TIEOUT_V2_LIST_LIMIT), truncated: sorted.length > TIEOUT_V2_LIST_LIMIT,
@@ -476,11 +480,19 @@ export async function digestComparison(
   };
 }
 
-/** Per transaction, the open A/R (debit positive) plus open A/P (credit positive) as of asOf. */
-async function openByTxn(tenantId: string, companyId: string, asOf: string): Promise<Map<string, Dec>> {
-  const out = new Map<string, Dec>();
-  for (const o of await arOpenItemsAsOf(db, { tenantId, companyId, asOf })) out.set(o.txnId, (out.get(o.txnId) ?? ZERO).plus(D(o.openExact)));
-  for (const o of await apOpenItemsAsOf(db, { tenantId, companyId, asOf })) out.set(o.txnId, (out.get(o.txnId) ?? ZERO).plus(D(o.openExact)));
+/**
+ * The document types whose open balance the source reports per document: an open item of another type (a journal
+ * entry's A/R line, an unapplied payment) is compared only when the package has a control for it (the aging per name
+ * covers it either way).
+ */
+const OPEN_DOC_TYPES = new Set(['invoice', 'credit_memo', 'bill', 'vendor_credit']);
+
+/** Per transaction, the open A/R (debit positive) plus open A/P (credit positive) as of asOf, and its type. */
+async function openByTxn(tenantId: string, companyId: string, asOf: string): Promise<Map<string, { amount: Dec; type: string }>> {
+  const out = new Map<string, { amount: Dec; type: string }>();
+  const put = (id: string, type: string, v: string) => out.set(id, { amount: (out.get(id)?.amount ?? ZERO).plus(D(v)), type });
+  for (const o of await arOpenItemsAsOf(db, { tenantId, companyId, asOf })) put(o.txnId, o.txnType, o.openExact);
+  for (const o of await apOpenItemsAsOf(db, { tenantId, companyId, asOf })) put(o.txnId, o.txnType, o.openExact);
   return out;
 }
 
@@ -512,8 +524,7 @@ export async function openDocDifferences(ctx: TieoutV2Context, controls?: Contro
   const { scope, lastDate } = ctx;
   const ctl = (controls ?? await loadControls(ctx.pkg.id)).filter((c) => c.kind === 'open_doc' && c.asOf === lastDate);
   const open = await openByTxn(scope.tenantId, scope.companyId, lastDate);
-  const nonzero = [...open].filter(([, v]) => !v.isZero());
-  const maps = await txnSources(scope, { entityIds: nonzero.map(([id]) => id), sourceIds: ctl.map((c) => c.key) });
+  const maps = await txnSources(scope, { entityIds: [...open.keys()], sourceIds: ctl.map((c) => c.key) });
   const bySource = new Map(maps.map((m) => [m.sourceId, m.entityId]));
   const byEntity = new Map(maps.map((m) => [m.entityId, m.sourceId]));
   const groups = new Map<string, Group>();
@@ -525,16 +536,19 @@ export async function openDocDifferences(ctx: TieoutV2Context, controls?: Contro
     groups.set(k, { entityKind: 'transaction', entityId: id, group: null, sourceKeys: new Set([c.key]), ...(id ? {} : { reason: 'unresolved_key' as const }) });
     add(source, k, D(c.amount));
   }
-  for (const [id, v] of nonzero) {
+  let booksSomething = false;
+  for (const [id, v] of open) {
+    if (v.amount.isZero() || (!groups.has(id) && !OPEN_DOC_TYPES.has(v.type))) continue;
+    booksSomething = true;
     if (!groups.has(id)) {
       const sid = byEntity.get(id);
       groups.set(id, { entityKind: 'transaction', entityId: id, group: null, sourceKeys: new Set(sid ? [sid] : []) });
     }
-    add(books, id, v);
+    add(books, id, v.amount);
   }
   const cb = new CheckBuilder('open_doc');
   cb.compare(lastDate, ctl.length, groups, source, books);
-  return { diffs: cb.diffs, rows: ctl.length, booksSomething: nonzero.length > 0 };
+  return { diffs: cb.diffs, rows: ctl.length, booksSomething };
 }
 
 // ── Compute ───────────────────────────────────────────────────────
@@ -690,7 +704,7 @@ export async function computeTieoutV2(b: BatchRow, sessions: SessionRow[]): Prom
       cb.push({
         asOf: lastDate, status: od.diffs.length > 0 ? 'differs' : 'match', sourceRows: od.rows, sourceTotalExact: fmt(src), booksTotalExact: null,
         differenceCount: od.diffs.length,
-      }, od.diffs);
+      }, od.diffs.sort((a, b) => byUtf8(a.sourceKeys.join('+'), b.sourceKeys.join('+')) || String(a.entityId).localeCompare(String(b.entityId))));
     }
     checks.push(cb.build());
   }
