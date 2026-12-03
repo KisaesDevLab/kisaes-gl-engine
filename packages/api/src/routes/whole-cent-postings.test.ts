@@ -338,3 +338,116 @@ describe('stored sub-cent rows: Verify Data finds them, nothing changes (U-303)'
     expect(again.json['checks'].find((c: { code: string }) => c.code === 'SUBCENT_AMOUNT')).toMatchObject({ status: 'ok', found: 0 });
   });
 });
+
+// Server mode (MyBooks Online): an amount that is already stored may be kept
+// (services/stored-subcent.ts). This file runs in desktop mode, so the server
+// rule is switched on for these cases only.
+describe('server mode keeps stored sub-cent amounts; new ones stay refused', () => {
+  type Sub = typeof import('../services/stored-subcent.js');
+  let sub: Sub;
+  beforeAll(async () => { sub = await import('../services/stored-subcent.js'); });
+  const serverRule = async <T>(fn: () => Promise<T>): Promise<T> => {
+    sub._setKeepsStoredSubCentForTests(true);
+    try { return await fn(); } finally { sub._setKeepsStoredSubCentForTests(null); }
+  };
+  const linesOf = (id: string) => q<{ a: string; d: string; c: string }>(
+    'SELECT account_id AS a, debit::text AS d, credit::text AS c FROM journal_lines WHERE transaction_id = $1 AND is_void_reversal = false ORDER BY line_order', [id]);
+  const rebalance = () => q(`UPDATE accounts a SET balance = COALESCE((SELECT sum(jl.debit - jl.credit) FROM journal_lines jl JOIN transactions t ON t.id = jl.transaction_id
+    WHERE jl.account_id = a.id AND t.status = 'posted'), 0) WHERE a.tenant_id = $1`, [tenantId]);
+
+  /** A journal entry written before U-303: 10.005 on each side (seeded directly, as old data would be). */
+  async function legacyEntry(): Promise<string> {
+    const ledger = await import('../services/ledger.service.js');
+    const je = await ledger.postTransaction(tenantId, { txnType: 'journal_entry', txnDate: '2026-07-08', lines: [
+      { accountId: ids.expense, debit: '10.00', credit: '0' }, { accountId: ids.equity, debit: '0', credit: '10.00' }] as never }, ownerId, companyId);
+    await q(`UPDATE journal_lines SET debit = CASE WHEN debit > 0 THEN 10.005 ELSE 0 END, credit = CASE WHEN credit > 0 THEN 10.005 ELSE 0 END
+      WHERE transaction_id = $1`, [je.id]);
+    await q('UPDATE transactions SET total = 10.005 WHERE id = $1', [je.id]);
+    await rebalance();
+    return je.id;
+  }
+  const entryBody = (debit: string, credit: string, memo: string, extra: Array<Record<string, string>> = []) => ({
+    txnType: 'journal_entry', txnDate: '2026-07-08', memo,
+    lines: [{ accountId: ids.expense, debit, credit: '0', description: memo }, { accountId: ids.equity, debit: '0', credit }, ...extra],
+  });
+  const balances = () => q<{ id: string; b: string }>('SELECT id, balance::text AS b FROM accounts WHERE id IN ($1, $2) ORDER BY id', [ids.expense, ids.equity]);
+
+  it('desktop mode: the stored lines sent back unchanged are still 400 AMOUNT_SUBCENT', async () => {
+    const id = await legacyEntry();
+    const r = await call('PUT', `/api/v1/transactions/${id}`, entryBody('10.005', '10.005', 'memo only'));
+    expect([r.status, r.json['error']?.code]).toEqual([400, 'AMOUNT_SUBCENT']);
+    const d = await call('POST', `/api/v1/transactions/${id}/duplicate`, {});
+    expect([d.status, d.json['error']?.code]).toEqual([400, 'AMOUNT_SUBCENT']);
+  });
+
+  it('an edit that keeps the stored amounts saves (memo and description change); balances do not move', async () => {
+    const id = await legacyEntry();
+    const before = await balances();
+    const r = await serverRule(() => call('PUT', `/api/v1/transactions/${id}`, entryBody('10.005', '10.0050', 'memo changed')));
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect((await linesOf(id)).map((l) => [l.d, l.c])).toEqual([['10.0050', '0.0000'], ['0.0000', '10.0050']]);
+    expect((await q<{ memo: string; total: string }>('SELECT memo, total::text AS total FROM transactions WHERE id = $1', [id]))[0])
+      .toMatchObject({ memo: 'memo changed' });
+    expect(await balances()).toEqual(before);
+  });
+
+  it('a changed or added sub-cent amount is refused, also beside kept ones', async () => {
+    const id = await legacyEntry();
+    await serverRule(async () => {
+      const changed = await call('PUT', `/api/v1/transactions/${id}`, entryBody('10.006', '10.006', 'x'));
+      expect([changed.status, changed.json['error']?.code, changed.json['error']?.details?.field]).toEqual([400, 'AMOUNT_SUBCENT', 'lines.0.debit']);
+      // One stored line covers one submitted line: a second copy of it is a new amount.
+      const twice = await call('PUT', `/api/v1/transactions/${id}`, entryBody('10.005', '10.005', 'x', [
+        { accountId: ids.expense, debit: '10.005', credit: '0' }, { accountId: ids.equity, debit: '0', credit: '10.005' },
+      ]));
+      expect([twice.status, twice.json['error']?.code, twice.json['error']?.details?.field]).toEqual([400, 'AMOUNT_SUBCENT', 'lines.2.debit']);
+      // The same amount on another account is not the stored line.
+      const moved = await call('PUT', `/api/v1/transactions/${id}`, {
+        txnType: 'journal_entry', txnDate: '2026-07-08',
+        lines: [{ accountId: ids.revenue, debit: '10.005', credit: '0' }, { accountId: ids.equity, debit: '0', credit: '10.005' }],
+      });
+      expect([moved.status, moved.json['error']?.code, moved.json['error']?.details?.field]).toEqual([400, 'AMOUNT_SUBCENT', 'lines.0.debit']);
+      // A new document is never an edit.
+      const fresh = await call('POST', '/api/v1/transactions', entryBody('10.005', '10.005', 'new'));
+      expect([fresh.status, fresh.json['error']?.code]).toEqual([400, 'AMOUNT_SUBCENT']);
+    });
+    expect((await linesOf(id)).map((l) => [l.d, l.c])).toEqual([['10.0050', '0.0000'], ['0.0000', '10.0050']]);
+  });
+
+  it('kept lines stay while whole-cent lines are added around them', async () => {
+    const id = await legacyEntry();
+    const r = await serverRule(() => call('PUT', `/api/v1/transactions/${id}`, entryBody('10.005', '10.005', 'more', [
+      { accountId: ids.expense, debit: '2.50', credit: '0' }, { accountId: ids.equity, debit: '0', credit: '2.50' },
+    ])));
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect((await linesOf(id)).map((l) => l.d).sort()).toEqual(['0.0000', '0.0000', '10.0050', '2.5000']);
+  });
+
+  it('Duplicate copies the stored amounts', async () => {
+    const id = await legacyEntry();
+    const d = await serverRule(() => call('POST', `/api/v1/transactions/${id}/duplicate`, {}));
+    expect(d.status, JSON.stringify(d.json)).toBe(201);
+    expect((await linesOf(d.json['transaction'].id)).map((l) => [l.d, l.c])).toEqual([['10.0050', '0.0000'], ['0.0000', '10.0050']]);
+  });
+
+  it('a legacy bill is edited with its line amount kept; a changed sub-cent amount is refused', async () => {
+    const billService = await import('../services/bill.service.js');
+    const bill = await billService.createBill(tenantId, { contactId: ids.vendor, txnDate: '2026-07-08', lines: [{ accountId: ids.expense, amount: '10.00' }] } as never, ownerId, companyId);
+    await q(`UPDATE journal_lines SET debit = CASE WHEN debit > 0 THEN 10.005 ELSE 0 END, credit = CASE WHEN credit > 0 THEN 10.005 ELSE 0 END
+      WHERE transaction_id = $1`, [bill.id]);
+    await q('UPDATE transactions SET total = 10.005, subtotal = 10.005, balance_due = 10.005 WHERE id = $1', [bill.id]);
+    await rebalance();
+    const body = (amount: string, memo: string) => ({ contactId: ids.vendor, txnDate: '2026-07-08', memo, lines: [{ accountId: ids.expense, amount, description: memo }] });
+    await serverRule(async () => {
+      const kept = await call('PUT', `/api/v1/bills/${bill.id}`, body('10.005', 'memo changed'));
+      expect(kept.status, JSON.stringify(kept.json)).toBe(200);
+      const changed = await call('PUT', `/api/v1/bills/${bill.id}`, body('10.007', 'x'));
+      expect([changed.status, changed.json['error']?.code]).toEqual([400, 'AMOUNT_SUBCENT']);
+    });
+    expect((await linesOf(bill.id)).map((l) => [l.d, l.c]).sort()).toEqual([['0.0000', '10.0050'], ['10.0050', '0.0000']]);
+    expect((await q<{ t: string; b: string }>('SELECT total::text AS t, balance_due::text AS b FROM transactions WHERE id = $1', [bill.id]))[0])
+      .toEqual({ t: '10.0050', b: '10.0050' });
+    const desktop = await call('PUT', `/api/v1/bills/${bill.id}`, body('10.005', 'again'));
+    expect([desktop.status, desktop.json['error']?.code]).toEqual([400, 'AMOUNT_SUBCENT']);
+  });
+});

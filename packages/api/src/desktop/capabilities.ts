@@ -2115,7 +2115,11 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * values, opening balances, batch imports, fixed split rules) answer the same code with the field path. "10.5000" is
    * accepted. Rates, quantities, unit prices, percents and matching thresholds keep 4 places. Void, delete, reinstate and
    * tenant import copy stored lines and are not refused. Verify Data (full) adds SUBCENT_AMOUNT (warning, found and never
-   * rewritten) with detail {table, columns, description}.
+   * rewritten) with detail {table, columns, description}. Server mode only (CL_MODE unset, services/stored-subcent.ts): an
+   * amount that is ALREADY stored may be kept. An edit (PUT /transactions/:id for a journal entry, expense, transfer or
+   * deposit; PUT /bills/:id, /vendor-credits/:id, /checks/:id) may send a stored line (same account, debit and credit) or a
+   * stored document amount back unchanged; Duplicate and the recurring copy of a stored document carry its amounts. A new
+   * or changed sub-cent amount is refused as above. Desktop mode keeps the strict rule.
    */
   'whole-cent-postings-v1',
   /**
