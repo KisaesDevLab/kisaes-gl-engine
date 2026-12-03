@@ -910,7 +910,7 @@ companyTool('cancel_reconciliation', {
 
 companyTool('undo_reconciliation', {
   title: 'Undo a completed reconciliation',
-  description: 'Reopens the latest completed reconciliation of an account. Owners only. Confirm with the user first.',
+  description: 'Reopens the latest completed reconciliation of an account. On a desktop company file, owners only. Confirm with the user first.',
   input: {
     reconciliation_id: reconId,
     mode: z.enum(['clear_checks', 'keep_checks', 'discard']).optional()

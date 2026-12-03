@@ -614,6 +614,11 @@ describe('closing date and password are Admin only (U-229, closing-date-admin-v1
       expect(moved.status, JSON.stringify(moved.json)).toBe(200);
       expect(closingPasswordService.isClosingDateAdmin({ userRole: 'accountant', principalKind: 'agent' })).toBe(false);
       expect(closingPasswordService.isClosingDateAdmin(undefined)).toBe(false);
+      // A read-only user has no company settings update: refused by the route's permission, not by this rule.
+      const ro = await seedUser('readonly');
+      const refused = await call('PUT', '/api/v1/company/settings', { lockDate: '2026-10-31' }, ro.token);
+      expect(refused.status).toBe(403);
+      expect((await call('PUT', '/api/v1/company/closing-password', { newPassword: 'another-first-pw' }, ro.token)).status).toBe(403);
     });
   });
 
