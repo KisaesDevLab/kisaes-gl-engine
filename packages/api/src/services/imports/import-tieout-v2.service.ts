@@ -748,8 +748,28 @@ async function computeIn(b: BatchRow, sessions: SessionRow[]): Promise<TieoutV2>
   lap('open_doc');
   // ── Sales tax per agency and the unassigned balance at L (accrual) ──
   {
-    const { buildSalesTaxLiabilityV2 } = await import('../sales-tax-report.service.js');
-    const liab = await buildSalesTaxLiabilityV2(tenantId, lastDate, lastDate, companyId, { basis: 'accrual' });
+    // Owed per agency at L on the accrual basis, as the Sales Tax Liability report's owedAtEnd (sales-tax-report
+    // eventsSql accrual + paymentLinesSql): every tax row of a posted transaction dated on or before L, plus
+    // adjustments, less paid and opening lines dated on or before L; rows with no tax item are unassigned. Read here
+    // (not through the report) so it runs in the tie-out's read transaction.
+    const owedRes = await X().execute(sql`
+      WITH ev AS (
+        SELECT COALESCE(r.agency_id, si.agency_id) AS agency_id, r.tax::numeric AS amt
+        FROM transaction_tax_lines r
+        JOIN transactions t ON t.id = r.transaction_id AND t.tenant_id = r.tenant_id
+        LEFT JOIN sales_tax_items si ON si.id = r.tax_item_id AND si.tenant_id = r.tenant_id
+        WHERE r.tenant_id = ${tenantId} AND t.company_id = ${companyId} AND t.status = 'posted' AND r.tax_item_id IS NOT NULL
+          AND r.event_date <= ${lastDate}::date
+        UNION ALL
+        SELECT COALESCE(l.agency_id, si.agency_id), CASE WHEN l.kind = 'adjustment' THEN l.amount::numeric ELSE -l.amount::numeric END
+        FROM sales_tax_payment_lines l
+        LEFT JOIN transactions t ON t.id = l.transaction_id AND t.tenant_id = l.tenant_id
+        LEFT JOIN sales_tax_items si ON si.id = l.tax_item_id AND si.tenant_id = l.tenant_id
+        WHERE l.tenant_id = ${tenantId} AND l.company_id = ${companyId} AND (l.transaction_id IS NULL OR t.status = 'posted')
+          AND l.tax_item_id IS NOT NULL AND l.line_date <= ${lastDate}::date
+      )
+      SELECT agency_id::text AS agency_id, COALESCE(SUM(amt), 0)::text AS owed FROM ev GROUP BY agency_id`);
+    const liab = { agencies: (owedRes.rows as Array<{ agency_id: string | null; owed: string }>).map((x) => ({ agencyId: x.agency_id, totals: { owedAtEnd: x.owed } })) };
     const ag = await X().execute(sql`SELECT id::text AS id, vendor_id::text AS vendor_id FROM sales_tax_agencies WHERE tenant_id = ${tenantId} AND company_id = ${companyId}`);
     const vendorOf = new Map((ag.rows as Array<{ id: string; vendor_id: string }>).map((x) => [x.id, x.vendor_id]));
     const groups = new Map<string, Group>();

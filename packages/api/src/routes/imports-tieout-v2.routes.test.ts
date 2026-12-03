@@ -27,6 +27,7 @@ import { importsRouter } from './imports.routes.js';
 import * as batchService from '../services/imports/import-batch.service.js';
 import * as ledger from '../services/ledger.service.js';
 import { __tieoutV2Timings } from '../services/imports/import-tieout-v2.service.js';
+import { buildSalesTaxLiabilityV2 } from '../services/sales-tax-report.service.js';
 import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
 import { Harness, type Co, key } from './receivables.test-support.js';
 import { cleanImports, batchRow } from './imports-batch.test-support.js';
@@ -375,6 +376,11 @@ describe('import tie-out v2 at every control date (U-309)', () => {
     // M1: the journal entry to Sales Tax Payable with no tax rows is counted (and is the unassigned 2.00).
     expect(info['salesTaxPayableWithoutTaxRows']).toEqual({ count: 1, amountExact: '2.00' });
     expect(check('sales_tax_unassigned').dates[0]).toMatchObject({ sourceTotalExact: '2.00', booksTotalExact: '2.00' });
+    // Owed per agency is the Sales Tax Liability report's (accrual, as of L).
+    const liab = await buildSalesTaxLiabilityV2(c.tenantId, L, L, c.companyId, { basis: 'accrual' });
+    expect(liab.agencies.map((a) => a.totals.owedAtEnd)).toEqual(['3.00']);
+    expect(liab.balanceCheck?.stpBalance).toBe('5.00');
+    expect(check('sales_tax_owed').dates[0]).toMatchObject({ status: 'match', sourceTotalExact: '3.00', booksTotalExact: '3.00' });
     expect(info['historyInventoryAtLast']).toMatchObject({ booksExact: '5.00' });
     expect(info['entriesNotFromImport']).toBe(0);
     expect(info['openingReconciliations']).toEqual({ accounts: 1, lines: 3, otherAccountLines: 0 });
