@@ -12,6 +12,7 @@
 //   - month-end deposits deposit the actual payments through Bank
 //     Deposit, so only the last month's items wait in Payments Clearing
 //     and the clearing balance equals what Bank Deposit lists;
+//   - no customer payment is dated before the invoice it pays;
 //   - vendor names are made up.
 
 import { describe, it, expect } from 'vitest';
@@ -58,6 +59,12 @@ describe('demo data', () => {
     const [clearing] = await db.select().from(accounts).where(and(eq(accounts.tenantId, t), eq(accounts.systemTag, 'payments_clearing')));
     expect(clearing?.balance).toBe(pending.paymentsClearingBalance);
     expect(result.counts.deposits).toBeGreaterThan(10);
+
+    // No customer payment is dated before an invoice it pays.
+    const early = await db.execute(sql`SELECT count(*)::int AS n FROM payment_applications pa
+      JOIN transactions p ON p.id = pa.payment_id JOIN transactions i ON i.id = pa.invoice_id
+      WHERE p.tenant_id = ${t} AND p.txn_date < i.txn_date`);
+    expect((early.rows[0] as { n: number }).n).toBe(0);
 
     // The books balance.
     const off = await db.execute(sql`SELECT count(*)::int AS n FROM (

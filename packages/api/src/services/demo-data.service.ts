@@ -509,6 +509,10 @@ export async function createDemoTenant(
       const paymentDateStr = paymentDate.toISOString().split('T')[0]!;
       const partial = rand() < 0.15;
       const amount = (partial ? inv.total / 2 : inv.total).toFixed(2);
+      // An invoice dated after the demo's "today" stays open: paying it on
+      // "today" put the payment before the invoice. (Skipped after the
+      // draws above, so the rest of the demo data is unchanged.)
+      if (inv.date > '2026-04-06') continue;
 
       await paymentService.receivePayment(
         tenant.id,
