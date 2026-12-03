@@ -2238,8 +2238,21 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * the package's last date from its valuation controls. A refusal fails the batch with {code, rowNumber, part, seq,
    * sourceId} and nothing posted. Staged rows are checked at stage against strict shapes (422 IMPORT_STAGE_ROW_INVALID).
    * DELETE /imports/batches/:id deletes a draft or failed qbd_sdk batch; a qbd_sdk batch is never undone (409
-   * IMPORT_UNDO_USE_RESTORE). postTransaction's historical mode outside an import job of the company is 403
+   * IMPORT_UNDO_USE_RESTORE). postTransaction's historical mode outside a qbd_sdk import job of the company is 403
    * IMPORT_HISTORICAL_OUTSIDE_BATCH.
+   * Review fixes (same capability, before any release): an account matches by number only when its type and name
+   * match too, else by type and name; each company account takes one package account (system-role rows share their
+   * system account; else 422 IMPORT_ACCOUNT_CLAIMED); an account made with a number the tenant already uses is made
+   * with none (result lists.accountsNumberDropped). Items and tags never match one of the batch's own (two with one
+   * name: 422 IMPORT_LIST_ROW_INVALID field name; an item's name is its full name, parentRef information only).
+   * Sales documents read back as native ones: the head line first, subtotal and tax amount set, a sales receipt's or
+   * deposit's total what reached its deposit-to line; optional header.total checked (422
+   * IMPORT_HEADER_TOTAL_MISMATCH); a line's lineRole cogs or inventory_relief keeps the source's derived pair off the
+   * form and PDF. Deposit links: the source sits in Payments Clearing, deposited whole and once, within the deposit's
+   * Payments Clearing credit (422 IMPORT_LINK_DEPOSIT_SOURCE, IMPORT_LINK_DEPOSITED_TWICE, IMPORT_LINK_OVERAPPLIED);
+   * a vendor credit deposited is a vendor refund counted in the credit's use. Tax rows need an agency (422
+   * IMPORT_TAX_AGENCY_REQUIRED); Sales Tax Payable lines without tax rows are counted (salesTax.linesWithoutTaxRows).
+   * List and control refusals come before the 202. Balances are applied once per account at the end of the commit.
    */
   'imports-historical-v1',
 ];

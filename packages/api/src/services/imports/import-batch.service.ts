@@ -334,7 +334,8 @@ async function assertInventoryReady(tenantId: string, companyId: string, session
 /**
  * U-276: a staged package's refusals before the 202 (the job checks the cap
  * again): 400 IMPORT_BATCH_EMPTY when nothing was staged; 422
- * IMPORT_TOO_MANY_TRANSACTIONS above the cap; with inventory parts or a
+ * IMPORT_TOO_MANY_TRANSACTIONS above the cap; the list and control refusals
+ * of checkPackageRows (review S6), naming the row; with inventory parts or a
  * valuation, 409 IMPORT_INVENTORY_OFF while company inventory is off, and 409
  * INVENTORY_PERIOD_CLOSED when the opening stock date (the package's last
  * date) is on or before the closing date (no password lifts it).
