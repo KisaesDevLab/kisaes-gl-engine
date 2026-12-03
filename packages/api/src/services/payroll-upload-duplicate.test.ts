@@ -9,11 +9,12 @@
 
 import { describe, it, expect, afterEach } from 'vitest';
 import fs from 'fs';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { companies, payrollImportSessions } from '../db/schema/index.js';
+import { companies, payrollImportSessions, payrollProviderTemplates } from '../db/schema/index.js';
 import * as authService from './auth.service.js';
 import * as importService from './payroll-import.service.js';
+import { seedPayrollTemplates } from './payroll-templates.seed.js';
 
 const tenantIds: string[] = [];
 const files: string[] = [];
@@ -67,5 +68,32 @@ describe('payroll upload duplicate warning', () => {
 
     // Posted for another company: not a duplicate here.
     expect((await upload(other!.id)).preview.isDuplicate).toBe(false);
+  });
+
+  it('a chosen template names the provider instead of the header guess', async () => {
+    const reg = await authService.register({
+      email: `payroll-tpl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}@example.com`, password: 'password123',
+      displayName: 'Owner', companyName: 'Payroll Template Co',
+    });
+    const tenantId = reg.user.tenantId;
+    tenantIds.push(tenantId);
+    const [company] = await db.select().from(companies).where(eq(companies.tenantId, tenantId)).limit(1);
+    await seedPayrollTemplates();
+    const [generic] = await db.select().from(payrollProviderTemplates)
+      .where(and(eq(payrollProviderTemplates.providerKey, 'custom'), eq(payrollProviderTemplates.isSystem, true))).limit(1);
+
+    // The standard column names match the Gusto signature.
+    const csv = 'Employee Name,Check Date,Gross Pay,Federal Income Tax,Social Security (Employee),Net Pay\nSample Worker,2026-11-30,1000.00,100.00,62.00,838.00\n';
+    const up = async (templateId?: string) => {
+      const r = await importService.uploadPayrollFile(tenantId, company!.id,
+        { buffer: Buffer.from(csv), originalname: 'register.csv' }, undefined, templateId ? { templateId } : {}, reg.user.id);
+      if (r.session.filePath) files.push(r.session.filePath);
+      return r;
+    };
+    expect((await up()).preview.detectedProvider).toBe('gusto');
+    const chosen = await up(generic!.id);
+    expect(chosen.preview.detectedProvider).toBeNull();
+    expect(chosen.session.detectedProvider).toBeNull();
+    expect(chosen.preview.importMode).toBe('employee_level');
   });
 });

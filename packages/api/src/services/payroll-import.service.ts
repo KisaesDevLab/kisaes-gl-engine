@@ -188,7 +188,14 @@ export async function uploadPayrollFile(
   const { rows, fileType } = await parseFile(file.buffer, file.originalname);
   const headerRowIdx = detectHeaderRow(rows);
   const headers = rows[headerRowIdx] || [];
-  const detection = detectProvider(headers);
+  // A template the user picked names the provider; guessing from the headers
+  // is only for "Auto-detect". (A generic file with the standard column
+  // names otherwise matched the Gusto signature and its journal entry memo
+  // said "Gusto".) The generic template names no provider.
+  const chosen = options.templateId ? await getTemplate(tenantId, options.templateId) : null;
+  const detection = chosen
+    ? (chosen.providerKey && chosen.providerKey !== 'custom' ? { provider: chosen.providerKey, confidence: 100 } : null)
+    : detectProvider(headers);
   const detectedMode = detection ? detectImportMode(detection.provider) : 'employee_level';
   const importMode = options.importMode || detectedMode;
 
