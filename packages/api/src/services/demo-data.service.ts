@@ -41,6 +41,12 @@ export interface DemoTenantOptions {
   slug?: string;
   /** Logger for progress updates. Defaults to console.log. */
   log?: (line: string) => void;
+  /**
+   * The last month of demo activity, 'YYYY-MM'. Default: the month before
+   * the current one, so the demo always looks recent (dashboard charts,
+   * "last 90 days", aging) and nothing is dated in the future.
+   */
+  anchorMonth?: string;
 }
 
 export interface DemoTenantResult {
@@ -104,6 +110,41 @@ function dateStr(year: number, month: number, day: number): string {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
+// The demo data is written for January 2025 through April 2026, with
+// "today" on 2026-04-06. It is moved forward by whole months so that its
+// last month is the anchor month.
+const BASE_LAST_MONTH = '2026-04';
+const BASE_TODAY = '2026-04-06';
+
+function monthIndex(ym: string): number {
+  const [y, m] = ym.split('-').map(Number);
+  return y! * 12 + (m! - 1);
+}
+
+/** Months to move the demo forward for this anchor (never backwards). */
+export function demoMonthOffset(anchorMonth?: string, now: Date = new Date()): number {
+  const anchor = anchorMonth ?? (() => {
+    const prev = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+    return `${prev.getUTCFullYear()}-${String(prev.getUTCMonth() + 1).padStart(2, '0')}`;
+  })();
+  return Math.max(0, monthIndex(anchor) - monthIndex(BASE_LAST_MONTH));
+}
+
+/**
+ * An ISO date moved forward by whole months. A month-end date stays at
+ * month end (payroll on the 28th of February moves to the 31st of March);
+ * other days are clamped to the target month's length.
+ */
+export function shiftIsoDate(iso: string, months: number): string {
+  if (months === 0) return iso;
+  const [y, m, d] = iso.split('-').map(Number);
+  const daysIn = (yy: number, mm: number) => new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+  const idx = y! * 12 + (m! - 1) + months;
+  const ny = Math.floor(idx / 12), nm = (idx % 12) + 1;
+  const day = d! === daysIn(y!, m!) ? daysIn(ny, nm) : Math.min(d!, daysIn(ny, nm));
+  return dateStr(ny, nm, day);
+}
+
 export async function createDemoTenant(
   adminUserId: string,
   options: DemoTenantOptions = {},
@@ -111,6 +152,10 @@ export async function createDemoTenant(
   const tenantName = options.tenantName ?? DEFAULT_TENANT_NAME;
   const slug = options.slug ?? DEFAULT_SLUG;
   const log = options.log ?? ((line: string) => console.log(line));
+  const monthShift = demoMonthOffset(options.anchorMonth);
+  const shift = (iso: string) => shiftIsoDate(iso, monthShift);
+  const onDay = (year: number, month: number, d: number): string => shift(dateStr(year, month, d));
+  const demoToday = shift(BASE_TODAY);
 
   const rand = createRng(1);
   const pick = <T>(arr: T[]): T => arr[Math.floor(rand() * arr.length)]!;
@@ -303,11 +348,11 @@ export async function createDemoTenant(
   const insuranceIdx = Math.max(0, expenseAccts.findIndex((a) => /insurance/i.test(a.name)));
 
   for (const { year, month } of months) {
-    plans.push({ kind: 'rent', date: dateStr(year, month, 1), amount: '2500.00' });
+    plans.push({ kind: 'rent', date: onDay(year, month, 1), amount: '2500.00' });
 
     plans.push({
       kind: 'expense',
-      date: dateStr(year, month, 15),
+      date: onDay(year, month, 15),
       vendorIdx: 0,
       amount: money(180, 260),
       description: `Electricity - ${month}/${year}`,
@@ -316,7 +361,7 @@ export async function createDemoTenant(
 
     plans.push({
       kind: 'expense',
-      date: dateStr(year, month, 10),
+      date: onDay(year, month, 10),
       vendorIdx: 2,
       amount: money(85, 95),
       description: `Internet service - ${month}/${year}`,
@@ -328,7 +373,7 @@ export async function createDemoTenant(
       const day = 2 + Math.floor(rand() * 27);
       plans.push({
         kind: 'invoice',
-        date: dateStr(year, month, day),
+        date: onDay(year, month, day),
         customerIdx: Math.floor(rand() * customers.length),
         amount: money(800, 6500),
         description: pick([
@@ -349,7 +394,7 @@ export async function createDemoTenant(
       const day = 5 + Math.floor(rand() * 24);
       plans.push({
         kind: 'cash_sale',
-        date: dateStr(year, month, day),
+        date: onDay(year, month, day),
         customerIdx: Math.floor(rand() * customers.length),
         amount: money(150, 900),
         description: 'Over-the-counter sale',
@@ -357,14 +402,14 @@ export async function createDemoTenant(
       });
     }
 
-    plans.push({ kind: 'payroll', date: dateStr(year, month, 15), amount: '4250.00' });
+    plans.push({ kind: 'payroll', date: onDay(year, month, 15), amount: '4250.00' });
     const lastDay = new Date(year, month, 0).getDate();
-    plans.push({ kind: 'payroll', date: dateStr(year, month, lastDay), amount: '4250.00' });
+    plans.push({ kind: 'payroll', date: onDay(year, month, lastDay), amount: '4250.00' });
 
     if (rand() > 0.3) {
       plans.push({
         kind: 'expense',
-        date: dateStr(year, month, 8 + Math.floor(rand() * 20)),
+        date: onDay(year, month, 8 + Math.floor(rand() * 20)),
         vendorIdx: 1,
         amount: money(40, 220),
         description: 'Office supplies',
@@ -375,7 +420,7 @@ export async function createDemoTenant(
     if (month % 3 === 1) {
       plans.push({
         kind: 'expense',
-        date: dateStr(year, month, 5),
+        date: onDay(year, month, 5),
         vendorIdx: 3,
         amount: '850.00',
         description: `Business insurance premium - Q${Math.ceil(month / 3)} ${year}`,
@@ -498,13 +543,13 @@ export async function createDemoTenant(
   // ── 7. Pay most invoices (leave the newest ones open for AR aging) ──
   for (const inv of createdInvoices) {
     const ageInDays = Math.floor(
-      (Date.parse('2026-04-06') - Date.parse(inv.date)) / (86400 * 1000),
+      (Date.parse(demoToday) - Date.parse(inv.date)) / (86400 * 1000),
     );
     if (ageInDays < 20 && rand() < 0.6) continue;
 
     try {
       const paymentDate = new Date(Date.parse(inv.date) + (5 + Math.floor(rand() * 20)) * 86400 * 1000);
-      const today = new Date('2026-04-06');
+      const today = new Date(demoToday);
       if (paymentDate > today) paymentDate.setTime(today.getTime());
       const paymentDateStr = paymentDate.toISOString().split('T')[0]!;
       const partial = rand() < 0.15;
@@ -512,7 +557,7 @@ export async function createDemoTenant(
       // An invoice dated after the demo's "today" stays open: paying it on
       // "today" put the payment before the invoice. (Skipped after the
       // draws above, so the rest of the demo data is unchanged.)
-      if (inv.date > '2026-04-06') continue;
+      if (inv.date > demoToday) continue;
 
       await paymentService.receivePayment(
         tenant.id,
@@ -544,7 +589,7 @@ export async function createDemoTenant(
   // demo has something to deposit.
   for (const [i, { year, month }] of months.entries()) {
     if (i === months.length - 1) break;
-    const depositDate = dateStr(year, month, 28);
+    const depositDate = onDay(year, month, 28);
     rand(); // kept: one draw per month, so the rest of the demo data is unchanged
     const pending = await paymentService.listPendingDepositItems(tenant.id, { companyId: demoCompanyId, to: depositDate });
     if (pending.length === 0) continue;
@@ -586,7 +631,7 @@ export async function createDemoTenant(
       try {
         await ledger.postTransaction(tenant.id, {
           txnType: 'transfer',
-          txnDate: dateStr(year, month, 20),
+          txnDate: onDay(year, month, 20),
           memo: 'Transfer to savings',
           total: amt,
           lines: [
@@ -612,7 +657,7 @@ export async function createDemoTenant(
   //   - A few bills are left open: some current, some overdue
   //   - Two vendor credits — one applied during a payment, one still
   //     available — so the AP aging report shows credit balances too
-  await seedAccountsPayable(tenant.id, vendors, expenseAccts, checkingAcct, counts, log, demoCompanyId);
+  await seedAccountsPayable(tenant.id, vendors, expenseAccts, checkingAcct, counts, log, demoCompanyId, shift);
 
   counts.total =
     counts.invoices +
@@ -707,6 +752,8 @@ async function seedAccountsPayable(
   counts: { bills: number; vendorCredits: number; billPayments: number },
   log: (line: string) => void,
   companyId?: string,
+  // Moves the written-in 2025-2026 dates forward (see shiftIsoDate).
+  shift: (iso: string) => string = (iso) => iso,
 ) {
   // Vendor lookup — relies on the order in vendorData. The first 5 vendors
   // (utility, office supply, telco, insurance, landlord) are still owned by
@@ -890,6 +937,8 @@ async function seedAccountsPayable(
     },
   ];
 
+  for (const spec of billSpecs) spec.date = shift(spec.date);
+
   // ── Create the bills ──────────────────────────────────────────
   type CreatedBill = {
     id: string;
@@ -930,7 +979,7 @@ async function seedAccountsPayable(
   try {
     const techCredit = await vendorCreditService.createVendorCredit(tenantId, {
       contactId: techVendor.id,
-      txnDate: '2025-08-15',
+      txnDate: shift('2025-08-15'),
       memo: 'Returned defective workstation',
       lines: [{ accountId: itAcct.id, amount: '375.00', description: 'Returned defective workstation' }],
     }, undefined, companyId);
@@ -943,7 +992,7 @@ async function seedAccountsPayable(
   try {
     await vendorCreditService.createVendorCredit(tenantId, {
       contactId: marketingVendor.id,
-      txnDate: '2026-03-15',
+      txnDate: shift('2026-03-15'),
       memo: 'Q1 spend over-billing - partial refund',
       lines: [{ accountId: marketingAcct.id, amount: '250.00', description: 'Pricing adjustment' }],
     }, undefined, companyId);

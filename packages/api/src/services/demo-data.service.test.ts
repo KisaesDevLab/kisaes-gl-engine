@@ -13,6 +13,7 @@
 //     Deposit, so only the last month's items wait in Payments Clearing
 //     and the clearing balance equals what Bank Deposit lists;
 //   - no customer payment is dated before the invoice it pays;
+//   - the data ends last month, so the demo always looks recent;
 //   - vendor names are made up.
 
 import { describe, it, expect } from 'vitest';
@@ -21,7 +22,7 @@ import { randomUUID } from 'crypto';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { tenants, users, transactions, accounts, contacts } from '../db/schema/index.js';
-import { createDemoTenant } from './demo-data.service.js';
+import { createDemoTenant, demoMonthOffset, shiftIsoDate } from './demo-data.service.js';
 import { getPendingDeposits } from './payment.service.js';
 
 describe('demo data', () => {
@@ -66,10 +67,34 @@ describe('demo data', () => {
       WHERE p.tenant_id = ${t} AND p.txn_date < i.txn_date`);
     expect((early.rows[0] as { n: number }).n).toBe(0);
 
+    // The demo ends last month: nothing in the future, last month busy.
+    const now = new Date();
+    const prev = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
+    const span = await db.execute(sql`SELECT to_char(max(txn_date), 'YYYY-MM') AS last FROM transactions WHERE tenant_id = ${t}`);
+    expect((span.rows[0] as { last: string }).last).toBe(prev);
+
     // The books balance.
     const off = await db.execute(sql`SELECT count(*)::int AS n FROM (
       SELECT transaction_id FROM journal_lines WHERE tenant_id = ${t}
       GROUP BY transaction_id HAVING sum(debit) <> sum(credit)) x`);
     expect((off.rows[0] as { n: number }).n).toBe(0);
   }, 120_000);
+});
+
+describe('demo dates', () => {
+  it('moves the 2025-2026 data so its last month is the anchor month', () => {
+    expect(demoMonthOffset('2026-04')).toBe(0);
+    expect(demoMonthOffset('2026-11')).toBe(7);
+    expect(demoMonthOffset('2025-01')).toBe(0); // never backwards
+    expect(demoMonthOffset(undefined, new Date('2026-12-03T12:00:00Z'))).toBe(7); // last month: 2026-11
+    expect(demoMonthOffset(undefined, new Date('2027-01-15T12:00:00Z'))).toBe(8); // last month: 2026-12
+  });
+  it('keeps month ends at month end and clamps other days', () => {
+    expect(shiftIsoDate('2026-04-06', 7)).toBe('2026-11-06');
+    expect(shiftIsoDate('2026-02-28', 1)).toBe('2026-03-31');
+    expect(shiftIsoDate('2025-01-31', 1)).toBe('2025-02-28');
+    expect(shiftIsoDate('2025-01-30', 1)).toBe('2025-02-28');
+    expect(shiftIsoDate('2025-12-15', 2)).toBe('2026-02-15');
+    expect(shiftIsoDate('2025-03-10', 0)).toBe('2025-03-10');
+  });
 });
