@@ -956,7 +956,8 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
   'reconcile-begin-v1',
   /**
    * POST /banking/reconciliations/:id/undo {mode?: clear_checks | keep_checks | discard, closingPassword?} (U-190):
-   * owner only (403 RECONCILE_ADMIN_REQUIRED); 409 RECONCILIATION_NOT_LATEST, RECONCILIATION_IN_PROGRESS,
+   * owner only in desktop mode (403 RECONCILE_ADMIN_REQUIRED; in server mode banking write decides,
+   * owner-only-gates.ts); 409 RECONCILIATION_NOT_LATEST, RECONCILIATION_IN_PROGRESS,
    * RECONCILIATION_NOT_COMPLETE; closed period needs the closing password (423 TB_PERIOD_LOCKED), override audited;
    * posted charges stay; one audit row {undo: {mode}} with the cleared line ids before.
    */
@@ -1511,7 +1512,8 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
   'temp-password-v1',
   /**
    * U-229 (ClientLedger P29, Q-155): the closing date and its password are for the company owner or a super admin
-   * only, on the server too. PUT /company/settings with a changed lockDate: anyone else gets 403
+   * only. Desktop mode only since owner-only-gates.ts: in server mode company_settings update (and the current
+   * password when one is set) decides again, except for an AI connection. PUT /company/settings with a changed lockDate: anyone else gets 403
    * CLOSING_DATE_ADMIN_ONLY before any password check, and nothing is saved (an unchanged lockDate and the other
    * settings still save with company_settings update; a closingPassword sent with an unchanged date is ignored for
    * them). PUT /company/closing-password: 403 CLOSING_DATE_ADMIN_ONLY when a password is set (before currentPassword
@@ -1654,7 +1656,8 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * undone batch frees both. Upload takes role post|reference (reference files are never posted). Other refusals: 409
    * IMPORT_SESSION_IN_BATCH, IMPORT_TERMINAL, IMPORT_HAS_ERRORS, IMPORT_COMPANY_NOT_EMPTY, IMPORT_FISCAL_YEAR_LOCKED,
    * IMPORT_BATCH_UNDONE, IMPORT_BATCH_NOT_COMMITTED; 400 IMPORT_SOURCE_MISMATCH, IMPORT_BATCH_EMPTY. Rights: commit and
-   * undo need the owner role or super admin (403 IMPORT_ADMIN_REQUIRED); /api/v1/imports is in REFUSE_PREFIXES (403
+   * undo need the owner role or super admin in desktop mode (403 IMPORT_ADMIN_REQUIRED; server mode: any staff
+   * member the routes admit, owner-only-gates.ts); /api/v1/imports is in REFUSE_PREFIXES (403
    * SENSITIVE_HIDDEN for a viewer with any hidden account). The old POST /imports/:id/commit runs as a one-session batch
    * (kind single), synchronously; a failure posts nothing.
    */
@@ -1677,7 +1680,7 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * by display name; a missing one is created (contactsCreated). Session result documents {invoice, credit_memo, bill,
    * vendor_credit}; batch result historyAccounts {ar, ap} and redirectedAccountKeys. Undo removes all of it and restores
    * the document counters. Without open-item files nothing changes. POST /imports/:id/commit (not dryRun) now needs the
-   * owner role or super admin (403 IMPORT_ADMIN_REQUIRED).
+   * owner role or super admin (403 IMPORT_ADMIN_REQUIRED), in desktop mode.
    */
   'qbd-open-items-v1',
   /**

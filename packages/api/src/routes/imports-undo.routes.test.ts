@@ -8,7 +8,17 @@
 // later postings, a void payment on a batch-created customer), voided
 // applications removed with the batch, closed periods, the admin right.
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
+import { _setOwnerOnlyGatesForTests } from '../services/owner-only-gates.js';
+
+// The owner-only rules asserted in this file are the desktop product's (owner-only-gates.ts). The tests
+// named "server mode" switch to the MyBooks Online rule for their own duration.
+beforeAll(() => _setOwnerOnlyGatesForTests(true));
+afterAll(() => _setOwnerOnlyGatesForTests(null));
+async function inServerMode<T>(fn: () => Promise<T>): Promise<T> {
+  _setOwnerOnlyGatesForTests(false);
+  try { return await fn(); } finally { _setOwnerOnlyGatesForTests(true); }
+}
 import 'express-async-errors';
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
@@ -271,6 +281,20 @@ describe('rights (U-263)', () => {
     expect(u.status).toBe(403);
     expect(u.json['error'].code).toBe('IMPORT_ADMIN_REQUIRED');
     expect((await batchRow(id)).status).toBe('committed');
+  });
+
+  it('server mode: staff with the imports right commit and undo, as before U-263', async () => {
+    const bk = await h.staffToken(c, { imports: 'full' });
+    const s = await uploadSet(c);
+    const id = await createBatch([s.coa, s.vendors, s.tb, s.gl]);
+    await inServerMode(async () => {
+      const r = await run(`/batches/${id}/commit`, {}, bk);
+      expect(r.status, JSON.stringify(r.json)).toBe(202);
+      expect((await batchRow(id)).status).toBe('committed');
+      const u = await run(`/batches/${id}/undo`, {}, bk);
+      expect(u.status, JSON.stringify(u.json)).toBe(202);
+      expect((await batchRow(id)).status).toBe('undone');
+    });
   });
 });
 

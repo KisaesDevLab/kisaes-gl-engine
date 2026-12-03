@@ -41,6 +41,7 @@ import { db, type DbOrTx, type Tx } from '../db/index.js';
 import { AppError } from '../utils/errors.js';
 import { log } from '../utils/logger.js';
 import { MCP_AGENT_RULES } from '../desktop/route-classes.js';
+import { ownerOnlyGates } from './owner-only-gates.js';
 import { currentPrincipal, setPrincipalActionId } from './principal-context.js';
 import * as store from './mcp-store.service.js';
 
@@ -557,7 +558,8 @@ export async function compensationOf(exec: DbOrTx, row: { id: string; steps: sto
 // ── Undo start / finish (session) ───────────────────────────────────
 
 function isReconAdmin(req: Request): boolean {
-  return req.isSuperAdmin === true || req.userRole === 'owner';
+  // The reconcile undo route's rule (requireReconcileAdmin): owner-only in desktop mode.
+  return req.isSuperAdmin === true || req.userRole === 'owner' || !ownerOnlyGates();
 }
 
 export async function undoStart(req: Request, id: string): Promise<{ action: store.ActionView }> {
