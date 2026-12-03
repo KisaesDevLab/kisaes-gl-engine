@@ -237,6 +237,23 @@ const stagedPrice = z.string().regex(/^-?\d{1,15}(\.\d{1,4})?$/, 'Expected a pri
 const stagedDate = isoDate.refine((d) => !Number.isNaN(Date.parse(`${d}T00:00:00Z`))
   && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d, 'Not a calendar date');
 const listBase = { sourceType: stagedType, sourceId: stagedId, active: z.boolean() };
+const detail = (max: number) => z.string().min(1).max(max).optional();
+/** A contact row's optional details: the engine's contact field names and length caps. */
+const stagedContactDetails = {
+  /** The contact person. */
+  firstName: detail(100), lastName: detail(100),
+  email: z.string().email().max(255).optional(), phone: detail(30),
+  billingLine1: detail(255), billingLine2: detail(255), billingCity: detail(100), billingState: detail(50), billingZip: detail(20),
+  /** Up to 3 characters (ISO code, "US"). */
+  billingCountry: detail(3),
+  shippingLine1: detail(255), shippingLine2: detail(255), shippingCity: detail(100), shippingState: detail(50), shippingZip: detail(20),
+  shippingCountry: detail(3),
+  /** The account number this vendor gave the company (vendors). */
+  vendorAccountNumber: detail(50),
+  /** A vendor that gets a 1099. */
+  is1099Eligible: z.boolean().optional(),
+  notes: detail(4000),
+};
 
 /**
  * A `lists` row: one list record, staged in dependency order (a record's refs name records staged before it).
@@ -264,6 +281,10 @@ export const importStagedListRowSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('contact'), ...listBase, contactType: z.enum(['customer', 'vendor']), displayName: z.string().min(1).max(255),
     companyName: z.string().min(1).max(255).optional(), taxAgency: z.boolean(), termsRef: stagedId.optional(),
+    // Contact details (owner 2026-12-02), the engine's contact fields and caps (createContactSchema). Written on a
+    // contact the commit creates; a contact the company already had keeps its own. Never tax ids, SSNs, card or bank
+    // account numbers.
+    ...stagedContactDetails,
   }).strict(),
   /** A job folded into its customer: references to it resolve to the customer. */
   z.object({ kind: z.literal('job'), ...listBase, customerRef: stagedId, name: z.string().min(1).max(1000) }).strict(),

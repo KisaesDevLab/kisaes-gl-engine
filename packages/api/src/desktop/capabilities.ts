@@ -2242,8 +2242,13 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * IMPORT_HISTORICAL_OUTSIDE_BATCH.
    * Review fixes (same capability, before any release): an account matches by number only when its type and name
    * match too, else by type and name; each company account takes one package account (system-role rows share their
-   * system account; else 422 IMPORT_ACCOUNT_CLAIMED); an account made with a number the tenant already uses is made
-   * with none (result lists.accountsNumberDropped). Items and tags never match one of the batch's own (two with one
+   * system account; else 422 IMPORT_ACCOUNT_CLAIMED). QuickBooks wins the number (owner 2026-12-02): when an unused
+   * starter account holds it (no system role, nothing names it, this company's or tenant-shared with no other company
+   * in the tenant), that account goes inactive without its number (audited) and the package account takes it
+   * (lists.accountsRenumberedStarter); otherwise the package account is made with none (lists.accountsWithoutNumber);
+   * accountNumbers {renumberedStarter, withoutNumber} lists their source ids (first 100 each). Contact rows may carry
+   * the contact's details (firstName, lastName, email, phone, billing and shipping Line1, Line2, City, State, Zip,
+   * Country, vendorAccountNumber, is1099Eligible, notes), written on a contact the commit creates. Items and tags never match one of the batch's own (two with one
    * name: 422 IMPORT_LIST_ROW_INVALID field name; an item's name is its full name, parentRef information only).
    * Sales documents read back as native ones: the head line first, subtotal and tax amount set, a sales receipt's or
    * deposit's total what reached its deposit-to line; optional header.total checked (422

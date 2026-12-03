@@ -52,7 +52,7 @@ import {
 } from '@kis-books/shared';
 import type { DbOrTx, Tx } from '../../db/index.js';
 import {
-  accounts, contacts, items, tags, tagGroups, transactions, importRows, paymentApplications, billPaymentApplications,
+  accounts, companies, contacts, items, tags, tagGroups, transactions, importRows, paymentApplications, billPaymentApplications,
   vendorCreditApplications, depositLines, salesTaxAgencies, salesTaxItems, salesTaxGroupMembers, salesTaxCodes,
   salesTaxPaymentLines, inventoryMovements,
 } from '../../db/schema/index.js';
@@ -82,6 +82,8 @@ const TOTAL_AT_POST = new Set(['invoice', 'credit_memo', 'cash_sale', 'deposit',
 const FETCH_CHUNKS = 8;
 const STAMP_EVERY = 1000;
 const LINK_INSERT = 500;
+/** How many source ids the result lists per account-number outcome. */
+const NUMBER_NOTES_MAX = 100;
 
 const D = (v: string | number | Decimal | null | undefined): Decimal => new Decimal(v === null || v === undefined || v === '' ? '0' : v);
 
@@ -255,6 +257,8 @@ function valuationRequired(lastDate: string | null): never {
     'IMPORT_VALUATION_REQUIRED', { lastDate });
 }
 
+/** The account holding a number: a batch-made one (batch) is never moved. */
+interface NumberHolder { id: string; companyId: string | null; system: boolean; batch: boolean }
 interface TaxItemRef { id: string; kind: 'item' | 'group'; rate: string | null; agencyId: string | null }
 interface ItemRef { id: string | null; itemType: string }
 interface TermsRef { name: string; dueDays?: number }
@@ -321,8 +325,14 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     if (!byNameType.has(k)) byNameType.set(k, a.id);
   }
   // Account numbers are unique in the tenant (idx_accounts_tenant_number), whichever company holds them.
-  const takenNumbers = new Set((await tx.select({ n: accounts.accountNumber }).from(accounts)
-    .where(and(eq(accounts.tenantId, tenantId), isNotNull(accounts.accountNumber)))).map((x) => x.n!));
+  const numberHolders = new Map<string, NumberHolder>((await tx.select({
+    n: accounts.accountNumber, id: accounts.id, companyId: accounts.companyId, isSystem: accounts.isSystem, tag: accounts.systemTag,
+  }).from(accounts).where(and(eq(accounts.tenantId, tenantId), isNotNull(accounts.accountNumber))))
+    .map((x) => [x.n!, { id: x.id, companyId: x.companyId, system: x.isSystem === true || !!x.tag, batch: false }]));
+  // A tenant-shared account (company NULL: the seeded chart) is this company's alone when the tenant has no other.
+  const onlyCompany = (await tx.select({ id: companies.id }).from(companies).where(eq(companies.tenantId, tenantId)).limit(2)).length === 1;
+  const numberNotes = { renumberedStarter: [] as string[], withoutNumber: [] as string[] };
+  let refColumns: Array<{ table: string; column: string }> | null = null;
   const knownContacts = await tx.select({ id: contacts.id, name: contacts.displayName, type: contacts.contactType }).from(contacts)
     .where(and(eq(contacts.tenantId, tenantId), or(eq(contacts.companyId, companyId), isNull(contacts.companyId))))
     .orderBy(asc(contacts.createdAt), asc(contacts.id));
@@ -341,14 +351,46 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     }
     claimed.set(id, how);
   };
-  /** The staged number when the tenant does not use it yet; else none (the account keeps its name, counted). */
-  const freeNumber = (n: string | undefined): string | null => {
+  /** Whether any row of the database names the account (every uuid column *account_id, and a sub-account's parent). */
+  const accountReferenced = async (id: string): Promise<boolean> => {
+    refColumns ??= (await tx.execute(sql`
+      SELECT table_name AS t, column_name AS c FROM information_schema.columns
+      WHERE table_schema = current_schema() AND data_type = 'uuid'
+        AND (column_name LIKE '%account_id' OR (table_name = 'accounts' AND column_name = 'parent_id'))
+      ORDER BY 1, 2`)).rows.map((x) => ({ table: String((x as { t: string }).t), column: String((x as { c: string }).c) }));
+    const ident = (s: string) => `"${s.replace(/"/g, '""')}"`;
+    const probes = refColumns.map((rc) => sql`SELECT 1 FROM ${sql.raw(ident(rc.table))} WHERE ${sql.raw(ident(rc.column))} = ${id}::uuid`);
+    if (probes.length === 0) return false;
+    const hit = await tx.execute(sql`SELECT EXISTS (${sql.join(probes, sql` UNION ALL `)}) AS used`);
+    return (hit.rows[0] as { used: boolean } | undefined)?.used === true;
+  };
+  /**
+   * The number a new account of the package gets (owner 2026-12-02, "QuickBooks wins the number"): its staged
+   * number when the tenant does not use it; when an unused starter account of this company's chart holds it (no
+   * system role, nothing anywhere names it; a tenant-shared seeded account only when this is the tenant's one
+   * company), that account goes inactive without its number and the package's takes it (counted:
+   * accountsRenumberedStarter); otherwise none, the account keeps its name (counted: accountsWithoutNumber).
+   */
+  const freeNumber = async (n: string | undefined, sourceId: string): Promise<string | null> => {
     if (!n) return null;
-    if (takenNumbers.has(n)) {
-      bump('accountsNumberDropped');
-      return null;
+    const holder = numberHolders.get(n);
+    if (holder) {
+      const ours = holder.companyId === companyId || (holder.companyId === null && onlyCompany);
+      if (holder.batch || holder.system || !ours || claimed.has(holder.id) || await accountReferenced(holder.id)) {
+        bump('accountsWithoutNumber');
+        if (numberNotes.withoutNumber.length < NUMBER_NOTES_MAX) numberNotes.withoutNumber.push(sourceId);
+        return null;
+      }
+      const [before] = await tx.select().from(accounts).where(and(eq(accounts.tenantId, tenantId), eq(accounts.id, holder.id)));
+      const [after] = await tx.update(accounts).set({ accountNumber: null, isActive: false, updatedAt: new Date() })
+        .where(and(eq(accounts.tenantId, tenantId), eq(accounts.id, holder.id))).returning();
+      await auditLog(tenantId, 'update', 'account', holder.id, before ?? null, after ?? null, userId, tx);
+      // Never matched by name afterwards: it is out of the way.
+      claimed.set(holder.id, 'other');
+      bump('accountsRenumberedStarter');
+      if (numberNotes.renumberedStarter.length < NUMBER_NOTES_MAX) numberNotes.renumberedStarter.push(sourceId);
     }
-    takenNumbers.add(n);
+    numberHolders.set(n, { id: '', companyId, system: false, batch: true });
     return n;
   };
   const claimedItems = new Set<string>();
@@ -396,7 +438,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
             id = (await findSystemAccountId(tenantId, r.systemRole, tx)) ?? undefined;
             if (!id) {
               const [ins] = await tx.insert(accounts).values({
-                tenantId, companyId, accountNumber: freeNumber(r.number), name: r.name, accountType: r.accountType, detailType: r.systemRole,
+                tenantId, companyId, accountNumber: await freeNumber(r.number, r.sourceId), name: r.name, accountType: r.accountType, detailType: r.systemRole,
                 isSystem: true, systemTag: r.systemRole, importBatchId: batchId,
               }).returning({ id: accounts.id });
               id = ins!.id;
@@ -423,7 +465,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
               const parentId = r.parentRef ? need(acct, r.parentRef, at, 'parentRef') : null;
               const detailType = r.qbType === 'Bank' ? 'bank' : r.qbType === 'CreditCard' ? 'credit_card' : null;
               const [ins] = await tx.insert(accounts).values({
-                tenantId, companyId, accountNumber: freeNumber(r.number), name: r.name, accountType: r.accountType, detailType,
+                tenantId, companyId, accountNumber: await freeNumber(r.number, r.sourceId), name: r.name, accountType: r.accountType, detailType,
                 parentId, importBatchId: batchId,
               }).returning({ id: accounts.id });
               id = ins!.id;
@@ -483,6 +525,13 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
             const [ins] = await tx.insert(contacts).values({
               tenantId, companyId, contactType: r.contactType, displayName: r.displayName, companyName: r.companyName ?? null,
               defaultPaymentTerms: t?.name ?? null, defaultTermsDays: t?.dueDays ?? null, importBatchId: batchId,
+              // The source's details (owner 2026-12-02), checked at stage against the contact service's caps.
+              firstName: r.firstName ?? null, lastName: r.lastName ?? null, email: r.email ?? null, phone: r.phone ?? null,
+              billingLine1: r.billingLine1 ?? null, billingLine2: r.billingLine2 ?? null, billingCity: r.billingCity ?? null,
+              billingState: r.billingState ?? null, billingZip: r.billingZip ?? null, ...(r.billingCountry ? { billingCountry: r.billingCountry } : {}),
+              shippingLine1: r.shippingLine1 ?? null, shippingLine2: r.shippingLine2 ?? null, shippingCity: r.shippingCity ?? null,
+              shippingState: r.shippingState ?? null, shippingZip: r.shippingZip ?? null, ...(r.shippingCountry ? { shippingCountry: r.shippingCountry } : {}),
+              vendorAccountNumber: r.vendorAccountNumber?.trim() || null, is1099Eligible: r.is1099Eligible === true, notes: r.notes ?? null,
             }).returning({ id: contacts.id });
             id = ins!.id;
             if (!r.active) inactive.contacts.push(id);
@@ -1179,6 +1228,8 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
       vendorRefund: counts['depositRefundLinks'] ?? 0, zero: counts['linksZero'] ?? 0, depositLineUnmarked: counts['depositLineUnmarked'] ?? 0,
     },
     salesTax: { linesWithoutTaxRows: counts['stpLinesWithoutTaxRows'] ?? 0 },
+    // The package accounts that took their number from an unused starter account, and those left without one (first 100 each).
+    accountNumbers: numberNotes,
     openingStock: { items: valuation.length, value: stockValue.toFixed(2), date: valuation.length > 0 ? input.lastDate : null },
     externalIds: recorded,
   };

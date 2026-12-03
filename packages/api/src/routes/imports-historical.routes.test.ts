@@ -34,6 +34,7 @@ import { previewPayment } from '../services/sales-tax-pay.service.js';
 import { salesTaxOwed } from '../services/sales-tax-report.service.js';
 import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
 import { creditMemosRouter } from './credit-memos.routes.js';
+import { contactsRouter } from './contacts.routes.js';
 import { getCreditMemoRecord, getSalesReceiptRecord } from '../services/sales-docs.service.js';
 import { getInvoice } from '../services/invoice.service.js';
 import { getInvoiceHtml } from '../services/pdf.service.js';
@@ -56,7 +57,7 @@ async function cleanHistorical(tenantId: string): Promise<void> {
 beforeEach(async () => {
   h.extraCleanup = [cleanImports, cleanHistorical];
   await h.start([['/api/v1/imports', importsRouter], ['/api/v1/transactions', transactionsRouter], ['/api/v1/payments', paymentsRouter],
-    ['/api/v1/credit-memos', creditMemosRouter]]);
+    ['/api/v1/credit-memos', creditMemosRouter], ['/api/v1/contacts', contactsRouter]]);
   c = await h.company();
 });
 afterEach(async () => { await h.stop(); });
@@ -689,34 +690,120 @@ describe('U-276 review fixes', () => {
   const vcredit = (sourceId: string, date: string, amount: string) =>
     txn(sourceId, 'vendor_credit', 'VendorCredit', date, { contactRef: 'V1', lines: [ln('A-AP', amount), ln('A-EXP', new Decimal(amount).negated().toFixed(2))] });
 
-  it('B1: a number matches only with the same type and name; a taken number (this company, another company) is dropped and counted', async () => {
+  const accountRow = async (accountId: string) => (await db.select().from(accounts).where(eq(accounts.id, accountId)))[0]!;
+
+  it('B1: QuickBooks wins the number from an unused starter account; a system, referenced or matched holder keeps it', async () => {
     const bad = await seeded('60200');
     const ap = await seeded('20100');
     expect([bad, ap].every(Boolean), 'the seeded chart has 60200 and 20100').toBe(true);
+    // The seeded chart is tenant-shared (company NULL); this tenant has this one company.
+    expect((await db.select({ co: accounts.companyId }).from(accounts).where(eq(accounts.id, bad!.id)))[0]!.co).toBeNull();
+    // A starter account the company settings name: never moved.
+    const [refd] = await db.select({ id: accounts.id, number: accounts.accountNumber, name: accounts.name, type: accounts.accountType }).from(accounts)
+      .where(and(eq(accounts.tenantId, c.tenantId), eq(accounts.accountType, 'expense'), eq(accounts.isSystem, false), sql`${accounts.accountNumber} NOT IN ('60200')`))
+      .orderBy(accounts.accountNumber).limit(1);
+    await db.update(companies).set({ writeOffAccountId: refd!.id }).where(eq(companies.id, c.companyId));
+    // A starter account matched by number, type and name: the package's own.
+    const [same] = await db.select({ id: accounts.id, number: accounts.accountNumber, name: accounts.name, type: accounts.accountType }).from(accounts)
+      .where(and(eq(accounts.tenantId, c.tenantId), eq(accounts.accountType, 'expense'), eq(accounts.isSystem, false),
+        sql`${accounts.accountNumber} NOT IN ('60200', ${refd!.number})`)).orderBy(accounts.accountNumber).limit(1);
+    const p = pkg([je('E1', [ln('A-AUTO', '10.00'), ln('A-CONS', '-10.00'), ln('A-REF', '5.00'), ln('A-SAME', '1.00'), ln('A-SALES', '-6.00')])]);
+    p.lists.push(
+      acc('A-AUTO', 'Automobile Expense', 'expense', { number: '60200' }),
+      acc('A-CONS', 'Hist Consulting Income', 'revenue', { number: '20100' }),
+      acc('A-REF', 'Hist Referenced', 'expense', { number: refd!.number }),
+      acc('A-SAME', same!.name, same!.type, { number: same!.number }),
+    );
+    const { batchId, row } = await importPackage(p);
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    const ids = await extIds(batchId);
+    // "60200 Automobile Expense" owns the number; the starter "Bad Debt" is inactive without one.
+    const auto = await accountRow(ids.get('A-AUTO')!);
+    expect([auto.accountNumber, auto.name]).toEqual(['60200', 'Automobile Expense']);
+    const starter = await accountRow(bad!.id);
+    expect([starter.accountNumber, starter.isActive]).toEqual([null, false]);
+    // The system account and the referenced one keep their numbers; the package's accounts go without.
+    expect(ids.get('A-CONS')).not.toBe(ap!.id);
+    expect([await numberOf(ap!.id), await numberOf(ids.get('A-CONS')!)]).toEqual(['20100', null]);
+    expect([await numberOf(refd!.id), await numberOf(ids.get('A-REF')!)]).toEqual([refd!.number, null]);
+    expect(ids.get('A-SAME')).toBe(same!.id);
+    const s = summaryOf(row);
+    expect([s['lists']!['accountsRenumberedStarter'], s['lists']!['accountsWithoutNumber']]).toEqual([1, 2]);
+    expect(s['accountNumbers']).toEqual({ renumberedStarter: ['A-AUTO'], withoutNumber: ['A-CONS', 'A-REF'] });
+    expect(await balanceGaps()).toEqual([]);
+  });
+
+  it('B1: a failed commit leaves the starter account as it was', async () => {
+    const bad = await seeded('60200');
+    const p = pkg([je('E1', [ln('A-AUTO', '10.00'), ln('A-SALES', '-10.00')]), je('E2', [ln('A-EXP', '1.005'), ln('A-SALES', '-1.005')])]);
+    p.lists.push(acc('A-AUTO', 'Automobile Expense', 'expense', { number: '60200' }));
+    const { batchId, row } = await importPackage(p);
+    expect(row.error).toMatchObject({ code: 'AMOUNT_SUBCENT', rowNumber: 2 });
+    await expectNothingLeft(batchId);
+    const starter = await accountRow(bad!.id);
+    expect([starter.accountNumber, starter.isActive, starter.name]).toEqual(['60200', true, bad!.name]);
+  });
+
+  it('B1: with another company in the tenant, tenant-shared and other-company numbers stay; the package accounts go without', async () => {
+    const bad = await seeded('60200');
     const [co2] = await db.insert(companies).values({ tenantId: c.tenantId, businessName: 'Other Books', setupComplete: true }).returning();
     await db.insert(accounts).values({ tenantId: c.tenantId, companyId: co2!.id, accountNumber: '77777', name: 'Other Co Account', accountType: 'expense' });
-    const p = pkg([je('E1', [ln('A-AUTO', '10.00'), ln('A-CONS', '-10.00'), ln('A-NEWX', '5.00'), ln('A-OTH', '5.00'), ln('A-SAME', '1.00'), ln('A-SALES', '-11.00')])]);
+    const p = pkg([je('E1', [ln('A-AUTO', '10.00'), ln('A-OTH', '5.00'), ln('A-NEWX', '1.00'), ln('A-SALES', '-16.00')])]);
     p.lists.push(
-      acc('A-AUTO', 'Hist Automobile Expense', 'expense', { number: '60200' }),
-      acc('A-CONS', 'Hist Consulting Income', 'revenue', { number: '20100' }),
+      acc('A-AUTO', 'Automobile Expense', 'expense', { number: '60200' }),
+      acc('A-OTH', 'Hist Other', 'expense', { number: '77777' }),
       // Would match the seeded account by number, type and name, but the batch's map says create.
       acc('A-NEWX', bad!.name, bad!.type, { number: '60200' }),
-      acc('A-OTH', 'Hist Other', 'expense', { number: '77777' }),
-      acc('A-SAME', bad!.name, bad!.type, { number: '60200' }),
     );
-    const checkingTaken = (await seeded('1010')) ? 1 : 0;
     const { batchId, row } = await importPackage(p, { options: { accountMap: { 'A-NEWX': 'create' } } });
     expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
     const ids = await extIds(batchId);
-    expect(ids.get('A-AUTO')).not.toBe(bad!.id);
-    expect(ids.get('A-CONS')).not.toBe(ap!.id);
+    for (const s of ['A-AUTO', 'A-OTH', 'A-NEWX']) expect(await numberOf(ids.get(s)!), s).toBeNull();
     expect(ids.get('A-NEWX')).not.toBe(bad!.id);
-    expect(ids.get('A-SAME')).toBe(bad!.id);
-    for (const s of ['A-AUTO', 'A-CONS', 'A-NEWX', 'A-OTH']) expect(await numberOf(ids.get(s)!), s).toBeNull();
-    expect(summaryOf(row)['lists']!['accountsNumberDropped']).toBe(4 + checkingTaken);
-    // Nothing of the seeded 60200 moved but the line of the row that matched it.
-    expect((await booksTb('2024-12-31')).get(bad!.id)?.toFixed(2)).toBe('1.00');
-    expect(await balanceGaps()).toEqual([]);
+    const starter = await accountRow(bad!.id);
+    expect([starter.accountNumber, starter.isActive]).toEqual(['60200', true]);
+    expect(summaryOf(row)['accountNumbers']).toEqual({ renumberedStarter: [], withoutNumber: ['A-AUTO', 'A-OTH', 'A-NEWX'] });
+  });
+
+  it('contacts bring their details; a value the contact record refuses is refused at stage naming the row and field', async () => {
+    // Refused at stage first (a committed package leaves the company non-empty).
+    const b = await createSdk();
+    const part = { type: 'lists', rows: [
+      { kind: 'contact', sourceType: 'Customer', sourceId: 'X1', contactType: 'customer', displayName: 'X', taxAgency: false, active: true, phone: '5'.repeat(31) },
+      { kind: 'contact', sourceType: 'Customer', sourceId: 'X2', contactType: 'customer', displayName: 'Y', taxAgency: false, active: true, email: 'not-an-email' },
+      { kind: 'contact', sourceType: 'Vendor', sourceId: 'X3', contactType: 'vendor', displayName: 'Z', taxAgency: false, active: true, taxId: '12-3456789' },
+    ] };
+    const r = await post(`/batches/${b}/stage`, { seq: 0, sha256: crypto.createHash('sha256').update(JSON.stringify(part)).digest('hex'), part });
+    expect([r.status, r.json['error']?.code]).toEqual([422, 'IMPORT_STAGE_ROW_INVALID']);
+    expect(r.json['error'].details.errors.map((e: { index: number; path: string }) => [e.index, e.path]))
+      .toEqual([[0, 'phone'], [1, 'email'], [2, '']]);
+    expect(JSON.stringify(r.json)).not.toContain('12-3456789');
+    await db.delete(importBatches).where(eq(importBatches.id, b));
+
+    const p = pkg([je('E1', [ln('A-EXP', '1.00'), ln('A-SALES', '-1.00')])]);
+    const details = {
+      firstName: 'Pat', lastName: 'Lee', email: 'pat@example.com', phone: '555-0100',
+      billingLine1: '1 Main St', billingLine2: 'Suite 2', billingCity: 'Springfield', billingState: 'IL', billingZip: '62701', billingCountry: 'US',
+      shippingLine1: '2 Dock Rd', shippingLine2: 'Bay 3', shippingCity: 'Shelbyville', shippingState: 'IL', shippingZip: '62565', shippingCountry: 'US',
+      notes: 'Prefers email.',
+    };
+    p.lists.push(
+      { kind: 'contact', sourceType: 'Customer', sourceId: 'C-FULL', contactType: 'customer', displayName: 'Hist Full Customer', taxAgency: false, active: true, ...details },
+      { kind: 'contact', sourceType: 'Vendor', sourceId: 'V-1099', contactType: 'vendor', displayName: 'Hist 1099 Vendor', taxAgency: false, active: true,
+        ...details, email: 'ap@example.com', vendorAccountNumber: ' ACCT-0042 ', is1099Eligible: true },
+    );
+    const { batchId, row } = await importPackage(p);
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    const ids = await extIds(batchId);
+    const get = async (s: string) => {
+      const r = await h.request('GET', `/api/v1/contacts/${ids.get(s)}`, c.token);
+      expect(r.status, JSON.stringify(r.json)).toBe(200);
+      return (r.json['contact'] ?? r.json) as Record<string, unknown>;
+    };
+    const cust = await get('C-FULL');
+    expect(cust).toMatchObject({ ...details, is1099Eligible: false });
+    const vend = await get('V-1099');
+    expect(vend).toMatchObject({ ...details, email: 'ap@example.com', vendorAccountNumber: 'ACCT-0042', is1099Eligible: true });
   });
 
   it('B1: two package accounts landing on one company account are refused naming the row; a map to an unknown account too', async () => {
@@ -751,7 +838,8 @@ describe('U-276 review fixes', () => {
         // A discount item on a sales receipt: total 95.40 went into the bank, not the 105.40 of debits.
         txn('SRX', 'cash_sale', 'SalesReceipt', '2024-02-02', {
           contactRef: 'C2', number: 'S-X', header: { total: '95.40' },
-          lines: [ln('A-SALES', '-100.00', { itemRef: 'I-SVC' }), ln('A-SALES', '10.00', { itemRef: 'I-DISC' }), ln('A-STP', '-5.40'), ln('A-CHK', '95.40')],
+          lines: [ln('A-SALES', '-100.00', { itemRef: 'I-SVC' }), ln('A-SALES', '10.00', { itemRef: 'I-DISC' }), ln('A-STP', '-5.40'), ln('A-CHK', '95.40'),
+            ln('A-COGS', '4.00', { lineRole: 'cogs' }), ln('A-INV', '-4.00', { lineRole: 'inventory_relief' })],
           tax: [{ kind: 'sale', taxItemRef: 'TR1', amount: '5.40', base: '90.00' }],
         }),
         txn('CMX', 'credit_memo', 'CreditMemo', '2024-02-03', {
@@ -776,6 +864,9 @@ describe('U-276 review fixes', () => {
     const invx = await getInvoice(c.tenantId, id('INVX'), c.companyId);
     expect([invx.subtotal, invx.taxAmount, invx.total]).toEqual(['100.0000', '6.0000', '106.0000']);
     expect(invx.lines[0]!.accountSystemTag).toBe('accounts_receivable');
+    // The invoice view leaves the derived pair out of its lines, as it does the costing walk's.
+    expect(invx.lines.map((l) => l.description)).not.toContain('COGS-LINE-X');
+    expect(invx.lines.map((l) => l.description)).not.toContain('RELIEF-LINE-X');
     const roles = await db.select({ role: journalLines.lineRole, d: journalLines.description }).from(journalLines)
       .where(eq(journalLines.transactionId, id('INVX'))).orderBy(journalLines.lineOrder);
     expect(roles.map((x) => x.role)).toEqual([null, null, null, 'cogs', 'inventory_relief']);
@@ -789,6 +880,10 @@ describe('U-276 review fixes', () => {
     expect(sr.totals).toEqual({ subtotal: '90.00', taxTotal: '5.40', total: '95.40' });
     expect(sr.depositToAccountId).toBe(id('A-CHK'));
     expect(sr.lines.map((l) => l.amount)).toEqual(['100.00', '-10.00']);
+    // The source's derived pair reads as the record's inventory lines, never as form lines.
+    expect(sr.inventoryLines.length).toBe(2);
+    const srHtml = await getInvoiceHtml(c.tenantId, id('SRX'));
+    expect(srHtml).not.toContain('Hist COGS');
 
     const cm = await getCreditMemoRecord(db, c.tenantId, id('CMX'), c.companyId);
     expect([cm.totals, cm.remaining]).toEqual([{ subtotal: '50.00', taxTotal: '3.00', total: '53.00' }, '53.00']);
