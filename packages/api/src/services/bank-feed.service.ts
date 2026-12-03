@@ -2524,7 +2524,12 @@ export async function importFromCsv(
       const credit = parseFloat(cols[mapping.creditColumn] || '0') || 0;
       amount = debit - credit; // positive = spend, negative = deposit
     } else {
-      amount = parseFloat(cols[mapping.amount] || '0') || 0;
+      // A single Amount column follows the bank's sign, as in an OFX file:
+      // money out is negative. Feed items store money out as positive (the
+      // posting rule: amount > 0 is a spend), so flip it, as importFromOfx
+      // does. Without the flip every withdrawal in an ordinary bank export
+      // came in as a deposit.
+      amount = -(parseFloat(cols[mapping.amount] || '0') || 0);
     }
 
     if (!dateStr || amount === 0) continue;

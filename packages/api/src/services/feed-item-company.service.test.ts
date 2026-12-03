@@ -80,3 +80,33 @@ describe('CSV import stamps the company on new feed items', () => {
     for (const r of rows) expect(r.companyId).toBe(co!.id);
   });
 });
+
+// A bank export's single Amount column shows money out as negative (as OFX
+// does). Feed items store money out as positive, the sign the posting code
+// reads (amount > 0 is a spend), so the import flips it. Separate debit and
+// credit columns already arrive as debit - credit.
+describe('CSV import amount sign', () => {
+  it('a negative Amount is money out; a positive one money in', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await db.insert(companies).values({ tenantId, businessName: 'Only Co' });
+    const connectionId = await conn();
+    const csv = ['Date,Description,Amount', '2026-06-01,SIGN RENT PAYMENT,-2500.00', '2026-06-02,SIGN CUSTOMER DEPOSIT,410.25'].join('\n');
+    await bankFeedService.importFromCsv(tenantId, connectionId, csv, { date: 0, description: 1, amount: 2 });
+    const rows = await db.query.bankFeedItems.findMany({ where: eq(bankFeedItems.tenantId, tenantId) });
+    const byText = Object.fromEntries(rows.map((r) => [r.originalDescription, r.amount]));
+    expect(byText['SIGN RENT PAYMENT']).toBe('2500.0000');
+    expect(byText['SIGN CUSTOMER DEPOSIT']).toBe('-410.2500');
+  });
+
+  it('separate debit and credit columns keep debit = money out', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await db.insert(companies).values({ tenantId, businessName: 'Only Co' });
+    const connectionId = await conn();
+    const csv = ['Date,Description,Debit,Credit', '2026-06-01,SIGN DR,75.00,', '2026-06-02,SIGN CR,,30.00'].join('\n');
+    await bankFeedService.importFromCsv(tenantId, connectionId, csv, { date: 0, description: 1, amount: 2, debitColumn: 2, creditColumn: 3 });
+    const rows = await db.query.bankFeedItems.findMany({ where: eq(bankFeedItems.tenantId, tenantId) });
+    const byText = Object.fromEntries(rows.map((r) => [r.originalDescription, r.amount]));
+    expect(byText['SIGN DR']).toBe('75.0000');
+    expect(byText['SIGN CR']).toBe('-30.0000');
+  });
+});
