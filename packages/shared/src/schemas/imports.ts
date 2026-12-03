@@ -232,9 +232,28 @@ const stagedAmountPos = z.string().regex(/^\d{1,15}(\.\d{1,4})?$/, 'Expected a n
 /** A quantity or a price: signed, at most 4 places for a quantity, 6 for a rate or price. */
 const stagedQty = z.string().regex(/^-?\d{1,8}(\.\d{1,4})?$/, 'Expected a quantity with at most 4 decimal places');
 const stagedRate = z.string().regex(/^-?\d{1,13}(\.\d{1,6})?$/, 'Expected a decimal string with at most 6 decimal places');
+/** A line's unit price: at most 4 places (journal_lines.unit_price is numeric(19,4); review M4). */
+const stagedPrice = z.string().regex(/^-?\d{1,15}(\.\d{1,4})?$/, 'Expected a price with at most 4 decimal places');
 const stagedDate = isoDate.refine((d) => !Number.isNaN(Date.parse(`${d}T00:00:00Z`))
   && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d, 'Not a calendar date');
 const listBase = { sourceType: stagedType, sourceId: stagedId, active: z.boolean() };
+const detail = (max: number) => z.string().min(1).max(max).optional();
+/** A contact row's optional details: the engine's contact field names and length caps. */
+const stagedContactDetails = {
+  /** The contact person. */
+  firstName: detail(100), lastName: detail(100),
+  email: z.string().email().max(255).optional(), phone: detail(30),
+  billingLine1: detail(255), billingLine2: detail(255), billingCity: detail(100), billingState: detail(50), billingZip: detail(20),
+  /** Up to 3 characters (ISO code, "US"). */
+  billingCountry: detail(3),
+  shippingLine1: detail(255), shippingLine2: detail(255), shippingCity: detail(100), shippingState: detail(50), shippingZip: detail(20),
+  shippingCountry: detail(3),
+  /** The account number this vendor gave the company (vendors). */
+  vendorAccountNumber: detail(50),
+  /** A vendor that gets a 1099. */
+  is1099Eligible: z.boolean().optional(),
+  notes: detail(4000),
+};
 
 /**
  * A `lists` row: one list record, staged in dependency order (a record's refs name records staged before it).
@@ -262,6 +281,10 @@ export const importStagedListRowSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('contact'), ...listBase, contactType: z.enum(['customer', 'vendor']), displayName: z.string().min(1).max(255),
     companyName: z.string().min(1).max(255).optional(), taxAgency: z.boolean(), termsRef: stagedId.optional(),
+    // Contact details (owner 2026-12-02), the engine's contact fields and caps (createContactSchema). Written on a
+    // contact the commit creates; a contact the company already had keeps its own. Never tax ids, SSNs, card or bank
+    // account numbers.
+    ...stagedContactDetails,
   }).strict(),
   /** A job folded into its customer: references to it resolve to the customer. */
   z.object({ kind: z.literal('job'), ...listBase, customerRef: stagedId, name: z.string().min(1).max(1000) }).strict(),
@@ -278,6 +301,11 @@ export const importStagedListRowSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('tax_code'), ...listBase, code: z.string().min(1).max(8), name: z.string().min(1).max(100), taxable: z.boolean(),
   }).strict(),
+  /**
+   * name: the item's FULL name (QuickBooks FullName, "Parent:Child"): the engine's items are flat and unique by name
+   * in the tenant, so two staged items with the same name are refused (IMPORT_LIST_ROW_INVALID, field name).
+   * parentRef: information only (the engine has no sub-items); when present it must name an item staged before it.
+   */
   z.object({
     kind: z.literal('item'), ...listBase, name: z.string().min(1).max(255),
     itemType: z.enum(['service', 'non_inventory', 'other_charge', 'discount', 'subtotal', 'inventory_part']),
@@ -314,6 +342,12 @@ export const importStagedTxnRowSchema = z.object({
   header: z.object({
     dueDate: stagedDate.optional(), termsRef: stagedId.optional(), poNumber: z.string().min(1).max(50).optional(),
     vendorInvoiceNumber: z.string().min(1).max(100).optional(), salesTaxRef: stagedId.optional(),
+    /**
+     * The source's own document total (QuickBooks TotalAmount), whole cents. When present the commit refuses a
+     * document whose posted total differs (422 IMPORT_HEADER_TOTAL_MISMATCH), and it picks the deposit-to line of a
+     * sales receipt or deposit when more than one line could be it.
+     */
+    total: stagedAmountPos.optional(),
   }).strict().optional(),
   lines: z.array(z.object({
     accountRef: stagedId,
@@ -322,7 +356,7 @@ export const importStagedTxnRowSchema = z.object({
     tagRef: stagedId.optional(),
     itemRef: stagedId.optional(),
     qty: stagedQty.optional(),
-    rate: stagedRate.optional(),
+    rate: stagedPrice.optional(),
     description: z.string().max(4000).optional(),
     taxCodeRef: stagedId.optional(),
     taxable: z.boolean().optional(),
@@ -333,6 +367,12 @@ export const importStagedTxnRowSchema = z.object({
     reconciled: z.boolean().optional(),
     /** Cleared but not reconciled in the source (U-277): the line arrives uncleared and is counted. */
     cleared: z.boolean().optional(),
+    /**
+     * A line the source derived rather than the user entered (QuickBooks' cost of goods sold and inventory pair on a
+     * sale): kept as the line's role, so the document's form, record and PDF leave it out as they do the engine's own
+     * costing lines. Absent: a form line.
+     */
+    lineRole: z.enum(['cogs', 'inventory_relief']).optional(),
   }).strict()).max(5000),
   tax: z.array(z.object({
     kind: z.enum(['sale', 'paid', 'adjustment']),
