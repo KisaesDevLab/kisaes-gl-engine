@@ -43027,6 +43027,36 @@
                                     "active": {
                                       "type": "boolean"
                                     },
+                                    "billingCity": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "billingCountry": {
+                                      "maxLength": 3,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "billingLine1": {
+                                      "maxLength": 255,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "billingLine2": {
+                                      "maxLength": 255,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "billingState": {
+                                      "maxLength": 50,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "billingZip": {
+                                      "maxLength": 20,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
                                     "companyName": {
                                       "maxLength": 255,
                                       "minLength": 1,
@@ -43044,8 +43074,66 @@
                                       "minLength": 1,
                                       "type": "string"
                                     },
+                                    "email": {
+                                      "format": "email",
+                                      "maxLength": 255,
+                                      "type": "string"
+                                    },
+                                    "firstName": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "is1099Eligible": {
+                                      "type": "boolean"
+                                    },
                                     "kind": {
                                       "const": "contact",
+                                      "type": "string"
+                                    },
+                                    "lastName": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "notes": {
+                                      "maxLength": 4000,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "phone": {
+                                      "maxLength": 30,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "shippingCity": {
+                                      "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "shippingCountry": {
+                                      "maxLength": 3,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "shippingLine1": {
+                                      "maxLength": 255,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "shippingLine2": {
+                                      "maxLength": 255,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "shippingState": {
+                                      "maxLength": 50,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "shippingZip": {
+                                      "maxLength": 20,
+                                      "minLength": 1,
                                       "type": "string"
                                     },
                                     "sourceId": {
@@ -43063,6 +43151,11 @@
                                     },
                                     "termsRef": {
                                       "maxLength": 100,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    "vendorAccountNumber": {
+                                      "maxLength": 50,
                                       "minLength": 1,
                                       "type": "string"
                                     }
@@ -43438,6 +43531,10 @@
                                       "minLength": 1,
                                       "type": "string"
                                     },
+                                    "total": {
+                                      "pattern": "^\\d{1,15}(\\.\\d{1,4})?$",
+                                      "type": "string"
+                                    },
                                     "vendorInvoiceNumber": {
                                       "maxLength": 100,
                                       "minLength": 1,
@@ -43459,9 +43556,6 @@
                                         "pattern": "^-?\\d{1,15}(\\.\\d{1,4})?$",
                                         "type": "string"
                                       },
-                                      "cleared": {
-                                        "type": "boolean"
-                                      },
                                       "contactRef": {
                                         "maxLength": 100,
                                         "minLength": 1,
@@ -43476,12 +43570,19 @@
                                         "minLength": 1,
                                         "type": "string"
                                       },
+                                      "lineRole": {
+                                        "enum": [
+                                          "cogs",
+                                          "inventory_relief"
+                                        ],
+                                        "type": "string"
+                                      },
                                       "qty": {
                                         "pattern": "^-?\\d{1,8}(\\.\\d{1,4})?$",
                                         "type": "string"
                                       },
                                       "rate": {
-                                        "pattern": "^-?\\d{1,13}(\\.\\d{1,6})?$",
+                                        "pattern": "^-?\\d{1,15}(\\.\\d{1,4})?$",
                                         "type": "string"
                                       },
                                       "reconciled": {
