@@ -296,7 +296,11 @@ export async function createDemoTenant(
   };
   const checkingAcct = byTag('cash_on_hand');
   const paymentsClearingAcct = byTag('payments_clearing');
-  const revenueAccts = allAccounts.filter((a) => a.accountType === 'revenue' && !a.isSystem);
+  // Sales go to income accounts, never a contra account: the default chart's
+  // "Refunds & Discounts" took a third of the demo's sales, so November's
+  // P&L showed refunds as income.
+  const revenueAccts = allAccounts.filter((a) => a.accountType === 'revenue' && !a.isSystem
+    && !/refund|discount|return|allowance/i.test(a.name));
   const expenseAccts = allAccounts.filter((a) => a.accountType === 'expense' && !a.isSystem);
   if (revenueAccts.length === 0) throw new Error('No revenue accounts in COA');
   if (expenseAccts.length === 0) throw new Error('No expense accounts in COA');

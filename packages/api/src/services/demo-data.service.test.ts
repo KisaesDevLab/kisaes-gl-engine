@@ -104,6 +104,13 @@ describe('demo data', () => {
         AND memo <> 'Electricity - ' || extract(month FROM txn_date)::int || '/' || extract(year FROM txn_date)::int`);
     expect((wrongMonth.rows[0] as { n: number }).n).toBe(0);
 
+    // Sales never post to a contra-revenue account such as Refunds & Discounts.
+    const contra = await db.execute(sql`SELECT count(*)::int AS n FROM journal_lines jl
+      JOIN transactions tx ON tx.id = jl.transaction_id JOIN accounts a ON a.id = jl.account_id
+      WHERE jl.tenant_id = ${t} AND tx.txn_type IN ('invoice', 'cash_sale') AND a.account_type = 'revenue'
+        AND a.name ~* '(refund|discount|return|allowance)'`);
+    expect((contra.rows[0] as { n: number }).n).toBe(0);
+
     // The books balance.
     const off = await db.execute(sql`SELECT count(*)::int AS n FROM (
       SELECT transaction_id FROM journal_lines WHERE tenant_id = ${t}
