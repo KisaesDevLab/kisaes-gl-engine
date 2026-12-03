@@ -7,7 +7,7 @@ import type { FindingDraft } from '@kis-books/shared';
 import { db } from '../../../db/index.js';
 import type { CheckHandler } from './index.js';
 import { periodDateClause } from './period.js';
-import { money, summaryLine } from './present.js';
+import { money, summaryLine, txnTypeLabel } from './present.js';
 
 // `round_dollar_above_threshold` — transactions with whole-
 // dollar totals at or above the threshold. Common indicator of
@@ -37,7 +37,7 @@ export const handler: CheckHandler = async (tenantId, companyId, params): Promis
     checkKey: 'round_dollar_above_threshold',
     transactionId: r.id,
     payload: {
-      summary: summaryLine(r.txn_date, r.payee ?? r.txn_type, money(r.total)),
+      summary: summaryLine(r.txn_date, r.payee ?? txnTypeLabel(r.txn_type), money(r.total)),
       total: r.total,
       txnType: r.txn_type,
       threshold,

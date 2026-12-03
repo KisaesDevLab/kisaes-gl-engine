@@ -6,7 +6,7 @@ import { sql } from 'drizzle-orm';
 import type { FindingDraft } from '@kis-books/shared';
 import { db } from '../../../db/index.js';
 import type { CheckHandler } from './index.js';
-import { money, summaryLine } from './present.js';
+import { money, summaryLine, txnTypeLabel } from './present.js';
 
 // `posted_into_reconciled_range` — a transaction dated on or before an
 // account's last completed-reconciliation statement date, but created
@@ -61,7 +61,7 @@ export const handler: CheckHandler = async (tenantId, companyId): Promise<Findin
     checkKey: 'posted_into_reconciled_range',
     transactionId: r.id,
     payload: {
-      summary: summaryLine(r.txn_date, r.payee ?? r.txn_type, money(r.total), r.account_name),
+      summary: summaryLine(r.txn_date, r.payee ?? txnTypeLabel(r.txn_type), money(r.total), r.account_name),
       accountName: r.account_name,
       txnDate: r.txn_date,
       statementDate: r.statement_date,
