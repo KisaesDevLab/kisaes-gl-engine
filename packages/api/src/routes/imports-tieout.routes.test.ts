@@ -14,7 +14,17 @@
 // is on both sides). A Generic set needs its reference trial balance (S9) and,
 // in a company with other books, ties out on the batch's own lines (Q-P31h).
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
+import { _setOwnerOnlyGatesForTests } from '../services/owner-only-gates.js';
+
+// The owner-only rules asserted in this file are the desktop product's (owner-only-gates.ts). The tests
+// named "server mode" switch to the MyBooks Online rule for their own duration.
+beforeAll(() => _setOwnerOnlyGatesForTests(true));
+afterAll(() => _setOwnerOnlyGatesForTests(null));
+async function inServerMode<T>(fn: () => Promise<T>): Promise<T> {
+  _setOwnerOnlyGatesForTests(false);
+  try { return await fn(); } finally { _setOwnerOnlyGatesForTests(true); }
+}
 import 'express-async-errors';
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../db/index.js';
@@ -324,6 +334,9 @@ describe('U-267 QuickBooks Desktop conversion tie-out', () => {
     const v = await post(`/batches/${id}/verify`, {}, bk);
     expect(v.status).toBe(403);
     expect(v.json['error'].code).toBe('IMPORT_ADMIN_REQUIRED');
+    // Server mode: staff with the imports right may verify, as they may commit.
+    const sv = await inServerMode(() => post(`/batches/${id}/verify`, {}, bk));
+    expect(sv.status, JSON.stringify(sv.json)).not.toBe(403);
     expect((await post(`/batches/${id}/tieout`, {}, bk)).status).toBe(200);
     const items = [
       { key: 'invoice:3001', label: 'Open invoice 3001', done: true, note: 'matches' },
