@@ -84,6 +84,22 @@ describe('demo data', () => {
     const printedChecks = await db.execute(sql`SELECT count(*)::int AS n FROM transactions WHERE tenant_id = ${t} AND print_status = 'printed' AND check_number IS NOT NULL`);
     expect((printedChecks.rows[0] as { n: number }).n).toBeGreaterThan(0);
 
+    // Cash is reconciled through the month before last: every Cash line
+    // dated before last month is in a completed reconciliation.
+    const unreconciled = await db.execute(sql`SELECT count(*)::int AS n FROM journal_lines jl
+      JOIN transactions tx ON tx.id = jl.transaction_id JOIN accounts a ON a.id = jl.account_id
+      WHERE jl.tenant_id = ${t} AND a.account_number = '10100' AND tx.status = 'posted'
+        AND to_char(tx.txn_date, 'YYYY-MM') < ${prev}
+        AND NOT EXISTS (SELECT 1 FROM reconciliation_lines rl JOIN reconciliations r ON r.id = rl.reconciliation_id
+          WHERE rl.journal_line_id = jl.id AND rl.is_cleared AND r.status = 'complete')`);
+    expect((unreconciled.rows[0] as { n: number }).n).toBe(0);
+
+    // A description that names a month names the month it is dated in.
+    const wrongMonth = await db.execute(sql`SELECT count(*)::int AS n FROM transactions
+      WHERE tenant_id = ${t} AND memo LIKE 'Electricity - %'
+        AND memo <> 'Electricity - ' || extract(month FROM txn_date)::int || '/' || extract(year FROM txn_date)::int`);
+    expect((wrongMonth.rows[0] as { n: number }).n).toBe(0);
+
     // The books balance.
     const off = await db.execute(sql`SELECT count(*)::int AS n FROM (
       SELECT transaction_id FROM journal_lines WHERE tenant_id = ${t}

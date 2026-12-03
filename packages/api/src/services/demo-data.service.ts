@@ -25,6 +25,7 @@ import {
   userTenantAccess,
   accounts,
   contacts,
+  reconciliationLines,
 } from '../db/schema/index.js';
 import * as accountsService from './accounts.service.js';
 import * as ledger from './ledger.service.js';
@@ -36,6 +37,7 @@ import * as billService from './bill.service.js';
 import * as vendorCreditService from './vendor-credit.service.js';
 import * as billPaymentService from './bill-payment.service.js';
 import * as checkService from './check.service.js';
+import * as reconciliationService from './reconciliation.service.js';
 
 export interface DemoTenantOptions {
   tenantName?: string;
@@ -160,6 +162,11 @@ export async function createDemoTenant(
   const monthShift = demoMonthOffset(options.anchorMonth);
   const shift = (iso: string) => shiftIsoDate(iso, monthShift);
   const onDay = (year: number, month: number, d: number): string => shift(dateStr(year, month, d));
+  // The month a description names, after the shift: "11/2026", "2026-11".
+  const shownMonth = (year: number, month: number) => {
+    const iso = onDay(year, month, 1);
+    return { y: Number(iso.slice(0, 4)), m: Number(iso.slice(5, 7)), ym: iso.slice(0, 7) };
+  };
   const demoToday = shift(BASE_TODAY);
 
   const rand = createRng(1);
@@ -368,7 +375,7 @@ export async function createDemoTenant(
       date: onDay(year, month, 15),
       vendorIdx: 0,
       amount: money(180, 260),
-      description: `Electricity - ${month}/${year}`,
+      description: `Electricity - ${shownMonth(year, month).m}/${shownMonth(year, month).y}`,
       accountIdx: utilIdx,
     });
 
@@ -377,7 +384,7 @@ export async function createDemoTenant(
       date: onDay(year, month, 10),
       vendorIdx: 2,
       amount: money(85, 95),
-      description: `Internet service - ${month}/${year}`,
+      description: `Internet service - ${shownMonth(year, month).m}/${shownMonth(year, month).y}`,
       accountIdx: phoneIdx,
     });
 
@@ -436,7 +443,7 @@ export async function createDemoTenant(
         date: onDay(year, month, 5),
         vendorIdx: 3,
         amount: '850.00',
-        description: `Business insurance premium - Q${Math.ceil(month / 3)} ${year}`,
+        description: 'Quarterly business insurance premium',
         accountIdx: insuranceIdx,
       });
     }
@@ -610,7 +617,7 @@ export async function createDemoTenant(
       await depositService.createDeposit(tenant.id, {
         txnDate: depositDate,
         depositToAccountId: checkingAcct.id,
-        memo: `Month-end bank deposit - ${year}-${String(month).padStart(2, '0')}`,
+        memo: `Month-end bank deposit - ${shownMonth(year, month).ym}`,
         lines: pending.map((item) => ({
           accountId: paymentsClearingAcct.id,
           amount: item.amount,
@@ -685,6 +692,30 @@ export async function createDemoTenant(
     await checkService.printChecks(tenant.id, checkingAcct.id, printed.map((q) => q.id), first, 'voucher', undefined, undefined, demoCompanyId);
     log(`Printed ${printed.length} older checks (from #${first})`);
   }
+
+  // Cash is reconciled at every month end before the last month, as a kept
+  // set of books would be: the statement balance is the books' balance that
+  // day and every line through it clears. Last month is left to reconcile.
+  const firstMonth = shownMonth(months[0]!.year, months[0]!.month).ym;
+  let reconciled = 0;
+  for (let ym = firstMonth; ym < lastMonth; ym = shiftIsoDate(`${ym}-01`, 1).slice(0, 7)) {
+    // Day 0 of the next month is this month's last day.
+    const endDate = new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0)).toISOString().slice(0, 10);
+    const bookRes = await db.execute(sql`
+      SELECT COALESCE(SUM(jl.debit - jl.credit), 0)::numeric(19,2)::text AS bal
+      FROM journal_lines jl JOIN transactions t ON t.id = jl.transaction_id
+      WHERE jl.tenant_id = ${tenant.id} AND jl.account_id = ${checkingAcct.id}
+        AND t.status = 'posted' AND t.txn_date <= ${endDate}`);
+    const endBalance = (bookRes.rows[0] as { bal: string }).bal;
+    const recon = await reconciliationService.start(tenant.id, checkingAcct.id, endDate, endBalance, { companyId: demoCompanyId });
+    const lines = await db.select({ journalLineId: reconciliationLines.journalLineId }).from(reconciliationLines)
+      .where(eq(reconciliationLines.reconciliationId, recon.id));
+    await reconciliationService.updateLines(tenant.id, recon.id,
+      lines.map((l) => ({ journalLineId: l.journalLineId, isCleared: true })), demoCompanyId);
+    await reconciliationService.complete(tenant.id, recon.id, undefined, demoCompanyId);
+    reconciled++;
+  }
+  log(`Reconciled Cash for ${reconciled} months, through the month before ${lastMonth}`);
 
   counts.total =
     counts.invoices +
