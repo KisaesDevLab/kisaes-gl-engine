@@ -436,7 +436,7 @@ importsRouter.post('/batches/:id/commit', requireMaintenanceInLan(),
       + 'stays draft) its list and control refusals, each naming the row {rowNumber, part, seq, rowInChunk, sourceId, '
       + 'field}: 400 IMPORT_BATCH_EMPTY, 422 IMPORT_TOO_MANY_TRANSACTIONS, 422 IMPORT_DUPLICATE_SOURCE_ID (two list rows '
       + 'of one kind with one sourceId), 422 IMPORT_LIST_ROW_INVALID (two items with one full name, two tags with one name '
-      + 'in a group), 422 IMPORT_ITEM_NOT_INVENTORY, 400 AMOUNT_SUBCENT, 422 IMPORT_VALUATION_UNSUPPORTED and 422 '
+      + 'in a group), 422 IMPORT_ITEM_NOT_INVENTORY, 400 AMOUNT_SUBCENT and 422 '
       + 'IMPORT_VALUATION_REQUIRED for the inventory valuation at the last date, 409 IMPORT_INVENTORY_OFF, 409 '
       + 'INVENTORY_PERIOD_CLOSED. Everything else fails the batch with the code and row (see imports-historical-v1). '
       + CLOSED_PERIOD_DOC,

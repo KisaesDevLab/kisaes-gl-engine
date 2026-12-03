@@ -749,13 +749,13 @@ export async function postTransaction(
   // void, a payment of 0.00 that applies a credit) is allowed. Only inside an
   // import batch job of the same company (403 IMPORT_HISTORICAL_OUTSIDE_BATCH).
   // Balanced, whole cents, the closed-period check and the audit row stay.
-  // U-311 (imports-inventory-freeze-v1): an import's opening stock (an
-  // inventory adjustment) takes its value as given: no correction, no
-  // residual, value at quantity 0 kept. Same import-job rule as historical.
   // deferBalances (historical only): the posted lines go to this callback
   // instead of accounts.balance; the import applies one net update per
   // account at the end of its commit (U-276 review S5: no system account row
   // held from the first posting to the last).
+  // U-311 (imports-inventory-freeze-v1): an import's opening stock (an
+  // inventory adjustment) takes its value as given: no correction, no
+  // residual, value at quantity 0 kept. Same import-job rule as historical.
   opts: {
     historical?: boolean; inventoryAsGiven?: boolean;
     deferBalances?: (lines: ReadonlyArray<{ accountId: string; debit?: string; credit?: string }>) => void;
@@ -764,7 +764,8 @@ export async function postTransaction(
   const historical = opts.historical === true;
   if (opts.inventoryAsGiven === true) {
     const job = currentImportJob();
-    if (!job || job.tenantId !== tenantId || !companyId || job.companyId !== companyId || input.txnType !== 'inventory_adjustment') {
+    if (!job || job.kind !== 'qbd_sdk' || job.tenantId !== tenantId || !companyId || job.companyId !== companyId
+      || input.txnType !== 'inventory_adjustment') {
       throw AppError.forbidden('Opening stock as given is only for an import batch of this company.', 'IMPORT_HISTORICAL_OUTSIDE_BATCH');
     }
   }

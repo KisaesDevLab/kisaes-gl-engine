@@ -756,6 +756,8 @@ describe('inventory freeze date and opening stock as given (U-311, imports-inven
     ]);
     expect(before.lines.some((l) => (l as { role: string | null }).role !== null)).toBe(false); // no derived lines on the opening stock
     await expectTie('after the import');
+    // Every account's balance equals its posted lines: the history's deferred balances plus the opening stock's.
+    expect(await balanceGaps()).toEqual([]);
 
     // A backdated bill for an imported item dated inside history (or on the last date) is refused; nothing posts.
     for (const date of ['2024-06-15', L]) {

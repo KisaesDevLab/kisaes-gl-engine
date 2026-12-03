@@ -42483,7 +42483,7 @@
     },
     "/api/v1/imports/batches/{id}/commit": {
       "post": {
-        "description": "Checks, then claims the batch (draft or failed -> committing) and answers 202 {batchId}; the batch then posts every post-role session in ONE database transaction (chart of accounts, contacts, items, trial balance, journal, open invoices, unpaid bills, inventory valuation, in that order; U-265). Poll GET /imports/batches/:id: it ends committed, or failed with error and nothing posted (a failed batch may be committed again with a new Idempotency-Key; the same key replays the 202). 409 IMPORT_BUSY while another import or undo of the company runs; 409 IMPORT_ALREADY_COMMITTED {batchId, sessionId, committedAt}; 409 IMPORT_PERIOD_OVERLAP; 409 IMPORT_BATCH_UNDONE; 409 IMPORT_HAS_ERRORS {sessionId, errors}; 409 IMPORT_COMPANY_NOT_EMPTY; 409 IMPORT_FISCAL_YEAR_LOCKED; 400 IMPORT_BATCH_EMPTY; 409 IMPORT_INVENTORY_OFF (inventory items or a valuation while company inventory is off); 409 INVENTORY_PERIOD_CLOSED {closingDate} (a valuation dated on or before the closing date; no password lifts it); after the 202, 409 INVENTORY_FROZEN_BEFORE {date} for a valuation dated on or before the company's inventory freeze date (imports-inventory-freeze-v1). U-311: the commit of a qbd_sdk batch sets the company's inventory freeze date to the package's last date (result.historical.inventoryFrozenThrough); its opening stock rows post exactly as given (value at quantity 0, opposite signs). Failures after the 202 (batch error): 422 IMPORT_UNMAPPED_ACCOUNT, IMPORT_UNKNOWN_ITEM, IMPORT_ITEM_NOT_INVENTORY, IMPORT_VALUATION_MISMATCH (U-265); U-266: the date refusals of create again before the 202 (422 IMPORT_DATE_MISMATCH, IMPORT_JOURNAL_AFTER_CONVERSION); after the 202, 409 IMPORT_PERIOD_OVERLAP when another batch committed an overlapping journal meanwhile, and 422 IMPORT_VALUATION_REQUIRED {sessionId, accounts [{sourceKey, balance}]} for a conversion batch with no inventory valuation whose conversion-date trial balance shows an inventory asset balance. The committed batch keeps result.dateCheck; the journal result has skippedBeforeHistory. P31 review (imports-review-fixes-v1): a batch error's message says only the code and the row (\"The import stopped at row N (CODE).\"), never a name or an amount (details keep the mapping lists); a batch of kind transactions deletes its sessions' parsed rows in the commit transaction (it has no tie-out); a batch a job left committing or undoing for over 60 s, with no job running, is settled first (failed IMPORT_INTERRUPTED, or committed) instead of answering IMPORT_BUSY. backupRef names the verified backup the client took first. U-310 (imports-fence-v1): while the batch is committing, every other book write of the company (any route, any caller, in-engine jobs too) is 409 IMPORT_RUNNING {batchId, status}; reads are not refused. A kind qbd_sdk batch needs a company with no transactions (409 IMPORT_COMPANY_NOT_EMPTY). A failed commit, or one the engine start finds left committing, has its rows deleted (no undo-blocker check) and ends failed. U-276 (imports-historical-v1): a kind qbd_sdk batch posts its staged package; before the 202 (the batch stays draft) its list and control refusals, each naming the row {rowNumber, part, seq, rowInChunk, sourceId, field}: 400 IMPORT_BATCH_EMPTY, 422 IMPORT_TOO_MANY_TRANSACTIONS, 422 IMPORT_DUPLICATE_SOURCE_ID (two list rows of one kind with one sourceId), 422 IMPORT_LIST_ROW_INVALID (two items with one full name, two tags with one name in a group), 422 IMPORT_ITEM_NOT_INVENTORY, 400 AMOUNT_SUBCENT, 422 IMPORT_VALUATION_UNSUPPORTED and 422 IMPORT_VALUATION_REQUIRED for the inventory valuation at the last date, 409 IMPORT_INVENTORY_OFF, 409 INVENTORY_PERIOD_CLOSED. Everything else fails the batch with the code and row (see imports-historical-v1). A date on or before the closing date needs closingPassword (423 TB_PERIOD_LOCKED without it, 403 CLOSING_PASSWORD_INVALID when wrong, 429 when tried too often); with no closing-date password set, staff may send confirmClosedPeriod: true instead. Checked before the 202 for the earliest date; one closing_date_override audit row per batch. Owner or super admin only (403 IMPORT_ADMIN_REQUIRED).",
+        "description": "Checks, then claims the batch (draft or failed -> committing) and answers 202 {batchId}; the batch then posts every post-role session in ONE database transaction (chart of accounts, contacts, items, trial balance, journal, open invoices, unpaid bills, inventory valuation, in that order; U-265). Poll GET /imports/batches/:id: it ends committed, or failed with error and nothing posted (a failed batch may be committed again with a new Idempotency-Key; the same key replays the 202). 409 IMPORT_BUSY while another import or undo of the company runs; 409 IMPORT_ALREADY_COMMITTED {batchId, sessionId, committedAt}; 409 IMPORT_PERIOD_OVERLAP; 409 IMPORT_BATCH_UNDONE; 409 IMPORT_HAS_ERRORS {sessionId, errors}; 409 IMPORT_COMPANY_NOT_EMPTY; 409 IMPORT_FISCAL_YEAR_LOCKED; 400 IMPORT_BATCH_EMPTY; 409 IMPORT_INVENTORY_OFF (inventory items or a valuation while company inventory is off); 409 INVENTORY_PERIOD_CLOSED {closingDate} (a valuation dated on or before the closing date; no password lifts it); after the 202, 409 INVENTORY_FROZEN_BEFORE {date} for a valuation dated on or before the company's inventory freeze date (imports-inventory-freeze-v1). U-311: the commit of a qbd_sdk batch sets the company's inventory freeze date to the package's last date (result.historical.inventoryFrozenThrough); its opening stock rows post exactly as given (value at quantity 0, opposite signs). Failures after the 202 (batch error): 422 IMPORT_UNMAPPED_ACCOUNT, IMPORT_UNKNOWN_ITEM, IMPORT_ITEM_NOT_INVENTORY, IMPORT_VALUATION_MISMATCH (U-265); U-266: the date refusals of create again before the 202 (422 IMPORT_DATE_MISMATCH, IMPORT_JOURNAL_AFTER_CONVERSION); after the 202, 409 IMPORT_PERIOD_OVERLAP when another batch committed an overlapping journal meanwhile, and 422 IMPORT_VALUATION_REQUIRED {sessionId, accounts [{sourceKey, balance}]} for a conversion batch with no inventory valuation whose conversion-date trial balance shows an inventory asset balance. The committed batch keeps result.dateCheck; the journal result has skippedBeforeHistory. P31 review (imports-review-fixes-v1): a batch error's message says only the code and the row (\"The import stopped at row N (CODE).\"), never a name or an amount (details keep the mapping lists); a batch of kind transactions deletes its sessions' parsed rows in the commit transaction (it has no tie-out); a batch a job left committing or undoing for over 60 s, with no job running, is settled first (failed IMPORT_INTERRUPTED, or committed) instead of answering IMPORT_BUSY. backupRef names the verified backup the client took first. U-310 (imports-fence-v1): while the batch is committing, every other book write of the company (any route, any caller, in-engine jobs too) is 409 IMPORT_RUNNING {batchId, status}; reads are not refused. A kind qbd_sdk batch needs a company with no transactions (409 IMPORT_COMPANY_NOT_EMPTY). A failed commit, or one the engine start finds left committing, has its rows deleted (no undo-blocker check) and ends failed. U-276 (imports-historical-v1): a kind qbd_sdk batch posts its staged package; before the 202 (the batch stays draft) its list and control refusals, each naming the row {rowNumber, part, seq, rowInChunk, sourceId, field}: 400 IMPORT_BATCH_EMPTY, 422 IMPORT_TOO_MANY_TRANSACTIONS, 422 IMPORT_DUPLICATE_SOURCE_ID (two list rows of one kind with one sourceId), 422 IMPORT_LIST_ROW_INVALID (two items with one full name, two tags with one name in a group), 422 IMPORT_ITEM_NOT_INVENTORY, 400 AMOUNT_SUBCENT and 422 IMPORT_VALUATION_REQUIRED for the inventory valuation at the last date, 409 IMPORT_INVENTORY_OFF, 409 INVENTORY_PERIOD_CLOSED. Everything else fails the batch with the code and row (see imports-historical-v1). A date on or before the closing date needs closingPassword (423 TB_PERIOD_LOCKED without it, 403 CLOSING_PASSWORD_INVALID when wrong, 429 when tried too often); with no closing-date password set, staff may send confirmClosedPeriod: true instead. Checked before the 202 for the earliest date; one closing_date_override audit row per batch. Owner or super admin only (403 IMPORT_ADMIN_REQUIRED).",
         "operationId": "post_api_v1_imports_batches_by_id_commit",
         "parameters": [
           {
@@ -43556,9 +43556,6 @@
                                         "pattern": "^-?\\d{1,15}(\\.\\d{1,4})?$",
                                         "type": "string"
                                       },
-                                      "cleared": {
-                                        "type": "boolean"
-                                      },
                                       "contactRef": {
                                         "maxLength": 100,
                                         "minLength": 1,
@@ -43979,7 +43976,7 @@
     },
     "/api/v1/imports/batches/{id}/tieout": {
       "post": {
-        "description": "Compares the batch's source files with the books and keeps the result on the batch (GET shows its summary: asOf, books, balanceRows, totals, differenceCount, allZero, counts, verifiedAt; version 2: asOf, books, controlDates, differenceCount, missingCount, allZero, verifiedAt, checks [{check, required, status, differenceCount}]). A verified batch answers the tie-out kept at verify (its source rows are deleted). asOf is the batch's conversionDate, else its reference trial balance's date. accounts: the reference trial balance (required by default for every source, review S9: 422 TIEOUT_REFERENCE_REQUIRED; requireReference false skips the accounts side), each row resolved as the commit resolved it (accountMap, merged or mapped chart rows, number, name) and grouped per account (sourceKeys, sourceRows), against the exact accrual trial balance as of asOf (P&L fiscal year to date, earlier years in the retained earnings account): the whole company when it was empty at commit (books \"company\"), else only the batch's own lines (books \"batch\", Q-P31h). The before-conversion accounts are not in accounts but in balanceRows (history_ar, history_ap, history_inventory: 0.00 expected at asOf; valuation_vs_asset: inventory asset accounts in the books vs the valuation file). arItems/apItems: each open-item row (sourceRow) vs the open balance of the document it became, as of asOf; with books \"company\", an open item no row made is a row with sourceRow null. inventoryItems: each valuation row vs the engine valuation of its item (value in cents). totals: ar and ap aging totals and inventory (file and books), accounts debit and credit sums. Exact decimal strings (accounts debit - credit); diffExact = booksExact - sourceExact; allZero only when every difference (quantities too) is exactly 0. 409 IMPORT_BATCH_NOT_COMMITTED / IMPORT_BATCH_UNDONE; 422 TIEOUT_NO_DATE, TIEOUT_REFERENCE_AMBIGUOUS. Error messages never name accounts or contacts. U-309 (imports-tieout-v2): a qbd_sdk batch answers version 2 (requireReference does not apply): the package's staged controls against the whole company at every control date (each fiscal year-end from the one containing the first date up to before the last date L, then L; controlDates). checks[] per check {check, required, status match|differs|not_supplied, code (TIEOUT_CONTROL_MISSING when a date is not supplied), dates[{asOf, status, sourceRows, sourceTotalExact, booksTotalExact, differenceCount}], differenceCount, differences (the first 100, by date then source key), truncated}. Required: whole_company (empty at commit), trial_balance (every date; per account in trial balance presentation: balance sheet cumulative, income and expense fiscal year to date, earlier years in retained earnings; debit - credit; merged source accounts one row; the inventory asset accounts with \"Inventory before conversion\" one group), ar_aging and ap_aging (every date; per customer, jobs rolled up, debit positive; per vendor, credit positive), inventory (L; per item quantity and value), open_doc (L; per source transaction id, A/R debit positive, A/P credit positive), sales_tax_owed (L, accrual; per agency = the parentKey of the per-item rows), sales_tax_unassigned (L; Sales Tax Payable not owed to an agency: books balance - owed vs -(trial balance controls of the Sales Tax Payable accounts) - Σ owed controls), reconciled (per bank or card account, the latest row per key), digest (L; per source transaction id, SHA-256 of the canonical form in packages/shared/src/utils/import-digest.ts, golden vectors in packages/shared/fixtures/import-digest-golden.json; a difference carries date, booksSha256, sourceSha256 and booksCanonical), outside_entries (L; company transactions not from the batch dated on or before L: none). Information (never gating): txn_count (per source type and date), cash_pl (per account, fiscal year to date, cash basis; income credit - debit, expenses debit - credit), info {controlRows, salesTaxPayableWithoutTaxRows {count, amountExact}, clearedNotReconciled, openingReconciliations, historyInventoryAtLast, entriesNotFromImport, keySets (engine records several source records became: the digest key sets)}. not_supplied: no staged row of the check's kind on the date while the books have something to compare. Every difference: {check, asOf, sourceKeys (source ids), entityKind, entityId (engine id), group, reason differs|books_only|source_only|unresolved_key|duplicate_control, sourceExact, booksExact, diffExact (books - source), quantities for inventory, counts for reconciled and txn_count}; exact decimal strings, never names. allZero only when every required check is match at every date.",
+        "description": "Compares the batch's source files with the books and keeps the result on the batch (GET shows its summary: asOf, books, balanceRows, totals, differenceCount, allZero, counts, verifiedAt). A verified batch answers the tie-out kept at verify (its source rows are deleted). asOf is the batch's conversionDate, else its reference trial balance's date. accounts: the reference trial balance (required by default for every source, review S9: 422 TIEOUT_REFERENCE_REQUIRED; requireReference false skips the accounts side), each row resolved as the commit resolved it (accountMap, merged or mapped chart rows, number, name) and grouped per account (sourceKeys, sourceRows), against the exact accrual trial balance as of asOf (P&L fiscal year to date, earlier years in the retained earnings account): the whole company when it was empty at commit (books \"company\"), else only the batch's own lines (books \"batch\", Q-P31h). The before-conversion accounts are not in accounts but in balanceRows (history_ar, history_ap, history_inventory: 0.00 expected at asOf; valuation_vs_asset: inventory asset accounts in the books vs the valuation file). arItems/apItems: each open-item row (sourceRow) vs the open balance of the document it became, as of asOf; with books \"company\", an open item no row made is a row with sourceRow null. inventoryItems: each valuation row vs the engine valuation of its item (value in cents). totals: ar and ap aging totals and inventory (file and books), accounts debit and credit sums. Exact decimal strings (accounts debit - credit); diffExact = booksExact - sourceExact; allZero only when every difference (quantities too) is exactly 0. 409 IMPORT_BATCH_NOT_COMMITTED / IMPORT_BATCH_UNDONE; 422 TIEOUT_NO_DATE, TIEOUT_REFERENCE_AMBIGUOUS. Error messages never name accounts or contacts.",
         "operationId": "post_api_v1_imports_batches_by_id_tieout",
         "parameters": [
           {
@@ -44014,8 +44011,1359 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "anyOf": [
-                    {
+                  "additionalProperties": true,
+                  "properties": {
+                    "accounts": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "accountId": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "booksExact": {
+                            "type": "string"
+                          },
+                          "diffExact": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "number": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "sourceExact": {
+                            "type": "string"
+                          },
+                          "sourceKeys": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "sourceRow": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "sourceRows": {
+                            "items": {
+                              "type": "integer"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "required": [
+                          "accountId",
+                          "number",
+                          "name",
+                          "sourceRow",
+                          "sourceRows",
+                          "sourceKeys",
+                          "sourceExact",
+                          "booksExact",
+                          "diffExact"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "allZero": {
+                      "type": "boolean"
+                    },
+                    "apItems": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "booksExact": {
+                            "type": "string"
+                          },
+                          "contactName": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "date": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "diffExact": {
+                            "type": "string"
+                          },
+                          "docType": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "number": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "sessionId": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "sourceExact": {
+                            "type": "string"
+                          },
+                          "sourceRow": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "transactionId": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "sourceRow",
+                          "sessionId",
+                          "transactionId",
+                          "contactName",
+                          "number",
+                          "docType",
+                          "date",
+                          "sourceExact",
+                          "booksExact",
+                          "diffExact"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "arItems": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "booksExact": {
+                            "type": "string"
+                          },
+                          "contactName": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "date": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "diffExact": {
+                            "type": "string"
+                          },
+                          "docType": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "number": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "sessionId": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "sourceExact": {
+                            "type": "string"
+                          },
+                          "sourceRow": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "transactionId": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "sourceRow",
+                          "sessionId",
+                          "transactionId",
+                          "contactName",
+                          "number",
+                          "docType",
+                          "date",
+                          "sourceExact",
+                          "booksExact",
+                          "diffExact"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "asOf": {
+                      "type": "string"
+                    },
+                    "balanceRows": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "accountId": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "booksExact": {
+                            "type": "string"
+                          },
+                          "diffExact": {
+                            "type": "string"
+                          },
+                          "key": {
+                            "enum": [
+                              "history_ar",
+                              "history_ap",
+                              "history_inventory",
+                              "valuation_vs_asset"
+                            ],
+                            "type": "string"
+                          },
+                          "sourceExact": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "key",
+                          "accountId",
+                          "sourceExact",
+                          "booksExact",
+                          "diffExact"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "batchId": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "books": {
+                      "enum": [
+                        "company",
+                        "batch"
+                      ],
+                      "type": "string"
+                    },
+                    "computedAt": {
+                      "type": "string"
+                    },
+                    "differenceCount": {
+                      "type": "integer"
+                    },
+                    "inventoryItems": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "booksExact": {
+                            "type": "string"
+                          },
+                          "booksQuantity": {
+                            "type": "string"
+                          },
+                          "diffExact": {
+                            "type": "string"
+                          },
+                          "item": {
+                            "type": "string"
+                          },
+                          "itemId": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "quantityDiff": {
+                            "type": "string"
+                          },
+                          "sourceExact": {
+                            "type": "string"
+                          },
+                          "sourceQuantity": {
+                            "type": "string"
+                          },
+                          "sourceRow": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "sourceRow",
+                          "item",
+                          "itemId",
+                          "sourceQuantity",
+                          "booksQuantity",
+                          "quantityDiff",
+                          "sourceExact",
+                          "booksExact",
+                          "diffExact"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "referenceTrialBalance": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": true,
+                          "properties": {
+                            "reportDate": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "sessionId": {
+                              "format": "uuid",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "sessionId",
+                            "reportDate"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "totals": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "accounts": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "properties": {
+                                "booksCreditExact": {
+                                  "type": "string"
+                                },
+                                "booksDebitExact": {
+                                  "type": "string"
+                                },
+                                "sourceCreditExact": {
+                                  "type": "string"
+                                },
+                                "sourceDebitExact": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "sourceDebitExact",
+                                "sourceCreditExact",
+                                "booksDebitExact",
+                                "booksCreditExact"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "ap": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "properties": {
+                                "booksExact": {
+                                  "type": "string"
+                                },
+                                "diffExact": {
+                                  "type": "string"
+                                },
+                                "sourceExact": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "sourceExact",
+                                "booksExact",
+                                "diffExact"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "ar": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "properties": {
+                                "booksExact": {
+                                  "type": "string"
+                                },
+                                "diffExact": {
+                                  "type": "string"
+                                },
+                                "sourceExact": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "sourceExact",
+                                "booksExact",
+                                "diffExact"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "inventory": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "properties": {
+                                "booksExact": {
+                                  "type": "string"
+                                },
+                                "diffExact": {
+                                  "type": "string"
+                                },
+                                "sourceExact": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "sourceExact",
+                                "booksExact",
+                                "diffExact"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "accounts",
+                        "ar",
+                        "ap",
+                        "inventory"
+                      ],
+                      "type": "object"
+                    },
+                    "verifiedAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "batchId",
+                    "asOf",
+                    "computedAt",
+                    "books",
+                    "referenceTrialBalance",
+                    "accounts",
+                    "arItems",
+                    "apItems",
+                    "inventoryItems",
+                    "balanceRows",
+                    "totals",
+                    "differenceCount",
+                    "allZero",
+                    "verifiedAt"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Tie out a committed import batch (imports-tieout-v1)",
+        "tags": [
+          "Imports"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/imports/batches/{id}/transactions": {
+      "get": {
+        "description": "U-271: by date then id, paged (pass nextCursor back as cursor; null on the last page); txnType filters (e.g. invoice, bill, journal_entry). total counts every match (for sampling). Each: {id, txnType, txnDate, txnNumber, vendorInvoiceNumber, status, contactId, contactName, total (exact; a journal entry's debits)}. Empty after undo.",
+        "operationId": "get_api_v1_imports_batches_by_id_transactions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "txnType",
+            "required": false,
+            "schema": {
+              "maxLength": 40,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "nextCursor": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "transactions": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "contactId": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "contactName": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string"
+                          },
+                          "total": {
+                            "type": "string"
+                          },
+                          "txnDate": {
+                            "type": "string"
+                          },
+                          "txnNumber": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "txnType": {
+                            "type": "string"
+                          },
+                          "vendorInvoiceNumber": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "txnType",
+                          "txnDate",
+                          "txnNumber",
+                          "vendorInvoiceNumber",
+                          "status",
+                          "contactId",
+                          "contactName",
+                          "total"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "transactions",
+                    "nextCursor",
+                    "total"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "List the transactions an import batch created (imports-tieout-v1)",
+        "tags": [
+          "Imports"
+        ],
+        "x-lan": "workstation"
+      }
+    },
+    "/api/v1/imports/batches/{id}/undo": {
+      "post": {
+        "description": "Removes everything the batch created in ONE database transaction (a hard delete; stored balances move back exactly) and restores what it changed (accounts, the fiscal year month). Checks run before the 202: 409 IMPORT_UNDO_BLOCKED {blockers:[{kind, id, reason, target?}], blockerCount} when something imported has been used since: reconciled, deposited, payment_applied, bill_paid, credit_applied, bank_match, tax_filed, billed, used_by_other_transaction, used_by_void_transaction, edited, changed_since, inventory_used, payroll, attached or linked (the advice is to restore the backup taken before the import). Voided payment applications are removed with the batch; the voided payment stays. Then committed -> undoing and 202 {batchId}; poll GET: undone, or back to committed with error. 409 IMPORT_BATCH_NOT_COMMITTED, IMPORT_BATCH_UNDONE, IMPORT_BUSY. While undoing, every other book write of the company is 409 IMPORT_RUNNING (U-310, imports-fence-v1). Sessions become undone, their parsed rows are deleted, and the same data may be imported again. One delete audit row per removed record (before-image) and one for the batch. The job locks the accounts, contacts, items, tags and tag groups the batch created before it looks for blockers; a posting on one of those accounts that waited for the undo fails with 409 ACCOUNT_NOT_FOUND instead of leaving lines on a deleted account (P31 review). U-310 (imports-historical-v1): a kind qbd_sdk batch is never undone: 409 IMPORT_UNDO_USE_RESTORE {batchId, backupRef} (restore the backup taken before the import). A date on or before the closing date needs closingPassword (423 TB_PERIOD_LOCKED without it, 403 CLOSING_PASSWORD_INVALID when wrong, 429 when tried too often); with no closing-date password set, staff may send confirmClosedPeriod: true instead. Checked before the 202 for the earliest date; one closing_date_override audit row per batch. Owner or super admin only (403 IMPORT_ADMIN_REQUIRED).",
+        "operationId": "post_api_v1_imports_batches_by_id_undo",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "backupRef": {
+                    "anyOf": [
+                      {
+                        "maxLength": 500,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "closingPassword": {
+                    "type": "string"
+                  },
+                  "confirmClosedPeriod": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "batchId": {
+                      "format": "uuid",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "batchId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Undo a committed import batch in the background (imports-batch-v1)",
+        "tags": [
+          "Imports"
+        ],
+        "x-idempotency": true,
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/imports/batches/{id}/verify": {
+      "post": {
+        "description": "Recomputes the tie-out. 409 TIEOUT_NOT_ZERO {batchId, differenceCount, firstDifferences [{section accounts|arItems|apItems|inventoryItems|balanceRows|totals, key (balanceRows: the balance key; totals: ar|ap|inventory; else null), sourceRow, accountId, transactionId, itemId, diffExact, quantityDiff?}] (up to 20, ids only, never names)} unless every difference is exactly 0. Else 200 {batch, tieout}: the batch is verified (verifiedAt, verifiedBy), keeps the tie-out, and the stored parsed rows of its sessions are deleted (review S8); one audit row. Verifying a verified batch answers 200 with what it kept. 409 IMPORT_BUSY while another import or undo of the company runs (checked before the tie-out is computed: the tie-out is computed under the company import lock, in the transaction that marks the batch verified and deletes its rows; P31 review S2). Owner or super admin only (403 IMPORT_ADMIN_REQUIRED). asOf is the batch's conversionDate, else its reference trial balance's date. accounts: the reference trial balance (required by default for every source, review S9: 422 TIEOUT_REFERENCE_REQUIRED; requireReference false skips the accounts side), each row resolved as the commit resolved it (accountMap, merged or mapped chart rows, number, name) and grouped per account (sourceKeys, sourceRows), against the exact accrual trial balance as of asOf (P&L fiscal year to date, earlier years in the retained earnings account): the whole company when it was empty at commit (books \"company\"), else only the batch's own lines (books \"batch\", Q-P31h). The before-conversion accounts are not in accounts but in balanceRows (history_ar, history_ap, history_inventory: 0.00 expected at asOf; valuation_vs_asset: inventory asset accounts in the books vs the valuation file). arItems/apItems: each open-item row (sourceRow) vs the open balance of the document it became, as of asOf; with books \"company\", an open item no row made is a row with sourceRow null. inventoryItems: each valuation row vs the engine valuation of its item (value in cents). totals: ar and ap aging totals and inventory (file and books), accounts debit and credit sums. Exact decimal strings (accounts debit - credit); diffExact = booksExact - sourceExact; allZero only when every difference (quantities too) is exactly 0. 409 IMPORT_BATCH_NOT_COMMITTED / IMPORT_BATCH_UNDONE; 422 TIEOUT_NO_DATE, TIEOUT_REFERENCE_AMBIGUOUS. Error messages never name accounts or contacts.",
+        "operationId": "post_api_v1_imports_batches_by_id_verify",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "default": {},
+                "properties": {
+                  "requireReference": {
+                    "default": true,
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "batch": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "backupRef": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "committedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "committedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "companyId": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "companyWasEmpty": {
+                          "type": [
+                            "boolean",
+                            "null"
+                          ]
+                        },
+                        "conversionDate": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "createdAt": {
+                          "type": "string"
+                        },
+                        "createdBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "dateCheck": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "properties": {
+                                "conversionDate": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "firstJournalDate": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "historyFrom": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "historySkipped": {
+                                  "type": "integer"
+                                },
+                                "openingBalanceDate": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "warnings": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "code": {
+                                        "enum": [
+                                          "IMPORT_HISTORY_GAP",
+                                          "IMPORT_JOURNAL_BEFORE_OPENING"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "days": {
+                                        "type": "integer"
+                                      },
+                                      "firstJournalDate": {
+                                        "type": "string"
+                                      },
+                                      "message": {
+                                        "type": "string"
+                                      },
+                                      "openingBalanceDate": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "code",
+                                      "message",
+                                      "openingBalanceDate",
+                                      "firstJournalDate"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                }
+                              },
+                              "required": [
+                                "conversionDate",
+                                "historyFrom",
+                                "historySkipped",
+                                "openingBalanceDate",
+                                "firstJournalDate",
+                                "warnings"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "error": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": true,
+                              "properties": {
+                                "code": {
+                                  "type": "string"
+                                },
+                                "details": {
+                                  "additionalProperties": {},
+                                  "type": "object"
+                                },
+                                "message": {
+                                  "type": "string"
+                                },
+                                "rowNumber": {
+                                  "type": "integer"
+                                },
+                                "sessionId": {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                "status": {
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "code",
+                                "message"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "historyFrom": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "id": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "kind": {
+                          "enum": [
+                            "conversion",
+                            "single",
+                            "transactions",
+                            "qbd_sdk"
+                          ],
+                          "type": "string"
+                        },
+                        "options": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "accountMap": {
+                              "additionalProperties": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "const": "create",
+                                    "type": "string"
+                                  }
+                                ]
+                              },
+                              "propertyNames": {
+                                "maxLength": 200,
+                                "minLength": 1
+                              },
+                              "type": "object"
+                            },
+                            "classMap": {
+                              "additionalProperties": {
+                                "additionalProperties": true,
+                                "properties": {
+                                  "group": {
+                                    "maxLength": 100,
+                                    "type": "string"
+                                  },
+                                  "tag": {
+                                    "maxLength": 100,
+                                    "minLength": 1,
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "tag"
+                                ],
+                                "type": "object"
+                              },
+                              "propertyNames": {
+                                "maxLength": 200
+                              },
+                              "type": "object"
+                            },
+                            "conversionDate": {
+                              "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                              "type": "string"
+                            },
+                            "fiscalYearStartMonth": {
+                              "maximum": 12,
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "historyFrom": {
+                              "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                              "type": "string"
+                            },
+                            "packageSha256": {
+                              "pattern": "^[0-9a-f]{64}$",
+                              "type": "string"
+                            },
+                            "requireEmptyCompany": {
+                              "type": "boolean"
+                            },
+                            "sourceScope": {
+                              "maxLength": 200,
+                              "minLength": 1,
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "result": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": {},
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "sessions": {
+                          "items": {
+                            "additionalProperties": true,
+                            "properties": {
+                              "commitResult": {
+                                "anyOf": [
+                                  {
+                                    "additionalProperties": {},
+                                    "type": "object"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "committedAt": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "dateFrom": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "dateTo": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "errorCount": {
+                                "type": "integer"
+                              },
+                              "id": {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              "kind": {
+                                "enum": [
+                                  "coa",
+                                  "contacts",
+                                  "trial_balance",
+                                  "gl_transactions",
+                                  "open_invoices",
+                                  "unpaid_bills",
+                                  "items",
+                                  "inventory_valuation",
+                                  "transactions",
+                                  "qbd_sdk_package"
+                                ],
+                                "type": "string"
+                              },
+                              "originalFilename": {
+                                "type": "string"
+                              },
+                              "reportDate": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "role": {
+                                "enum": [
+                                  "post",
+                                  "reference"
+                                ],
+                                "type": "string"
+                              },
+                              "rowCount": {
+                                "type": "integer"
+                              },
+                              "sourceSystem": {
+                                "enum": [
+                                  "accounting_power",
+                                  "quickbooks_online",
+                                  "quickbooks_desktop",
+                                  "generic"
+                                ],
+                                "type": "string"
+                              },
+                              "status": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "kind",
+                              "sourceSystem",
+                              "role",
+                              "status",
+                              "originalFilename",
+                              "rowCount",
+                              "errorCount",
+                              "reportDate",
+                              "dateFrom",
+                              "dateTo",
+                              "commitResult",
+                              "committedAt"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "sourceSystem": {
+                          "enum": [
+                            "accounting_power",
+                            "quickbooks_online",
+                            "quickbooks_desktop",
+                            "generic"
+                          ],
+                          "type": "string"
+                        },
+                        "spotCheck": {
+                          "anyOf": [
+                            {},
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "status": {
+                          "enum": [
+                            "draft",
+                            "committing",
+                            "committed",
+                            "failed",
+                            "undoing",
+                            "undone"
+                          ],
+                          "type": "string"
+                        },
+                        "tieout": {
+                          "anyOf": [
+                            {},
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "undoneAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "undoneBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "updatedAt": {
+                          "type": "string"
+                        },
+                        "verifiedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "verifiedBy": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "companyId",
+                        "sourceSystem",
+                        "kind",
+                        "status",
+                        "options",
+                        "result",
+                        "error",
+                        "backupRef",
+                        "companyWasEmpty",
+                        "conversionDate",
+                        "historyFrom",
+                        "verifiedAt",
+                        "verifiedBy",
+                        "createdBy",
+                        "createdAt",
+                        "updatedAt",
+                        "committedBy",
+                        "committedAt",
+                        "undoneBy",
+                        "undoneAt",
+                        "sessions"
+                      ],
+                      "type": "object"
+                    },
+                    "tieout": {
                       "additionalProperties": true,
                       "properties": {
                         "accounts": {
@@ -44566,2478 +45914,6 @@
                         "verifiedAt"
                       ],
                       "type": "object"
-                    },
-                    {
-                      "additionalProperties": true,
-                      "properties": {
-                        "allZero": {
-                          "type": "boolean"
-                        },
-                        "asOf": {
-                          "type": "string"
-                        },
-                        "batchId": {
-                          "format": "uuid",
-                          "type": "string"
-                        },
-                        "books": {
-                          "enum": [
-                            "company",
-                            "batch"
-                          ],
-                          "type": "string"
-                        },
-                        "checks": {
-                          "items": {
-                            "additionalProperties": true,
-                            "properties": {
-                              "check": {
-                                "enum": [
-                                  "whole_company",
-                                  "trial_balance",
-                                  "ar_aging",
-                                  "ap_aging",
-                                  "inventory",
-                                  "open_doc",
-                                  "sales_tax_owed",
-                                  "sales_tax_unassigned",
-                                  "reconciled",
-                                  "digest",
-                                  "outside_entries",
-                                  "txn_count",
-                                  "cash_pl"
-                                ],
-                                "type": "string"
-                              },
-                              "code": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "dates": {
-                                "items": {
-                                  "additionalProperties": true,
-                                  "properties": {
-                                    "asOf": {
-                                      "type": "string"
-                                    },
-                                    "booksTotalExact": {
-                                      "type": [
-                                        "string",
-                                        "null"
-                                      ]
-                                    },
-                                    "differenceCount": {
-                                      "type": "integer"
-                                    },
-                                    "sourceRows": {
-                                      "type": "integer"
-                                    },
-                                    "sourceTotalExact": {
-                                      "type": [
-                                        "string",
-                                        "null"
-                                      ]
-                                    },
-                                    "status": {
-                                      "enum": [
-                                        "match",
-                                        "differs",
-                                        "not_supplied"
-                                      ],
-                                      "type": "string"
-                                    }
-                                  },
-                                  "required": [
-                                    "asOf",
-                                    "status",
-                                    "sourceRows",
-                                    "sourceTotalExact",
-                                    "booksTotalExact",
-                                    "differenceCount"
-                                  ],
-                                  "type": "object"
-                                },
-                                "type": "array"
-                              },
-                              "differenceCount": {
-                                "type": "integer"
-                              },
-                              "differences": {
-                                "items": {
-                                  "additionalProperties": true,
-                                  "properties": {
-                                    "asOf": {
-                                      "type": "string"
-                                    },
-                                    "booksCanonical": {
-                                      "type": [
-                                        "string",
-                                        "null"
-                                      ]
-                                    },
-                                    "booksCount": {
-                                      "anyOf": [
-                                        {
-                                          "type": "integer"
-                                        },
-                                        {
-                                          "type": "null"
-                                        }
-                                      ]
-                                    },
-                                    "booksExact": {
-                                      "type": [
-                                        "string",
-                                        "null"
-                                      ]
-                                    },
-                                    "booksQuantity": {
-                                      "type": [
-                                        "string",
-                                        "null"
-                                      ]
-                                    },
-                                    "booksSha256": {
-                                      "type": [
-                                        "string",
-                                        "null"
-                                      ]
-                                    },
-                                    "check": {
-                                      "enum": [
-                                        "whole_company",
-                                        "trial_balance",
-                                        "ar_aging",
-                                        "ap_aging",
-                                        "inventory",
-                                        "open_doc",
-                                        "sales_tax_owed",
-                                        "sales_tax_unassigned",
-                                        "reconciled",
-                                        "digest",
-                                        "outside_entries",
-                                        "txn_count",
-                                        "cash_pl"
-                                      ],
-                                      "type": "string"
-                                    },
-                                    "date": {
-                                      "type": [
-                                        "string",
-                                        "null"
-                                      ]
-                                    },
-                                    "diffExact": {
-                                      "type": [
-                                        "string",
-                                        "null"
-                                      ]
-                                    },
-                                    "entityId": {
-                                      "anyOf": [
-                                        {
-                                          "format": "uuid",
-                                          "type": "string"
-                                        },
-                                        {
-                                          "type": "null"
-                                        }
-                                      ]
-                                    },
-                                    "entityKind": {
-                                      "anyOf": [
-                                        {
-                                          "enum": [
-                                            "account",
-                                            "account_group",
-                                            "contact",
-                                            "agency",
-                                            "item",
-                                            "transaction"
-                                          ],
-                                          "type": "string"
-                                        },
-                                        {
-                                          "type": "null"
-                                        }
-                                      ]
-                                    },
-                                    "group": {
-                                      "anyOf": [
-                                        {
-                                          "enum": [
-                                            "inventory"
-                                          ],
-                                          "type": "string"
-                                        },
-                                        {
-                                          "type": "null"
-                                        }
-                                      ]
-                                    },
-                                    "quantityDiff": {
-                                      "type": [
-                                        "string",
-                                        "null"
-                                      ]
-                                    },
-                                    "reason": {
-                                      "enum": [
-                                        "differs",
-                                        "books_only",
-                                        "source_only",
-                                        "unresolved_key",
-                                        "duplicate_control"
-                                      ],
-                                      "type": "string"
-                                    },
-                                    "sourceCount": {
-                                      "anyOf": [
-                                        {
-                                          "type": "integer"
-                                        },
-                                        {
-                                          "type": "null"
-                                        }
-                                      ]
-                                    },
-                                    "sourceExact": {
-                                      "type": [
-                                        "string",
-                                        "null"
-                                      ]
-                                    },
-                                    "sourceKeys": {
-                                      "items": {
-                                        "type": "string"
-                                      },
-                                      "type": "array"
-                                    },
-                                    "sourceQuantity": {
-                                      "type": [
-                                        "string",
-                                        "null"
-                                      ]
-                                    },
-                                    "sourceSha256": {
-                                      "type": [
-                                        "string",
-                                        "null"
-                                      ]
-                                    }
-                                  },
-                                  "required": [
-                                    "check",
-                                    "asOf",
-                                    "sourceKeys",
-                                    "entityKind",
-                                    "entityId",
-                                    "group",
-                                    "reason",
-                                    "sourceExact",
-                                    "booksExact",
-                                    "diffExact"
-                                  ],
-                                  "type": "object"
-                                },
-                                "type": "array"
-                              },
-                              "required": {
-                                "type": "boolean"
-                              },
-                              "status": {
-                                "enum": [
-                                  "match",
-                                  "differs",
-                                  "not_supplied"
-                                ],
-                                "type": "string"
-                              },
-                              "truncated": {
-                                "type": "boolean"
-                              }
-                            },
-                            "required": [
-                              "check",
-                              "required",
-                              "status",
-                              "code",
-                              "dates",
-                              "differenceCount",
-                              "differences",
-                              "truncated"
-                            ],
-                            "type": "object"
-                          },
-                          "type": "array"
-                        },
-                        "computedAt": {
-                          "type": "string"
-                        },
-                        "controlDates": {
-                          "items": {
-                            "additionalProperties": true,
-                            "properties": {
-                              "asOf": {
-                                "type": "string"
-                              },
-                              "fiscalYearEnd": {
-                                "type": "boolean"
-                              }
-                            },
-                            "required": [
-                              "asOf",
-                              "fiscalYearEnd"
-                            ],
-                            "type": "object"
-                          },
-                          "type": "array"
-                        },
-                        "differenceCount": {
-                          "type": "integer"
-                        },
-                        "firstDate": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "fiscalYearStartMonth": {
-                          "type": "integer"
-                        },
-                        "info": {
-                          "additionalProperties": true,
-                          "properties": {
-                            "clearedNotReconciled": {
-                              "anyOf": [
-                                {
-                                  "type": "integer"
-                                },
-                                {
-                                  "type": "null"
-                                }
-                              ]
-                            },
-                            "controlRows": {
-                              "additionalProperties": {
-                                "type": "integer"
-                              },
-                              "type": "object"
-                            },
-                            "entriesNotFromImport": {
-                              "type": "integer"
-                            },
-                            "historyInventoryAtLast": {
-                              "anyOf": [
-                                {
-                                  "additionalProperties": true,
-                                  "properties": {
-                                    "accountId": {
-                                      "format": "uuid",
-                                      "type": "string"
-                                    },
-                                    "booksExact": {
-                                      "type": "string"
-                                    }
-                                  },
-                                  "required": [
-                                    "accountId",
-                                    "booksExact"
-                                  ],
-                                  "type": "object"
-                                },
-                                {
-                                  "type": "null"
-                                }
-                              ]
-                            },
-                            "keySets": {
-                              "items": {
-                                "additionalProperties": true,
-                                "properties": {
-                                  "entityId": {
-                                    "format": "uuid",
-                                    "type": "string"
-                                  },
-                                  "entityKind": {
-                                    "enum": [
-                                      "account",
-                                      "contact",
-                                      "tag"
-                                    ],
-                                    "type": "string"
-                                  },
-                                  "group": {
-                                    "anyOf": [
-                                      {
-                                        "enum": [
-                                          "inventory"
-                                        ],
-                                        "type": "string"
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ]
-                                  },
-                                  "sourceKeys": {
-                                    "items": {
-                                      "type": "string"
-                                    },
-                                    "type": "array"
-                                  }
-                                },
-                                "required": [
-                                  "entityKind",
-                                  "entityId",
-                                  "group",
-                                  "sourceKeys"
-                                ],
-                                "type": "object"
-                              },
-                              "type": "array"
-                            },
-                            "openingReconciliations": {
-                              "anyOf": [
-                                {
-                                  "additionalProperties": true,
-                                  "properties": {
-                                    "accounts": {
-                                      "type": "integer"
-                                    },
-                                    "lines": {
-                                      "type": "integer"
-                                    },
-                                    "otherAccountLines": {
-                                      "type": "integer"
-                                    }
-                                  },
-                                  "required": [
-                                    "accounts",
-                                    "lines",
-                                    "otherAccountLines"
-                                  ],
-                                  "type": "object"
-                                },
-                                {
-                                  "type": "null"
-                                }
-                              ]
-                            },
-                            "salesTaxPayableWithoutTaxRows": {
-                              "additionalProperties": true,
-                              "properties": {
-                                "amountExact": {
-                                  "type": "string"
-                                },
-                                "count": {
-                                  "type": "integer"
-                                }
-                              },
-                              "required": [
-                                "count",
-                                "amountExact"
-                              ],
-                              "type": "object"
-                            }
-                          },
-                          "required": [
-                            "controlRows",
-                            "salesTaxPayableWithoutTaxRows",
-                            "clearedNotReconciled",
-                            "openingReconciliations",
-                            "historyInventoryAtLast",
-                            "entriesNotFromImport",
-                            "keySets"
-                          ],
-                          "type": "object"
-                        },
-                        "missingCount": {
-                          "type": "integer"
-                        },
-                        "verifiedAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "version": {
-                          "const": 2,
-                          "type": "number"
-                        }
-                      },
-                      "required": [
-                        "version",
-                        "batchId",
-                        "asOf",
-                        "firstDate",
-                        "computedAt",
-                        "books",
-                        "fiscalYearStartMonth",
-                        "controlDates",
-                        "checks",
-                        "info",
-                        "differenceCount",
-                        "missingCount",
-                        "allZero",
-                        "verifiedAt"
-                      ],
-                      "type": "object"
-                    }
-                  ]
-                }
-              }
-            },
-            "description": "Success"
-          },
-          "default": {
-            "description": "Response not yet documented in this specification."
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          },
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "summary": "Tie out a committed import batch (imports-tieout-v1, imports-tieout-v2)",
-        "tags": [
-          "Imports"
-        ],
-        "x-lan": "host",
-        "x-stale": "n-a"
-      }
-    },
-    "/api/v1/imports/batches/{id}/transactions": {
-      "get": {
-        "description": "U-271: by date then id, paged (pass nextCursor back as cursor; null on the last page); txnType filters (e.g. invoice, bill, journal_entry). total counts every match (for sampling). Each: {id, txnType, txnDate, txnNumber, vendorInvoiceNumber, status, contactId, contactName, total (exact; a journal entry's debits), sourceId (the source transaction id, U-309)}. Empty after undo. U-309 (imports-tieout-v2) drill-down filters: accountId / itemId (a line on it), contactId (the header or a line), dateFrom, dateTo, sourceId, and check: digest or open_doc (a qbd_sdk batch's transactions the v2 tie-out finds different, recomputed; none once verified), outside_entries (the company's transactions NOT from the batch dated on or before its last date). 422 TIEOUT_CHECK_UNAVAILABLE for check on a batch that is not a committed qbd_sdk batch.",
-        "operationId": "get_api_v1_imports_batches_by_id_transactions",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "default": 50,
-              "maximum": 200,
-              "minimum": 1,
-              "type": "integer"
-            }
-          },
-          {
-            "in": "query",
-            "name": "cursor",
-            "required": false,
-            "schema": {
-              "maxLength": 200,
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "txnType",
-            "required": false,
-            "schema": {
-              "maxLength": 40,
-              "minLength": 1,
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "check",
-            "required": false,
-            "schema": {
-              "enum": [
-                "digest",
-                "open_doc",
-                "outside_entries"
-              ],
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "accountId",
-            "required": false,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "contactId",
-            "required": false,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "itemId",
-            "required": false,
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "dateFrom",
-            "required": false,
-            "schema": {
-              "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "dateTo",
-            "required": false,
-            "schema": {
-              "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "sourceId",
-            "required": false,
-            "schema": {
-              "maxLength": 100,
-              "minLength": 1,
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "properties": {
-                    "nextCursor": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    },
-                    "total": {
-                      "type": "integer"
-                    },
-                    "transactions": {
-                      "items": {
-                        "additionalProperties": true,
-                        "properties": {
-                          "contactId": {
-                            "anyOf": [
-                              {
-                                "format": "uuid",
-                                "type": "string"
-                              },
-                              {
-                                "type": "null"
-                              }
-                            ]
-                          },
-                          "contactName": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "id": {
-                            "format": "uuid",
-                            "type": "string"
-                          },
-                          "sourceId": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "status": {
-                            "type": "string"
-                          },
-                          "total": {
-                            "type": "string"
-                          },
-                          "txnDate": {
-                            "type": "string"
-                          },
-                          "txnNumber": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          },
-                          "txnType": {
-                            "type": "string"
-                          },
-                          "vendorInvoiceNumber": {
-                            "type": [
-                              "string",
-                              "null"
-                            ]
-                          }
-                        },
-                        "required": [
-                          "id",
-                          "txnType",
-                          "txnDate",
-                          "txnNumber",
-                          "vendorInvoiceNumber",
-                          "status",
-                          "contactId",
-                          "contactName",
-                          "total",
-                          "sourceId"
-                        ],
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "required": [
-                    "transactions",
-                    "nextCursor",
-                    "total"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Success"
-          },
-          "default": {
-            "description": "Response not yet documented in this specification."
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          },
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "summary": "List the transactions an import batch created (imports-tieout-v1)",
-        "tags": [
-          "Imports"
-        ],
-        "x-lan": "workstation"
-      }
-    },
-    "/api/v1/imports/batches/{id}/undo": {
-      "post": {
-        "description": "Removes everything the batch created in ONE database transaction (a hard delete; stored balances move back exactly) and restores what it changed (accounts, the fiscal year month). Checks run before the 202: 409 IMPORT_UNDO_BLOCKED {blockers:[{kind, id, reason, target?}], blockerCount} when something imported has been used since: reconciled, deposited, payment_applied, bill_paid, credit_applied, bank_match, tax_filed, billed, used_by_other_transaction, used_by_void_transaction, edited, changed_since, inventory_used, payroll, attached or linked (the advice is to restore the backup taken before the import). Voided payment applications are removed with the batch; the voided payment stays. Then committed -> undoing and 202 {batchId}; poll GET: undone, or back to committed with error. 409 IMPORT_BATCH_NOT_COMMITTED, IMPORT_BATCH_UNDONE, IMPORT_BUSY. While undoing, every other book write of the company is 409 IMPORT_RUNNING (U-310, imports-fence-v1). Sessions become undone, their parsed rows are deleted, and the same data may be imported again. One delete audit row per removed record (before-image) and one for the batch. The job locks the accounts, contacts, items, tags and tag groups the batch created before it looks for blockers; a posting on one of those accounts that waited for the undo fails with 409 ACCOUNT_NOT_FOUND instead of leaving lines on a deleted account (P31 review). U-310 (imports-historical-v1): a kind qbd_sdk batch is never undone: 409 IMPORT_UNDO_USE_RESTORE {batchId, backupRef} (restore the backup taken before the import). A date on or before the closing date needs closingPassword (423 TB_PERIOD_LOCKED without it, 403 CLOSING_PASSWORD_INVALID when wrong, 429 when tried too often); with no closing-date password set, staff may send confirmClosedPeriod: true instead. Checked before the 202 for the earliest date; one closing_date_override audit row per batch. Owner or super admin only (403 IMPORT_ADMIN_REQUIRED).",
-        "operationId": "post_api_v1_imports_batches_by_id_undo",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
-            "in": "header",
-            "name": "Idempotency-Key",
-            "required": false,
-            "schema": {
-              "pattern": "^[A-Za-z0-9_-]{16,64}$",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": true,
-                "properties": {
-                  "backupRef": {
-                    "anyOf": [
-                      {
-                        "maxLength": 500,
-                        "minLength": 1,
-                        "type": "string"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
-                  },
-                  "closingPassword": {
-                    "type": "string"
-                  },
-                  "confirmClosedPeriod": {
-                    "type": "boolean"
-                  }
-                },
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "properties": {
-                    "batchId": {
-                      "format": "uuid",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "batchId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Success"
-          },
-          "default": {
-            "description": "Response not yet documented in this specification."
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          },
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "summary": "Undo a committed import batch in the background (imports-batch-v1)",
-        "tags": [
-          "Imports"
-        ],
-        "x-idempotency": true,
-        "x-lan": "host",
-        "x-stale": "n-a"
-      }
-    },
-    "/api/v1/imports/batches/{id}/verify": {
-      "post": {
-        "description": "Recomputes the tie-out. 409 TIEOUT_NOT_ZERO {batchId, differenceCount, firstDifferences [{section accounts|arItems|apItems|inventoryItems|balanceRows|totals, key (balanceRows: the balance key; totals: ar|ap|inventory; else null), sourceRow, accountId, transactionId, itemId, diffExact, quantityDiff?}] (up to 20, ids only, never names)} unless every difference is exactly 0. Else 200 {batch, tieout}: the batch is verified (verifiedAt, verifiedBy), keeps the tie-out, and the stored parsed rows of its sessions are deleted (review S8); one audit row. Verifying a verified batch answers 200 with what it kept. 409 IMPORT_BUSY while another import or undo of the company runs (checked before the tie-out is computed: the tie-out is computed under the company import lock, in the transaction that marks the batch verified and deletes its rows; P31 review S2). Owner or super admin only (403 IMPORT_ADMIN_REQUIRED). Version 2 (qbd_sdk, imports-tieout-v2): 409 TIEOUT_CONTROL_MISSING when a required check is not supplied at some date, else 409 TIEOUT_NOT_ZERO while a required check differs; details {batchId, differenceCount, missingCount, checks [{check, status, differenceCount}] (the failing required checks), missing [{check, asOf}], firstDifferences [{check, asOf, sourceKeys, entityKind, entityId, reason, diffExact, quantityDiff?}] (up to 20)}. asOf is the batch's conversionDate, else its reference trial balance's date. accounts: the reference trial balance (required by default for every source, review S9: 422 TIEOUT_REFERENCE_REQUIRED; requireReference false skips the accounts side), each row resolved as the commit resolved it (accountMap, merged or mapped chart rows, number, name) and grouped per account (sourceKeys, sourceRows), against the exact accrual trial balance as of asOf (P&L fiscal year to date, earlier years in the retained earnings account): the whole company when it was empty at commit (books \"company\"), else only the batch's own lines (books \"batch\", Q-P31h). The before-conversion accounts are not in accounts but in balanceRows (history_ar, history_ap, history_inventory: 0.00 expected at asOf; valuation_vs_asset: inventory asset accounts in the books vs the valuation file). arItems/apItems: each open-item row (sourceRow) vs the open balance of the document it became, as of asOf; with books \"company\", an open item no row made is a row with sourceRow null. inventoryItems: each valuation row vs the engine valuation of its item (value in cents). totals: ar and ap aging totals and inventory (file and books), accounts debit and credit sums. Exact decimal strings (accounts debit - credit); diffExact = booksExact - sourceExact; allZero only when every difference (quantities too) is exactly 0. 409 IMPORT_BATCH_NOT_COMMITTED / IMPORT_BATCH_UNDONE; 422 TIEOUT_NO_DATE, TIEOUT_REFERENCE_AMBIGUOUS. Error messages never name accounts or contacts. U-309 (imports-tieout-v2): a qbd_sdk batch answers version 2 (requireReference does not apply): the package's staged controls against the whole company at every control date (each fiscal year-end from the one containing the first date up to before the last date L, then L; controlDates). checks[] per check {check, required, status match|differs|not_supplied, code (TIEOUT_CONTROL_MISSING when a date is not supplied), dates[{asOf, status, sourceRows, sourceTotalExact, booksTotalExact, differenceCount}], differenceCount, differences (the first 100, by date then source key), truncated}. Required: whole_company (empty at commit), trial_balance (every date; per account in trial balance presentation: balance sheet cumulative, income and expense fiscal year to date, earlier years in retained earnings; debit - credit; merged source accounts one row; the inventory asset accounts with \"Inventory before conversion\" one group), ar_aging and ap_aging (every date; per customer, jobs rolled up, debit positive; per vendor, credit positive), inventory (L; per item quantity and value), open_doc (L; per source transaction id, A/R debit positive, A/P credit positive), sales_tax_owed (L, accrual; per agency = the parentKey of the per-item rows), sales_tax_unassigned (L; Sales Tax Payable not owed to an agency: books balance - owed vs -(trial balance controls of the Sales Tax Payable accounts) - Σ owed controls), reconciled (per bank or card account, the latest row per key), digest (L; per source transaction id, SHA-256 of the canonical form in packages/shared/src/utils/import-digest.ts, golden vectors in packages/shared/fixtures/import-digest-golden.json; a difference carries date, booksSha256, sourceSha256 and booksCanonical), outside_entries (L; company transactions not from the batch dated on or before L: none). Information (never gating): txn_count (per source type and date), cash_pl (per account, fiscal year to date, cash basis; income credit - debit, expenses debit - credit), info {controlRows, salesTaxPayableWithoutTaxRows {count, amountExact}, clearedNotReconciled, openingReconciliations, historyInventoryAtLast, entriesNotFromImport, keySets (engine records several source records became: the digest key sets)}. not_supplied: no staged row of the check's kind on the date while the books have something to compare. Every difference: {check, asOf, sourceKeys (source ids), entityKind, entityId (engine id), group, reason differs|books_only|source_only|unresolved_key|duplicate_control, sourceExact, booksExact, diffExact (books - source), quantities for inventory, counts for reconciled and txn_count}; exact decimal strings, never names. allZero only when every required check is match at every date.",
-        "operationId": "post_api_v1_imports_batches_by_id_verify",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": false,
-                "default": {},
-                "properties": {
-                  "requireReference": {
-                    "default": true,
-                    "type": "boolean"
-                  }
-                },
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "properties": {
-                    "batch": {
-                      "additionalProperties": true,
-                      "properties": {
-                        "backupRef": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "committedAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "committedBy": {
-                          "anyOf": [
-                            {
-                              "format": "uuid",
-                              "type": "string"
-                            },
-                            {
-                              "type": "null"
-                            }
-                          ]
-                        },
-                        "companyId": {
-                          "format": "uuid",
-                          "type": "string"
-                        },
-                        "companyWasEmpty": {
-                          "type": [
-                            "boolean",
-                            "null"
-                          ]
-                        },
-                        "conversionDate": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "createdAt": {
-                          "type": "string"
-                        },
-                        "createdBy": {
-                          "anyOf": [
-                            {
-                              "format": "uuid",
-                              "type": "string"
-                            },
-                            {
-                              "type": "null"
-                            }
-                          ]
-                        },
-                        "dateCheck": {
-                          "anyOf": [
-                            {
-                              "additionalProperties": true,
-                              "properties": {
-                                "conversionDate": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "firstJournalDate": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "historyFrom": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "historySkipped": {
-                                  "type": "integer"
-                                },
-                                "openingBalanceDate": {
-                                  "type": [
-                                    "string",
-                                    "null"
-                                  ]
-                                },
-                                "warnings": {
-                                  "items": {
-                                    "additionalProperties": true,
-                                    "properties": {
-                                      "code": {
-                                        "enum": [
-                                          "IMPORT_HISTORY_GAP",
-                                          "IMPORT_JOURNAL_BEFORE_OPENING"
-                                        ],
-                                        "type": "string"
-                                      },
-                                      "days": {
-                                        "type": "integer"
-                                      },
-                                      "firstJournalDate": {
-                                        "type": "string"
-                                      },
-                                      "message": {
-                                        "type": "string"
-                                      },
-                                      "openingBalanceDate": {
-                                        "type": "string"
-                                      }
-                                    },
-                                    "required": [
-                                      "code",
-                                      "message",
-                                      "openingBalanceDate",
-                                      "firstJournalDate"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  "type": "array"
-                                }
-                              },
-                              "required": [
-                                "conversionDate",
-                                "historyFrom",
-                                "historySkipped",
-                                "openingBalanceDate",
-                                "firstJournalDate",
-                                "warnings"
-                              ],
-                              "type": "object"
-                            },
-                            {
-                              "type": "null"
-                            }
-                          ]
-                        },
-                        "error": {
-                          "anyOf": [
-                            {
-                              "additionalProperties": true,
-                              "properties": {
-                                "code": {
-                                  "type": "string"
-                                },
-                                "details": {
-                                  "additionalProperties": {},
-                                  "type": "object"
-                                },
-                                "message": {
-                                  "type": "string"
-                                },
-                                "rowNumber": {
-                                  "type": "integer"
-                                },
-                                "sessionId": {
-                                  "format": "uuid",
-                                  "type": "string"
-                                },
-                                "status": {
-                                  "type": "integer"
-                                }
-                              },
-                              "required": [
-                                "code",
-                                "message"
-                              ],
-                              "type": "object"
-                            },
-                            {
-                              "type": "null"
-                            }
-                          ]
-                        },
-                        "historyFrom": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "id": {
-                          "format": "uuid",
-                          "type": "string"
-                        },
-                        "kind": {
-                          "enum": [
-                            "conversion",
-                            "single",
-                            "transactions",
-                            "qbd_sdk"
-                          ],
-                          "type": "string"
-                        },
-                        "options": {
-                          "additionalProperties": false,
-                          "properties": {
-                            "accountMap": {
-                              "additionalProperties": {
-                                "anyOf": [
-                                  {
-                                    "format": "uuid",
-                                    "type": "string"
-                                  },
-                                  {
-                                    "const": "create",
-                                    "type": "string"
-                                  }
-                                ]
-                              },
-                              "propertyNames": {
-                                "maxLength": 200,
-                                "minLength": 1
-                              },
-                              "type": "object"
-                            },
-                            "classMap": {
-                              "additionalProperties": {
-                                "additionalProperties": true,
-                                "properties": {
-                                  "group": {
-                                    "maxLength": 100,
-                                    "type": "string"
-                                  },
-                                  "tag": {
-                                    "maxLength": 100,
-                                    "minLength": 1,
-                                    "type": "string"
-                                  }
-                                },
-                                "required": [
-                                  "tag"
-                                ],
-                                "type": "object"
-                              },
-                              "propertyNames": {
-                                "maxLength": 200
-                              },
-                              "type": "object"
-                            },
-                            "conversionDate": {
-                              "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
-                              "type": "string"
-                            },
-                            "fiscalYearStartMonth": {
-                              "maximum": 12,
-                              "minimum": 1,
-                              "type": "integer"
-                            },
-                            "historyFrom": {
-                              "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
-                              "type": "string"
-                            },
-                            "packageSha256": {
-                              "pattern": "^[0-9a-f]{64}$",
-                              "type": "string"
-                            },
-                            "requireEmptyCompany": {
-                              "type": "boolean"
-                            },
-                            "sourceScope": {
-                              "maxLength": 200,
-                              "minLength": 1,
-                              "type": "string"
-                            }
-                          },
-                          "type": "object"
-                        },
-                        "result": {
-                          "anyOf": [
-                            {
-                              "additionalProperties": {},
-                              "type": "object"
-                            },
-                            {
-                              "type": "null"
-                            }
-                          ]
-                        },
-                        "sessions": {
-                          "items": {
-                            "additionalProperties": true,
-                            "properties": {
-                              "commitResult": {
-                                "anyOf": [
-                                  {
-                                    "additionalProperties": {},
-                                    "type": "object"
-                                  },
-                                  {
-                                    "type": "null"
-                                  }
-                                ]
-                              },
-                              "committedAt": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "dateFrom": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "dateTo": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "errorCount": {
-                                "type": "integer"
-                              },
-                              "id": {
-                                "format": "uuid",
-                                "type": "string"
-                              },
-                              "kind": {
-                                "enum": [
-                                  "coa",
-                                  "contacts",
-                                  "trial_balance",
-                                  "gl_transactions",
-                                  "open_invoices",
-                                  "unpaid_bills",
-                                  "items",
-                                  "inventory_valuation",
-                                  "transactions",
-                                  "qbd_sdk_package"
-                                ],
-                                "type": "string"
-                              },
-                              "originalFilename": {
-                                "type": "string"
-                              },
-                              "reportDate": {
-                                "type": [
-                                  "string",
-                                  "null"
-                                ]
-                              },
-                              "role": {
-                                "enum": [
-                                  "post",
-                                  "reference"
-                                ],
-                                "type": "string"
-                              },
-                              "rowCount": {
-                                "type": "integer"
-                              },
-                              "sourceSystem": {
-                                "enum": [
-                                  "accounting_power",
-                                  "quickbooks_online",
-                                  "quickbooks_desktop",
-                                  "generic"
-                                ],
-                                "type": "string"
-                              },
-                              "status": {
-                                "type": "string"
-                              }
-                            },
-                            "required": [
-                              "id",
-                              "kind",
-                              "sourceSystem",
-                              "role",
-                              "status",
-                              "originalFilename",
-                              "rowCount",
-                              "errorCount",
-                              "reportDate",
-                              "dateFrom",
-                              "dateTo",
-                              "commitResult",
-                              "committedAt"
-                            ],
-                            "type": "object"
-                          },
-                          "type": "array"
-                        },
-                        "sourceSystem": {
-                          "enum": [
-                            "accounting_power",
-                            "quickbooks_online",
-                            "quickbooks_desktop",
-                            "generic"
-                          ],
-                          "type": "string"
-                        },
-                        "spotCheck": {
-                          "anyOf": [
-                            {},
-                            {
-                              "type": "null"
-                            }
-                          ]
-                        },
-                        "status": {
-                          "enum": [
-                            "draft",
-                            "committing",
-                            "committed",
-                            "failed",
-                            "undoing",
-                            "undone"
-                          ],
-                          "type": "string"
-                        },
-                        "tieout": {
-                          "anyOf": [
-                            {},
-                            {
-                              "type": "null"
-                            }
-                          ]
-                        },
-                        "undoneAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "undoneBy": {
-                          "anyOf": [
-                            {
-                              "format": "uuid",
-                              "type": "string"
-                            },
-                            {
-                              "type": "null"
-                            }
-                          ]
-                        },
-                        "updatedAt": {
-                          "type": "string"
-                        },
-                        "verifiedAt": {
-                          "type": [
-                            "string",
-                            "null"
-                          ]
-                        },
-                        "verifiedBy": {
-                          "anyOf": [
-                            {
-                              "format": "uuid",
-                              "type": "string"
-                            },
-                            {
-                              "type": "null"
-                            }
-                          ]
-                        }
-                      },
-                      "required": [
-                        "id",
-                        "companyId",
-                        "sourceSystem",
-                        "kind",
-                        "status",
-                        "options",
-                        "result",
-                        "error",
-                        "backupRef",
-                        "companyWasEmpty",
-                        "conversionDate",
-                        "historyFrom",
-                        "verifiedAt",
-                        "verifiedBy",
-                        "createdBy",
-                        "createdAt",
-                        "updatedAt",
-                        "committedBy",
-                        "committedAt",
-                        "undoneBy",
-                        "undoneAt",
-                        "sessions"
-                      ],
-                      "type": "object"
-                    },
-                    "tieout": {
-                      "anyOf": [
-                        {
-                          "additionalProperties": true,
-                          "properties": {
-                            "accounts": {
-                              "items": {
-                                "additionalProperties": true,
-                                "properties": {
-                                  "accountId": {
-                                    "anyOf": [
-                                      {
-                                        "format": "uuid",
-                                        "type": "string"
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ]
-                                  },
-                                  "booksExact": {
-                                    "type": "string"
-                                  },
-                                  "diffExact": {
-                                    "type": "string"
-                                  },
-                                  "name": {
-                                    "type": "string"
-                                  },
-                                  "number": {
-                                    "type": [
-                                      "string",
-                                      "null"
-                                    ]
-                                  },
-                                  "sourceExact": {
-                                    "type": "string"
-                                  },
-                                  "sourceKeys": {
-                                    "items": {
-                                      "type": "string"
-                                    },
-                                    "type": "array"
-                                  },
-                                  "sourceRow": {
-                                    "anyOf": [
-                                      {
-                                        "type": "integer"
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ]
-                                  },
-                                  "sourceRows": {
-                                    "items": {
-                                      "type": "integer"
-                                    },
-                                    "type": "array"
-                                  }
-                                },
-                                "required": [
-                                  "accountId",
-                                  "number",
-                                  "name",
-                                  "sourceRow",
-                                  "sourceRows",
-                                  "sourceKeys",
-                                  "sourceExact",
-                                  "booksExact",
-                                  "diffExact"
-                                ],
-                                "type": "object"
-                              },
-                              "type": "array"
-                            },
-                            "allZero": {
-                              "type": "boolean"
-                            },
-                            "apItems": {
-                              "items": {
-                                "additionalProperties": true,
-                                "properties": {
-                                  "booksExact": {
-                                    "type": "string"
-                                  },
-                                  "contactName": {
-                                    "type": [
-                                      "string",
-                                      "null"
-                                    ]
-                                  },
-                                  "date": {
-                                    "type": [
-                                      "string",
-                                      "null"
-                                    ]
-                                  },
-                                  "diffExact": {
-                                    "type": "string"
-                                  },
-                                  "docType": {
-                                    "type": [
-                                      "string",
-                                      "null"
-                                    ]
-                                  },
-                                  "number": {
-                                    "type": [
-                                      "string",
-                                      "null"
-                                    ]
-                                  },
-                                  "sessionId": {
-                                    "anyOf": [
-                                      {
-                                        "format": "uuid",
-                                        "type": "string"
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ]
-                                  },
-                                  "sourceExact": {
-                                    "type": "string"
-                                  },
-                                  "sourceRow": {
-                                    "anyOf": [
-                                      {
-                                        "type": "integer"
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ]
-                                  },
-                                  "transactionId": {
-                                    "anyOf": [
-                                      {
-                                        "format": "uuid",
-                                        "type": "string"
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ]
-                                  }
-                                },
-                                "required": [
-                                  "sourceRow",
-                                  "sessionId",
-                                  "transactionId",
-                                  "contactName",
-                                  "number",
-                                  "docType",
-                                  "date",
-                                  "sourceExact",
-                                  "booksExact",
-                                  "diffExact"
-                                ],
-                                "type": "object"
-                              },
-                              "type": "array"
-                            },
-                            "arItems": {
-                              "items": {
-                                "additionalProperties": true,
-                                "properties": {
-                                  "booksExact": {
-                                    "type": "string"
-                                  },
-                                  "contactName": {
-                                    "type": [
-                                      "string",
-                                      "null"
-                                    ]
-                                  },
-                                  "date": {
-                                    "type": [
-                                      "string",
-                                      "null"
-                                    ]
-                                  },
-                                  "diffExact": {
-                                    "type": "string"
-                                  },
-                                  "docType": {
-                                    "type": [
-                                      "string",
-                                      "null"
-                                    ]
-                                  },
-                                  "number": {
-                                    "type": [
-                                      "string",
-                                      "null"
-                                    ]
-                                  },
-                                  "sessionId": {
-                                    "anyOf": [
-                                      {
-                                        "format": "uuid",
-                                        "type": "string"
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ]
-                                  },
-                                  "sourceExact": {
-                                    "type": "string"
-                                  },
-                                  "sourceRow": {
-                                    "anyOf": [
-                                      {
-                                        "type": "integer"
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ]
-                                  },
-                                  "transactionId": {
-                                    "anyOf": [
-                                      {
-                                        "format": "uuid",
-                                        "type": "string"
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ]
-                                  }
-                                },
-                                "required": [
-                                  "sourceRow",
-                                  "sessionId",
-                                  "transactionId",
-                                  "contactName",
-                                  "number",
-                                  "docType",
-                                  "date",
-                                  "sourceExact",
-                                  "booksExact",
-                                  "diffExact"
-                                ],
-                                "type": "object"
-                              },
-                              "type": "array"
-                            },
-                            "asOf": {
-                              "type": "string"
-                            },
-                            "balanceRows": {
-                              "items": {
-                                "additionalProperties": true,
-                                "properties": {
-                                  "accountId": {
-                                    "anyOf": [
-                                      {
-                                        "format": "uuid",
-                                        "type": "string"
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ]
-                                  },
-                                  "booksExact": {
-                                    "type": "string"
-                                  },
-                                  "diffExact": {
-                                    "type": "string"
-                                  },
-                                  "key": {
-                                    "enum": [
-                                      "history_ar",
-                                      "history_ap",
-                                      "history_inventory",
-                                      "valuation_vs_asset"
-                                    ],
-                                    "type": "string"
-                                  },
-                                  "sourceExact": {
-                                    "type": "string"
-                                  }
-                                },
-                                "required": [
-                                  "key",
-                                  "accountId",
-                                  "sourceExact",
-                                  "booksExact",
-                                  "diffExact"
-                                ],
-                                "type": "object"
-                              },
-                              "type": "array"
-                            },
-                            "batchId": {
-                              "format": "uuid",
-                              "type": "string"
-                            },
-                            "books": {
-                              "enum": [
-                                "company",
-                                "batch"
-                              ],
-                              "type": "string"
-                            },
-                            "computedAt": {
-                              "type": "string"
-                            },
-                            "differenceCount": {
-                              "type": "integer"
-                            },
-                            "inventoryItems": {
-                              "items": {
-                                "additionalProperties": true,
-                                "properties": {
-                                  "booksExact": {
-                                    "type": "string"
-                                  },
-                                  "booksQuantity": {
-                                    "type": "string"
-                                  },
-                                  "diffExact": {
-                                    "type": "string"
-                                  },
-                                  "item": {
-                                    "type": "string"
-                                  },
-                                  "itemId": {
-                                    "anyOf": [
-                                      {
-                                        "format": "uuid",
-                                        "type": "string"
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ]
-                                  },
-                                  "quantityDiff": {
-                                    "type": "string"
-                                  },
-                                  "sourceExact": {
-                                    "type": "string"
-                                  },
-                                  "sourceQuantity": {
-                                    "type": "string"
-                                  },
-                                  "sourceRow": {
-                                    "anyOf": [
-                                      {
-                                        "type": "integer"
-                                      },
-                                      {
-                                        "type": "null"
-                                      }
-                                    ]
-                                  }
-                                },
-                                "required": [
-                                  "sourceRow",
-                                  "item",
-                                  "itemId",
-                                  "sourceQuantity",
-                                  "booksQuantity",
-                                  "quantityDiff",
-                                  "sourceExact",
-                                  "booksExact",
-                                  "diffExact"
-                                ],
-                                "type": "object"
-                              },
-                              "type": "array"
-                            },
-                            "referenceTrialBalance": {
-                              "anyOf": [
-                                {
-                                  "additionalProperties": true,
-                                  "properties": {
-                                    "reportDate": {
-                                      "type": [
-                                        "string",
-                                        "null"
-                                      ]
-                                    },
-                                    "sessionId": {
-                                      "format": "uuid",
-                                      "type": "string"
-                                    }
-                                  },
-                                  "required": [
-                                    "sessionId",
-                                    "reportDate"
-                                  ],
-                                  "type": "object"
-                                },
-                                {
-                                  "type": "null"
-                                }
-                              ]
-                            },
-                            "totals": {
-                              "additionalProperties": true,
-                              "properties": {
-                                "accounts": {
-                                  "anyOf": [
-                                    {
-                                      "additionalProperties": true,
-                                      "properties": {
-                                        "booksCreditExact": {
-                                          "type": "string"
-                                        },
-                                        "booksDebitExact": {
-                                          "type": "string"
-                                        },
-                                        "sourceCreditExact": {
-                                          "type": "string"
-                                        },
-                                        "sourceDebitExact": {
-                                          "type": "string"
-                                        }
-                                      },
-                                      "required": [
-                                        "sourceDebitExact",
-                                        "sourceCreditExact",
-                                        "booksDebitExact",
-                                        "booksCreditExact"
-                                      ],
-                                      "type": "object"
-                                    },
-                                    {
-                                      "type": "null"
-                                    }
-                                  ]
-                                },
-                                "ap": {
-                                  "anyOf": [
-                                    {
-                                      "additionalProperties": true,
-                                      "properties": {
-                                        "booksExact": {
-                                          "type": "string"
-                                        },
-                                        "diffExact": {
-                                          "type": "string"
-                                        },
-                                        "sourceExact": {
-                                          "type": "string"
-                                        }
-                                      },
-                                      "required": [
-                                        "sourceExact",
-                                        "booksExact",
-                                        "diffExact"
-                                      ],
-                                      "type": "object"
-                                    },
-                                    {
-                                      "type": "null"
-                                    }
-                                  ]
-                                },
-                                "ar": {
-                                  "anyOf": [
-                                    {
-                                      "additionalProperties": true,
-                                      "properties": {
-                                        "booksExact": {
-                                          "type": "string"
-                                        },
-                                        "diffExact": {
-                                          "type": "string"
-                                        },
-                                        "sourceExact": {
-                                          "type": "string"
-                                        }
-                                      },
-                                      "required": [
-                                        "sourceExact",
-                                        "booksExact",
-                                        "diffExact"
-                                      ],
-                                      "type": "object"
-                                    },
-                                    {
-                                      "type": "null"
-                                    }
-                                  ]
-                                },
-                                "inventory": {
-                                  "anyOf": [
-                                    {
-                                      "additionalProperties": true,
-                                      "properties": {
-                                        "booksExact": {
-                                          "type": "string"
-                                        },
-                                        "diffExact": {
-                                          "type": "string"
-                                        },
-                                        "sourceExact": {
-                                          "type": "string"
-                                        }
-                                      },
-                                      "required": [
-                                        "sourceExact",
-                                        "booksExact",
-                                        "diffExact"
-                                      ],
-                                      "type": "object"
-                                    },
-                                    {
-                                      "type": "null"
-                                    }
-                                  ]
-                                }
-                              },
-                              "required": [
-                                "accounts",
-                                "ar",
-                                "ap",
-                                "inventory"
-                              ],
-                              "type": "object"
-                            },
-                            "verifiedAt": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            }
-                          },
-                          "required": [
-                            "batchId",
-                            "asOf",
-                            "computedAt",
-                            "books",
-                            "referenceTrialBalance",
-                            "accounts",
-                            "arItems",
-                            "apItems",
-                            "inventoryItems",
-                            "balanceRows",
-                            "totals",
-                            "differenceCount",
-                            "allZero",
-                            "verifiedAt"
-                          ],
-                          "type": "object"
-                        },
-                        {
-                          "additionalProperties": true,
-                          "properties": {
-                            "allZero": {
-                              "type": "boolean"
-                            },
-                            "asOf": {
-                              "type": "string"
-                            },
-                            "batchId": {
-                              "format": "uuid",
-                              "type": "string"
-                            },
-                            "books": {
-                              "enum": [
-                                "company",
-                                "batch"
-                              ],
-                              "type": "string"
-                            },
-                            "checks": {
-                              "items": {
-                                "additionalProperties": true,
-                                "properties": {
-                                  "check": {
-                                    "enum": [
-                                      "whole_company",
-                                      "trial_balance",
-                                      "ar_aging",
-                                      "ap_aging",
-                                      "inventory",
-                                      "open_doc",
-                                      "sales_tax_owed",
-                                      "sales_tax_unassigned",
-                                      "reconciled",
-                                      "digest",
-                                      "outside_entries",
-                                      "txn_count",
-                                      "cash_pl"
-                                    ],
-                                    "type": "string"
-                                  },
-                                  "code": {
-                                    "type": [
-                                      "string",
-                                      "null"
-                                    ]
-                                  },
-                                  "dates": {
-                                    "items": {
-                                      "additionalProperties": true,
-                                      "properties": {
-                                        "asOf": {
-                                          "type": "string"
-                                        },
-                                        "booksTotalExact": {
-                                          "type": [
-                                            "string",
-                                            "null"
-                                          ]
-                                        },
-                                        "differenceCount": {
-                                          "type": "integer"
-                                        },
-                                        "sourceRows": {
-                                          "type": "integer"
-                                        },
-                                        "sourceTotalExact": {
-                                          "type": [
-                                            "string",
-                                            "null"
-                                          ]
-                                        },
-                                        "status": {
-                                          "enum": [
-                                            "match",
-                                            "differs",
-                                            "not_supplied"
-                                          ],
-                                          "type": "string"
-                                        }
-                                      },
-                                      "required": [
-                                        "asOf",
-                                        "status",
-                                        "sourceRows",
-                                        "sourceTotalExact",
-                                        "booksTotalExact",
-                                        "differenceCount"
-                                      ],
-                                      "type": "object"
-                                    },
-                                    "type": "array"
-                                  },
-                                  "differenceCount": {
-                                    "type": "integer"
-                                  },
-                                  "differences": {
-                                    "items": {
-                                      "additionalProperties": true,
-                                      "properties": {
-                                        "asOf": {
-                                          "type": "string"
-                                        },
-                                        "booksCanonical": {
-                                          "type": [
-                                            "string",
-                                            "null"
-                                          ]
-                                        },
-                                        "booksCount": {
-                                          "anyOf": [
-                                            {
-                                              "type": "integer"
-                                            },
-                                            {
-                                              "type": "null"
-                                            }
-                                          ]
-                                        },
-                                        "booksExact": {
-                                          "type": [
-                                            "string",
-                                            "null"
-                                          ]
-                                        },
-                                        "booksQuantity": {
-                                          "type": [
-                                            "string",
-                                            "null"
-                                          ]
-                                        },
-                                        "booksSha256": {
-                                          "type": [
-                                            "string",
-                                            "null"
-                                          ]
-                                        },
-                                        "check": {
-                                          "enum": [
-                                            "whole_company",
-                                            "trial_balance",
-                                            "ar_aging",
-                                            "ap_aging",
-                                            "inventory",
-                                            "open_doc",
-                                            "sales_tax_owed",
-                                            "sales_tax_unassigned",
-                                            "reconciled",
-                                            "digest",
-                                            "outside_entries",
-                                            "txn_count",
-                                            "cash_pl"
-                                          ],
-                                          "type": "string"
-                                        },
-                                        "date": {
-                                          "type": [
-                                            "string",
-                                            "null"
-                                          ]
-                                        },
-                                        "diffExact": {
-                                          "type": [
-                                            "string",
-                                            "null"
-                                          ]
-                                        },
-                                        "entityId": {
-                                          "anyOf": [
-                                            {
-                                              "format": "uuid",
-                                              "type": "string"
-                                            },
-                                            {
-                                              "type": "null"
-                                            }
-                                          ]
-                                        },
-                                        "entityKind": {
-                                          "anyOf": [
-                                            {
-                                              "enum": [
-                                                "account",
-                                                "account_group",
-                                                "contact",
-                                                "agency",
-                                                "item",
-                                                "transaction"
-                                              ],
-                                              "type": "string"
-                                            },
-                                            {
-                                              "type": "null"
-                                            }
-                                          ]
-                                        },
-                                        "group": {
-                                          "anyOf": [
-                                            {
-                                              "enum": [
-                                                "inventory"
-                                              ],
-                                              "type": "string"
-                                            },
-                                            {
-                                              "type": "null"
-                                            }
-                                          ]
-                                        },
-                                        "quantityDiff": {
-                                          "type": [
-                                            "string",
-                                            "null"
-                                          ]
-                                        },
-                                        "reason": {
-                                          "enum": [
-                                            "differs",
-                                            "books_only",
-                                            "source_only",
-                                            "unresolved_key",
-                                            "duplicate_control"
-                                          ],
-                                          "type": "string"
-                                        },
-                                        "sourceCount": {
-                                          "anyOf": [
-                                            {
-                                              "type": "integer"
-                                            },
-                                            {
-                                              "type": "null"
-                                            }
-                                          ]
-                                        },
-                                        "sourceExact": {
-                                          "type": [
-                                            "string",
-                                            "null"
-                                          ]
-                                        },
-                                        "sourceKeys": {
-                                          "items": {
-                                            "type": "string"
-                                          },
-                                          "type": "array"
-                                        },
-                                        "sourceQuantity": {
-                                          "type": [
-                                            "string",
-                                            "null"
-                                          ]
-                                        },
-                                        "sourceSha256": {
-                                          "type": [
-                                            "string",
-                                            "null"
-                                          ]
-                                        }
-                                      },
-                                      "required": [
-                                        "check",
-                                        "asOf",
-                                        "sourceKeys",
-                                        "entityKind",
-                                        "entityId",
-                                        "group",
-                                        "reason",
-                                        "sourceExact",
-                                        "booksExact",
-                                        "diffExact"
-                                      ],
-                                      "type": "object"
-                                    },
-                                    "type": "array"
-                                  },
-                                  "required": {
-                                    "type": "boolean"
-                                  },
-                                  "status": {
-                                    "enum": [
-                                      "match",
-                                      "differs",
-                                      "not_supplied"
-                                    ],
-                                    "type": "string"
-                                  },
-                                  "truncated": {
-                                    "type": "boolean"
-                                  }
-                                },
-                                "required": [
-                                  "check",
-                                  "required",
-                                  "status",
-                                  "code",
-                                  "dates",
-                                  "differenceCount",
-                                  "differences",
-                                  "truncated"
-                                ],
-                                "type": "object"
-                              },
-                              "type": "array"
-                            },
-                            "computedAt": {
-                              "type": "string"
-                            },
-                            "controlDates": {
-                              "items": {
-                                "additionalProperties": true,
-                                "properties": {
-                                  "asOf": {
-                                    "type": "string"
-                                  },
-                                  "fiscalYearEnd": {
-                                    "type": "boolean"
-                                  }
-                                },
-                                "required": [
-                                  "asOf",
-                                  "fiscalYearEnd"
-                                ],
-                                "type": "object"
-                              },
-                              "type": "array"
-                            },
-                            "differenceCount": {
-                              "type": "integer"
-                            },
-                            "firstDate": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "fiscalYearStartMonth": {
-                              "type": "integer"
-                            },
-                            "info": {
-                              "additionalProperties": true,
-                              "properties": {
-                                "clearedNotReconciled": {
-                                  "anyOf": [
-                                    {
-                                      "type": "integer"
-                                    },
-                                    {
-                                      "type": "null"
-                                    }
-                                  ]
-                                },
-                                "controlRows": {
-                                  "additionalProperties": {
-                                    "type": "integer"
-                                  },
-                                  "type": "object"
-                                },
-                                "entriesNotFromImport": {
-                                  "type": "integer"
-                                },
-                                "historyInventoryAtLast": {
-                                  "anyOf": [
-                                    {
-                                      "additionalProperties": true,
-                                      "properties": {
-                                        "accountId": {
-                                          "format": "uuid",
-                                          "type": "string"
-                                        },
-                                        "booksExact": {
-                                          "type": "string"
-                                        }
-                                      },
-                                      "required": [
-                                        "accountId",
-                                        "booksExact"
-                                      ],
-                                      "type": "object"
-                                    },
-                                    {
-                                      "type": "null"
-                                    }
-                                  ]
-                                },
-                                "keySets": {
-                                  "items": {
-                                    "additionalProperties": true,
-                                    "properties": {
-                                      "entityId": {
-                                        "format": "uuid",
-                                        "type": "string"
-                                      },
-                                      "entityKind": {
-                                        "enum": [
-                                          "account",
-                                          "contact",
-                                          "tag"
-                                        ],
-                                        "type": "string"
-                                      },
-                                      "group": {
-                                        "anyOf": [
-                                          {
-                                            "enum": [
-                                              "inventory"
-                                            ],
-                                            "type": "string"
-                                          },
-                                          {
-                                            "type": "null"
-                                          }
-                                        ]
-                                      },
-                                      "sourceKeys": {
-                                        "items": {
-                                          "type": "string"
-                                        },
-                                        "type": "array"
-                                      }
-                                    },
-                                    "required": [
-                                      "entityKind",
-                                      "entityId",
-                                      "group",
-                                      "sourceKeys"
-                                    ],
-                                    "type": "object"
-                                  },
-                                  "type": "array"
-                                },
-                                "openingReconciliations": {
-                                  "anyOf": [
-                                    {
-                                      "additionalProperties": true,
-                                      "properties": {
-                                        "accounts": {
-                                          "type": "integer"
-                                        },
-                                        "lines": {
-                                          "type": "integer"
-                                        },
-                                        "otherAccountLines": {
-                                          "type": "integer"
-                                        }
-                                      },
-                                      "required": [
-                                        "accounts",
-                                        "lines",
-                                        "otherAccountLines"
-                                      ],
-                                      "type": "object"
-                                    },
-                                    {
-                                      "type": "null"
-                                    }
-                                  ]
-                                },
-                                "salesTaxPayableWithoutTaxRows": {
-                                  "additionalProperties": true,
-                                  "properties": {
-                                    "amountExact": {
-                                      "type": "string"
-                                    },
-                                    "count": {
-                                      "type": "integer"
-                                    }
-                                  },
-                                  "required": [
-                                    "count",
-                                    "amountExact"
-                                  ],
-                                  "type": "object"
-                                }
-                              },
-                              "required": [
-                                "controlRows",
-                                "salesTaxPayableWithoutTaxRows",
-                                "clearedNotReconciled",
-                                "openingReconciliations",
-                                "historyInventoryAtLast",
-                                "entriesNotFromImport",
-                                "keySets"
-                              ],
-                              "type": "object"
-                            },
-                            "missingCount": {
-                              "type": "integer"
-                            },
-                            "verifiedAt": {
-                              "type": [
-                                "string",
-                                "null"
-                              ]
-                            },
-                            "version": {
-                              "const": 2,
-                              "type": "number"
-                            }
-                          },
-                          "required": [
-                            "version",
-                            "batchId",
-                            "asOf",
-                            "firstDate",
-                            "computedAt",
-                            "books",
-                            "fiscalYearStartMonth",
-                            "controlDates",
-                            "checks",
-                            "info",
-                            "differenceCount",
-                            "missingCount",
-                            "allZero",
-                            "verifiedAt"
-                          ],
-                          "type": "object"
-                        }
-                      ]
                     }
                   },
                   "required": [

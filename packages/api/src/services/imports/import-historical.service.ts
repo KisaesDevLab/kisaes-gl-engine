@@ -195,8 +195,8 @@ async function firstRepeat(ex: DbOrTx, sessionId: string, keySql: ReturnType<typ
  *     or two tags with the same name (any case) in one group;
  *   - for the inventory_valuation rows at the last date: 422
  *     IMPORT_ITEM_NOT_INVENTORY (the key is not an inventory part of the
- *     package), 400 AMOUNT_SUBCENT, 422 IMPORT_VALUATION_UNSUPPORTED (value
- *     with no quantity, or opposite signs; U-311 lifts it);
+ *     package), 400 AMOUNT_SUBCENT (U-311: value with no quantity and
+ *     opposite signs are not refused; they post as given);
  *   - 422 IMPORT_VALUATION_REQUIRED when a transaction line has an amount on
  *     an inventory part's asset account and there is no valuation at the
  *     last date.
@@ -234,7 +234,7 @@ export async function checkPackageRows(ex: DbOrTx, sessionId: string, lastDate: 
       throw rowError(422, 'IMPORT_ITEM_NOT_INVENTORY', 'A valuation row names an item that is not an inventory part of the package.', at, { field: 'key' });
     }
     try { assertWholeCentAmount(c.v['amount'] as string | undefined, 'amount'); } catch (e) { atRow(e, at); }
-    // U-311: every opening stock row posts as given (value at quantity 0, opposite signs): nothing more to refuse here.
+    // U-311: no IMPORT_VALUATION_UNSUPPORTED: value at quantity 0 and opposite signs post exactly as given.
   }
   const assets = [...new Set(partRows.map((p) => p.asset).filter((a): a is string => !!a))];
   if (valRows.length === 0 && assets.length > 0) {
