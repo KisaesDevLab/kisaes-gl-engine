@@ -93,6 +93,10 @@ describe('demo data', () => {
         AND NOT EXISTS (SELECT 1 FROM reconciliation_lines rl JOIN reconciliations r ON r.id = rl.reconciliation_id
           WHERE rl.journal_line_id = jl.id AND rl.is_cleared AND r.status = 'complete')`);
     expect((unreconciled.rows[0] as { n: number }).n).toBe(0);
+    // The owner's opening capital keeps Cash positive at every month end.
+    const negative = await db.execute(sql`SELECT count(*)::int AS n FROM reconciliations
+      WHERE tenant_id = ${t} AND status = 'complete' AND statement_ending_balance <= 0`);
+    expect((negative.rows[0] as { n: number }).n).toBe(0);
 
     // A description that names a month names the month it is dated in.
     const wrongMonth = await db.execute(sql`SELECT count(*)::int AS n FROM transactions

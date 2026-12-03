@@ -469,6 +469,25 @@ export async function createDemoTenant(
   type Invoice = { id: string; total: number; contactId: string; date: string };
   const createdInvoices: Invoice[] = [];
 
+  // The owner opens the business account with capital on the first day, so
+  // Cash never runs negative (it went to -$73,000 without it) and every
+  // month-end reconciliation below has a real balance to agree to.
+  const ownerCapital = allAccounts.find((a) => a.accountType === 'equity' && /owner'?s capital|owner contribution/i.test(a.name))
+    ?? allAccounts.find((a) => a.accountType === 'equity' && !a.systemTag);
+  if (ownerCapital) {
+    await ledger.postTransaction(tenant.id, {
+      txnType: 'journal_entry',
+      txnDate: onDay(months[0]!.year, months[0]!.month, 1),
+      memo: 'Owner capital contribution to open the business account',
+      total: '120000.00',
+      lines: [
+        { accountId: checkingAcct.id, debit: '120000.00', credit: '0' },
+        { accountId: ownerCapital.id, debit: '0', credit: '120000.00' },
+      ],
+    }, undefined, demoCompanyId);
+    counts.journalEntries++;
+  }
+
   for (const plan of plans) {
     try {
       if (plan.kind === 'invoice') {
