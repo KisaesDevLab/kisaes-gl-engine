@@ -1504,9 +1504,19 @@ reportsRouter.get('/vendor-balance-summary', async (req, res) => {
   ]}, req.query['format'] as string);
 });
 
+/** A required id query parameter: 400 VALIDATION_ERROR when missing or not a UUID. */
+function requiredUuid(value: unknown, field: string, message: string): string {
+  if (typeof value !== 'string' || !z.string().uuid().safeParse(value).success) {
+    throw AppError.badRequest(message, 'VALIDATION_ERROR', { field });
+  }
+  return value;
+}
+
 reportsRouter.get('/transaction-list-by-vendor', async (req, res) => {
   const { vendor_id, start_date, end_date, format } = req.query as Record<string, string>;
-  const data = await reportService.buildTransactionListByVendor(req.tenantId, vendor_id || '', { startDate: start_date, endDate: end_date }, resolveCompanyScope(req));
+  // An empty or malformed id reached the query as '' (Postgres: invalid uuid, a 500).
+  const vendorId = requiredUuid(vendor_id, 'vendor_id', 'Choose a vendor to run Transactions by Vendor.');
+  const data = await reportService.buildTransactionListByVendor(req.tenantId, vendorId, { startDate: start_date, endDate: end_date }, resolveCompanyScope(req));
   await respond(res, { ...data, _exportColumns: [
     { key: 'txn_date', label: 'Date' },
     { key: 'txn_type', label: 'Type' },
@@ -1684,7 +1694,8 @@ reportsRouter.get('/deposit-detail', async (req, res) => {
 
 reportsRouter.get('/check-register', async (req, res) => {
   const { account_id, start_date, end_date, format } = req.query as Record<string, string>;
-  const data = await reportService.buildCheckRegister(req.tenantId, account_id || '', { startDate: start_date, endDate: end_date }, resolveCompanyScope(req), readTagFilter(req));
+  const accountId = requiredUuid(account_id, 'account_id', 'Choose a bank account to run the Check Register.');
+  const data = await reportService.buildCheckRegister(req.tenantId, accountId, { startDate: start_date, endDate: end_date }, resolveCompanyScope(req), readTagFilter(req));
   await respond(res, { ...data, _exportColumns: [
     { key: 'txn_date', label: 'Date' },
     { key: 'txn_type', label: 'Type' },
