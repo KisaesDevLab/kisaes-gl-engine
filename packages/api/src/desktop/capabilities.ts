@@ -2257,4 +2257,18 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * IMPORT_VALUATION_UNSUPPORTED is no longer raised. Per item, the running value equals the inventory asset lines.
    */
   'imports-inventory-freeze-v1',
+  /**
+   * U-277 (ClientLedger P35.1; no migration). Reconciled status from a staged package: the commit of a qbd_sdk batch
+   * writes, per bank account (asset, detail type bank, checking, savings, cash or petty cash) or credit card account
+   * (liability, credit_card) with staged lines marked reconciled, ONE completed reconciliation of the company dated
+   * the latest reconciled line: beginning balance 0, statement ending balance = cleared balance = the sum of those
+   * lines (debit − credit, the reconciliation's GL orientation: a credit card's is usually negative), difference 0,
+   * those journal lines cleared. The next reconciliation of the account begins from it, and the register shows the
+   * lines reconciled. The account's `reconciled` control (key = the account's sourceId, amount = the same sum, latest
+   * asOf per key) must equal it, or the commit fails with 422 IMPORT_RECONCILED_MISMATCH {rowNumber, part controls,
+   * field amount} (no control at all: {part controls, field key, sourceId}) and nothing posts. A staged line may carry
+   * cleared: true (cleared, not reconciled): it arrives uncleared. Result historical.reconciled {accounts, lines,
+   * otherAccountLines (reconciled lines on other kinds of account, left uncleared), clearedNotReconciled}.
+   */
+  'imports-cleared-v1',
 ];
