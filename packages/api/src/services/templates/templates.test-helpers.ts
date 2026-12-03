@@ -12,7 +12,7 @@ import express from 'express';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import {
   tenants, users, userTenantAccess, sessions, companies, accounts, auditLog, transactions, journalLines,
@@ -109,7 +109,14 @@ export async function makeCompany(label: string, tenantIds: string[]): Promise<C
   const [companyB] = await db.insert(companies).values({ tenantId, businessName: `Templates ${label} B`, setupComplete: true }).returning();
   const bank = await db.query.accounts.findFirst({ where: and(eq(accounts.tenantId, tenantId), eq(accounts.detailType, 'bank')) });
   const expenses = await db.select().from(accounts).where(and(eq(accounts.tenantId, tenantId), eq(accounts.accountType, 'expense'))).limit(2);
-  const income = await db.query.accounts.findFirst({ where: and(eq(accounts.tenantId, tenantId), eq(accounts.accountType, 'revenue')) });
+  // An ordinary income account, picked deterministically: the seeded
+  // Unapplied receipts role account (U-152) is also type revenue, and an
+  // unordered pick returned it whenever heap order (rows freed by earlier
+  // tests' cleanup) put it first; cash-basis sales leave it out by design.
+  const income = await db.query.accounts.findFirst({
+    where: and(eq(accounts.tenantId, tenantId), eq(accounts.accountType, 'revenue'), isNull(accounts.systemTag)),
+    orderBy: [asc(accounts.accountNumber), asc(accounts.id)],
+  });
   const [savings] = await db.insert(accounts).values({ tenantId, name: `Savings ${label}`, accountType: 'asset', detailType: 'bank' }).returning();
   const [customer] = await db.insert(contacts).values({ tenantId, contactType: 'customer', displayName: 'Rivera Remodel' }).returning();
   const [vendor] = await db.insert(contacts).values({ tenantId, contactType: 'vendor', displayName: 'Cosmos Granite' }).returning();
