@@ -30,6 +30,7 @@ import { listAdjustmentTypes } from './adjustment-types.service.js';
 import { replaceStateRows, listStateRows } from './state-rows.service.js';
 import { createPayment, getPaymentLedger } from './payments.service.js';
 import { computeEstimate, getEstimateReadiness } from './estimate.service.js';
+import { createSnapshot } from './estimate-snapshots.service.js';
 import { captureSnapshots, listSnapshots } from './sch-ai-snapshots.service.js';
 import { assign, mkAccount, mkCompany, mkTenant, post, purgeTenants, setProfile } from './entities.test-fixtures.js';
 
@@ -439,5 +440,36 @@ describe('farmer (§6654(i)) and C corporation paths', () => {
     expect(cc.taxableIncome).toBe('48000');
     expect(cc.federalTax).toBe(String(Math.round(48000 * Number(cc.rate))));
     expect(r.summary.federalTotal).toBe(r.federal.federalTotal);
+
+    // No state rows were saved: the resident state (MO) is estimated with the editor's defaults
+    // instead of leaving state tax out, and the estimate says so.
+    expect(r.state).not.toBeNull();
+    expect(r.state!.rows.map((x) => [x.state, x.residency])).toEqual([['MO', 'resident']]);
+    expect(Number(r.state!.stateTotal)).toBeGreaterThan(0);
+    expect(r.summary.stateTotal).toBe(r.state!.stateTotal);
+    const implicit = r.warnings.find((w) => w.code === 'TE_STATE_ROWS_IMPLICIT');
+    expect(implicit?.details).toEqual({ state: 'MO' });
+    expect(implicit?.message).toContain('click Save states');
+
+    // Finalizing freezes the implicit row like a saved one (its id is never stored).
+    const snap = await createSnapshot(scope, actor, { taxpayerId: tp.id, taxYear: 2026, scenarioId: y.scenarios[0]!.id, throughMonth: '2026-12', reason: 'finalize' }, { today: TODAY, skipProviderCache: true });
+    expect(snap.payload.result.state!.rows.map((x) => x.state)).toEqual(['MO']);
+    expect(snap.payload.result.stateEstimates.map((e) => e.jurisdiction)).toContain('MO');
   }, 180_000);
+
+  it('a resident of a state with no income tax gets a zero state line, not an error', async () => {
+    const tp = await createTaxpayer(scopeA, actor, { displayName: 'Tex Ranger', filingStatus: 'single', residentState: 'TX' });
+    await upsertPerson(scopeA, actor, tp.id, 'primary', { firstName: 'Tex', lastName: 'Ranger', dateOfBirth: '1980-06-06', isBlind: false });
+    const y = await upsertYear(scopeA, actor, tp.id, 2026, { priorYearTax: '5000', priorYearAgi: '60000' });
+    const r = await computeEstimate(scopeA, { taxpayerId: tp.id, taxYear: 2026, scenarioId: y.scenarios[0]!.id, throughMonth: '2026-12', refresh: true }, { today: TODAY, skipProviderCache: true });
+    expect(r.state!.rows.map((x) => [x.state, x.residency])).toEqual([['TX', 'resident']]);
+    expect(r.state!.stateTotal).toBe('0');
+    expect(r.warnings.find((w) => w.code === 'TE_STATE_ROWS_IMPLICIT')?.details).toEqual({ state: 'TX' });
+  }, 120_000);
+
+  it('saved state rows are used as they are, with no implicit-state warning', async () => {
+    const r = await estimate();
+    expect(r.state!.rows.map((x) => x.state).sort()).toEqual(['AR', 'MO']);
+    expect(r.warnings.some((w) => w.code === 'TE_STATE_ROWS_IMPLICIT')).toBe(false);
+  }, 120_000);
 });
