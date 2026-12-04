@@ -1989,4 +1989,11 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * (403 INTEGRITY_ADMIN_REQUIRED). The desktop profile's daily balance auto-repair (balanceValidation) is off.
    */
   'integrity-v1',
+  /**
+   * MyBooks walkthrough 2026-12-04 (no migration). POST /banking/feed/import takes an optional multipart field moneyOut:
+   * "negative" (the file writes money out as a negative amount, as most banks do) flips each amount of the single amount
+   * column, since the feed stores money out positive; "positive" keeps them. Omitted keeps them, as before. Anything else
+   * is 400 VALIDATION_ERROR. A debit/credit column pair and OFX/QFX files are unchanged.
+   */
+  'bank-csv-sign-v1',
 ];
