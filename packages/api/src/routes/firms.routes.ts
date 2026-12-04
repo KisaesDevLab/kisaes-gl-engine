@@ -106,6 +106,37 @@ firmsRouter.post('/:firmId/integrations/tax1099/test', requireFirmStaff, async (
   res.json(await testConnection(req.firmId!));
 });
 
+// ─── Suggested Global rules (owner Q&A 2026-12-03/04) ─────────
+// How the firm's clients code the same bank payee. Staff read (only the
+// clients they work); firm admins change the thresholds and dismiss.
+// Agents are refused on all of /firms/** (route-classes).
+
+firmsRouter.get('/:firmId/rule-suggestions', requireFirmStaff, async (req, res) => {
+  const { globalRuleSuggestionsQuerySchema } = await import('@kis-books/shared');
+  const query = globalRuleSuggestionsQuerySchema.parse(req.query);
+  const svc = await import('../services/global-rule-suggestions.service.js');
+  res.json(await svc.list({ userId: req.userId, firmId: req.firmId!, firmRole: req.firmRole ?? null, isSuperAdmin: !!req.isSuperAdmin }, query));
+});
+
+firmsRouter.put('/:firmId/rule-suggestions/settings', requireFirmAdmin, async (req, res) => {
+  const { globalRuleSuggestionSettingsSchema } = await import('@kis-books/shared');
+  const input = globalRuleSuggestionSettingsSchema.parse(req.body);
+  const svc = await import('../services/global-rule-suggestions.service.js');
+  res.json({ settings: await svc.saveSettings(req.firmId!, input, req.userId) });
+});
+
+firmsRouter.post('/:firmId/rule-suggestions/dismiss', requireFirmAdmin, async (req, res) => {
+  const { globalRuleSuggestionDismissSchema } = await import('@kis-books/shared');
+  const input = globalRuleSuggestionDismissSchema.parse(req.body);
+  const svc = await import('../services/global-rule-suggestions.service.js');
+  res.json(await svc.dismiss(req.firmId!, input, req.userId));
+});
+
+firmsRouter.delete('/:firmId/rule-suggestions/dismissals', requireFirmAdmin, async (req, res) => {
+  const svc = await import('../services/global-rule-suggestions.service.js');
+  res.json(await svc.clearDismissals(req.firmId!, req.userId));
+});
+
 // ─── Vibe Practice Management peer (docs/vibe-pm-integration.md) ──
 // The trust root is firm ADMINISTRATION (it decides who may act as the
 // firm's clients), so writes are requireFirmAdmin — which on the

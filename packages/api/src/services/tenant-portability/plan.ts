@@ -282,6 +282,8 @@ export const EXCLUDED_TENANT_ARCHIVE_TABLES: Record<string, ExcludedTable> = {
   firm_peers: { category: 'server-feature', scope: 'none', firmKeyed: true, reason: 'firm peer connections' },
   firm_tag_templates: { category: 'server-feature', scope: 'none', firmKeyed: true, reason: 'firm tag templates' },
   tax_est_firm_settings: { category: 'server-feature', scope: 'none', firmKeyed: true, reason: 'firm tax-estimator settings' },
+  firm_rule_suggestion_settings: { category: 'server-feature', scope: 'none', firmKeyed: true, reason: 'firm suggested-global-rule thresholds' },
+  firm_rule_suggestion_dismissals: { category: 'server-feature', scope: 'none', firmKeyed: true, reason: 'firm dismissed rule suggestions' },
   tax_est_taxpayers: { category: 'server-feature', scope: 'none', firmKeyed: true, reason: 'firm tax-estimator taxpayers' },
   tax_est_taxpayer_staff: { category: 'server-feature', scope: 'none', firmKeyed: true, reason: 'firm tax-estimator staff assignments' },
   tax_est_snapshots: { category: 'server-feature', scope: 'none', firmKeyed: true, reason: 'firm tax-estimator snapshots' },

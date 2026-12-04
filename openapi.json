@@ -39190,6 +39190,137 @@
         "x-stale": "n-a"
       }
     },
+    "/api/v1/firms/{firmId}/rule-suggestions": {
+      "get": {
+        "operationId": "get_api_v1_firms_by_firmId_rule_suggestions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "firmId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "firms"
+        ],
+        "x-lan": "host"
+      }
+    },
+    "/api/v1/firms/{firmId}/rule-suggestions/dismiss": {
+      "post": {
+        "operationId": "post_api_v1_firms_by_firmId_rule_suggestions_dismiss",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "firmId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "firms"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/firms/{firmId}/rule-suggestions/dismissals": {
+      "delete": {
+        "operationId": "delete_api_v1_firms_by_firmId_rule_suggestions_dismissals",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "firmId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "firms"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/firms/{firmId}/rule-suggestions/settings": {
+      "put": {
+        "operationId": "put_api_v1_firms_by_firmId_rule_suggestions_settings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "firmId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "firms"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
     "/api/v1/firms/{firmId}/tag-templates": {
       "get": {
         "operationId": "get_api_v1_firms_by_firmId_tag_templates",
