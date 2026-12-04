@@ -116,6 +116,16 @@ describe('demo data', () => {
       SELECT transaction_id FROM journal_lines WHERE tenant_id = ${t}
       GROUP BY transaction_id HAVING sum(debit) <> sum(credit)) x`);
     expect((off.rows[0] as { n: number }).n).toBe(0);
+
+    // A first look at the demo must not show negative Cash or negative total
+    // assets on the Balance Sheet (0.9.244 showed Cash -69,315.89).
+    const bal = await db.execute(sql`SELECT
+        coalesce(sum(jl.debit - jl.credit) FILTER (WHERE a.account_type = 'asset'), 0)::text AS assets,
+        coalesce(sum(jl.debit - jl.credit) FILTER (WHERE a.system_tag = 'cash_on_hand' OR a.name = 'Cash'), 0)::text AS cash
+      FROM journal_lines jl JOIN accounts a ON a.id = jl.account_id WHERE jl.tenant_id = ${t}`);
+    const row = bal.rows[0] as { assets: string; cash: string };
+    expect(Number(row.assets)).toBeGreaterThan(0);
+    expect(Number(row.cash)).toBeGreaterThanOrEqual(0);
   }, 120_000);
 });
 
