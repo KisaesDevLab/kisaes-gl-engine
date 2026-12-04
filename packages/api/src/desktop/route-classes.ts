@@ -852,6 +852,7 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   '* /api/v1/practice/conditional-rules/sandbox/**': 'firm rule tester',
   '* /api/v1/practice/conditional-rules/suggestions/**': 'rule suggestions',
   'WRITE /api/v1/practice/conditional-rules/*/*': 'promote, demote, fork: firm rule library',
+  'POST /api/v1/practice/conditional-rules/*/global-match/preview': 'firm rule library: accounts and vendors at other clients',
   'GET /api/v1/practice/conditional-rules/*/audit': 'firm rule library',
   'GET /api/v1/practice/conditional-rules/*/tenant-overrides': 'firm rule library',
   // Bulk, import and export routes inside the book families (Q-A11f).
