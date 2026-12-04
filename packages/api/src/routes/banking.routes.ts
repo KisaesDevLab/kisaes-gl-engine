@@ -865,7 +865,9 @@ bankingRouter.post('/feed/import', upload.single('file'), async (req, res) => {
   res.status(201).json({
     imported: result.items.length, items: result.items, cleansing: result.cleansing,
     repeatedFitids,
-    ...(repeatedFitids.length > 0 ? {
+    // Only when this import added lines: a re-import of the same file adds
+    // none, and "all lines were imported" would be untrue.
+    ...(repeatedFitids.length > 0 && result.items.length > 0 ? {
       warning: `${repeatedFitids.length === 1 ? 'One bank transaction id was' : `${repeatedFitids.length} bank transaction ids were`} used by more than one line in this file (${repeatedFitids.slice(0, 5).join(', ')}${repeatedFitids.length > 5 ? ', ...' : ''}). All lines were imported; check them for a line the bank listed twice.`,
     } : {}),
   });
