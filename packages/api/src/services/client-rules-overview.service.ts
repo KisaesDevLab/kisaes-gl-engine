@@ -19,8 +19,10 @@ import {
   accounts,
   bankConnections,
   bankFeedItems,
+  contacts,
   tenantFirmAccountMappings,
   tenantFirmAssignments,
+  tenantFirmContactMappings,
   tenants,
 } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
@@ -30,6 +32,7 @@ import * as rulesApply from './conditional-rules-apply.service.js';
 import * as symbolResolution from './rule-symbol-resolution.service.js';
 import * as bankFeedService from './bank-feed.service.js';
 import { resolveCompanyForConnection } from './feed-item-company.service.js';
+import { matchScore } from '../utils/fuzzy-match.js';
 
 /**
  * Client rules overview — a staff-facing, cross-client summary of what the
@@ -137,7 +140,7 @@ async function hasActiveAccess(userId: string, tenantId: string): Promise<boolea
 
 /** Throws unless the user can reach `tenantId` and has banking `action`
  *  rights there. */
-async function assertBankingAccess(userId: string, tenantId: string, action: 'read' | 'update'): Promise<void> {
+export async function assertBankingAccess(userId: string, tenantId: string, action: 'read' | 'update'): Promise<void> {
   if (!(await hasActiveAccess(userId, tenantId))) {
     throw AppError.forbidden('You do not have access to this client', 'TENANT_ACCESS_DENIED');
   }
@@ -147,7 +150,7 @@ async function assertBankingAccess(userId: string, tenantId: string, action: 're
   }
 }
 
-async function activeFirmFor(tenantId: string): Promise<string | null> {
+export async function activeFirmFor(tenantId: string): Promise<string | null> {
   const row = await db.query.tenantFirmAssignments.findFirst({
     where: and(eq(tenantFirmAssignments.tenantId, tenantId), eq(tenantFirmAssignments.isActive, true)),
     columns: { firmId: true },
@@ -527,11 +530,14 @@ export interface MappableAccount {
   name: string;
   accountNumber: string | null;
   accountType: string;
+  /** 0–100, only when the caller asked to rank by `matchText`. */
+  percent?: number;
 }
 
 /** Active accounts in `tenantId` a global rule's account can map to, plus
- *  the client's current mappings. */
-export async function getMappingOptions(userId: string, tenantId: string): Promise<{
+ *  the client's current mappings. With `matchText`, each account carries a
+ *  fuzzy-match percent and the list is ordered best first. */
+export async function getMappingOptions(userId: string, tenantId: string, matchText?: string): Promise<{
   accounts: MappableAccount[];
   mappings: ClientAccountMapping[];
 }> {
@@ -545,10 +551,13 @@ export async function getMappingOptions(userId: string, tenantId: string): Promi
       .from(tenantFirmAccountMappings)
       .where(eq(tenantFirmAccountMappings.tenantId, tenantId)),
   ]);
-  return {
-    accounts: accts.map((a) => ({ ...a, accountNumber: a.accountNumber ?? null })),
-    mappings: maps,
-  };
+  const list: MappableAccount[] = accts.map((a) => ({ ...a, accountNumber: a.accountNumber ?? null }));
+  const text = matchText?.trim();
+  if (text) {
+    for (const a of list) a.percent = Math.round(matchScore(text, a.name, a.accountNumber) * 100);
+    list.sort((x, y) => (y.percent ?? 0) - (x.percent ?? 0) || (x.accountNumber ?? '').localeCompare(y.accountNumber ?? ''));
+  }
+  return { accounts: list, mappings: maps };
 }
 
 /** Map a global rule's source account to one of `tenantId`'s accounts. */
@@ -612,4 +621,65 @@ export async function upsertMapping(
     userId,
   );
   return { sourceAccountId: row!.sourceAccountId, accountId: row!.accountId };
+}
+
+// ─── Vendor mappings (0302) ──────────────────────────────────
+
+export interface ClientContactMapping {
+  sourceContactId: string;
+  contactId: string;
+}
+
+/** Map a global rule's source vendor to one of `tenantId`'s vendors — the
+ *  vendor twin of upsertMapping, with the same access and firm checks. */
+export async function upsertContactMapping(
+  userId: string,
+  tenantId: string,
+  input: ClientContactMapping,
+): Promise<ClientContactMapping> {
+  await assertBankingAccess(userId, tenantId, 'update');
+  const firmId = await activeFirmFor(tenantId);
+  if (!firmId) {
+    throw AppError.badRequest('This client is not managed by a firm, so global rules do not apply to it', 'TENANT_NOT_MANAGED');
+  }
+  const source = await db.query.contacts.findFirst({
+    where: eq(contacts.id, input.sourceContactId),
+    columns: { id: true, tenantId: true },
+  });
+  if (!source || source.tenantId === tenantId || (await activeFirmFor(source.tenantId)) !== firmId) {
+    throw AppError.badRequest('Source vendor is not a firm global-rule vendor', 'INVALID_SOURCE_CONTACT');
+  }
+  const target = await db.query.contacts.findFirst({
+    where: and(eq(contacts.tenantId, tenantId), eq(contacts.id, input.contactId), eq(contacts.isActive, true)),
+    columns: { id: true, contactType: true },
+  });
+  if (!target || (target.contactType !== 'vendor' && target.contactType !== 'both')) {
+    throw AppError.badRequest('Vendor not found in this client', 'CONTACT_NOT_IN_TENANT');
+  }
+
+  const before = await db.query.tenantFirmContactMappings.findFirst({
+    where: and(
+      eq(tenantFirmContactMappings.firmId, firmId),
+      eq(tenantFirmContactMappings.tenantId, tenantId),
+      eq(tenantFirmContactMappings.sourceContactId, input.sourceContactId),
+    ),
+  });
+  const [row] = await db.insert(tenantFirmContactMappings)
+    .values({ firmId, tenantId, sourceContactId: input.sourceContactId, contactId: input.contactId, createdBy: userId })
+    .onConflictDoUpdate({
+      target: [tenantFirmContactMappings.firmId, tenantFirmContactMappings.tenantId, tenantFirmContactMappings.sourceContactId],
+      set: { contactId: input.contactId, updatedAt: new Date() },
+    })
+    .returning();
+
+  await auditLog(
+    tenantId,
+    before ? 'update' : 'create',
+    'firm_contact_mapping',
+    row!.id,
+    before ? { sourceContactId: before.sourceContactId, contactId: before.contactId } : null,
+    { sourceContactId: row!.sourceContactId, contactId: row!.contactId },
+    userId,
+  );
+  return { sourceContactId: row!.sourceContactId, contactId: row!.contactId };
 }
