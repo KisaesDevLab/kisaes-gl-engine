@@ -58,9 +58,9 @@ export interface MatchCandidate {
 
 /** How the rule reaches this client today, before any change. */
 export type MatchCurrent =
-  | { via: 'mapping'; id: string }
-  | { via: 'tag'; id: string }
-  | { via: 'name'; id: string }
+  | { via: 'mapping'; id: string; name: string }
+  | { via: 'tag'; id: string; name: string }
+  | { via: 'name'; id: string; name: string }
   | { via: 'create' }
   | { via: 'none' };
 
@@ -221,13 +221,17 @@ async function clientTargets(firmId: string, tenantId: string, sources: MatchSou
       const mapped = accMaps.find((m) => m.sourceId === s.sourceId && activeAcc.has(m.id));
       const tag = tagById.get(s.sourceId) ?? null;
       const tagged = tag ? accs.find((a) => a.systemTag === tag) : undefined;
-      const current: MatchCurrent = mapped ? { via: 'mapping', id: mapped.id } : tagged ? { via: 'tag', id: tagged.id } : { via: 'none' };
+      const mappedTo = mapped ? accs.find((a) => a.id === mapped.id) : undefined;
+      const current: MatchCurrent = mappedTo ? { via: 'mapping', id: mappedTo.id, name: mappedTo.name }
+        : tagged ? { via: 'tag', id: tagged.id, name: tagged.name } : { via: 'none' };
       return { kind: 'account', sourceId: s.sourceId, current, candidates: rank(s.matchText, sameType) };
     }
     const rows = vens.map((v) => ({ id: v.id, name: v.displayName, accountNumber: null }));
     const mapped = venMaps.find((m) => m.sourceId === s.sourceId && activeVen.has(m.id));
     const sameName = vens.find((v) => v.displayName.trim().toLowerCase() === s.name.trim().toLowerCase());
-    const current: MatchCurrent = mapped ? { via: 'mapping', id: mapped.id } : sameName ? { via: 'name', id: sameName.id } : { via: 'create' };
+    const mappedTo = mapped ? vens.find((v) => v.id === mapped.id) : undefined;
+    const current: MatchCurrent = mappedTo ? { via: 'mapping', id: mappedTo.id, name: mappedTo.displayName }
+      : sameName ? { via: 'name', id: sameName.id, name: sameName.displayName } : { via: 'create' };
     return { kind: 'vendor', sourceId: s.sourceId, current, candidates: rank(s.matchText, rows) };
   });
 }

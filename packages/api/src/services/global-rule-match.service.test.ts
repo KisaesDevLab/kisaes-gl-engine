@@ -202,7 +202,10 @@ describe('saveGlobalMatches', () => {
     expect(audits.map((x) => x.entityType).sort()).toEqual(['firm_account_mapping', 'firm_contact_mapping']);
 
     const p = await service.previewGlobalMatches(ctx(), rule, { limit: 25, offset: 0 });
-    expect(p.clients[0]!.targets.map((t) => t.current)).toEqual([{ via: 'mapping', id: bUtilities }, { via: 'mapping', id: bVendor }]);
+    expect(p.clients[0]!.targets.map((t) => t.current)).toEqual([
+      { via: 'mapping', id: bUtilities, name: 'Utilities - Electric' },
+      { via: 'mapping', id: bVendor, name: 'City Power and Light Co' },
+    ]);
 
     const actions = rule.actions as Action[];
     const resolved = await resolveActionsForTenant(tenantB, actions, { scope: 'global_firm' });
