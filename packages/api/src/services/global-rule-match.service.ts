@@ -14,10 +14,15 @@
 // through the same services the Client Rules Overview uses, so each client
 // gets its audit row and the resolver reads them before its fallbacks.
 //
+// Firm admins only, like promote. The rule's own client is the client its
+// source accounts and vendors belong to (a Global rule has no tenant_id),
+// and is never listed or written.
+//
 // Isolation: the client set comes from the caller's user_tenant_access
 // joined to the firm's ACTIVE assignments — never from the request. Saved
-// choices are re-checked per client (banking update permission, managed by
-// this firm), and every source must be a target of this rule.
+// choices are all checked before any is written (rule target, firm,
+// banking update permission, target active and of the source's type), so a
+// bad row saves nothing.
 
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { ConditionalRule } from '@kis-books/shared';
@@ -69,12 +74,16 @@ export interface MatchClientTarget {
 export interface MatchClient {
   tenantId: string;
   tenantName: string;
+  /** False when the caller lacks banking update permission here: shown, but a save that includes it is refused. */
+  canSave: boolean;
   targets: MatchClientTarget[];
 }
 
 export interface MatchSource {
   kind: MatchKind;
   sourceId: string;
+  /** The client the source belongs to: the rule's own client. */
+  tenantId: string;
   name: string;
   accountNumber: string | null;
   accountType: string | null;
@@ -116,10 +125,10 @@ export function ruleTargets(actions: unknown): { accountIds: string[]; vendorIds
   return { accountIds: [...accountIds], vendorIds: [...vendorIds] };
 }
 
-function assertFirmMember(ctx: MatchContext): string {
+function assertFirmAdmin(ctx: MatchContext): string {
   if (!ctx.firmId) throw AppError.notFound('This tenant is not managed by a firm');
-  if (ctx.firmRole !== 'firm_admin' && ctx.firmRole !== 'firm_staff') {
-    throw AppError.forbidden('Firm staff or admin role required to match global rule targets', 'NOT_FIRM_STAFF');
+  if (ctx.firmRole !== 'firm_admin') {
+    throw AppError.forbidden('Firm admin role required to match global rule targets', 'NOT_FIRM_ADMIN');
   }
   return ctx.firmId;
 }
@@ -144,32 +153,34 @@ async function loadSources(rule: ConditionalRule, inputs: MatchTargetInput[] | u
   const accIds = wanted.filter((t) => t.kind === 'account').map((t) => t.sourceId);
   const venIds = wanted.filter((t) => t.kind === 'vendor').map((t) => t.sourceId);
   const [accs, vens] = await Promise.all([
-    accIds.length ? db.select({ id: accounts.id, name: accounts.name, accountNumber: accounts.accountNumber, accountType: accounts.accountType, systemTag: accounts.systemTag })
+    accIds.length ? db.select({ id: accounts.id, tenantId: accounts.tenantId, name: accounts.name, accountNumber: accounts.accountNumber, accountType: accounts.accountType })
       .from(accounts).where(inArray(accounts.id, accIds)) : Promise.resolve([]),
-    venIds.length ? db.select({ id: contacts.id, displayName: contacts.displayName }).from(contacts).where(inArray(contacts.id, venIds)) : Promise.resolve([]),
+    venIds.length ? db.select({ id: contacts.id, tenantId: contacts.tenantId, displayName: contacts.displayName })
+      .from(contacts).where(inArray(contacts.id, venIds)) : Promise.resolve([]),
   ]);
   const out: MatchSource[] = [];
   for (const t of wanted) {
     if (t.kind === 'account') {
       const a = accs.find((x) => x.id === t.sourceId);
       if (!a) continue;
-      out.push({ kind: 'account', sourceId: a.id, name: a.name, accountNumber: a.accountNumber ?? null, accountType: a.accountType, matchText: t.matchText?.trim() || a.name });
+      out.push({ kind: 'account', sourceId: a.id, tenantId: a.tenantId, name: a.name, accountNumber: a.accountNumber ?? null, accountType: a.accountType, matchText: t.matchText?.trim() || a.name });
     } else {
       const c = vens.find((x) => x.id === t.sourceId);
       if (!c) continue;
-      out.push({ kind: 'vendor', sourceId: c.id, name: c.displayName, accountNumber: null, accountType: null, matchText: t.matchText?.trim() || c.displayName });
+      out.push({ kind: 'vendor', sourceId: c.id, tenantId: c.tenantId, name: c.displayName, accountNumber: null, accountType: null, matchText: t.matchText?.trim() || c.displayName });
     }
   }
   return out;
 }
 
-/** Clients this firm actively manages that the caller can work, minus the rule's own client. */
-async function listMatchClients(userId: string, firmId: string, excludeTenantId: string, limit: number, offset: number) {
+/** Clients this firm actively manages that the caller can work, minus the rule's own client(s). */
+async function listMatchClients(userId: string, firmId: string, excludeTenantIds: string[], limit: number, offset: number) {
+  const exclude = sql.join(excludeTenantIds.map((id) => sql`${id}`), sql`, `);
   const base = sql`
     FROM user_tenant_access uta
     JOIN tenants t ON t.id = uta.tenant_id
     JOIN tenant_firm_assignments tfa ON tfa.tenant_id = t.id AND tfa.is_active = true AND tfa.firm_id = ${firmId}
-    WHERE uta.user_id = ${userId} AND uta.is_active = true AND t.id <> ${excludeTenantId}`;
+    WHERE uta.user_id = ${userId} AND uta.is_active = true AND t.id NOT IN (${exclude})`;
   const [rows, count] = await Promise.all([
     db.execute(sql`SELECT DISTINCT t.id AS tenant_id, t.name AS tenant_name ${base} ORDER BY t.name, t.id LIMIT ${limit} OFFSET ${offset}`),
     db.execute(sql`SELECT count(DISTINCT t.id)::int AS n ${base}`),
@@ -221,12 +232,19 @@ async function clientTargets(firmId: string, tenantId: string, sources: MatchSou
   });
 }
 
+/** The rule's own client(s): where its sources live. Falls back to the
+ *  request's client when the rule has no account or vendor targets. */
+function sourceTenants(sources: MatchSource[], fallback: string): string[] {
+  const ids = [...new Set(sources.map((s) => s.tenantId))];
+  return ids.length > 0 ? ids : [fallback];
+}
+
 export async function previewGlobalMatches(
   ctx: MatchContext,
   rule: ConditionalRule,
   input: { targets?: MatchTargetInput[]; limit: number; offset: number },
 ): Promise<MatchPreview> {
-  const firmId = assertFirmMember(ctx);
+  const firmId = assertFirmAdmin(ctx);
   assertRuleTier(rule);
   const sources = await loadSources(rule, input.targets);
   const tagById = new Map<string, string | null>();
@@ -235,10 +253,11 @@ export async function previewGlobalMatches(
       .where(inArray(accounts.id, sources.filter((s) => s.kind === 'account').map((s) => s.sourceId)));
     for (const r of rows) tagById.set(r.id, r.systemTag ?? null);
   }
-  const { rows, total } = await listMatchClients(ctx.userId, firmId, ctx.tenantId, input.limit, input.offset);
+  const { rows, total } = await listMatchClients(ctx.userId, firmId, sourceTenants(sources, ctx.tenantId), input.limit, input.offset);
   const clients: MatchClient[] = [];
   for (const c of rows) {
-    clients.push({ ...c, targets: await clientTargets(firmId, c.tenantId, sources, tagById) });
+    const canSave = await assertBankingAccess(ctx.userId, c.tenantId, 'update').then(() => true, () => false);
+    clients.push({ ...c, canSave, targets: await clientTargets(firmId, c.tenantId, sources, tagById) });
   }
   return { ruleId: rule.id, sources, clients, total, limit: input.limit, offset: input.offset };
 }
@@ -248,23 +267,56 @@ export async function saveGlobalMatches(
   rule: ConditionalRule,
   choices: MatchChoice[],
 ): Promise<{ saved: number }> {
-  const firmId = assertFirmMember(ctx);
+  const firmId = assertFirmAdmin(ctx);
   assertRuleTier(rule);
-  const { accountIds, vendorIds } = ruleTargets(rule.actions);
-  // Check every choice before writing any, so one bad row saves nothing.
-  for (const c of choices) {
-    const allowed = c.kind === 'account' ? accountIds : vendorIds;
-    if (!allowed.includes(c.sourceId)) {
-      throw AppError.badRequest('That account or vendor is not a target of this rule', 'NOT_A_RULE_TARGET');
+  const wanted = [...new Map(choices.map((c) => [`${c.kind}:${c.sourceId}`, { kind: c.kind, sourceId: c.sourceId }])).values()];
+  const sources = await loadSources(rule, wanted); // refuses a source that is not a target of the rule
+  const sourceBy = new Map(sources.map((s) => [`${s.kind}:${s.sourceId}`, s]));
+  const own = new Set(sourceTenants(sources, ctx.tenantId));
+  for (const t of own) {
+    if ((await activeFirmFor(t)) !== firmId) {
+      throw AppError.badRequest('This rule was written on a client this firm no longer manages', 'SOURCE_NOT_IN_FIRM');
     }
-    if (c.tenantId === ctx.tenantId) {
+  }
+
+  // Check every choice before writing any, so one bad row saves nothing.
+  const checkedClients = new Set<string>();
+  for (const c of choices) {
+    const src = sourceBy.get(`${c.kind}:${c.sourceId}`);
+    if (!src) throw AppError.badRequest('That account or vendor no longer exists', 'NOT_A_RULE_TARGET');
+    if (own.has(c.tenantId)) {
       throw AppError.badRequest('The rule already uses its own client\'s accounts and vendors', 'SOURCE_CLIENT');
     }
-    if ((await activeFirmFor(c.tenantId)) !== firmId) {
-      throw AppError.forbidden('That client is not managed by this firm', 'TENANT_NOT_IN_FIRM');
+    if (!checkedClients.has(c.tenantId)) {
+      if ((await activeFirmFor(c.tenantId)) !== firmId) {
+        throw AppError.forbidden('That client is not managed by this firm', 'TENANT_NOT_IN_FIRM');
+      }
+      await assertBankingAccess(ctx.userId, c.tenantId, 'update');
+      checkedClients.add(c.tenantId);
     }
-    await assertBankingAccess(ctx.userId, c.tenantId, 'update');
+    if (c.kind === 'account') {
+      const target = await db.query.accounts.findFirst({
+        where: and(eq(accounts.tenantId, c.tenantId), eq(accounts.id, c.targetId), eq(accounts.isActive, true)),
+        columns: { accountType: true },
+      });
+      if (!target) throw AppError.badRequest('Account not found in this client', 'ACCOUNT_NOT_IN_TENANT');
+      if (target.accountType !== src.accountType) {
+        throw AppError.badRequest(
+          `Choose an account of type "${src.accountType}" — the same type the rule posts to`,
+          'ACCOUNT_TYPE_MISMATCH',
+        );
+      }
+    } else {
+      const target = await db.query.contacts.findFirst({
+        where: and(eq(contacts.tenantId, c.tenantId), eq(contacts.id, c.targetId), eq(contacts.isActive, true)),
+        columns: { contactType: true },
+      });
+      if (!target || (target.contactType !== 'vendor' && target.contactType !== 'both')) {
+        throw AppError.badRequest('Vendor not found in this client', 'CONTACT_NOT_IN_TENANT');
+      }
+    }
   }
+  // The upserts repeat these checks (and audit each write in its client).
   for (const c of choices) {
     if (c.kind === 'account') await upsertMapping(ctx.userId, c.tenantId, { sourceAccountId: c.sourceId, accountId: c.targetId });
     else await upsertContactMapping(ctx.userId, c.tenantId, { sourceContactId: c.sourceId, contactId: c.targetId });

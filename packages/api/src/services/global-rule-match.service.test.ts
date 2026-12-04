@@ -126,6 +126,7 @@ describe('previewGlobalMatches', () => {
   it('lists only clients the firm manages that the caller works, ranked, and saves nothing', async () => {
     const p = await service.previewGlobalMatches(ctx(), rule, { limit: 25, offset: 0 });
     expect(p.clients.map((c) => c.tenantId)).toEqual([tenantB]);
+    expect(p.clients[0]!.canSave).toBe(true);
     expect(p.total).toBe(1);
     expect(p.sources.map((s) => [s.kind, s.matchText])).toEqual([['account', 'Utilities'], ['vendor', 'City Power & Light']]);
 
@@ -146,6 +147,21 @@ describe('previewGlobalMatches', () => {
     expect(maps).toHaveLength(0);
   });
 
+  it('excludes the rule\'s own client, not the client it is opened from, for a Global rule', async () => {
+    // A Global rule has no tenant_id; opened from B, A (where its sources live) is still its own client.
+    const global = { ...rule, tenantId: null, scope: 'global_firm' } as unknown as ConditionalRule;
+    const p = await service.previewGlobalMatches({ ...ctx(), tenantId: tenantB }, global, { limit: 25, offset: 0 });
+    expect(p.clients.map((c) => c.tenantId)).toEqual([tenantB]);
+    expect(p.sources.every((s) => s.tenantId === tenantA)).toBe(true);
+    await expect(service.saveGlobalMatches({ ...ctx(), tenantId: tenantB }, global, [
+      { tenantId: tenantA, kind: 'account', sourceId: srcAccount, targetId: srcAccount },
+    ])).rejects.toMatchObject({ code: 'SOURCE_CLIENT' });
+    const out = await service.saveGlobalMatches({ ...ctx(), tenantId: tenantB }, global, [
+      { tenantId: tenantB, kind: 'account', sourceId: srcAccount, targetId: bUtilities },
+    ]);
+    expect(out.saved).toBe(1);
+  });
+
   it('ranks by the typed text instead of the source name', async () => {
     const p = await service.previewGlobalMatches(ctx(), rule, { limit: 25, offset: 0, targets: [{ kind: 'account', sourceId: srcAccount, matchText: '96610' }] });
     expect(p.clients[0]!.targets).toHaveLength(1);
@@ -158,7 +174,9 @@ describe('previewGlobalMatches', () => {
     await expect(service.previewGlobalMatches(ctx(), { ...rule, scope: 'tenant_user' }, { limit: 25, offset: 0 }))
       .rejects.toMatchObject({ code: 'RULE_NOT_FIRM_TIER' });
     await expect(service.previewGlobalMatches({ ...ctx(), firmRole: null }, rule, { limit: 25, offset: 0 }))
-      .rejects.toMatchObject({ code: 'NOT_FIRM_STAFF' });
+      .rejects.toMatchObject({ code: 'NOT_FIRM_ADMIN' });
+    await expect(service.previewGlobalMatches({ ...ctx(), firmRole: 'firm_staff' }, rule, { limit: 25, offset: 0 }))
+      .rejects.toMatchObject({ code: 'NOT_FIRM_ADMIN' });
   });
 });
 
@@ -210,9 +228,16 @@ describe('saveGlobalMatches', () => {
     await expect(service.saveGlobalMatches(ctx(), rule, [
       { tenantId: tenantA, kind: 'account', sourceId: srcAccount, targetId: srcAccount },
     ])).rejects.toMatchObject({ code: 'SOURCE_CLIENT' });
+    // A valid row before a bad one: the valid row is not written either.
     await expect(service.saveGlobalMatches(ctx(), rule, [
+      { tenantId: tenantB, kind: 'vendor', sourceId: srcVendor, targetId: bVendor },
       { tenantId: tenantB, kind: 'account', sourceId: srcAccount, targetId: bAsset },
     ])).rejects.toMatchObject({ code: 'ACCOUNT_TYPE_MISMATCH' });
+    await expect(service.saveGlobalMatches(ctx(), rule, [
+      { tenantId: tenantB, kind: 'account', sourceId: srcAccount, targetId: bUtilities },
+      { tenantId: tenantB, kind: 'vendor', sourceId: srcVendor, targetId: bUtilities },
+    ])).rejects.toMatchObject({ code: 'CONTACT_NOT_IN_TENANT' });
+    expect(await db.select().from(tenantFirmContactMappings).where(eq(tenantFirmContactMappings.firmId, firmId))).toHaveLength(0);
     expect(await db.select().from(tenantFirmAccountMappings).where(eq(tenantFirmAccountMappings.firmId, firmId))).toHaveLength(0);
   });
 });
