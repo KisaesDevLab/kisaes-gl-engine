@@ -2305,4 +2305,20 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * lineItemId (a line's item), dateFrom, dateTo, sourceId, and each row its sourceId.
    */
   'imports-tieout-v2',
+  /**
+   * MyBooks owner Q&A 2026-12-03/04 (migration 0304). Suggested Global rules: GET /firms/{firmId}/rule-suggestions (firm
+   * staff; limit, offset) analyses, for the firm's active clients the caller works with banking read and RULES_TIERED_V1
+   * on, the bank lines a person categorized in the last `months` (one coded line, not voided or changed, not a transfer or
+   * to a bank/card or sensitive account, |amount| >= minAmount) and the clients' own Mine/Firm rules. A payee key (1-3 words
+   * of the raw bank text) is proposed as descriptor contains <key> and tested with the rule evaluator; a client counts
+   * when one account has >= minLines and >= agreementPct of the lines it fires on, or the client has its own rule for the
+   * payee. Accounts group by shared system/standard tag of the same type, else by name >= nameMatchPct; a group needs
+   * >= minClients. Payees a firm Global rule already catches and dismissed ones are left out. Response: settings,
+   * settingsSaved, canEdit, clientsAnalysed, truncated, dismissedCount, suggestions[{id, keyText, condition, accountKey,
+   * accountType, tag, referenceName, clientCount, lineCount, clients[{tenantId, accountId, matchedBy, namePercent,
+   * matchingLines, agreeingLines, agreementPct, hasRule, ...}]}], total. Firm admin: PUT .../rule-suggestions/settings
+   * {minClients 2-50, months 1-36, minLines 1-50, agreementPct 50-100, nameMatchPct 50-100, minAmount}, POST
+   * .../rule-suggestions/dismiss {keyText, accountKey}, DELETE .../rule-suggestions/dismissals; each audited.
+   */
+  'global-rule-suggestions-v1',
 ];
