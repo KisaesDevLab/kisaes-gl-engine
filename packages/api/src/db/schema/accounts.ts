@@ -16,6 +16,10 @@ export const accounts = pgTable('accounts', {
   isActive: boolean('is_active').default(true),
   isSystem: boolean('is_system').default(false),
   systemTag: varchar('system_tag', { length: 50 }),
+  // Standard account tag (migration 0303): an everyday starter-chart account
+  // a Global rule can find at another client. Set only when a chart is seeded
+  // from a template; cleared when the account's type changes.
+  standardTag: varchar('standard_tag', { length: 50 }),
   parentId: uuid('parent_id'),
   balance: decimal('balance', { precision: 19, scale: 4 }).default('0'),
   // Last four digits of a credit card account (U-92, migration 0233): four
@@ -33,5 +37,6 @@ export const accounts = pgTable('accounts', {
   tenantIdx: index('idx_accounts_tenant').on(table.tenantId),
   typeIdx: index('idx_accounts_type').on(table.tenantId, table.accountType),
   systemTagIdx: index('idx_accounts_system_tag').on(table.tenantId, table.systemTag),
+  standardTagIdx: index('idx_accounts_standard_tag').on(table.tenantId, table.standardTag),
   tenantAccountNumberIdx: uniqueIndex('idx_accounts_tenant_number').on(table.tenantId, table.accountNumber),
 }));

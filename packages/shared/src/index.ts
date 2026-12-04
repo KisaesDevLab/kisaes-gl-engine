@@ -106,6 +106,7 @@ export * from './schemas/tax-estimator-portal.js';
 
 // Constants
 export * from './constants/coa-templates.js';
+export * from './constants/standard-account-tags.js';
 export * from './constants/daily-sales-presets.js';
 export * from './constants/system-account-roles.js';
 export * from './constants/equity-roles.js';

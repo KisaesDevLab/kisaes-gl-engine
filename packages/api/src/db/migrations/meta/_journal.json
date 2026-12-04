@@ -2122,6 +2122,13 @@
       "when": 1796900000000,
       "tag": "0302_tenant_firm_contact_mappings",
       "breakpoints": true
+    },
+    {
+      "idx": 303,
+      "version": "7",
+      "when": 1797000000000,
+      "tag": "0303_accounts_standard_tag",
+      "breakpoints": true
     }
   ]
 }
