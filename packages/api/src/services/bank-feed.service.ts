@@ -2631,25 +2631,36 @@ export async function importFromOfx(tenantId: string, bankConnectionId: string, 
 
   if (items.length === 0) throw AppError.badRequest('No transactions found in OFX file');
 
-  // A FITID that occurs more than once in this file: this route keeps its
-  // long-standing rule (owner Q-P25z, 2026-11-07) — the first row with the
-  // FITID imports, the later rows with it are skipped. Before U-163 the
-  // repeats reached the insert and the unique index failed the whole file
-  // with a 500. (The bank-import-batch route keeps both rows instead.)
+  // A FITID that occurs more than once in this file (some banks send FITID 0
+  // or reuse one id): every row imports (owner, 2026-12-04, replacing Q-P25z,
+  // which kept only the first and silently dropped the rest). The first row
+  // keeps the FITID; each later row imports without it, so the per-connection
+  // unique index (0262) holds, and is deduplicated on a re-import by date,
+  // amount and description like any row without a FITID. The response names
+  // the repeated FITIDs so the screen can ask the user to check the lines.
   const seenFitids = new Set<string>();
-  const firstOccurrences = items.filter((item) => {
-    if (!item.providerTransactionId) return true;
-    if (seenFitids.has(item.providerTransactionId)) return false;
+  const repeatedFitids = new Set<string>();
+  const firstOccurrences = items.map((item) => {
+    if (!item.providerTransactionId) return item;
+    if (seenFitids.has(item.providerTransactionId)) {
+      repeatedFitids.add(item.providerTransactionId);
+      return { ...item, providerTransactionId: null };
+    }
     seenFitids.add(item.providerTransactionId);
-    return true;
+    return item;
   });
 
   // Duplicate detection: OFX has FITID (provider transaction ID) — skip if
   // this connection already imported it. A FITID is unique per bank
   // account, not per tenant: another account's transaction with the same
   // FITID is not a duplicate (U-163, migration 0262).
+  // Only an id this file itself repeats is treated as unreliable across
+  // files too; a bank with real FITIDs that re-sends a line with a revised
+  // description or date is still a duplicate, as before.
+  const repeatedInFile = new Set(repeatedFitids);
   const dedupedOfx = [];
-  for (const item of firstOccurrences) {
+  for (const candidate of firstOccurrences) {
+    let item = candidate;
     if (item.providerTransactionId) {
       const existing = await db.query.bankFeedItems.findFirst({
         where: and(
@@ -2658,8 +2669,21 @@ export async function importFromOfx(tenantId: string, bankConnectionId: string, 
           eq(bankFeedItems.providerTransactionId, item.providerTransactionId),
         ),
       });
-      if (existing) continue;
-    } else {
+      // A stored line with this FITID is the same line, so skip it, unless
+      // this file repeats the id (a bank sending FITID 0 on every line) and
+      // the stored line differs in date, amount or description: then it is
+      // another transaction, imported without the FITID (deduplicated like
+      // any line without one) and reported.
+      if (existing) {
+        const sameLine = existing.feedDate === item.feedDate
+          && Number(existing.amount) === Number(item.amount)
+          && existing.originalDescription === item.originalDescription;
+        if (sameLine || !repeatedInFile.has(item.providerTransactionId)) continue;
+        repeatedFitids.add(item.providerTransactionId);
+        item = { ...item, providerTransactionId: null };
+      }
+    }
+    if (!item.providerTransactionId) {
       const existing = await db.query.bankFeedItems.findFirst({
         where: and(
           eq(bankFeedItems.tenantId, tenantId),
@@ -2674,7 +2698,7 @@ export async function importFromOfx(tenantId: string, bankConnectionId: string, 
     dedupedOfx.push(item);
   }
 
-  if (dedupedOfx.length === 0) return { items: [], cleansing: emptyCleansingAggregate() };
+  if (dedupedOfx.length === 0) return { items: [], cleansing: emptyCleansingAggregate(), repeatedFitids: [...repeatedFitids] };
 
   const ofxCompanyId = await resolveCompanyForConnection(tenantId, bankConnectionId);
   // A concurrent import of the same file may have inserted a FITID since
@@ -2684,7 +2708,7 @@ export async function importFromOfx(tenantId: string, bankConnectionId: string, 
     .values(dedupedOfx.map((d) => ({ ...d, companyId: ofxCompanyId })))
     .onConflictDoNothing()
     .returning();
-  if (insertedOfx.length === 0) return { items: [], cleansing: emptyCleansingAggregate() };
+  if (insertedOfx.length === 0) return { items: [], cleansing: emptyCleansingAggregate(), repeatedFitids: [...repeatedFitids] };
 
   // Run full cleansing pipeline on each item
   const cleansing = await runCleansingPipeline(tenantId, insertedOfx);
@@ -2692,7 +2716,7 @@ export async function importFromOfx(tenantId: string, bankConnectionId: string, 
   // Run categorization pipeline (rules autoConfirm + AI suggestions)
   await runCategorizationPipeline(tenantId, insertedOfx);
 
-  return { items: insertedOfx, cleansing };
+  return { items: insertedOfx, cleansing, repeatedFitids: [...repeatedFitids] };
 }
 
 export async function importStatementItems(
