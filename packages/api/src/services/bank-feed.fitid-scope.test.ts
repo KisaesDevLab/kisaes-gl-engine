@@ -6,9 +6,10 @@
 //   - two accounts of one tenant may each import a transaction with the
 //     same FITID (the old tenant-wide lookup dropped the second);
 //   - re-importing a file into one account adds nothing;
-//   - a FITID repeated inside one file (owner 2026-12-04, replacing Q-P25z):
-//     every row imports, the later rows without the FITID, the repeated id
-//     is reported, and a re-import adds nothing.
+//   - a FITID repeated inside one file, or reused by a later file on a
+//     different line (owner 2026-12-04, replacing Q-P25z): every line
+//     imports, the repeats without the FITID, the id is reported, and a
+//     re-import adds nothing.
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { and, eq } from 'drizzle-orm';
@@ -121,6 +122,24 @@ describe('importFromOfx FITID scope (U-163)', () => {
     const again = await bankFeedService.importFromOfx(tenantId, connA, file);
     expect(again.items).toHaveLength(0);
     expect(await feedRows(connA)).toHaveLength(2);
+  });
+
+  it('a later file reusing a stored FITID on a different line imports that line; a re-import adds nothing', async () => {
+    const a = ofx([{ fitid: '0', date: '20261108', amount: '-4.00', name: 'SNACK' }]);
+    expect((await bankFeedService.importFromOfx(tenantId, connA, a)).items).toHaveLength(1);
+    const b = ofx([
+      { fitid: '0', date: '20261209', amount: '-6.50', name: 'PARKING DEC' },
+      { fitid: '0', date: '20261210', amount: '-2.25', name: 'COFFEE DEC' },
+    ]);
+    const first = await bankFeedService.importFromOfx(tenantId, connA, b);
+    expect(first.items.map((i) => i.originalDescription).sort()).toEqual(['COFFEE DEC', 'PARKING DEC']);
+    expect(first.repeatedFitids).toEqual(['0']);
+    expect(await feedRows(connA)).toHaveLength(3);
+    const again = await bankFeedService.importFromOfx(tenantId, connA, b);
+    expect(again.items).toHaveLength(0);
+    expect(await feedRows(connA)).toHaveLength(3);
+    // The first file again: its line is the stored FITID-0 line itself.
+    expect((await bankFeedService.importFromOfx(tenantId, connA, a)).items).toHaveLength(0);
   });
 
   it('a file of only unique FITIDs reports no repeats', async () => {
