@@ -730,12 +730,12 @@ export async function createDemoTenant(
       WHERE jl.tenant_id = ${tenant.id} AND jl.account_id = ${checkingAcct.id}
         AND t.status = 'posted' AND t.txn_date <= ${endDate}`);
     const endBalance = (bookRes.rows[0] as { bal: string }).bal;
-    const recon = await reconciliationService.start(tenant.id, checkingAcct.id, endDate, endBalance, { companyId: demoCompanyId });
+    const recon = await reconciliationService.start(tenant.id, checkingAcct.id, endDate, endBalance);
     const lines = await db.select({ journalLineId: reconciliationLines.journalLineId }).from(reconciliationLines)
       .where(eq(reconciliationLines.reconciliationId, recon.id));
     await reconciliationService.updateLines(tenant.id, recon.id,
-      lines.map((l) => ({ journalLineId: l.journalLineId, isCleared: true })), demoCompanyId);
-    await reconciliationService.complete(tenant.id, recon.id, undefined, demoCompanyId);
+      lines.map((l) => ({ journalLineId: l.journalLineId, isCleared: true })));
+    await reconciliationService.complete(tenant.id, recon.id);
     reconciled++;
   }
   log(`Reconciled Cash for ${reconciled} months, through the month before ${lastMonth}`);
