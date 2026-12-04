@@ -59,7 +59,7 @@ import { getTaxpayer, listLinks, listOutsideEntities } from './taxpayers.service
 import { loadYearForEngine } from './years.service.js';
 import { listAdjustments } from './adjustments.service.js';
 import { listAdjustmentTypes } from './adjustment-types.service.js';
-import { listStateRowsForEngine, type StateRowForEngine } from './state-rows.service.js';
+import { implicitResidentStateRow, listStateRowsForEngine, type StateRowForEngine } from './state-rows.service.js';
 import { getPaymentLedger } from './payments.service.js';
 import { inScopeCompanies, loadSnapshotFigures, periodFiguresFromPl, schAiPeriods, listSnapshots, type SchAiFigures } from './sch-ai-snapshots.service.js';
 import { lastCompleteMonth, monthEnd } from './periods.js';
@@ -238,7 +238,7 @@ async function gather(scope: FirmScope, req: EstimateRequest): Promise<Gathered>
   if (scenario.taxpayerId !== taxpayer.id || scenario.taxYear !== req.taxYear) throw scenarioNotFound();
   const warnings: TaxEstimatorWarning[] = [];
 
-  const [year, detail, linkList, outsideList, adjustmentList, types, stateRows, paramsDto, snapshots, firmSettings] = await Promise.all([
+  const [year, detail, linkList, outsideList, adjustmentList, types, savedStateRows, paramsDto, snapshots, firmSettings] = await Promise.all([
     loadYearForEngine(scope, taxpayer.id, req.taxYear),
     getTaxpayer(scope, taxpayer.id),
     listLinks(scope, taxpayer.id, req.taxYear),
@@ -251,6 +251,19 @@ async function gather(scope: FirmScope, req: EstimateRequest): Promise<Gathered>
     getFirmSettings(scope),
   ]);
   if (detail.persons.length === 0) throw AppError.unprocessableEntity('Add the taxpayer (primary person) before estimating', 'TE_NO_PERSONS');
+  // No saved state rows: estimate the taxpayer's resident state with the editor's defaults rather
+  // than silently leaving state tax out, and say so.
+  const residentState = detail.taxpayer.residentState;
+  const stateRows: StateRowForEngine[] = savedStateRows.length === 0 && residentState
+    ? [implicitResidentStateRow(scenario.id, residentState)]
+    : savedStateRows;
+  if (savedStateRows.length === 0 && residentState) {
+    warnings.push({
+      code: 'TE_STATE_ROWS_IMPLICIT', severity: 'warning',
+      message: `No states are saved for this scenario, so ${residentState} was estimated as the full-year resident state with the default settings (rate schedule on federal AGI). Open Annual settings and click Save states to review or change it.`,
+      details: { state: residentState },
+    });
+  }
   if (!year.exists) {
     warnings.push({ code: 'TE_YEAR_NOT_SAVED', severity: 'warning', message: `No annual settings are saved for ${req.taxYear}; defaults were used (no prior-year tax, no withholding, no credits).` });
   }
