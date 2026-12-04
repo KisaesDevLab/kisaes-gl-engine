@@ -6,9 +6,9 @@
 //   - two accounts of one tenant may each import a transaction with the
 //     same FITID (the old tenant-wide lookup dropped the second);
 //   - re-importing a file into one account adds nothing;
-//   - a FITID repeated inside one file (owner Q-P25z): the first row with it
-//     imports and the later rows are skipped, as before U-163, but without
-//     the 500 the unique index used to give; a re-import adds nothing.
+//   - a FITID repeated inside one file (owner 2026-12-04, replacing Q-P25z):
+//     every row imports, the later rows without the FITID, the repeated id
+//     is reported, and a re-import adds nothing.
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { and, eq } from 'drizzle-orm';
@@ -92,32 +92,41 @@ describe('importFromOfx FITID scope (U-163)', () => {
     expect(await feedRows(connA)).toHaveLength(1);
   });
 
-  it('keeps the first row of a FITID repeated in one file and skips the repeats (different rows, Q-P25z)', async () => {
+  it('imports every row of a FITID repeated in one file and reports the id (different rows)', async () => {
     const file = ofx([
       { fitid: 'DUP', date: '20261102', amount: '-5.00', name: 'PARKING' },
       { fitid: 'DUP', date: '20261103', amount: '-7.50', name: 'TOLL' },
       { fitid: 'OK-1', date: '20261104', amount: '100.00', name: 'DEPOSIT' },
     ]);
     const first = await bankFeedService.importFromOfx(tenantId, connA, file);
-    expect(first.items).toHaveLength(2);
+    expect(first.items).toHaveLength(3);
+    expect(first.repeatedFitids).toEqual(['DUP']);
     const rows = await feedRows(connA);
-    expect(rows.map((r) => [r.providerTransactionId, r.originalDescription]).sort())
-      .toEqual([['DUP', 'PARKING'], ['OK-1', 'DEPOSIT']]);
+    expect(rows.map((r) => [r.providerTransactionId ?? '', r.originalDescription]).sort())
+      .toEqual([['', 'TOLL'], ['DUP', 'PARKING'], ['OK-1', 'DEPOSIT']]);
     expect(rows.find((r) => r.providerTransactionId === 'OK-1')!.amount).toBe('-100.0000');
 
+    const again = await bankFeedService.importFromOfx(tenantId, connA, file);
+    expect(again.items).toHaveLength(0);
+    expect(again.repeatedFitids).toEqual(['DUP']);
+    expect(await feedRows(connA)).toHaveLength(3);
+  });
+
+  it('imports both of two identical rows sharing a FITID, no 500, and a re-import adds nothing', async () => {
+    const row = { fitid: 'SAME', date: '20261105', amount: '-3.25', name: 'VENDING' };
+    const file = ofx([row, row]);
+    const first = await bankFeedService.importFromOfx(tenantId, connA, file);
+    expect(first.items).toHaveLength(2);
+    expect((await feedRows(connA)).map((r) => r.providerTransactionId ?? '').sort()).toEqual(['', 'SAME']);
     const again = await bankFeedService.importFromOfx(tenantId, connA, file);
     expect(again.items).toHaveLength(0);
     expect(await feedRows(connA)).toHaveLength(2);
   });
 
-  it('keeps the first of two identical rows sharing a FITID (Q-P25z), no 500', async () => {
-    const row = { fitid: 'SAME', date: '20261105', amount: '-3.25', name: 'VENDING' };
-    const file = ofx([row, row]);
-    const first = await bankFeedService.importFromOfx(tenantId, connA, file);
-    expect(first.items).toHaveLength(1);
-    expect((await feedRows(connA)).map((r) => r.providerTransactionId)).toEqual(['SAME']);
-    const again = await bankFeedService.importFromOfx(tenantId, connA, file);
-    expect(again.items).toHaveLength(0);
+  it('a file of only unique FITIDs reports no repeats', async () => {
+    const file = ofx([{ fitid: 'U-1', date: '20261107', amount: '-9.00', name: 'LUNCH' }]);
+    const r = await bankFeedService.importFromOfx(tenantId, connA, file);
+    expect(r.repeatedFitids).toEqual([]);
   });
 
   it('two concurrent imports of one file insert each FITID once', async () => {
