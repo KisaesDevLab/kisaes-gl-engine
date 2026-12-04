@@ -852,9 +852,18 @@ bankingRouter.post('/feed/import', upload.single('file'), async (req, res) => {
     end: typeof endDate === 'string' && endDate ? endDate : null,
   };
 
+  // bank-csv-sign-v1: how a CSV's amount column writes money out. Omitted
+  // keeps the amounts as written (money out positive), as before.
+  const { moneyOut } = req.body as { moneyOut?: unknown };
+  if (moneyOut !== undefined && moneyOut !== '' && moneyOut !== 'negative' && moneyOut !== 'positive') {
+    res.status(400).json({ error: { message: 'moneyOut must be "negative" or "positive"', code: 'VALIDATION_ERROR' } });
+    return;
+  }
+  const csvMoneyOut = moneyOut === 'negative' || moneyOut === 'positive' ? moneyOut : undefined;
+
   const isOfx = ext.endsWith('.ofx') || ext.endsWith('.qfx');
   const ofxResult = isOfx ? await bankFeedService.importFromOfx(req.tenantId, conn.id, content, dateRange) : null;
-  const result = ofxResult ?? await bankFeedService.importFromCsv(req.tenantId, conn.id, content, parsedMapping, dateRange);
+  const result = ofxResult ?? await bankFeedService.importFromCsv(req.tenantId, conn.id, content, parsedMapping, dateRange, csvMoneyOut);
 
   // Cleansing + categorization pipelines are handled inside the service;
   // `cleansing` (additive) reports whether the AI cleanup step degraded.

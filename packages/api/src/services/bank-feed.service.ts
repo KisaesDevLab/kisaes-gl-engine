@@ -2450,6 +2450,14 @@ export interface ImportDateRange {
   end?: string | null; // YYYY-MM-DD inclusive
 }
 
+/**
+ * How the file's single amount column writes money out (bank-csv-sign-v1).
+ * The feed stores money out positive. 'negative' (most banks) flips each
+ * amount; 'positive' keeps it. Omitted keeps it too, as before this option.
+ * A debit/credit column pair already says which side a row is on.
+ */
+export type CsvMoneyOut = 'negative' | 'positive';
+
 // Parse a date string (ISO YYYY-MM-DD, US M/D/YYYY, or anything Date.parse
 // handles) to a UTC day timestamp for range comparison. Returns null when
 // unparseable so the caller can choose not to silently drop the row.
@@ -2490,6 +2498,7 @@ export async function importFromCsv(
   csvText: string,
   mapping: CsvColumnMapping,
   dateRange?: ImportDateRange,
+  moneyOut?: CsvMoneyOut,
 ) {
   await assertConnectionInTenant(tenantId, bankConnectionId);
   // Byte ceiling: a single 50MB line would sail past the row-count check
@@ -2525,6 +2534,8 @@ export async function importFromCsv(
       amount = debit - credit; // positive = spend, negative = deposit
     } else {
       amount = parseFloat(cols[mapping.amount] || '0') || 0;
+      // The feed stores money out positive (bank-csv-sign-v1).
+      if (moneyOut === 'negative') amount = -amount;
     }
 
     if (!dateStr || amount === 0) continue;
