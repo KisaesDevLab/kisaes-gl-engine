@@ -68152,6 +68152,72 @@
         "x-stale": "create"
       }
     },
+    "/api/v1/practice/conditional-rules/{id}/global-match": {
+      "post": {
+        "operationId": "post_api_v1_practice_conditional_rules_by_id_global_match",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "practice"
+        ],
+        "x-lan": "workstation",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/practice/conditional-rules/{id}/global-match/preview": {
+      "post": {
+        "operationId": "post_api_v1_practice_conditional_rules_by_id_global_match_preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "practice"
+        ],
+        "x-lan": "workstation",
+        "x-stale": "n-a"
+      }
+    },
     "/api/v1/practice/conditional-rules/{id}/promote": {
       "post": {
         "operationId": "post_api_v1_practice_conditional_rules_by_id_promote",

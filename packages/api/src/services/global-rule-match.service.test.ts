@@ -1,0 +1,218 @@
+// Copyright 2026 Kisaes LLC
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
+//
+// Global-rule ranked matching. A firm rule written on client A sets A's
+// "Utilities" account and vendor "City Power & Light". Client B names them
+// "Utilities - Electric" and "City Power and Light Co". The preview ranks
+// B's accounts (same type only) and vendors with a %, lists only clients the
+// firm manages that the caller works, and saves nothing; saving the choices
+// writes per-client mappings that the resolver then uses.
+
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { and, eq, inArray } from 'drizzle-orm';
+import type { Action, ConditionalRule } from '@kis-books/shared';
+import { db } from '../db/index.js';
+import {
+  tenants, users, sessions, companies, accounts, auditLog, conditionalRules,
+  contacts, firms, tenantFirmAssignments, userTenantAccess,
+  tenantFirmAccountMappings, tenantFirmContactMappings,
+} from '../db/schema/index.js';
+import * as authService from './auth.service.js';
+import * as service from './global-rule-match.service.js';
+import { getMappingOptions } from './client-rules-overview.service.js';
+import { newCaches, resolveActionsForTenant } from './rule-symbol-resolution.service.js';
+
+let tenantA = '';
+let tenantB = '';
+let tenantC = ''; // managed by the firm, but the caller has no access
+let outsider = ''; // the caller has access, but another firm (none) manages it
+let userId = '';
+let firmId = '';
+let srcAccount = '';
+let srcVendor = '';
+let bUtilities = '';
+let bAsset = '';
+let bVendor = '';
+let rule: ConditionalRule;
+
+const uniq = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+async function cleanup() {
+  const tids = [tenantA, tenantB, tenantC, outsider].filter(Boolean);
+  if (firmId) {
+    await db.delete(tenantFirmAccountMappings).where(eq(tenantFirmAccountMappings.firmId, firmId));
+    await db.delete(tenantFirmContactMappings).where(eq(tenantFirmContactMappings.firmId, firmId));
+    await db.delete(conditionalRules).where(eq(conditionalRules.ownerFirmId, firmId));
+    await db.delete(tenantFirmAssignments).where(eq(tenantFirmAssignments.firmId, firmId));
+    await db.delete(firms).where(eq(firms.id, firmId));
+    firmId = '';
+  }
+  if (tids.length > 0) {
+    await db.delete(conditionalRules).where(inArray(conditionalRules.tenantId, tids));
+    await db.delete(auditLog).where(inArray(auditLog.tenantId, tids));
+    await db.delete(contacts).where(inArray(contacts.tenantId, tids));
+    await db.delete(accounts).where(inArray(accounts.tenantId, tids));
+    await db.delete(companies).where(inArray(companies.tenantId, tids));
+    await db.delete(userTenantAccess).where(inArray(userTenantAccess.tenantId, tids));
+    const us = await db.select({ id: users.id }).from(users).where(inArray(users.tenantId, tids));
+    if (us.length > 0) await db.delete(sessions).where(inArray(sessions.userId, us.map((u) => u.id)));
+    await db.delete(users).where(inArray(users.tenantId, tids));
+    await db.delete(tenants).where(inArray(tenants.id, tids));
+  }
+  tenantA = ''; tenantB = ''; tenantC = ''; outsider = ''; userId = '';
+}
+
+async function registerTenant(label: string) {
+  const { user } = await authService.register({
+    email: `grm-${label}-${uniq()}@example.com`,
+    password: 'password123',
+    displayName: `${label} User`,
+    companyName: `${label} Co`,
+  });
+  return user;
+}
+
+async function addAccount(tenantId: string, name: string, accountType: 'expense' | 'asset', accountNumber: string) {
+  const [row] = await db.insert(accounts).values({ tenantId, name, accountType, accountNumber, detailType: accountType === 'asset' ? 'other_current_asset' : 'utilities' }).returning();
+  return row!.id;
+}
+
+async function addVendor(tenantId: string, displayName: string) {
+  const [row] = await db.insert(contacts).values({ tenantId, displayName, contactType: 'vendor' }).returning();
+  return row!.id;
+}
+
+beforeEach(async () => {
+  await cleanup();
+  const a = await registerTenant('A');
+  tenantA = a.tenantId;
+  userId = a.id;
+  tenantB = (await registerTenant('B')).tenantId;
+  tenantC = (await registerTenant('C')).tenantId;
+  outsider = (await registerTenant('Outsider')).tenantId;
+  for (const t of [tenantA, tenantB, outsider]) {
+    await db.insert(userTenantAccess).values({ userId, tenantId: t, role: 'accountant' }).onConflictDoNothing();
+  }
+  const [firm] = await db.insert(firms).values({ name: 'Match Firm', slug: `match-firm-${uniq()}` }).returning();
+  firmId = firm!.id;
+  for (const t of [tenantA, tenantB, tenantC, outsider]) await db.delete(tenantFirmAssignments).where(eq(tenantFirmAssignments.tenantId, t));
+  for (const t of [tenantA, tenantB, tenantC]) await db.insert(tenantFirmAssignments).values({ tenantId: t, firmId });
+
+  srcAccount = await addAccount(tenantA, 'Utilities', 'expense', '96600');
+  srcVendor = await addVendor(tenantA, 'City Power & Light');
+  bUtilities = await addAccount(tenantB, 'Utilities - Electric', 'expense', '96610');
+  bAsset = await addAccount(tenantB, 'Utilities Deposit', 'asset', '19600');
+  bVendor = await addVendor(tenantB, 'City Power and Light Co');
+  await addAccount(tenantC, 'Utilities', 'expense', '96600');
+
+  const [r] = await db.insert(conditionalRules).values({
+    tenantId: tenantA, scope: 'tenant_firm', ownerFirmId: firmId,
+    name: 'City Power → Utilities', priority: 100,
+    conditions: { type: 'leaf', field: 'descriptor', operator: 'contains', value: 'CITY POWER' },
+    actions: [{ type: 'set_account', accountId: srcAccount }, { type: 'set_vendor', vendorId: srcVendor }],
+    active: true,
+  }).returning();
+  rule = r as unknown as ConditionalRule;
+});
+
+afterEach(async () => {
+  await cleanup();
+});
+
+const ctx = () => ({ userId, tenantId: tenantA, firmId, firmRole: 'firm_admin' as const });
+
+describe('previewGlobalMatches', () => {
+  it('lists only clients the firm manages that the caller works, ranked, and saves nothing', async () => {
+    const p = await service.previewGlobalMatches(ctx(), rule, { limit: 25, offset: 0 });
+    expect(p.clients.map((c) => c.tenantId)).toEqual([tenantB]);
+    expect(p.total).toBe(1);
+    expect(p.sources.map((s) => [s.kind, s.matchText])).toEqual([['account', 'Utilities'], ['vendor', 'City Power & Light']]);
+
+    const [acc, ven] = p.clients[0]!.targets;
+    // B's default chart has an exact "Utilities" (100%); the longer name follows.
+    expect(acc!.candidates[0]).toMatchObject({ name: 'Utilities', percent: 100 });
+    expect(acc!.candidates[1]).toMatchObject({ id: bUtilities, name: 'Utilities - Electric', accountNumber: '96610' });
+    expect(acc!.candidates[1]!.percent).toBeGreaterThan(50);
+    expect(acc!.candidates[1]!.percent).toBeLessThan(100);
+    expect(acc!.candidates.map((c) => c.id)).not.toContain(bAsset); // same type only
+    for (let i = 1; i < acc!.candidates.length; i++) expect(acc!.candidates[i - 1]!.percent).toBeGreaterThanOrEqual(acc!.candidates[i]!.percent);
+    expect(acc!.current).toEqual({ via: 'none' });
+
+    expect(ven!.candidates[0]).toMatchObject({ id: bVendor, name: 'City Power and Light Co' });
+    expect(ven!.current).toEqual({ via: 'create' });
+
+    const maps = await db.select().from(tenantFirmAccountMappings).where(eq(tenantFirmAccountMappings.firmId, firmId));
+    expect(maps).toHaveLength(0);
+  });
+
+  it('ranks by the typed text instead of the source name', async () => {
+    const p = await service.previewGlobalMatches(ctx(), rule, { limit: 25, offset: 0, targets: [{ kind: 'account', sourceId: srcAccount, matchText: '96610' }] });
+    expect(p.clients[0]!.targets).toHaveLength(1);
+    expect(p.clients[0]!.targets[0]!.candidates[0]).toMatchObject({ id: bUtilities, percent: 100 });
+  });
+
+  it('refuses a source that is not a target of the rule, a personal rule, and a non-member', async () => {
+    await expect(service.previewGlobalMatches(ctx(), rule, { limit: 25, offset: 0, targets: [{ kind: 'account', sourceId: bUtilities }] }))
+      .rejects.toMatchObject({ code: 'NOT_A_RULE_TARGET' });
+    await expect(service.previewGlobalMatches(ctx(), { ...rule, scope: 'tenant_user' }, { limit: 25, offset: 0 }))
+      .rejects.toMatchObject({ code: 'RULE_NOT_FIRM_TIER' });
+    await expect(service.previewGlobalMatches({ ...ctx(), firmRole: null }, rule, { limit: 25, offset: 0 }))
+      .rejects.toMatchObject({ code: 'NOT_FIRM_STAFF' });
+  });
+});
+
+describe('getMappingOptions with matchText', () => {
+  it('gives each account a percent and lists the best first', async () => {
+    const o = await getMappingOptions(userId, tenantB, 'Utilities');
+    expect(o.accounts[0]).toMatchObject({ name: 'Utilities', percent: 100 });
+    for (let i = 1; i < o.accounts.length; i++) expect(o.accounts[i - 1]!.percent!).toBeGreaterThanOrEqual(o.accounts[i]!.percent!);
+    const plain = await getMappingOptions(userId, tenantB);
+    expect(plain.accounts.every((a) => a.percent === undefined)).toBe(true);
+  });
+});
+
+describe('saveGlobalMatches', () => {
+  it('saves confirmed choices as audited mappings that the resolver then uses', async () => {
+    const out = await service.saveGlobalMatches(ctx(), rule, [
+      { tenantId: tenantB, kind: 'account', sourceId: srcAccount, targetId: bUtilities },
+      { tenantId: tenantB, kind: 'vendor', sourceId: srcVendor, targetId: bVendor },
+    ]);
+    expect(out.saved).toBe(2);
+
+    const audits = await db.select().from(auditLog).where(and(eq(auditLog.tenantId, tenantB), inArray(auditLog.entityType, ['firm_account_mapping', 'firm_contact_mapping'])));
+    expect(audits.map((x) => x.entityType).sort()).toEqual(['firm_account_mapping', 'firm_contact_mapping']);
+
+    const p = await service.previewGlobalMatches(ctx(), rule, { limit: 25, offset: 0 });
+    expect(p.clients[0]!.targets.map((t) => t.current)).toEqual([{ via: 'mapping', id: bUtilities }, { via: 'mapping', id: bVendor }]);
+
+    const actions = rule.actions as Action[];
+    const resolved = await resolveActionsForTenant(tenantB, actions, { scope: 'global_firm' });
+    expect(resolved).toEqual([{ type: 'set_account', accountId: bUtilities }, { type: 'set_vendor', vendorId: bVendor }]);
+    const dry = await resolveActionsForTenant(tenantB, actions, { scope: 'global_firm', dryRun: true });
+    expect(dry).toEqual(resolved);
+
+    // A mapping to a since-deactivated vendor reads as unmapped: back to the exact-name lookup.
+    await db.update(contacts).set({ isActive: false }).where(eq(contacts.id, bVendor));
+    const after = await resolveActionsForTenant(tenantB, actions, { scope: 'global_firm', dryRun: true });
+    expect(after[1]).toEqual({ type: 'set_vendor', vendorId: srcVendor }); // dry run leaves an unresolved vendor as-is
+    void newCaches;
+  });
+
+  it('saves nothing when any client is refused', async () => {
+    await expect(service.saveGlobalMatches(ctx(), rule, [
+      { tenantId: tenantB, kind: 'account', sourceId: srcAccount, targetId: bUtilities },
+      { tenantId: tenantC, kind: 'account', sourceId: srcAccount, targetId: bUtilities },
+    ])).rejects.toMatchObject({ code: 'TENANT_ACCESS_DENIED' });
+    await expect(service.saveGlobalMatches(ctx(), rule, [
+      { tenantId: outsider, kind: 'account', sourceId: srcAccount, targetId: bUtilities },
+    ])).rejects.toMatchObject({ code: 'TENANT_NOT_IN_FIRM' });
+    await expect(service.saveGlobalMatches(ctx(), rule, [
+      { tenantId: tenantA, kind: 'account', sourceId: srcAccount, targetId: srcAccount },
+    ])).rejects.toMatchObject({ code: 'SOURCE_CLIENT' });
+    await expect(service.saveGlobalMatches(ctx(), rule, [
+      { tenantId: tenantB, kind: 'account', sourceId: srcAccount, targetId: bAsset },
+    ])).rejects.toMatchObject({ code: 'ACCOUNT_TYPE_MISMATCH' });
+    expect(await db.select().from(tenantFirmAccountMappings).where(eq(tenantFirmAccountMappings.firmId, firmId))).toHaveLength(0);
+  });
+});
