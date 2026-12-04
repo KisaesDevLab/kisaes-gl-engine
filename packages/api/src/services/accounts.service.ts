@@ -6,7 +6,7 @@ import { takeExpectedStamp, staleCondition, staleConflict, assertCurrentStamp, l
 import { rotateFeedEpochInTx } from './change-feed.service.js';
 import { eq, and, ilike, sql, count, inArray, asc, desc, type SQL } from 'drizzle-orm';
 import type { CreateAccountInput, UpdateAccountInput, AccountFilters, BulkUpdateAccountsInput, ImportAccountRow } from '@kis-books/shared';
-import { COA_TEMPLATES } from '@kis-books/shared';
+import { COA_TEMPLATES, standardTagsForTemplate } from '@kis-books/shared';
 import { db } from '../db/index.js';
 import { accounts } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
@@ -163,6 +163,11 @@ export async function update(tenantId: string, id: string, input: UpdateAccountI
   // The sensitive flag (U-33) changes only through setSensitive (Admin).
   delete sanitized['isSensitive'];
   delete sanitized['is_sensitive'];
+  // The standard tag comes only from the starter chart, and it describes an
+  // account of one type: a type change drops it (migration 0303).
+  delete sanitized['standardTag'];
+  delete sanitized['standard_tag'];
+  if (input.accountType && input.accountType !== existing.accountType) sanitized['standardTag'] = null;
 
   // Inventory accounts stay active and keep their type (U-156, S12): 409 ACCOUNT_IN_USE.
   if (input.isActive === false || (input.accountType && input.accountType !== existing.accountType)) {
@@ -329,6 +334,8 @@ export async function bulkUpdate(tenantId: string, input: BulkUpdateAccountsInpu
         .set({
           ...(u.name !== undefined ? { name: u.name } : {}),
           ...(u.accountType !== undefined ? { accountType: u.accountType } : {}),
+          // A standard tag (migration 0303) describes an account of one type.
+          ...(u.accountType !== undefined && u.accountType !== before.accountType ? { standardTag: null } : {}),
           ...(u.detailType !== undefined ? { detailType: u.detailType || null } : {}),
           // Card last 4 (U-92) belongs to credit card accounts only.
           ...(u.detailType !== undefined && u.detailType !== 'credit_card' && before.cardLast4 ? { cardLast4: null } : {}),
@@ -429,11 +436,14 @@ export async function seedFromTemplate(
     existingRows.map((r) => r.accountNumber).filter((n): n is string => !!n),
   );
 
+  // Standard tags by name and type, at most one account per tag (migration 0303).
+  const standardTags = standardTagsForTemplate(source);
   const values = source
+    .map((t, i) => ({ t, standardTag: standardTags[i] ?? null }))
     // Rows without an account number can't collide (NULLs are distinct in a
     // Postgres unique index), so they always seed.
-    .filter((t) => !t.accountNumber || !existingNumbers.has(t.accountNumber))
-    .map((t) => ({
+    .filter(({ t }) => !t.accountNumber || !existingNumbers.has(t.accountNumber))
+    .map(({ t, standardTag }) => ({
       tenantId,
       companyId: companyId || null,
       accountNumber: t.accountNumber,
@@ -442,6 +452,7 @@ export async function seedFromTemplate(
       detailType: t.detailType,
       isSystem: t.isSystem,
       systemTag: t.systemTag,
+      standardTag,
     }));
 
   if (values.length === 0) return;
@@ -497,7 +508,7 @@ export async function importFromCsv(
   )];
   const existing = numbers.length
     ? await db
-        .select({ id: accounts.id, accountNumber: accounts.accountNumber, isSystem: accounts.isSystem })
+        .select({ id: accounts.id, accountNumber: accounts.accountNumber, isSystem: accounts.isSystem, accountType: accounts.accountType })
         .from(accounts)
         // A hidden account (U-33) is never overwritten: its number reports
         // as taken (the insert below conflicts and skips).
@@ -535,7 +546,8 @@ export async function importFromCsv(
         }
         await tx
           .update(accounts)
-          .set({ name, accountType: row.accountType, detailType, updatedAt: new Date() })
+          .set({ name, accountType: row.accountType, detailType, updatedAt: new Date(),
+            ...(row.accountType !== match.accountType ? { standardTag: null } : {}) })
           .where(and(eq(accounts.tenantId, tenantId), eq(accounts.id, match.id)));
         updated++;
         continue;

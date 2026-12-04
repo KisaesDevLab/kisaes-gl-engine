@@ -200,11 +200,13 @@ function rank<T extends { id: string; name: string; accountNumber: string | null
     .map((x) => ({ id: x.r.id, name: x.r.name, accountNumber: x.r.accountNumber, percent: Math.round(x.score * 100) }));
 }
 
-async function clientTargets(firmId: string, tenantId: string, sources: MatchSource[], tagById: Map<string, string | null>): Promise<MatchClientTarget[]> {
+interface SourceTags { systemTag: string | null; standardTag: string | null }
+
+async function clientTargets(firmId: string, tenantId: string, sources: MatchSource[], tagById: Map<string, SourceTags>): Promise<MatchClientTarget[]> {
   const needAccounts = sources.some((s) => s.kind === 'account');
   const needVendors = sources.some((s) => s.kind === 'vendor');
   const [accs, vens, accMaps, venMaps] = await Promise.all([
-    needAccounts ? db.select({ id: accounts.id, name: accounts.name, accountNumber: accounts.accountNumber, accountType: accounts.accountType, systemTag: accounts.systemTag })
+    needAccounts ? db.select({ id: accounts.id, name: accounts.name, accountNumber: accounts.accountNumber, accountType: accounts.accountType, systemTag: accounts.systemTag, standardTag: accounts.standardTag })
       .from(accounts).where(and(eq(accounts.tenantId, tenantId), eq(accounts.isActive, true))).orderBy(asc(accounts.accountNumber)) : Promise.resolve([]),
     needVendors ? db.select({ id: contacts.id, displayName: contacts.displayName })
       .from(contacts).where(and(eq(contacts.tenantId, tenantId), eq(contacts.isActive, true), inArray(contacts.contactType, ['vendor', 'both']))) : Promise.resolve([]),
@@ -219,8 +221,13 @@ async function clientTargets(firmId: string, tenantId: string, sources: MatchSou
     if (s.kind === 'account') {
       const sameType = accs.filter((a) => a.accountType === s.accountType).map((a) => ({ id: a.id, name: a.name, accountNumber: a.accountNumber ?? null }));
       const mapped = accMaps.find((m) => m.sourceId === s.sourceId && activeAcc.has(m.id));
-      const tag = tagById.get(s.sourceId) ?? null;
-      const tagged = tag ? accs.find((a) => a.systemTag === tag) : undefined;
+      // The resolver's order: system tag, then a standard tag held by exactly
+      // one active account of the same type.
+      const tags = tagById.get(s.sourceId);
+      const bySystem = tags?.systemTag ? accs.find((a) => a.systemTag === tags.systemTag) : undefined;
+      const byStandard = !tags?.systemTag && tags?.standardTag
+        ? accs.filter((a) => a.standardTag === tags.standardTag && a.accountType === s.accountType) : [];
+      const tagged = bySystem ?? (byStandard.length === 1 ? byStandard[0] : undefined);
       const mappedTo = mapped ? accs.find((a) => a.id === mapped.id) : undefined;
       const current: MatchCurrent = mappedTo ? { via: 'mapping', id: mappedTo.id, name: mappedTo.name }
         : tagged ? { via: 'tag', id: tagged.id, name: tagged.name } : { via: 'none' };
@@ -251,11 +258,11 @@ export async function previewGlobalMatches(
   const firmId = assertFirmAdmin(ctx);
   assertRuleTier(rule);
   const sources = await loadSources(rule, input.targets);
-  const tagById = new Map<string, string | null>();
+  const tagById = new Map<string, SourceTags>();
   if (sources.some((s) => s.kind === 'account')) {
-    const rows = await db.select({ id: accounts.id, systemTag: accounts.systemTag }).from(accounts)
+    const rows = await db.select({ id: accounts.id, systemTag: accounts.systemTag, standardTag: accounts.standardTag }).from(accounts)
       .where(inArray(accounts.id, sources.filter((s) => s.kind === 'account').map((s) => s.sourceId)));
-    for (const r of rows) tagById.set(r.id, r.systemTag ?? null);
+    for (const r of rows) tagById.set(r.id, { systemTag: r.systemTag ?? null, standardTag: r.standardTag ?? null });
   }
   const { rows, total } = await listMatchClients(ctx.userId, firmId, sourceTenants(sources, ctx.tenantId), input.limit, input.offset);
   const clients: MatchClient[] = [];

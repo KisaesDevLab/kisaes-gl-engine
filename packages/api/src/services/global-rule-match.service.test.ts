@@ -22,6 +22,7 @@ import * as authService from './auth.service.js';
 import * as service from './global-rule-match.service.js';
 import { getMappingOptions } from './client-rules-overview.service.js';
 import { newCaches, resolveActionsForTenant } from './rule-symbol-resolution.service.js';
+import * as accountsService from './accounts.service.js';
 
 let tenantA = '';
 let tenantB = '';
@@ -242,5 +243,67 @@ describe('saveGlobalMatches', () => {
     ])).rejects.toMatchObject({ code: 'CONTACT_NOT_IN_TENANT' });
     expect(await db.select().from(tenantFirmContactMappings).where(eq(tenantFirmContactMappings.firmId, firmId))).toHaveLength(0);
     expect(await db.select().from(tenantFirmAccountMappings).where(eq(tenantFirmAccountMappings.firmId, firmId))).toHaveLength(0);
+  });
+});
+
+// Standard tags (migration 0303): a chart seeded from a template tags its
+// everyday accounts, so a rule written on A's starter "Utilities" finds B's
+// starter "Utilities" with no mapping.
+describe('standard account tags', () => {
+  const seeded = async (tenantId: string, name: string) => {
+    const [row] = await db.select().from(accounts).where(and(eq(accounts.tenantId, tenantId), eq(accounts.name, name)));
+    return row!;
+  };
+  const ruleOn = async (accountId: string) => {
+    const [r] = await db.insert(conditionalRules).values({
+      tenantId: tenantA, scope: 'tenant_firm', ownerFirmId: firmId, name: 'Power → Utilities', priority: 100,
+      conditions: { type: 'leaf', field: 'descriptor', operator: 'contains', value: 'POWER' },
+      actions: [{ type: 'set_account', accountId }], active: true,
+    }).returning();
+    return r as unknown as ConditionalRule;
+  };
+
+  it("a new client's chart tags its everyday accounts, and not its system accounts", async () => {
+    expect((await seeded(tenantA, 'Utilities')).standardTag).toBe('utilities');
+    expect((await seeded(tenantA, 'Office Supplies')).standardTag).toBe('office_supplies');
+    const system = await db.select().from(accounts).where(and(eq(accounts.tenantId, tenantA), eq(accounts.isSystem, true)));
+    expect(system.length).toBeGreaterThan(0);
+    expect(system.every((x) => x.standardTag === null)).toBe(true);
+    expect((await db.select().from(accounts).where(eq(accounts.id, srcAccount)))[0]!.standardTag).toBeNull(); // added by hand
+  });
+
+  it("the resolver and the preview find the other client's account by the tag; a mapping still wins", async () => {
+    const aUtil = await seeded(tenantA, 'Utilities');
+    const bUtil = await seeded(tenantB, 'Utilities');
+    const r = await ruleOn(aUtil.id);
+    const actions = r.actions as Action[];
+    expect(await resolveActionsForTenant(tenantB, actions, { scope: 'global_firm' })).toEqual([{ type: 'set_account', accountId: bUtil.id }]);
+    expect(await resolveActionsForTenant(tenantB, actions, { scope: 'global_firm', dryRun: true })).toEqual([{ type: 'set_account', accountId: bUtil.id }]);
+    const p = await service.previewGlobalMatches(ctx(), r, { limit: 25, offset: 0 });
+    expect(p.clients[0]!.targets[0]!.current).toEqual({ via: 'tag', id: bUtil.id, name: 'Utilities' });
+
+    await service.saveGlobalMatches(ctx(), r, [{ tenantId: tenantB, kind: 'account', sourceId: aUtil.id, targetId: bUtilities }]);
+    expect(await resolveActionsForTenant(tenantB, actions, { scope: 'global_firm' })).toEqual([{ type: 'set_account', accountId: bUtilities }]);
+  });
+
+  it('no match when two accounts hold the tag, or the only one is inactive', async () => {
+    const aUtil = await seeded(tenantA, 'Utilities');
+    const bUtil = await seeded(tenantB, 'Utilities');
+    const actions = (await ruleOn(aUtil.id)).actions as Action[];
+    await db.update(accounts).set({ standardTag: 'utilities' }).where(eq(accounts.id, bUtilities));
+    expect(await resolveActionsForTenant(tenantB, actions, { scope: 'global_firm' })).toEqual([]);
+    await db.update(accounts).set({ standardTag: null }).where(eq(accounts.id, bUtilities));
+    await db.update(accounts).set({ isActive: false }).where(eq(accounts.id, bUtil.id));
+    expect(await resolveActionsForTenant(tenantB, actions, { scope: 'global_firm' })).toEqual([]);
+  });
+
+  it("changing the account's type clears its tag; renaming keeps it; the tag cannot be set through an edit", async () => {
+    const util = await seeded(tenantB, 'Utilities');
+    await accountsService.update(tenantB, util.id, { name: 'Utilities - All' } as Parameters<typeof accountsService.update>[2]);
+    expect((await seeded(tenantB, 'Utilities - All')).standardTag).toBe('utilities');
+    await accountsService.update(tenantB, util.id, { standardTag: 'software' } as unknown as Parameters<typeof accountsService.update>[2]);
+    expect((await seeded(tenantB, 'Utilities - All')).standardTag).toBe('utilities');
+    await accountsService.update(tenantB, util.id, { accountType: 'other_expense', detailType: null } as unknown as Parameters<typeof accountsService.update>[2]);
+    expect((await seeded(tenantB, 'Utilities - All')).standardTag).toBeNull();
   });
 });

@@ -90,7 +90,8 @@
     "company_id",
     "card_last4",
     "is_sensitive",
-    "import_batch_id"
+    "import_batch_id",
+    "standard_tag"
   ],
   "contacts": [
     "id",
