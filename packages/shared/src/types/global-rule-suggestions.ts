@@ -41,6 +41,14 @@ export interface GlobalRuleSuggestion {
   referenceName: string;
   clientCount: number;
   lineCount: number;
+  /**
+   * Analysed clients where the proposed condition fires on posted lines but
+   * which code them differently (another account, or no clear majority). A
+   * Global rule would fire there too, so these need a look before creating it.
+   */
+  otherClients: number;
+  /** Posted lines at those clients the condition fires on. */
+  otherLines: number;
   clients: GlobalRuleSuggestionClient[];
 }
 

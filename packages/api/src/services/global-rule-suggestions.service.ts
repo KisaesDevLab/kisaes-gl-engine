@@ -197,7 +197,7 @@ function fires(cond: ConditionAST, ctx: ConditionalRuleContext): boolean {
 
 // ─── Evidence ─────────────────────────────────────────────────
 
-interface AccountInfo {
+export interface AccountInfo {
   id: string;
   name: string;
   accountNumber: string | null;
@@ -206,13 +206,15 @@ interface AccountInfo {
   standardTag: string | null;
 }
 
-interface EvidenceLine {
+export interface EvidenceLine {
   ctx: ConditionalRuleContext;
+  /** The descriptor, lower-cased once: `contains` is a lower-case substring test, so this prefilters exactly. */
+  lower: string;
   keys: string[];
   accountId: string;
 }
 
-interface ClientEvidence {
+export interface ClientEvidence {
   tenantId: string;
   tenantName: string;
   lines: EvidenceLine[];
@@ -241,16 +243,18 @@ async function loadEvidence(tenantId: string, tenantName: string, settings: Glob
   const bankTypes = sql.join(BANK_DETAIL_TYPES.map((t) => sql`${t}`), sql`, `);
   const [lineRows, accountRows, ruleRows] = await Promise.all([
     db.execute(sql`
-      SELECT f.description, f.original_description, f.amount::text AS amount, f.feed_date::text AS feed_date,
-             bc.account_id AS bank_account_id, jl.account_id AS coded_account_id
+      SELECT f.description, f.original_description, f.payee_name_on_check, f.amount::text AS amount,
+             f.feed_date::text AS feed_date, bc.account_id AS bank_account_id, jl.account_id AS coded_account_id
       FROM bank_feed_items f
       JOIN bank_connections bc ON bc.id = f.bank_connection_id AND bc.tenant_id = ${tenantId}
       JOIN transactions tx ON tx.id = f.matched_transaction_id AND tx.tenant_id = ${tenantId}
-      JOIN journal_lines jl ON jl.transaction_id = tx.id AND jl.tenant_id = ${tenantId} AND jl.id <> f.matched_journal_line_id
+      -- The coded line: the entry's line that is not the bank account's
+      -- (older rows have no matched_journal_line_id).
+      JOIN journal_lines jl ON jl.transaction_id = tx.id AND jl.tenant_id = ${tenantId}
+        AND jl.account_id <> bc.account_id AND jl.is_void_reversal = false
       JOIN accounts a ON a.id = jl.account_id AND a.tenant_id = ${tenantId}
       WHERE f.tenant_id = ${tenantId}
         AND f.status = 'categorized'
-        AND f.matched_journal_line_id IS NOT NULL
         AND f.suggested_rule_id IS NULL
         AND f.entry_voided_at IS NULL
         AND f.entry_changed_at IS NULL
@@ -261,7 +265,8 @@ async function loadEvidence(tenantId: string, tenantName: string, settings: Glob
         AND NOT (a.account_type = 'asset' AND a.detail_type IN (${bankTypes}))
         AND COALESCE(a.detail_type, '') <> 'credit_card'
         AND (SELECT count(*) FROM journal_lines j2
-             WHERE j2.transaction_id = tx.id AND j2.tenant_id = ${tenantId} AND j2.id <> f.matched_journal_line_id) = 1
+             WHERE j2.transaction_id = tx.id AND j2.tenant_id = ${tenantId}
+               AND j2.account_id <> bc.account_id AND j2.is_void_reversal = false) = 1
       ORDER BY f.feed_date DESC, f.id
       LIMIT ${SCAN_LIMIT + 1}`),
     db.select({
@@ -281,18 +286,22 @@ async function loadEvidence(tenantId: string, tenantName: string, settings: Glob
   for (const a of accountRows) if (!hidden.has(a.id)) accountMap.set(a.id, a);
 
   const raw = lineRows.rows as Array<{
-    description: string | null; original_description: string | null; amount: string; feed_date: string;
+    description: string | null; original_description: string | null; payee_name_on_check: string | null;
+    amount: string; feed_date: string;
     bank_account_id: string; coded_account_id: string;
   }>;
   const truncated = raw.length > SCAN_LIMIT;
   const lines: EvidenceLine[] = [];
   for (const r of raw.slice(0, SCAN_LIMIT)) {
     if (!accountMap.has(r.coded_account_id)) continue; // sensitive or inactive
+    // As the feed pipeline builds it: a check's payee (read off the image) is part of the descriptor.
     const ctx = contextFromFeedItem({
       description: r.description, originalDescription: r.original_description, amount: r.amount,
-      feedDate: r.feed_date, bankConnectionAccountId: r.bank_account_id,
+      feedDate: r.feed_date, bankConnectionAccountId: r.bank_account_id, payeeNameOnCheck: r.payee_name_on_check,
     });
-    lines.push({ ctx, keys: payeeKeys(String(ctx.descriptor ?? '')), accountId: r.coded_account_id });
+    const lower = String(ctx.descriptor ?? '').toLowerCase();
+    const keys = [...new Set([...payeeKeys(lower), ...(r.payee_name_on_check ? payeeKeys(r.payee_name_on_check) : [])])];
+    lines.push({ ctx, lower, keys, accountId: r.coded_account_id });
   }
 
   const rules: ClientEvidence['rules'] = [];
@@ -318,7 +327,7 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (t: T) => Promise<R
 
 // ─── Analysis ─────────────────────────────────────────────────
 
-interface Entry {
+export interface Entry {
   client: ClientEvidence;
   account: AccountInfo;
   matching: EvidenceLine[];
@@ -344,7 +353,7 @@ function tagOf(a: AccountInfo): Group['tag'] {
 /** One client's coding for a key, or null when it doesn't qualify. */
 function entryFor(client: ClientEvidence, key: string, settings: GlobalRuleSuggestionSettings): Entry | null {
   const cond: ConditionAST = { type: 'leaf', field: 'descriptor', operator: 'contains', value: key };
-  const matching = client.lines.filter((l) => fires(cond, l.ctx));
+  const matching = client.lines.filter((l) => l.lower.includes(key) && fires(cond, l.ctx));
   const counts = new Map<string, number>();
   for (const l of matching) counts.set(l.accountId, (counts.get(l.accountId) ?? 0) + 1);
   let top: string | null = null;
@@ -370,10 +379,21 @@ function entryFor(client: ClientEvidence, key: string, settings: GlobalRuleSugge
 
 function groupEntries(entries: Entry[], nameMatchPct: number): Group[] {
   const groups: Group[] = [];
-  // Tagged accounts first, then by evidence, so a group's reference is its strongest account.
-  const ordered = [...entries].sort((a, b) =>
-    Number(!!tagOf(b.account)) - Number(!!tagOf(a.account)) || b.agreeing - a.agreeing
-    || a.client.tenantName.localeCompare(b.client.tenantName));
+  // A group's reference must not depend on evidence counts, or its accountKey
+  // (and a dismissal of it) would shift between runs: tagged accounts first,
+  // then untagged names by how many clients use that name, then alphabetically.
+  const nameCount = new Map<string, number>();
+  for (const e of entries) {
+    const n = normalizeMatchText(e.account.name);
+    nameCount.set(n, (nameCount.get(n) ?? 0) + 1);
+  }
+  const ordered = [...entries].sort((a, b) => {
+    const ta = tagOf(a.account); const tb = tagOf(b.account);
+    if (!!ta !== !!tb) return ta ? -1 : 1;
+    const na = normalizeMatchText(a.account.name); const nb = normalizeMatchText(b.account.name);
+    return (nameCount.get(nb)! - nameCount.get(na)!) || na.localeCompare(nb)
+      || a.client.tenantName.localeCompare(b.client.tenantName) || a.client.tenantId.localeCompare(b.client.tenantId);
+  });
   for (const entry of ordered) {
     const a = entry.account;
     const tag = tagOf(a);
@@ -406,7 +426,7 @@ function groupEntries(entries: Entry[], nameMatchPct: number): Group[] {
   return groups;
 }
 
-function toSuggestion(key: string, g: Group): GlobalRuleSuggestion {
+function toSuggestion(key: string, g: Group, other: { clients: number; lines: number }): GlobalRuleSuggestion {
   const clients: GlobalRuleSuggestionClient[] = g.members.map(({ entry, matchedBy, namePercent }) => ({
     tenantId: entry.client.tenantId,
     tenantName: entry.client.tenantName,
@@ -431,28 +451,28 @@ function toSuggestion(key: string, g: Group): GlobalRuleSuggestion {
     referenceName: g.referenceName,
     clientCount: clients.length,
     lineCount: clients.reduce((n, c) => n + c.agreeingLines, 0),
+    otherClients: other.clients,
+    otherLines: other.lines,
     clients,
   };
 }
 
-/** Compute every suggestion for the firm (unpaged). Exported for tests. */
-export async function analyse(userId: string, firmId: string, settings: GlobalRuleSuggestionSettings): Promise<{
-  suggestions: GlobalRuleSuggestion[]; clientsAnalysed: number; truncated: boolean; dismissedCount: number;
-}> {
-  const clients = await analysableClients(userId, firmId);
-  const evidence = await mapLimit(clients, CONCURRENCY, (c) => loadEvidence(c.tenantId, c.tenantName, settings));
+export interface GlobalRuleForAnalysis { cond: ConditionAST; texts: string[] }
 
-  const [globalRows, dismissedRows] = await Promise.all([
-    db.select({ conditions: conditionalRules.conditions })
-      .from(conditionalRules)
-      .where(and(eq(conditionalRules.ownerFirmId, firmId), eq(conditionalRules.scope, 'global_firm'), eq(conditionalRules.active, true))),
-    db.select({ keyText: firmRuleSuggestionDismissals.keyText, accountKey: firmRuleSuggestionDismissals.accountKey })
-      .from(firmRuleSuggestionDismissals)
-      .where(eq(firmRuleSuggestionDismissals.firmId, firmId)),
-  ]);
-  const globals = globalRows.map((r) => ({ cond: r.conditions as ConditionAST, texts: descriptorTexts(r.conditions) }));
-  const dismissed = new Set(dismissedRows.map((d) => `${d.keyText}|${d.accountKey}`));
+/** Keys tested between yields to the event loop, so a large firm's analysis doesn't stall other requests. */
+const KEYS_PER_YIELD = 20;
 
+/**
+ * Every suggestion from loaded evidence (unpaged, dismissed ones included).
+ * Reads nothing; exported for tests and timing (about 5 s for 50 clients of
+ * 3,000 lines each with 300 payees shared by every client, yielding
+ * throughout).
+ */
+export async function suggestFromEvidence(
+  evidence: ClientEvidence[],
+  globals: GlobalRuleForAnalysis[],
+  settings: GlobalRuleSuggestionSettings,
+): Promise<GlobalRuleSuggestion[]> {
   // Keys seen at enough clients (in their own lines or rules) to be worth testing.
   const keyClients = new Map<string, Set<string>>();
   for (const c of evidence) {
@@ -466,37 +486,75 @@ export async function analyse(userId: string, firmId: string, settings: GlobalRu
     }
   }
 
-  let dismissedCount = 0;
   const found: GlobalRuleSuggestion[] = [];
+  let tested = 0;
   for (const [key, seenAt] of keyClients) {
     if (seenAt.size < settings.minClients) continue;
+    if (++tested % KEYS_PER_YIELD === 0) await new Promise<void>((resolve) => setImmediate(resolve));
     if (globals.some((g) => g.texts.some((t) => textOverlapsKey(t, key)))) continue;
-    const entries = evidence.map((c) => entryFor(c, key, settings)).filter((e): e is Entry => e !== null);
+    const cond: ConditionAST = { type: 'leaf', field: 'descriptor', operator: 'contains', value: key };
+    const entries: Entry[] = [];
+    // Clients where the condition fires on posted lines, with how many.
+    const firing = new Map<string, number>();
+    for (const c of evidence) {
+      const e = entryFor(c, key, settings);
+      if (e) entries.push(e);
+      const n = e ? e.matching.length : c.lines.filter((l) => l.lower.includes(key) && fires(cond, l.ctx)).length;
+      if (n > 0) firing.set(c.tenantId, n);
+    }
     if (entries.length < settings.minClients) continue;
     for (const g of groupEntries(entries, settings.nameMatchPct)) {
       if (g.members.length < settings.minClients) continue;
       const lines = g.members.flatMap((m) => m.entry.matching);
       const caught = lines.filter((l) => globals.some((gr) => fires(gr.cond, l.ctx))).length;
       if (lines.length && caught * 2 >= lines.length) continue;
-      found.push(toSuggestion(key, g));
+      const inGroup = new Set(g.members.map((m) => m.entry.client.tenantId));
+      let otherClients = 0; let otherLines = 0;
+      for (const [tid, n] of firing) if (!inGroup.has(tid)) { otherClients++; otherLines += n; }
+      found.push(toSuggestion(key, g, { clients: otherClients, lines: otherLines }));
     }
   }
 
-  // The same account under a key and a longer key: keep the one more clients
-  // share, and the longer (narrower) one when they tie. Dismissals apply after
-  // this, so hiding a suggestion doesn't bring back its shorter key.
+  // The same account under a key and a longer key (the same payee, more
+  // narrowly): keep the longer one, unless the shorter one adds clients
+  // without adding clients that code it differently.
   const drop = new Set<GlobalRuleSuggestion>();
-  for (const a of found) {
-    for (const b of found) {
-      if (a === b || a.accountKey !== b.accountKey || !b.keyText.startsWith(`${a.keyText} `)) continue;
-      if (a.clientCount > b.clientCount) drop.add(b); else drop.add(a);
+  for (const short of found) {
+    for (const long of found) {
+      if (short === long || short.accountKey !== long.accountKey || !long.keyText.startsWith(`${short.keyText} `)) continue;
+      if (short.clientCount > long.clientCount && short.otherClients <= long.otherClients) drop.add(long);
+      else drop.add(short);
     }
   }
-  const kept = found.filter((s) => !drop.has(s));
-  const suggestions = kept.filter((s) => !dismissed.has(s.id))
+  return found.filter((s) => !drop.has(s))
     .sort((a, b) => b.clientCount - a.clientCount || b.lineCount - a.lineCount || a.keyText.localeCompare(b.keyText) || a.accountKey.localeCompare(b.accountKey));
-  dismissedCount = kept.length - suggestions.length;
-  return { suggestions, clientsAnalysed: evidence.length, truncated: evidence.some((e) => e.truncated), dismissedCount };
+}
+
+/** Load the firm's evidence and compute its suggestions, dismissed ones left out. */
+export async function analyse(userId: string, firmId: string, settings: GlobalRuleSuggestionSettings): Promise<{
+  suggestions: GlobalRuleSuggestion[]; clientsAnalysed: number; truncated: boolean; dismissedCount: number;
+}> {
+  const clients = await analysableClients(userId, firmId);
+  const evidence = await mapLimit(clients, CONCURRENCY, (c) => loadEvidence(c.tenantId, c.tenantName, settings));
+  const [globalRows, dismissedRows] = await Promise.all([
+    db.select({ conditions: conditionalRules.conditions })
+      .from(conditionalRules)
+      .where(and(eq(conditionalRules.ownerFirmId, firmId), eq(conditionalRules.scope, 'global_firm'), eq(conditionalRules.active, true))),
+    db.select({ keyText: firmRuleSuggestionDismissals.keyText, accountKey: firmRuleSuggestionDismissals.accountKey })
+      .from(firmRuleSuggestionDismissals)
+      .where(eq(firmRuleSuggestionDismissals.firmId, firmId)),
+  ]);
+  const globals = globalRows.map((r) => ({ cond: r.conditions as ConditionAST, texts: descriptorTexts(r.conditions) }));
+  const dismissed = new Set(dismissedRows.map((d) => `${d.keyText}|${d.accountKey}`));
+  // Dismissals apply after the key merge, so hiding one doesn't bring back its shorter key.
+  const all = await suggestFromEvidence(evidence, globals, settings);
+  const suggestions = all.filter((s) => !dismissed.has(s.id));
+  return {
+    suggestions,
+    clientsAnalysed: evidence.length,
+    truncated: evidence.some((e) => e.truncated),
+    dismissedCount: all.length - suggestions.length,
+  };
 }
 
 export async function list(

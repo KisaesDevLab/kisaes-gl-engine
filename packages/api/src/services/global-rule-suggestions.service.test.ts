@@ -15,6 +15,8 @@ import {
 } from '../db/schema/index.js';
 import * as authService from './auth.service.js';
 import * as service from './global-rule-suggestions.service.js';
+import { contextFromFeedItem } from './conditional-rules-engine.service.js';
+import * as bankFeedService from './bank-feed.service.js';
 
 const uniq = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -81,7 +83,7 @@ async function utilitiesOf(tenantId: string) {
   return row!.id;
 }
 
-interface PostOpts { date?: string; split?: string; ruleId?: string; voided?: boolean; txnType?: string }
+interface PostOpts { date?: string; split?: string; ruleId?: string; voided?: boolean; txnType?: string; payee?: string; noBankLine?: boolean }
 
 /** A bank line a person categorized: money out from the client's checking to `codedAccount`. */
 async function post(tenantId: string, text: string, amount: string, codedAccount: string, opts: PostOpts = {}) {
@@ -100,7 +102,8 @@ async function post(tenantId: string, text: string, amount: string, codedAccount
   await db.insert(bankFeedItems).values({
     tenantId, bankConnectionId: connection.get(tenantId)!, feedDate: date, amount,
     description: text, originalDescription: text, status: 'categorized',
-    matchedTransactionId: tx!.id, matchedJournalLineId: bankLine!.id,
+    matchedTransactionId: tx!.id, matchedJournalLineId: opts.noBankLine ? null : bankLine!.id,
+    ...(opts.payee ? { payeeNameOnCheck: opts.payee } : {}),
     ...(opts.ruleId ? { suggestedRuleId: opts.ruleId, suggestedRuleKind: 'conditional' } : {}),
     ...(opts.voided ? { entryVoidedAt: new Date() } : {}),
   });
@@ -303,11 +306,96 @@ describe('analyse', () => {
     expect(audits.map((x) => x.action).sort()).toEqual(['create', 'delete']);
   });
 
+  it('reads lines imported and categorized through the bank feed', async () => {
+    for (const t of clients.slice(0, 5)) {
+      const csv = ['Date,Description,Amount', ...CITY_POWER.map((f, i) => `2026-11-0${i + 1},${f(2000 + i)},${130 + i}.25`)].join('\n');
+      await bankFeedService.importFromCsv(t, connection.get(t)!, csv, { date: 0, description: 1, amount: 2 });
+      const items = await db.select({ id: bankFeedItems.id }).from(bankFeedItems).where(eq(bankFeedItems.tenantId, t));
+      expect(items).toHaveLength(3);
+      const util = await utilitiesOf(t);
+      for (const it of items) await bankFeedService.categorize(t, it.id, { accountId: util }, userId);
+    }
+    const [s] = (await service.analyse(userId, firmId, settings({ months: 36 }))).suggestions;
+    expect(s).toMatchObject({ keyText: 'city power & light', clientCount: 5, lineCount: 15 });
+  });
+
+  it('reports clients where the condition fires but the coding differs', async () => {
+    for (const t of clients.slice(0, 5)) await cityPowerAt(t);
+    const office = await addAccount(clients[5]!, 'Office Expense');
+    for (let i = 0; i < 3; i++) await post(clients[5]!, CITY_POWER[i]!(i), '60.00', office);
+    const [s] = (await service.analyse(userId, firmId, settings())).suggestions;
+    expect(s).toMatchObject({ keyText: 'city power & light', clientCount: 5, otherClients: 1, otherLines: 3 });
+  });
+
+  it('keeps the narrower key when a broader one only adds clients that code it differently', async () => {
+    for (const t of clients.slice(0, 5)) await cityPowerAt(t);
+    // A also pays CITY PARKING to Office Expense: "city" fires there at 60%, so A dissents on "city".
+    const office = await addAccount(clients[0]!, 'Office Expense');
+    await post(clients[0]!, 'CITY PARKING GARAGE 1', '12.00', office);
+    await post(clients[0]!, 'CITY PARKING GARAGE 2', '12.00', office);
+    // F codes CITY WATER to Utilities: "city" gains F.
+    const fUtil = await utilitiesOf(clients[5]!);
+    for (let i = 0; i < 3; i++) await post(clients[5]!, `CITY WATER DEPT ${i}`, '40.00', fUtil);
+    const keys = (await service.analyse(userId, firmId, settings())).suggestions.map((x) => x.keyText);
+    expect(keys).toEqual(['city power & light']);
+  });
+
+  it("matches a check by the payee read off it, and reads rows with no recorded bank line", async () => {
+    for (const t of clients.slice(0, 5)) {
+      const util = await utilitiesOf(t);
+      await post(t, 'CHECK 3301', '80.00', util, { payee: 'Granite Water Co' });
+      await post(t, 'CHECK 3302', '80.00', util, { payee: 'Granite Water Co' });
+      await post(t, 'GRANITE WATER CO AUTOPAY', '80.00', util, { noBankLine: true });
+    }
+    const [s] = (await service.analyse(userId, firmId, settings())).suggestions;
+    expect(s).toMatchObject({ keyText: 'granite water', clientCount: 5, lineCount: 15 });
+  });
+
+  it('a dismissed name group stays dismissed when the evidence changes', async () => {
+    const names = ['Software Subscriptions', 'Software Subscription', 'Software subscriptions', 'Subscriptions - Software', 'Software Subscriptions Exp'];
+    const accts: string[] = [];
+    for (const [i, t] of clients.slice(0, 5).entries()) {
+      accts.push(await addAccount(t, names[i]!));
+      for (let n = 0; n < 3; n++) await post(t, `ZOOMCAST VIDEO MONTHLY ${n}`, '29.99', accts[i]!);
+    }
+    const [s] = (await service.analyse(userId, firmId, settings())).suggestions;
+    await service.dismiss(firmId, { keyText: s!.keyText, accountKey: s!.accountKey }, userId);
+    // More lines at the client with the odd name do not move the group's reference.
+    for (let n = 0; n < 9; n++) await post(clients[4]!, `ZOOMCAST VIDEO MONTHLY ${n + 10}`, '29.99', accts[4]!);
+    expect((await service.analyse(userId, firmId, settings())).suggestions).toEqual([]);
+  });
+
   it('list pages the suggestions and says who may edit', async () => {
     for (const t of clients.slice(0, 5)) await cityPowerAt(t);
     const admin = await service.list(ctx('firm_admin'), { limit: 25, offset: 0 });
     expect(admin).toMatchObject({ canEdit: true, total: 1, settingsSaved: false, clientsAnalysed: 6 });
     const staff = await service.list(ctx('firm_staff'), { limit: 25, offset: 1 });
     expect(staff).toMatchObject({ canEdit: false, total: 1, suggestions: [] });
+  });
+});
+
+describe('suggestFromEvidence timing', () => {
+  it('handles 50 clients with 3,000 lines each', async () => {
+    const payees = Array.from({ length: 300 }, (_, i) => `VENDOR${String.fromCharCode(65 + (i % 26))}${String.fromCharCode(65 + Math.floor(i / 26))} SUPPLY ${['WEB PMT', 'ACH', 'POS'][i % 3]}`);
+    const evidence: service.ClientEvidence[] = Array.from({ length: 50 }, (_, c) => {
+      const accountsMap = new Map<string, service.AccountInfo>();
+      for (let a = 0; a < 20; a++) {
+        accountsMap.set(`acct-${c}-${a}`, { id: `acct-${c}-${a}`, name: `Expense ${a}`, accountNumber: null, accountType: 'expense', systemTag: null, standardTag: a < 10 ? `tag${a}` : null });
+      }
+      const lines: service.EvidenceLine[] = Array.from({ length: 3_000 }, (_, i) => {
+        const pi = (i * 13 + c) % payees.length;
+        const p = payees[pi]!;
+        const text = `${p} ${1000 + i}`;
+        const ctx = contextFromFeedItem({ description: text, originalDescription: text, amount: '25.00', feedDate: '2026-11-01', bankConnectionAccountId: 'bank' });
+        return { ctx, lower: text.toLowerCase(), keys: service.payeeKeys(text), accountId: `acct-${c}-${pi % 20}` };
+      });
+      return { tenantId: `t${c}`, tenantName: `Client ${c}`, lines, accounts: accountsMap, rules: [], truncated: false };
+    });
+    const t0 = performance.now();
+    const out = await service.suggestFromEvidence(evidence, [], settings());
+    const ms = performance.now() - t0;
+    console.info(`suggestFromEvidence: 50 x 3,000 lines in ${ms.toFixed(0)} ms, ${out.length} suggestions`);
+    expect(out.length).toBeGreaterThan(100); // the grouping path runs, not only the key scan
+    expect(ms).toBeLessThan(20_000);
   });
 });
