@@ -371,6 +371,14 @@ describe('analyse', () => {
     expect(admin).toMatchObject({ canEdit: true, total: 1, settingsSaved: false, clientsAnalysed: 6 });
     const staff = await service.list(ctx('firm_staff'), { limit: 25, offset: 1 });
     expect(staff).toMatchObject({ canEdit: false, total: 1, suggestions: [] });
+    // A firm the system administrator manages: its writes need a super admin.
+    await db.update(firms).set({ superAdminManaged: true }).where(eq(firms.id, firmId));
+    try {
+      expect((await service.list(ctx('firm_admin'), { limit: 1, offset: 0 })).canEdit).toBe(false);
+      expect((await service.list({ ...ctx('firm_admin'), isSuperAdmin: true }, { limit: 1, offset: 0 })).canEdit).toBe(true);
+    } finally {
+      await db.update(firms).set({ superAdminManaged: false }).where(eq(firms.id, firmId));
+    }
   });
 });
 

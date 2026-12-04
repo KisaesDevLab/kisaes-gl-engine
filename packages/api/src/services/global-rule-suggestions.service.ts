@@ -47,7 +47,7 @@ import {
   type GlobalRuleSuggestionsResponse,
 } from '@kis-books/shared';
 import { db } from '../db/index.js';
-import { accounts, conditionalRules, firmRuleSuggestionDismissals, firmRuleSuggestionSettings } from '../db/schema/index.js';
+import { accounts, conditionalRules, firmRuleSuggestionDismissals, firmRuleSuggestionSettings, firms } from '../db/schema/index.js';
 import { auditLog } from '../middleware/audit.js';
 import { matchScore, normalizeMatchText } from '../utils/fuzzy-match.js';
 import { contextFromFeedItem, evaluateCondition } from './conditional-rules-engine.service.js';
@@ -558,15 +558,22 @@ export async function analyse(userId: string, firmId: string, settings: GlobalRu
 }
 
 export async function list(
-  ctx: { userId: string; firmId: string; firmRole: string | null },
+  ctx: { userId: string; firmId: string; firmRole: string | null; isSuperAdmin?: boolean },
   query: GlobalRuleSuggestionsQuery,
 ): Promise<GlobalRuleSuggestionsResponse> {
   const { settings, saved } = await getSettings(ctx.firmId);
+  // The same test as requireFirmAdmin, which guards the writes: on a firm the
+  // system administrator manages, only a super admin may change them.
+  let canEdit = ctx.firmRole === 'firm_admin';
+  if (canEdit && !ctx.isSuperAdmin) {
+    const [firm] = await db.select({ managed: firms.superAdminManaged }).from(firms).where(eq(firms.id, ctx.firmId)).limit(1);
+    canEdit = !firm?.managed;
+  }
   const out = await analyse(ctx.userId, ctx.firmId, settings);
   return {
     settings,
     settingsSaved: saved,
-    canEdit: ctx.firmRole === 'firm_admin',
+    canEdit,
     clientsAnalysed: out.clientsAnalysed,
     truncated: out.truncated,
     dismissedCount: out.dismissedCount,

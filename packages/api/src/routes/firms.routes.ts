@@ -115,7 +115,7 @@ firmsRouter.get('/:firmId/rule-suggestions', requireFirmStaff, async (req, res) 
   const { globalRuleSuggestionsQuerySchema } = await import('@kis-books/shared');
   const query = globalRuleSuggestionsQuerySchema.parse(req.query);
   const svc = await import('../services/global-rule-suggestions.service.js');
-  res.json(await svc.list({ userId: req.userId, firmId: req.firmId!, firmRole: req.firmRole ?? null }, query));
+  res.json(await svc.list({ userId: req.userId, firmId: req.firmId!, firmRole: req.firmRole ?? null, isSuperAdmin: !!req.isSuperAdmin }, query));
 });
 
 firmsRouter.put('/:firmId/rule-suggestions/settings', requireFirmAdmin, async (req, res) => {
