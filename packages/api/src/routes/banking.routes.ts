@@ -882,9 +882,10 @@ bankingRouter.post('/feed/import', upload.single('file'), async (req, res) => {
 
   // Cleansing + categorization pipelines are handled inside the service;
   // `cleansing` (additive) reports whether the AI cleanup step degraded.
-  // `repeatedFitids` (OFX only, additive): bank ids that more than one row in
-  // the file carried; every such row was imported, so the user should check
-  // them for a bank-side double listing.
+  // `repeatedFitids` (OFX only, additive): bank ids that more than one
+  // different line carried, in this file or against an earlier import; every
+  // such line was imported, so the user should check them for a bank-side
+  // double listing.
   const repeatedFitids: string[] = ofxResult?.repeatedFitids ?? [];
   res.status(201).json({
     imported: result.items.length, items: result.items, cleansing: result.cleansing,
@@ -892,7 +893,7 @@ bankingRouter.post('/feed/import', upload.single('file'), async (req, res) => {
     // Only when this import added lines: a re-import of the same file adds
     // none, and "all lines were imported" would be untrue.
     ...(repeatedFitids.length > 0 && result.items.length > 0 ? {
-      warning: `${repeatedFitids.length === 1 ? 'One bank transaction id was' : `${repeatedFitids.length} bank transaction ids were`} used by more than one line in this file (${repeatedFitids.slice(0, 5).join(', ')}${repeatedFitids.length > 5 ? ', ...' : ''}). All lines were imported; check them for a line the bank listed twice.`,
+      warning: `${repeatedFitids.length === 1 ? 'One bank transaction id was' : `${repeatedFitids.length} bank transaction ids were`} also used by a different line, in this file or an earlier import (${repeatedFitids.slice(0, 5).join(', ')}${repeatedFitids.length > 5 ? ', ...' : ''}). Those lines were imported too; check them for a line the bank listed twice.`,
     } : {}),
   });
 });
