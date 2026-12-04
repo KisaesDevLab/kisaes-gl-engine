@@ -334,6 +334,8 @@ export async function bulkUpdate(tenantId: string, input: BulkUpdateAccountsInpu
         .set({
           ...(u.name !== undefined ? { name: u.name } : {}),
           ...(u.accountType !== undefined ? { accountType: u.accountType } : {}),
+          // A standard tag (migration 0303) describes an account of one type.
+          ...(u.accountType !== undefined && u.accountType !== before.accountType ? { standardTag: null } : {}),
           ...(u.detailType !== undefined ? { detailType: u.detailType || null } : {}),
           // Card last 4 (U-92) belongs to credit card accounts only.
           ...(u.detailType !== undefined && u.detailType !== 'credit_card' && before.cardLast4 ? { cardLast4: null } : {}),
