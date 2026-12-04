@@ -2654,6 +2654,10 @@ export async function importFromOfx(tenantId: string, bankConnectionId: string, 
   // this connection already imported it. A FITID is unique per bank
   // account, not per tenant: another account's transaction with the same
   // FITID is not a duplicate (U-163, migration 0262).
+  // Only an id this file itself repeats is treated as unreliable across
+  // files too; a bank with real FITIDs that re-sends a line with a revised
+  // description or date is still a duplicate, as before.
+  const repeatedInFile = new Set(repeatedFitids);
   const dedupedOfx = [];
   for (const candidate of firstOccurrences) {
     let item = candidate;
@@ -2665,15 +2669,16 @@ export async function importFromOfx(tenantId: string, bankConnectionId: string, 
           eq(bankFeedItems.providerTransactionId, item.providerTransactionId),
         ),
       });
-      // The same FITID on the same line (date, amount, description) is a
-      // line already imported. The same FITID on a different line is a bank
-      // reusing ids across files (FITID 0 on every line): import it without
-      // the FITID, deduplicated like any line without one, and report it.
+      // A stored line with this FITID is the same line, so skip it, unless
+      // this file repeats the id (a bank sending FITID 0 on every line) and
+      // the stored line differs in date, amount or description: then it is
+      // another transaction, imported without the FITID (deduplicated like
+      // any line without one) and reported.
       if (existing) {
         const sameLine = existing.feedDate === item.feedDate
           && Number(existing.amount) === Number(item.amount)
           && existing.originalDescription === item.originalDescription;
-        if (sameLine) continue;
+        if (sameLine || !repeatedInFile.has(item.providerTransactionId)) continue;
         repeatedFitids.add(item.providerTransactionId);
         item = { ...item, providerTransactionId: null };
       }
