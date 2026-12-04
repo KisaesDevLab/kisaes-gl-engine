@@ -852,13 +852,23 @@ bankingRouter.post('/feed/import', upload.single('file'), async (req, res) => {
     end: typeof endDate === 'string' && endDate ? endDate : null,
   };
 
-  const result = (ext.endsWith('.ofx') || ext.endsWith('.qfx'))
-    ? await bankFeedService.importFromOfx(req.tenantId, conn.id, content, dateRange)
-    : await bankFeedService.importFromCsv(req.tenantId, conn.id, content, parsedMapping, dateRange);
+  const isOfx = ext.endsWith('.ofx') || ext.endsWith('.qfx');
+  const ofxResult = isOfx ? await bankFeedService.importFromOfx(req.tenantId, conn.id, content, dateRange) : null;
+  const result = ofxResult ?? await bankFeedService.importFromCsv(req.tenantId, conn.id, content, parsedMapping, dateRange);
 
   // Cleansing + categorization pipelines are handled inside the service;
   // `cleansing` (additive) reports whether the AI cleanup step degraded.
-  res.status(201).json({ imported: result.items.length, items: result.items, cleansing: result.cleansing });
+  // `repeatedFitids` (OFX only, additive): bank ids that more than one row in
+  // the file carried; every such row was imported, so the user should check
+  // them for a bank-side double listing.
+  const repeatedFitids: string[] = ofxResult?.repeatedFitids ?? [];
+  res.status(201).json({
+    imported: result.items.length, items: result.items, cleansing: result.cleansing,
+    repeatedFitids,
+    ...(repeatedFitids.length > 0 ? {
+      warning: `${repeatedFitids.length === 1 ? 'One bank transaction id was' : `${repeatedFitids.length} bank transaction ids were`} used by more than one line in this file (${repeatedFitids.slice(0, 5).join(', ')}${repeatedFitids.length > 5 ? ', ...' : ''}). All lines were imported; check them for a line the bank listed twice.`,
+    } : {}),
+  });
 });
 
 // ─── Bank file import batches (U-06, bank-import-batch-v1) ───────
