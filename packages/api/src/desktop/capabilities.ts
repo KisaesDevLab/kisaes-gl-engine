@@ -2128,6 +2128,13 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    */
   'whole-cent-postings-v1',
   /**
+   * MyBooks walkthrough 2026-12-04 (no migration). POST /banking/feed/import takes an optional multipart field moneyOut:
+   * "negative" (the file writes money out as a negative amount, as most banks do) flips each amount of the single amount
+   * column, since the feed stores money out positive; "positive" keeps them. Omitted keeps them, as before. Anything else
+   * is 400 VALIDATION_ERROR. A debit/credit column pair and OFX/QFX files are unchanged.
+   */
+  'bank-csv-sign-v1',
+  /**
    * ClientLedger checkpoint PR-A3 (no migration). (1) Once any compensation reversal is recorded for an action, a forward
    * step of it is 409 MCP_ACTION_MISMATCH {reason: 'compensating'} (at the gate and under the row lock in the posting
    * transaction); compensation calls still pass and a done step still answers MCP_STEP_DONE. (2) POST /mcp-actions/{id}/apply

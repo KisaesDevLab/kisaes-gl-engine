@@ -38,6 +38,8 @@ const EXPECTED_STEPS = [
   'track:sales_tax_backfill',
   'write:INSERT INTO audit_log (tenant_id, action',
   'track:sales_tax_liability_upgrade',
+  'write:INSERT INTO audit_log (tenant_id, action',
+  'track:percent_splits_normalize',
   'write:rewalkCompany',
   'track:inventory_rewalk',
 ];
