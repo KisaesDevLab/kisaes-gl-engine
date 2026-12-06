@@ -297,7 +297,7 @@ describe('import expected vs actual (Q-P32o)', () => {
     const imported = await runImport({ filePath: older, passphrase: PASS, callerUserId: callerId });
     tenants.push(imported.tenantId);
     const v = imported.verificationTotals;
-    expect(v.backfills.map((b) => b.name)).toEqual(['sales_tax_backfill', 'sales_tax_liability_upgrade']);
+    expect(v.backfills.map((b) => b.name)).toEqual(['sales_tax_backfill', 'sales_tax_liability_upgrade', 'percent_splits_normalize']);
     // The backfills post nothing on this company: the money is unchanged and still matches.
     expect(v.backfills.every((b) => b.fields.length === 0)).toBe(true);
     expect(v.matches).toBe(true);
