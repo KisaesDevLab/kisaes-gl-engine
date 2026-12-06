@@ -561,7 +561,8 @@ export async function runSafeDelete(input: SafeDeleteInput, caller: SafeDeleteCa
 
   await raiseFence(tenantId);
   let committed = false;
-  let marker: FileMarker | null = null;
+  // Assigned inside the transaction callback (no narrowing to null here).
+  let marker = null as FileMarker | null;
   const deletedRows: Record<string, number> = {};
   let accessRowsRemoved = 0;
   const deletedAt = new Date().toISOString();

@@ -171,7 +171,7 @@ beforeAll(async () => {
 }, 120_000);
 
 afterEach(() => {
-  for (const k of Object.keys(del?._deleteTestHooks ?? {})) delete (del._deleteTestHooks as Record<string, unknown>)[k];
+  for (const k of Object.keys(del?._deleteTestHooks ?? {})) delete (del._deleteTestHooks as unknown as Record<string, unknown>)[k];
 });
 
 afterAll(async () => {
