@@ -21,7 +21,9 @@ const golden = JSON.parse(readFileSync(fileURLToPath(new URL('../../../../shared
 
 describe('import digest canonical form (U-309)', () => {
   it('matches every golden vector, canonical string and SHA-256', () => {
-    expect(golden.cases.length).toBeGreaterThanOrEqual(5);
+    expect(golden.cases.length).toBeGreaterThanOrEqual(10);
+    // P35.1 review E-S8: a case per engine rule (A/R and A/P name fill, reconciled only on bank and card lines, Other Names, amounts).
+    expect(golden.cases.filter((c) => c.name.startsWith('rule: ')).length).toBe(5);
     for (const c of golden.cases) {
       const canonical = importDigestCanonical(c.txn);
       expect(canonical, c.name).toBe(c.canonical);

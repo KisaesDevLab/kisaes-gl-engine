@@ -44,7 +44,7 @@ import { auditLog, auditLogMany } from '../../middleware/audit.js';
 import {
   loadCreatedSets, findUndoBlockers, deleteBatchRows, beforeImages, takeCommitStamps, type CommitStamps, type UndoBlocker, type DeadLinks,
 } from './import-undo.service.js';
-import { runAsImportJob, setStaleImportSettler } from './import-fence.js';
+import { runAsImportJob, setStaleImportSettler, holdImportFenceExclusive } from './import-fence.js';
 import { IMPORT_STAGE_PART_MAX_BYTES } from '../../middleware/import-stage-body.js';
 import { assertScopeNotCommitted } from './import-external-ids.service.js';
 import { commitHistoricalPackage, packageFacts, assertTxnCap, checkPackageRows, latestToday } from './import-historical.service.js';
@@ -1318,6 +1318,8 @@ export async function runCommitJob(req: CommitRequest): Promise<Record<string, I
   let currentSession: string | null = null;
   const run = async () => db.transaction(async (tx) => {
     if (!(await tryCompanyImportLock(tx, companyId))) throw busy();
+    // P35.1 review E-M3: the fence key exclusive: postings under way finish first, later ones are refused.
+    await holdImportFenceExclusive(tx, companyId);
     const b = await loadBatch(tx, tenantId, companyId, batchId);
     const options = (b.options as BatchOptions | null) ?? {};
     const sessions = sortSessionsForCommit(await loadSessions(tx, batchId, true));
@@ -1572,6 +1574,8 @@ export async function runUndoJob(req: CommitRequest): Promise<void> {
   const jobCtx = jobLockContext(req);
   const run = () => db.transaction(async (tx) => {
     if (!(await tryCompanyImportLock(tx, companyId))) throw busy();
+    // P35.1 review E-M3: as the commit job.
+    await holdImportFenceExclusive(tx, companyId);
     const b = await loadBatch(tx, tenantId, companyId, batchId, true);
     const prior = (b.priorValues as BatchPriorValues | null) ?? {};
     setProgress(batchId, 'checking', 0, 3);

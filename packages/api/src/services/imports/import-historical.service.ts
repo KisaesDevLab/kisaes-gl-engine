@@ -258,9 +258,13 @@ export async function checkPackageRows(
   const vals = await ex.execute(sql`WITH c AS (${partRowsSql(sessionId, 'controls')})
     SELECT seq, idx, n, v FROM c WHERE v->>'kind' = 'inventory_valuation' AND v->>'asOf' = ${lastDate} ORDER BY n`);
   const valRows = vals.rows as unknown as PartRow[];
+  const valued = new Set<string>();
   for (const c of valRows) {
     const key = String(c.v['key']);
     const at = rowAt('controls', c, key);
+    // Two valuations of one item at the last date would post its opening stock twice (P35.1 review, found with E-S6).
+    if (valued.has(key)) throw rowError(422, 'IMPORT_DUPLICATE_SOURCE_ID', 'Two valuation rows of the package name the same item at its last date.', at, { field: 'key' });
+    valued.add(key);
     if (!partIds.has(key)) {
       throw rowError(422, 'IMPORT_ITEM_NOT_INVENTORY', 'A valuation row names an item that is not an inventory part of the package.', at, { field: 'key' });
     }
