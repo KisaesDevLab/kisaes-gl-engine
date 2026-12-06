@@ -239,15 +239,19 @@ describe('imports review fixes B (imports-review-fixes-v3)', () => {
   });
 
   it('E-S5: editing an imported payment is not CREDIT_IN_USE; a credit applied later is dated on or after both documents', async () => {
-    const { ids } = await committed(pkg([inv('I1', '2024-01-05'), pay('P1', '2024-01-20', '100.00')],
-      [{ kind: 'ar', fromRef: 'P1', toRef: 'I1', amount: '100.00', date: '2024-01-20' }]));
+    // The discounted payment (the case that tripped CREDIT_IN_USE): edit its date, same applications and discount.
+    const { ids } = await committed(pkg([inv('I1', '2024-01-05'), txn('P1', 'customer_payment', 'ReceivePayment', '2024-01-20', {
+      contactRef: 'C1', lines: [ln('A-UF', '95.00'), ln('A-DISC', '5.00'), ln('A-AR', '-100.00')] })],
+    [{ kind: 'ar', fromRef: 'P1', toRef: 'I1', amount: '95.00', discount: '5.00', discountAccountRef: 'A-DISC', date: '2024-01-20' }]));
     const r = await h.request('PUT', `/api/v1/payments/${ids.get('P1')}`, c.token, {
-      customerId: ids.get('C1'), date: '2024-01-21', amount: '100.00', depositTo: ids.get('A-UF'), refNo: 'EDIT-1',
-      applications: [{ invoiceId: ids.get('I1'), amount: '100.00' }],
+      customerId: ids.get('C1'), date: '2024-01-21', amount: '95.00', depositTo: ids.get('A-UF'), refNo: 'EDIT-1',
+      discountAccountId: ids.get('A-DISC'), applications: [{ invoiceId: ids.get('I1'), amount: '95.00', discountAmount: '5.00' }],
     }, { 'Idempotency-Key': key() });
     expect(r.status, JSON.stringify(r.json)).toBe(200);
     expect((await docOf(ids.get('P1')!)).txnDate).toBe('2024-01-21');
     expect((await docOf(ids.get('I1')!)).balanceDue).toBe('0.0000');
+    const [app] = await db.select().from(paymentApplications).where(eq(paymentApplications.paymentId, ids.get('P1')!));
+    expect([app!.appliedDate, app!.discountAmount]).toEqual([null, '5.0000']);
   });
 
   it('E-S5: a credit memo applied later in a $0 payment keeps its date and payment; dated before the memo it is refused', async () => {
