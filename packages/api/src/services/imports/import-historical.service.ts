@@ -28,7 +28,8 @@
  *      documents, every other type as a journal entry labelled with its source
  *      type; a void posts as void with no lines; a zero-amount transaction
  *      posts with its links. Lines on an inventory asset account post to
- *      "Inventory before conversion". Sales documents take their tax rows as
+ *      "Inventory before conversion"; an inventory part stays on its form lines
+ *      (item, quantity, rate) and moves no stock. Sales documents take their tax rows as
  *      given (never recomputed); paid and adjustment rows become sales tax
  *      payment lines on their transaction. Account balances are collected and
  *      applied once per account at the end (no system account row held from
@@ -61,9 +62,11 @@ import {
 import { BANK_DETAIL_TYPES } from '../bank-account-types.js';
 import { pgArray } from './import-undo.service.js';
 import { AppError } from '../../utils/errors.js';
+import { isRetryable } from '../../utils/deadlock.js';
 import { auditLog } from '../../middleware/audit.js';
 import { postTransaction, assertWholeCentAmount, applyAccountDeltas } from '../ledger.service.js';
 import { findSystemAccountId } from '../system-accounts.service.js';
+import { INVENTORY_DOCUMENT_TYPES } from '../inventory-costing.service.js';
 import { recordExternalIds, type ExternalIdEntry, type RecordResult } from './import-external-ids.service.js';
 import { historyAccount, inventoryAssetAccountIds, type CommitSessionContext } from './imports.service.js';
 
@@ -105,6 +108,9 @@ function rowError(status: number, code: string, message: string, at: RowAt, extr
 
 /** Re-throws an error from posting a row with the row's position added. */
 function atRow(e: unknown, at: RowAt): never {
+  // P35.1 review E-M2: a deadlock or lock wait past lock_timeout is not the row's fault: it goes up as it is, and the
+  // job stores it as IMPORT_RETRY (the whole commit rolled back; run it again).
+  if (isRetryable(e)) throw e;
   if (e instanceof AppError) {
     if (typeof e.details?.['rowNumber'] === 'number' && e.details?.['part']) throw e;
     throw new AppError(e.statusCode, e.message, e.code ?? 'IMPORT_POST_FAILED', { ...(e.details ?? {}), ...rowDetails(at) });
@@ -199,9 +205,34 @@ async function firstRepeat(ex: DbOrTx, sessionId: string, keySql: ReturnType<typ
  *     opposite signs are not refused; they post as given);
  *   - 422 IMPORT_VALUATION_REQUIRED when a transaction line has an amount on
  *     an inventory part's asset account and there is no valuation at the
- *     last date.
+ *     last date;
+ *   - 422 IMPORT_ACCOUNT_MAP_SYSTEM_ROLE {field: accountMap} when the
+ *     batch's accountMap says "create" for an account row with a systemRole
+ *     (P35.1 review E-M1);
+ *   - 422 IMPORT_DATE_IN_FUTURE {date, today} when the last date (the latest
+ *     non-void transaction date) is after today (P35.1 review E-S6), naming
+ *     the first such transaction row.
  */
-export async function checkPackageRows(ex: DbOrTx, sessionId: string, lastDate: string | null): Promise<void> {
+export async function checkPackageRows(
+  ex: DbOrTx, sessionId: string, lastDate: string | null, accountMap?: Record<string, string>, now = new Date(),
+): Promise<void> {
+  if (lastDate && lastDate > latestToday(now)) {
+    const today = latestToday(now);
+    const r = await ex.execute(sql`WITH t AS (${partRowsSql(sessionId, 'txns')})
+      SELECT seq, idx, n, v FROM t WHERE (v->>'voided') = 'false' AND v->>'date' > ${today} ORDER BY n LIMIT 1`);
+    const row = (r.rows as unknown as PartRow[])[0];
+    const details = { field: 'date', date: lastDate, today };
+    if (row) throw rowError(422, 'IMPORT_DATE_IN_FUTURE', futureMessage(today), rowAt('txns', row, String(row.v['sourceId'])), details);
+    throw AppError.unprocessableEntity(futureMessage(today), 'IMPORT_DATE_IN_FUTURE', { part: 'txns', ...details });
+  }
+  const creates = Object.entries(accountMap ?? {}).filter(([, v]) => v === 'create').map(([k]) => k);
+  if (creates.length > 0) {
+    const r = await ex.execute(sql`WITH l AS (${partRowsSql(sessionId, 'lists')})
+      SELECT seq, idx, n, v FROM l WHERE v->>'kind' = 'account' AND COALESCE(v->>'systemRole', '') <> ''
+        AND v->>'sourceId' IN (${sql.join(creates.map((k) => sql`${k}`), sql`, `)}) ORDER BY n LIMIT 1`);
+    const row = (r.rows as unknown as PartRow[])[0];
+    if (row) throw systemRoleCreate(rowAt('lists', row, String(row.v['sourceId'])));
+  }
   const dup = await firstRepeat(ex, sessionId,
     sql`CASE WHEN v->>'kind' IN ('contact', 'job', 'name') THEN 'contact' WHEN v->>'kind' IN ('tax_rate', 'tax_group') THEN 'tax'
       ELSE v->>'kind' END, v->>'sourceId'`, sql`true`);
@@ -227,9 +258,13 @@ export async function checkPackageRows(ex: DbOrTx, sessionId: string, lastDate: 
   const vals = await ex.execute(sql`WITH c AS (${partRowsSql(sessionId, 'controls')})
     SELECT seq, idx, n, v FROM c WHERE v->>'kind' = 'inventory_valuation' AND v->>'asOf' = ${lastDate} ORDER BY n`);
   const valRows = vals.rows as unknown as PartRow[];
+  const valued = new Set<string>();
   for (const c of valRows) {
     const key = String(c.v['key']);
     const at = rowAt('controls', c, key);
+    // Two valuations of one item at the last date would post its opening stock twice (P35.1 review, found with E-S6).
+    if (valued.has(key)) throw rowError(422, 'IMPORT_DUPLICATE_SOURCE_ID', 'Two valuation rows of the package name the same item at its last date.', at, { field: 'key' });
+    valued.add(key);
     if (!partIds.has(key)) {
       throw rowError(422, 'IMPORT_ITEM_NOT_INVENTORY', 'A valuation row names an item that is not an inventory part of the package.', at, { field: 'key' });
     }
@@ -245,6 +280,25 @@ export async function checkPackageRows(ex: DbOrTx, sessionId: string, lastDate: 
       LIMIT 1`);
     if (hit.rows.length > 0) valuationRequired(lastDate);
   }
+}
+
+/**
+ * P35.1 review E-S6: "today" for a package's last date: the latest calendar date anywhere (UTC + 14 h), so a
+ * transaction dated today in the books' own time zone is never refused, whatever the server's zone.
+ */
+export function latestToday(now = new Date()): string {
+  return new Date(now.getTime() + 14 * 3_600_000).toISOString().slice(0, 10);
+}
+
+function futureMessage(today: string): string {
+  return `A transaction of the package is dated after today (${today}). Inventory and history up to the package's last date become fixed, `
+    + 'so the last date can not be in the future: correct or remove that transaction in QuickBooks, then export again.';
+}
+
+function systemRoleCreate(at: RowAt): AppError {
+  return rowError(422, 'IMPORT_ACCOUNT_MAP_SYSTEM_ROLE',
+    'The account map says to create an account that has a system role (Accounts Receivable, Accounts Payable, Sales Tax Payable or '
+    + 'Undeposited Funds). Map it to the company\'s own account, or leave it out of the map.', at, { field: 'accountMap' });
 }
 
 function valuationRequired(lastDate: string | null): never {
@@ -290,7 +344,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   const facts = await packageFacts(tx, input.sessionId);
   assertTxnCap(facts.txns);
   // The precheck ran these before the 202; again here, under the company lock (backstop).
-  await checkPackageRows(tx, input.sessionId, input.lastDate);
+  await checkPackageRows(tx, input.sessionId, input.lastDate, input.accountMap);
   const externalIds: ExternalIdEntry[] = [];
   const counts: Record<string, number> = {};
   const bump = (k: string, n = 1) => { counts[k] = (counts[k] ?? 0) + n; };
@@ -422,6 +476,9 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
           let id: string | undefined;
           // The batch's accountMap, keyed by the account's sourceId: an account of the company, or "create".
           const mapped = input.accountMap?.[r.sourceId];
+          // P35.1 review E-M1: a system-role row is the company's system account (or one made with that role); "create"
+          // would make a plain account the engine never treats as A/R, A/P, Sales Tax Payable or Payments Clearing.
+          if (r.systemRole && mapped === 'create') throw systemRoleCreate(at);
           if (mapped && mapped !== 'create') {
             if (!knownById.has(mapped)) {
               throw rowError(422, 'IMPORT_ACCOUNT_MAP_INVALID', 'The account map names an account this company does not have.', at, { field: 'accountMap' });
@@ -429,7 +486,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
             claimAccount(mapped, 'other', at, 'accountMap');
             id = mapped;
             bump('accountsMapped');
-          } else if (r.systemRole && mapped !== 'create') {
+          } else if (r.systemRole) {
             id = (await findSystemAccountId(tenantId, r.systemRole, tx)) ?? undefined;
             if (!id) {
               const [ins] = await tx.insert(accounts).values({
@@ -512,7 +569,11 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
           if (hit) {
             id = hit.id;
             if (hit.type !== r.contactType && hit.type !== 'both') {
-              await tx.update(contacts).set({ contactType: 'both', updatedAt: new Date() }).where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, id)));
+              // P35.1 review E-M8: the change of a contact the company already had is audited, as a contact edit is.
+              const [before] = await tx.select().from(contacts).where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, id)));
+              const [after] = await tx.update(contacts).set({ contactType: 'both', updatedAt: new Date() })
+                .where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, id))).returning();
+              await auditLog(tenantId, 'update', 'contact', id, before ?? null, after ?? null, userId, tx);
               hit.type = 'both';
             }
             bump('contactsMatched');
@@ -791,8 +852,9 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
         pc = pc.plus(amt);
       }
       const item = l.itemRef ? need(itemRefs, l.itemRef, at, `lines.${k}.itemRef`) : null;
-      // Costing never runs on history (slice A): an inventory part is not put on the line (its stock comes from the valuation).
-      const itemId = item && item.id && item.itemType !== 'inventory_part' ? item.id : null;
+      // An inventory part stays on the form lines of sales and purchase documents, with its quantity and rate. It moves
+      // no stock: costing never runs on history (its stock comes from the valuation), so the line has no movement.
+      const itemId = item && item.id && (item.itemType !== 'inventory_part' || (INVENTORY_DOCUMENT_TYPES.has(r.type) && !l.lineRole)) ? item.id : null;
       if (amt.isPositive()) debits = debits.plus(amt);
       built.push({
         amt, role, contactId, accountType: typeOf.get(accountId), bank: bankish.has(accountId), inventory,
@@ -897,12 +959,16 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     }
     const t = header.termsRef ? need(terms, header.termsRef, at, 'header.termsRef') : null;
     const doc = r.type === 'invoice' || r.type === 'credit_memo' || r.type === 'bill' || r.type === 'vendor_credit';
+    // A sales document with its sales tax but no tax rows (no tax in the source, so nothing on Sales Tax Payable): the
+    // tax-row writer would compute rows (a base from the lines' taxable flags) the source never had. It posts without
+    // its sales tax and gets it right after, so it keeps exactly the rows given: none (U-276 review M1).
+    const taxIdAfter = SALES_TYPES.has(r.type) && taxRows.length === 0 ? salesTaxId : null;
     const txn = await postTransaction(tenantId, {
       txnType: r.type, txnDate: r.date, txnNumber: r.number ?? null, dueDate: header.dueDate ?? null,
       status: r.voided ? 'void' : 'posted', contactId: headerContact, memo: r.memo ?? null,
       internalNotes: typed ? null : `Imported ${r.origType} (posted as a journal entry).`,
       paymentTerms: t?.name ?? null, termsDays: t?.dueDays ?? null,
-      vendorInvoiceNumber: header.vendorInvoiceNumber ?? null, salesTaxId,
+      vendorInvoiceNumber: header.vendorInvoiceNumber ?? null, salesTaxId: taxIdAfter ? null : salesTaxId,
       total: total.toFixed(4), ...(doc ? { balanceDue: total.toFixed(4), amountPaid: '0' } : {}),
       ...(sales ? { subtotal: total.minus(taxAmount).toFixed(4), taxAmount: taxAmount.toFixed(4) } : {}),
       ...(r.type === 'invoice' ? { invoiceStatus: 'sent' } : {}),
@@ -913,6 +979,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     const extra: Partial<typeof transactions.$inferInsert> = {};
     if (header.poNumber) extra.poNumber = header.poNumber;
     if (r.voided) extra.voidReason = 'Voided in the source books';
+    if (taxIdAfter) extra.salesTaxId = taxIdAfter;
     if (Object.keys(extra).length > 0) {
       await tx.update(transactions).set(extra).where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, txn.id)));
     }
@@ -931,8 +998,12 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   const usedFrom = new Map<string, Decimal>();
   const deposited = new Set<string>();
   const depositSum = new Map<string, Decimal>();
-  /** Deposit links from Payments Clearing: their deposit's matching line gets the source (native: journal_lines.source_transaction_id). */
-  const depositLineLinks: Array<{ depositId: string; sourceId: string; amount: Decimal }> = [];
+  /**
+   * Deposit links: their deposit's matching line gets the source (native: journal_lines.source_transaction_id). From
+   * Payments Clearing (no contactId): a Payments Clearing credit line; a vendor refund (contactId = the vendor): an
+   * Accounts Payable credit line of that vendor.
+   */
+  const depositLineLinks: Array<{ depositId: string; sourceId: string; amount: Decimal; contactId?: string }> = [];
   const pa: Array<typeof paymentApplications.$inferInsert> = [];
   const bpa: Array<typeof billPaymentApplications.$inferInsert> = [];
   const vca: Array<typeof vendorCreditApplications.$inferInsert> = [];
@@ -979,6 +1050,8 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
           if (used.greaterThan((from.ap.get(vendor) ?? D(0)).negated()) || refunded.greaterThan(room)) throw overapplied(at);
           usedFrom.set(fk, used);
           settledTo.set(tk, refunded);
+          // P35.1 review E-S5: its A/P line carries the credit, as a native vendor refund's does (cash basis reads it).
+          depositLineLinks.push({ depositId: to.id, sourceId: from.id, amount, contactId: vendor });
           bump('depositRefundLinks');
         } else {
           // Native deposit grouping (U-52): the source sits in Payments Clearing, is deposited whole and once, and a
@@ -1034,9 +1107,19 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
         if (!discount.isZero() && !discountAccountId) {
           throw rowError(422, 'IMPORT_LINK_DISCOUNT_ACCOUNT', 'A discount needs its account.', at, { field: 'discountAccountRef' });
         }
+        // P35.1 review E-S5: as the native writers date an application. One made in its own payment (or credit memo) on
+        // that document's date is the document's own (applied_date NULL: cash basis takes it, discount included, with
+        // the payment, and the payment's edit owns it); any other is a credit applied later, on its date (applied_date
+        // set, in the payment it was used in), which is on or after both documents.
+        const own = !inTxn || inTxn.id === from.id;
+        const withSource = own && l.date === from.date;
+        if (!withSource && (l.date < from.date || l.date < to.date)) {
+          throw rowError(422, 'IMPORT_LINK_DATE', 'A credit applied later is dated on or after both of its documents.', at, { field: 'date' });
+        }
         pa.push({
           tenantId, companyId, paymentId: from.id, invoiceId: to.id, amount: amount.toFixed(4), discountAmount: discount.toFixed(4),
-          discountAccountId: discount.isZero() ? null : discountAccountId, appliedDate: l.date, appliedInTxnId: inTxn && inTxn.id !== from.id ? inTxn.id : null,
+          discountAccountId: discount.isZero() ? null : discountAccountId, appliedDate: withSource ? null : l.date,
+          appliedInTxnId: own ? null : inTxn!.id,
         });
       } else if (l.kind === 'ap') {
         bpa.push({ tenantId, companyId, paymentId: from.id, billId: to.id, amount: amount.toFixed(4), discountAmount: discount.toFixed(4) });
@@ -1052,24 +1135,31 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   // The deposit's Payments Clearing line of each deposited source carries the source, as a native deposit's does:
   // the first unmarked credit line of the link's exact amount. A deposit that lumps several sources into one line
   // keeps its deposit_lines links with the line unmarked (counted: links.depositLineUnmarked).
-  if (depositLineLinks.length > 0 && pcAccounts.length > 0) {
+  // A vendor refund's A/P line likewise: the first unmarked A/P credit line of the credit's vendor, of the exact amount.
+  const apAccounts = [...roleOf].filter(([, r]) => r === 'ap').map(([id]) => id);
+  if (depositLineLinks.length > 0 && (pcAccounts.length > 0 || apAccounts.length > 0)) {
     const depIds = [...new Set(depositLineLinks.map((x) => x.depositId))];
+    // Per deposit, its free lines: Payments Clearing ones under "", A/P ones under the line's contact.
     const free = new Map<string, Array<{ id: string; credit: Decimal }>>();
+    const lineAccounts = [...pcAccounts, ...apAccounts];
+    const pcSet = new Set(pcAccounts);
     for (let i = 0; i < depIds.length; i += LINK_INSERT) {
       const rows = await tx.execute(sql`
-        SELECT jl.id::text AS id, jl.transaction_id::text AS t, jl.credit::text AS credit FROM journal_lines jl
+        SELECT jl.id::text AS id, jl.transaction_id::text AS t, jl.credit::text AS credit, jl.account_id::text AS a, jl.contact_id::text AS c
+        FROM journal_lines jl
         WHERE jl.tenant_id = ${tenantId} AND jl.transaction_id IN (${sql.join(depIds.slice(i, i + LINK_INSERT).map((d) => sql`${d}::uuid`), sql`, `)})
-          AND jl.account_id IN (${sql.join(pcAccounts.map((a) => sql`${a}::uuid`), sql`, `)}) AND jl.credit > 0 AND jl.source_transaction_id IS NULL
+          AND jl.account_id IN (${sql.join(lineAccounts.map((a) => sql`${a}::uuid`), sql`, `)}) AND jl.credit > 0 AND jl.source_transaction_id IS NULL
         ORDER BY jl.transaction_id, jl.line_order, jl.id`);
-      for (const x of rows.rows as Array<{ id: string; t: string; credit: string }>) {
-        const list = free.get(x.t) ?? [];
+      for (const x of rows.rows as Array<{ id: string; t: string; credit: string; a: string; c: string | null }>) {
+        const k = `${x.t}|${pcSet.has(x.a) ? '' : (x.c ?? '-')}`;
+        const list = free.get(k) ?? [];
         list.push({ id: x.id, credit: D(x.credit) });
-        free.set(x.t, list);
+        free.set(k, list);
       }
     }
     const marks: Array<{ id: string; source: string }> = [];
     for (const x of depositLineLinks) {
-      const list = free.get(x.depositId) ?? [];
+      const list = free.get(`${x.depositId}|${x.contactId ?? ''}`) ?? [];
       const k = list.findIndex((f) => f.credit.equals(x.amount));
       if (k < 0) { bump('depositLineUnmarked'); continue; }
       marks.push({ id: list[k]!.id, source: x.sourceId });
@@ -1091,8 +1181,9 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
       invoice_status = CASE WHEN t.total - s.settled <= 0 THEN 'paid' WHEN s.settled > 0 THEN 'partial' ELSE 'sent' END,
       paid_at = CASE WHEN t.total - s.settled <= 0 THEN s.last::timestamptz ELSE NULL END, updated_at = now()
     FROM (SELECT t2.id, COALESCE(SUM(p.amount + p.discount_amount + p.write_off_amount), 0) AS settled,
-            COALESCE(MAX(p.applied_date), t2.txn_date) AS last
+            COALESCE(MAX(COALESCE(p.applied_date, pt.txn_date)), t2.txn_date) AS last
           FROM transactions t2 LEFT JOIN payment_applications p ON p.invoice_id = t2.id AND p.tenant_id = t2.tenant_id AND p.voided_at IS NULL
+            LEFT JOIN transactions pt ON pt.id = p.payment_id AND pt.tenant_id = p.tenant_id
           WHERE t2.tenant_id = ${tenantId} AND t2.import_batch_id = ${batchId}::uuid AND t2.txn_type = 'invoice' AND t2.status = 'posted'
           GROUP BY t2.id) s
     WHERE t.id = s.id AND t.tenant_id = ${tenantId}`);
@@ -1191,6 +1282,9 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   if (valuation.length > 0) {
     const offset = historyInventory ?? await historyAccount(ctx, 'inventory');
     const { postAdjustment } = await import('../inventory-adjustment.service.js');
+    // The costing lock sets lock_timeout 5 s for the rest of its transaction (SET LOCAL); the job's transaction goes
+    // on after the opening stock (reconciliations, external ids), so it gets its own setting back (P35.1 review E-M2).
+    const priorLockTimeout = String((await tx.execute(sql`SELECT current_setting('lock_timeout') AS v`)).rows[0]?.['v'] ?? '0');
     const stocked: string[] = [];
     for (let i = 0; i < valuation.length; i += LINK_INSERT) {
       const chunk = valuation.slice(i, i + LINK_INSERT);
@@ -1214,6 +1308,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
       }
       stocked.push(txnId);
     }
+    await tx.execute(sql`SELECT set_config('lock_timeout', ${priorLockTimeout}, true)`);
     toStamp.push(...stocked);
     await stamp();
   }

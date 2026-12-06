@@ -239,6 +239,10 @@ export const EXCLUDED_TENANT_ARCHIVE_TABLES: Record<string, ExcludedTable> = {
   plaid_items: { category: 'secret', scope: 'none', reason: 'Plaid item access tokens' },
   oauth_clients: { category: 'secret', scope: 'none', reason: 'OAuth client secrets' },
   oauth_tokens: { category: 'secret', scope: 'none', reason: 'OAuth access and refresh token hashes' },
+  auth_identities: { category: 'job-bookkeeping', scope: 'none', reason: 'single sign-on identity links of this install (0300); a restored company signs in again and is linked anew' },
+  auth_settings: { category: 'job-bookkeeping', scope: 'none', reason: 'single sign-on settings of this install (0300; its client secret is wrapped with the install key)' },
+  auth_revocations: { category: 'job-bookkeeping', scope: 'none', reason: 'single sign-on sign-out list of this install (0300); entries live minutes' },
+  auth_sessions_oidc: { category: 'session-token', scope: 'none', reason: 'single sign-on session rows (0300), with the identity provider id_token' },
   // job-bookkeeping ──────────────────────────────────────────────────
   backup_runs: { category: 'job-bookkeeping', scope: 'none', reason: 'appliance backup run log (tenant_id is nulled on delete)' },
   storage_migrations: { category: 'job-bookkeeping', scope: 'tenant', reason: 'storage-provider migration job records' },
@@ -273,6 +277,7 @@ export const EXCLUDED_TENANT_ARCHIVE_TABLES: Record<string, ExcludedTable> = {
   tenant_firm_assignments: { category: 'server-feature', scope: 'tenant', firmKeyed: true, reason: 'firm assignment of a tenant' },
   tenant_firm_tag_bindings: { category: 'server-feature', scope: 'tenant', firmKeyed: true, reason: 'firm tag template bindings' },
   tenant_firm_account_mappings: { category: 'server-feature', scope: 'tenant', firmKeyed: true, reason: 'firm global-rule account mappings' },
+  tenant_firm_contact_mappings: { category: 'server-feature', scope: 'tenant', firmKeyed: true, reason: 'firm global-rule vendor mappings' },
   pm_client_links: { category: 'server-feature', scope: 'tenant', firmKeyed: true, reason: 'practice-management client links' },
   tax_est_payments: { category: 'server-feature', scope: 'tenant', firmKeyed: true, reason: 'firm tax-estimator payments' },
   tax_est_sch_ai_snapshots: { category: 'server-feature', scope: 'tenant', firmKeyed: true, reason: 'firm tax-estimator AI snapshots' },

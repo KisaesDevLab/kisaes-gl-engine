@@ -23,8 +23,8 @@ import { agentReadCompany } from '../services/principal-context.js';
 
 export const contactsRouter = Router();
 contactsRouter.use(authenticate);
-contactsRouter.use(importFenceForTenantLists); // U-310
 contactsRouter.use(requireResource('contacts'));
+contactsRouter.use(importFenceForTenantLists); // U-310; P35.1 review E-M4: after the permission guard, so only a caller with the right sees the running batch.
 
 const balanceDoc = 'Each contact carries its open balances (contact-balance-v1): openBalance (A/R: posted lines on the receivable account named for the contact, '
   + 'invoices less payments and credits) and oldestOpenDate (oldest posted invoice with a balance due), payableBalance and oldestOpenBillDate (A/P, bills). '

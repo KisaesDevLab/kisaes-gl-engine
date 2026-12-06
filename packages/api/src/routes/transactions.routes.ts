@@ -43,6 +43,7 @@ import { auditLog } from '../middleware/audit.js';
 import * as featureFlags from '../services/feature-flags.service.js';
 import { INVENTORY_ROUTE_NOTE } from '../services/inventory-costing.service.js';
 import { inventoryWarningsContext } from '../services/inventory-warnings-context.js';
+import { copyingStoredDocument, parseEditBody } from '../services/stored-subcent.js';
 
 export const transactionsRouter = Router();
 transactionsRouter.use(authenticate);
@@ -274,16 +275,16 @@ transactionsRouter.put('/:id', apDocumentPermission('update'), keyedById, expect
 
   switch (txnType) {
     case 'journal_entry':
-      result = await journalEntryService.updateJournalEntry(req.tenantId, txnId, createJournalEntrySchema.parse(body), req.userId, req.companyId);
+      result = await journalEntryService.updateJournalEntry(req.tenantId, txnId, parseEditBody(createJournalEntrySchema, body), req.userId, req.companyId);
       break;
     case 'expense':
-      result = await expenseService.updateExpense(req.tenantId, txnId, createExpenseSchema.parse(body), req.userId, req.companyId);
+      result = await expenseService.updateExpense(req.tenantId, txnId, parseEditBody(createExpenseSchema, body), req.userId, req.companyId);
       break;
     case 'transfer':
-      result = await transferService.updateTransfer(req.tenantId, txnId, createTransferSchema.parse(body), req.userId, req.companyId);
+      result = await transferService.updateTransfer(req.tenantId, txnId, parseEditBody(createTransferSchema, body), req.userId, req.companyId);
       break;
     case 'deposit': {
-      const deposit = await depositService.updateDepositWithWarnings(req.tenantId, txnId, createDepositSchema.parse(body), req.userId, req.companyId);
+      const deposit = await depositService.updateDepositWithWarnings(req.tenantId, txnId, parseEditBody(createDepositSchema, body), req.userId, req.companyId);
       res.json({ transaction: deposit.transaction, clearingWouldGoNegative: deposit.clearingWouldGoNegative });
       return;
     }
@@ -526,7 +527,8 @@ transactionsRouter.post('/:id/duplicate', apDocumentPermission('create'), async 
     ...(l.unitId ? { unitId: l.unitId } : {}),
   }));
 
-  const result = await ledger.postTransaction(req.tenantId, {
+  // The copy keeps the original's amounts as stored (server mode: stored-subcent.ts).
+  const result = await copyingStoredDocument(() => ledger.postTransaction(req.tenantId, {
     txnType: original.txnType as any,
     txnDate: new Date().toISOString().split('T')[0]!,
     contactId: original.contactId || undefined,
@@ -535,7 +537,7 @@ transactionsRouter.post('/:id/duplicate', apDocumentPermission('create'), async 
     // A duplicated adjusting entry is still adjusting (U-60).
     isAdjusting: original.isAdjusting === true,
     lines,
-  }, req.userId, req.companyId);
+  }, req.userId, req.companyId));
 
   // A billed cost's lines are copied as plain lines (U-128 S4): warnings says so.
   const { billableCopyWarnings } = await import('../services/invoice.service.js');

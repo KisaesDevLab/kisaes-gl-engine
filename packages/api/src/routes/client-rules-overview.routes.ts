@@ -45,7 +45,9 @@ clientRulesOverviewRouter.post('/post', validate(clientRulesPostSchema), async (
 
 clientRulesOverviewRouter.get('/tenants/:tenantId/mapping-options', async (req, res) => {
   const { tenantId } = tenantParamSchema.parse(req.params);
-  const result = await overviewService.getMappingOptions(req.userId, tenantId);
+  // Optional: rank the accounts by a fuzzy match on this text (each gets a percent).
+  const { matchText } = z.object({ matchText: z.string().max(100).optional() }).parse(req.query);
+  const result = await overviewService.getMappingOptions(req.userId, tenantId, matchText);
   res.json(result);
 });
 
