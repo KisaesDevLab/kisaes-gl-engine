@@ -2268,7 +2268,9 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * edit, void or delete that would add or change a stock movement dated on or before it (old or new date) is 409
    * INVENTORY_FROZEN_BEFORE {date} "Stock history up to <date> came from the imported books and can't change. Date
    * this after <date>." (no password lifts it; INVENTORY_PERIOD_CLOSED is checked first and is unchanged); postings
-   * without inventory parts are not affected. Costing walks never start on or before it, and the tenant-import
+   * without inventory parts are not affected. Imported sales and purchase documents keep their inventory parts on the
+   * lines (itemId, quantity, unitPrice) with no stock movement: editing one is the same 409 whatever the new date;
+   * a void or delete moves no stock and is allowed. Costing walks never start on or before it, and the tenant-import
    * re-walk keeps the figures of rows on or before it (as for the closing date). The package's opening stock rows
    * post exactly as given: value at quantity 0 stays in the asset (no residual), quantity and value may have opposite
    * signs, and a sold-short opening row is never corrected (a later receipt's correction is on the receipt); U-276's

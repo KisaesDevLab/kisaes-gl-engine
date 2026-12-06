@@ -28,7 +28,8 @@
  *      documents, every other type as a journal entry labelled with its source
  *      type; a void posts as void with no lines; a zero-amount transaction
  *      posts with its links. Lines on an inventory asset account post to
- *      "Inventory before conversion". Sales documents take their tax rows as
+ *      "Inventory before conversion"; an inventory part stays on its form lines
+ *      (item, quantity, rate) and moves no stock. Sales documents take their tax rows as
  *      given (never recomputed); paid and adjustment rows become sales tax
  *      payment lines on their transaction. Account balances are collected and
  *      applied once per account at the end (no system account row held from
@@ -64,6 +65,7 @@ import { AppError } from '../../utils/errors.js';
 import { auditLog } from '../../middleware/audit.js';
 import { postTransaction, assertWholeCentAmount, applyAccountDeltas } from '../ledger.service.js';
 import { findSystemAccountId } from '../system-accounts.service.js';
+import { INVENTORY_DOCUMENT_TYPES } from '../inventory-costing.service.js';
 import { recordExternalIds, type ExternalIdEntry, type RecordResult } from './import-external-ids.service.js';
 import { historyAccount, inventoryAssetAccountIds, type CommitSessionContext } from './imports.service.js';
 
@@ -791,8 +793,9 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
         pc = pc.plus(amt);
       }
       const item = l.itemRef ? need(itemRefs, l.itemRef, at, `lines.${k}.itemRef`) : null;
-      // Costing never runs on history (slice A): an inventory part is not put on the line (its stock comes from the valuation).
-      const itemId = item && item.id && item.itemType !== 'inventory_part' ? item.id : null;
+      // An inventory part stays on the form lines of sales and purchase documents, with its quantity and rate. It moves
+      // no stock: costing never runs on history (its stock comes from the valuation), so the line has no movement.
+      const itemId = item && item.id && (item.itemType !== 'inventory_part' || (INVENTORY_DOCUMENT_TYPES.has(r.type) && !l.lineRole)) ? item.id : null;
       if (amt.isPositive()) debits = debits.plus(amt);
       built.push({
         amt, role, contactId, accountType: typeOf.get(accountId), bank: bankish.has(accountId), inventory,

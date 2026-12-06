@@ -744,8 +744,8 @@ export async function postTransaction(
   // their own and calling this unsupplied.
   outerTx?: Tx,
   // U-276 (imports-historical-v1): the history an import of a whole source
-  // file brings in posts exactly as given: no default tags, no costing (no
-  // inventory part on a line), and a zero-amount or line-less transaction (a
+  // file brings in posts exactly as given: no default tags, no costing (an
+  // inventory part on a line moves no stock), and a zero-amount or line-less transaction (a
   // void, a payment of 0.00 that applies a credit) is allowed. Only inside an
   // import batch job of the same company (403 IMPORT_HISTORICAL_OUTSIDE_BATCH).
   // Balanced, whole cents, the closed-period check and the audit row stay.
@@ -811,12 +811,10 @@ export async function postTransaction(
     // UNIT_QUANTITY_TOO_SMALL); the units are share-locked so their factors can't change before commit.
     await resolveLineUnits(tx, tenantId, input.lines);
     // U-276: a historical line may carry the source's derived role (cogs, inventory_relief: hidden from the form as
-    // the costing walk's lines are); it moves no stock, so the costing guards see it without the role.
+    // the costing walk's lines are) and an inventory part; it moves no stock, so the costing guards see it without
+    // them (no lock, no movement) and only keep it off the inventory asset accounts.
     const costingLock = await costing.prepareNew(tx, tenantId, companyId ?? null, input.txnType, input.txnDate,
-      historical ? input.lines.map((l) => ({ ...l, lineRole: null })) : input.lines);
-    if (historical && costingLock) {
-      throw AppError.badRequest('Historical lines carry no inventory part.', 'IMPORT_HISTORICAL_ITEM_LINE');
-    }
+      historical ? input.lines.map((l) => ({ ...l, lineRole: null, itemId: null })) : input.lines);
     if (costingLock && opts.inventoryAsGiven === true) costingLock.asGiven = true;
     if (noAmount && !costingLock && !historical) throw AppError.badRequest('Transaction must have non-zero amounts');
     // AJEs bypass the closing-date lock by design (TB module D10 /
