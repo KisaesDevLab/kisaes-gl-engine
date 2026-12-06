@@ -82,7 +82,7 @@ import {
   getPortabilityPlan, scopeSql, type PortabilityPlan,
 } from './plan.js';
 import { applyArchiveSession, TENANT_LOCK_NAMESPACE, withArchiveConnection, xactLockTenantExclusive, type ArchiveClient } from './session.js';
-import { isTenantFenced, liftFence, markTenantDeleted, raiseFence } from './tenant-fence.js';
+import { isDeletedTenant, isTenantFenced, liftFence, markTenantDeleted, raiseFence } from './tenant-fence.js';
 
 const IDENT_RE = /^[a-z_][a-z0-9_]*$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -407,7 +407,8 @@ export async function sweepTenantDeleteMarkers(): Promise<number> {
     const m = /^([0-9a-f-]{36})\.json$/.exec(name);
     if (!m || !UUID_RE.test(m[1]!)) continue;
     const tenantId = m[1]!;
-    if (isTenantFenced(tenantId)) continue;
+    // Being deleted right now (fenced, not yet deleted): the delete removes its own files.
+    if (isTenantFenced(tenantId) && !isDeletedTenant(tenantId)) continue;
     let marker: FileMarker;
     try {
       marker = JSON.parse(fs.readFileSync(full, 'utf8')) as FileMarker;
@@ -762,3 +763,6 @@ export async function removeStragglers(tenantId: string): Promise<number> {
 
 /** Scope of the fingerprint projection, re-exported for tests that count rows. */
 export { fingerprintScopeSql };
+
+/** The step-1 rule checks on a caller's connection (tests: LAST_COMPANY under a shadowed tenants table). */
+export const _checkTargetRules = checkTargetRules;
