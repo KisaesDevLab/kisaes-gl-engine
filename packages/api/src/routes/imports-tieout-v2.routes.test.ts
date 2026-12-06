@@ -24,6 +24,7 @@ import { importDigestCanonical, type ImportDigestLine } from '@kis-books/shared'
 import { db } from '../db/index.js';
 import { companies, importRows, importSessions } from '../db/schema/index.js';
 import { importsRouter } from './imports.routes.js';
+import { importStageJson } from '../middleware/import-stage-body.js';
 import * as batchService from '../services/imports/import-batch.service.js';
 import * as ledger from '../services/ledger.service.js';
 import { __tieoutV2Timings } from '../services/imports/import-tieout-v2.service.js';
@@ -46,7 +47,7 @@ async function cleanHistorical(tenantId: string): Promise<void> {
 
 beforeEach(async () => {
   h.extraCleanup = [cleanImports, cleanHistorical];
-  await h.start([['/api/v1/imports', importsRouter]]);
+  await h.start([['/api/v1/imports', importsRouter]], { before: [importStageJson] });
   c = await h.company();
 });
 afterEach(async () => { await h.stop(); });

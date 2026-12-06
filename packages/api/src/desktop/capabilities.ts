@@ -2307,4 +2307,21 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * lineItemId (a line's item), dateFrom, dateTo, sourceId, and each row its sourceId.
    */
   'imports-tieout-v2',
+  /**
+   * ClientLedger P35.1 engine review fixes A (no migration). Stage (POST /imports/batches/:id/stage): sha256 must be the
+   * SHA-256 of the exact bytes of the body's top-level part value (422 IMPORT_STAGE_HASH_MISMATCH {seq}); the route has
+   * its own 2 MiB (+64 KiB envelope) body limit (413 IMPORT_STAGE_TOO_LARGE); a package holds at most 4,000,000 rows and
+   * 2 GiB of parts (413 IMPORT_PACKAGE_TOO_LARGE {seq, rowCount, bytes, maxRows, maxBytes}); staged dates (a transaction's
+   * or link's date, a control's asOf) are 1900-01-01..today+1y (422 IMPORT_STAGE_DATE_OUT_OF_RANGE {seq, partType, index, field, date, min, max});
+   * only the batch's creator or an owner/super admin stages (403 IMPORT_ADMIN_REQUIRED). Commit of a qbd_sdk batch:
+   * backupRef required (400 IMPORT_BACKUP_REQUIRED); staged seqs exactly 0..N-1 and, with the optional body package
+   * {chunks, chunksSha256 = SHA-256 of the chunks' sha256 hex concatenated in seq order}, N and that hash (422
+   * IMPORT_PACKAGE_INCOMPLETE {reason gap|count|hash, chunks, expectedChunks?, missingSeqs?}). GET, commit and DELETE
+   * /imports/:id refuse a package session (409 IMPORT_BATCH_KIND_MISMATCH {sessionId, kind, batchId}). Tie-out v2: one
+   * run per batch (409 IMPORT_BUSY {batchId, operation tieout}), a statement timeout (503 TIEOUT_TIMEOUT); the drill-down
+   * (transactions?check=digest|open_doc) reads the stored tie-out (409 TIEOUT_NOT_RUN when none). A stored batch error
+   * keeps only allowlisted detail keys. GET /imports/company-state and /imports/external-ids need read on Bulk Import.
+   * The tenant-list import fence runs after the permission guard (accounts, contacts, tags) and guards items too.
+   */
+  'imports-review-fixes-v2',
 ];

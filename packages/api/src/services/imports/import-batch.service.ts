@@ -44,6 +44,7 @@ import {
   loadCreatedSets, findUndoBlockers, deleteBatchRows, beforeImages, takeCommitStamps, type CommitStamps, type UndoBlocker, type DeadLinks,
 } from './import-undo.service.js';
 import { runAsImportJob, setStaleImportSettler } from './import-fence.js';
+import { IMPORT_STAGE_PART_MAX_BYTES } from '../../middleware/import-stage-body.js';
 import { assertScopeNotCommitted } from './import-external-ids.service.js';
 import { commitHistoricalPackage, packageFacts, assertTxnCap, checkPackageRows } from './import-historical.service.js';
 import {
@@ -350,9 +351,10 @@ async function assertInventoryReady(tenantId: string, companyId: string, session
  * INVENTORY_PERIOD_CLOSED when the opening stock date (the package's last
  * date) is on or before the closing date (no password lifts it).
  */
-async function assertPackageReady(tenantId: string, companyId: string, sessions: SessionRow[]): Promise<void> {
+async function assertPackageReady(tenantId: string, companyId: string, sessions: SessionRow[], manifest?: PackageManifest): Promise<void> {
   const pkg = sessions.find((s) => s.kind === QBD_SDK_PACKAGE_KIND);
   if (!pkg || pkg.rowCount === 0) throw AppError.badRequest('Nothing was staged for this import.', 'IMPORT_BATCH_EMPTY');
+  await assertPackageComplete(db, pkg.id, manifest);
   const facts = await packageFacts(db, pkg.id);
   assertTxnCap(facts.txns);
   // Review S6: the list and control refusals, named by row, before the 202 (the job runs them again).
@@ -370,6 +372,33 @@ async function assertPackageReady(tenantId: string, companyId: string, sessions:
       'INVENTORY_PERIOD_CLOSED', { closingDate: lockDate, sessionId: pkg.id },
     );
   }
+}
+
+/** P35.1 review E-S1: a qbd_sdk commit's package manifest (importPackageManifestSchema). */
+export interface PackageManifest { chunks: number; chunksSha256: string }
+
+/**
+ * P35.1 review E-S1: the staged chunks are the whole package. Always: their seqs are exactly 0..N-1 (no gap,
+ * none missing at the start). With a manifest: N is manifest.chunks and the SHA-256 of the chunks' sha256 values
+ * concatenated in seq order is manifest.chunksSha256 (a missing last chunk is seen only this way). 422
+ * IMPORT_PACKAGE_INCOMPLETE {reason gap|count|hash, chunks, expectedChunks?, missingSeqs? (up to 20)}.
+ */
+export async function assertPackageComplete(ex: DbOrTx, sessionId: string, manifest?: PackageManifest): Promise<void> {
+  const r = await ex.execute(sql`SELECT count(*)::int AS n, min(row_no)::int AS lo, max(row_no)::int AS hi
+    FROM import_rows WHERE session_id = ${sessionId}::uuid`);
+  const { n, lo, hi } = (r.rows as Array<{ n: number; lo: number | null; hi: number | null }>)[0]!;
+  const incomplete = (reason: 'gap' | 'count' | 'hash', extra: Record<string, unknown>) => AppError.unprocessableEntity(
+    'The staged package is not complete. Stage it again.', 'IMPORT_PACKAGE_INCOMPLETE', { reason, chunks: n, ...extra });
+  if (n > 0 && (lo !== 0 || hi !== n - 1)) {
+    const m = await ex.execute(sql`SELECT s::int AS seq FROM generate_series(0, ${hi}::int) s
+      WHERE NOT EXISTS (SELECT 1 FROM import_rows r WHERE r.session_id = ${sessionId}::uuid AND r.row_no = s) ORDER BY s LIMIT 20`);
+    throw incomplete('gap', { missingSeqs: (m.rows as Array<{ seq: number }>).map((x) => x.seq) });
+  }
+  if (!manifest) return;
+  if (manifest.chunks !== n) throw incomplete('count', { expectedChunks: manifest.chunks });
+  const h = await ex.execute(sql`SELECT encode(sha256(convert_to(COALESCE(string_agg(data->>'sha256', '' ORDER BY row_no), ''), 'UTF8')), 'hex') AS sha
+    FROM import_rows WHERE session_id = ${sessionId}::uuid`);
+  if ((h.rows as Array<{ sha: string }>)[0]?.sha !== manifest.chunksSha256) throw incomplete('hash', { expectedChunks: manifest.chunks });
 }
 
 // ── Dates (U-266, qbd-dates-v1) ───────────────────────────────────
@@ -605,8 +634,66 @@ export interface StageChunkResult {
   package: { chunks: number; rowCount: number; dateFrom: string | null; dateTo: string | null };
 }
 
-/** The most bytes one staged chunk may hold (its canonical JSON). */
-export const STAGE_CHUNK_MAX_BYTES = 2 * 1024 * 1024;
+/** The most bytes one staged chunk's part may hold (its JSON as sent; the stage route's parser enforces it too). */
+export const STAGE_CHUNK_MAX_BYTES = IMPORT_STAGE_PART_MAX_BYTES;
+
+/**
+ * P35.1 review E-S2: the most one package may stage in total (running sums kept on the package session, so a
+ * batch can not grow without bound chunk by chunk): 413 IMPORT_PACKAGE_TOO_LARGE. Sized well above the
+ * largest package the desktop builds (100,000 transactions, 500,000 list rows, a digest control per transaction).
+ */
+export const STAGE_PACKAGE_MAX_ROWS = 4_000_000;
+export const STAGE_PACKAGE_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+/** The caps in force (mutable for tests only). */
+export const stageLimits = { maxRows: STAGE_PACKAGE_MAX_ROWS, maxBytes: STAGE_PACKAGE_MAX_BYTES };
+
+/** P35.1 review E-S4: the earliest staged date (a later bound is today + 1 year, see stagedDateBounds). */
+export const STAGE_MIN_DATE = '1900-01-01';
+
+/** The staged date bounds: 1900-01-01 .. today (UTC) + 1 year. */
+export function stagedDateBounds(now = new Date()): { min: string; max: string } {
+  const max = new Date(Date.UTC(now.getUTCFullYear() + 1, now.getUTCMonth(), now.getUTCDate()));
+  // 29 February + 1 year rolls to 1 March: still a calendar date.
+  return { min: STAGE_MIN_DATE, max: max.toISOString().slice(0, 10) };
+}
+
+/**
+ * The staged dates that set the package's range and the tie-out's control dates: a transaction's or a link's date,
+ * a control's asOf (top level of a row). A due date (txns header) is a document's term, not a posting date: unbounded.
+ */
+const STAGED_DATE_FIELDS = ['date', 'asOf'] as const;
+
+/**
+ * P35.1 review E-S4: every staged date in 1900-01-01 .. today + 1 year (a year 1000-9999 date made thousands of
+ * tie-out control dates, a year 9999 or < 1000 one a 500): 422 IMPORT_STAGE_DATE_OUT_OF_RANGE {seq, partType,
+ * index, field, date, min, max} for the first one outside, and nothing of the chunk is kept.
+ */
+function assertStagedDates(input: StageChunkInput, now = new Date()): void {
+  const { min, max } = stagedDateBounds(now);
+  input.part.rows.forEach((row, index) => {
+    for (const field of STAGED_DATE_FIELDS) {
+      const d = row[field];
+      if (typeof d !== 'string') continue;
+      if (d < min || d > max) {
+        throw AppError.unprocessableEntity(`A date in chunk ${input.seq} is outside ${min} to ${max}.`, 'IMPORT_STAGE_DATE_OUT_OF_RANGE',
+          { seq: input.seq, partType: input.part.type, index, field, date: d, min, max });
+      }
+    }
+  });
+}
+
+/** What the stage route measured of the request's `part` (middleware/import-stage-body.ts) and who sends it. */
+export interface StageRequestFacts {
+  /** SHA-256 of the exact `part` bytes received. */
+  partSha256: string;
+  /** Their length. */
+  partBytes: number;
+  /** An import admin (owner, super admin) may stage into any draft of the company; others only into their own. */
+  mayStageAny: boolean;
+}
+
+/** Running totals of a package session (import_sessions.options). */
+interface PackageTotals { stagedBytes?: number }
 
 /** What import_rows.data holds for a staged chunk (row_no = seq). */
 interface StagedChunk {
@@ -655,15 +742,21 @@ function assertStagedRows(input: StageChunkInput): void {
  * packages (409 IMPORT_PERIOD_OVERLAP) as each chunk arrives.
  */
 export async function stageChunk(
-  tenantId: string, companyId: string, userId: string, batchId: string, input: StageChunkInput,
+  tenantId: string, companyId: string, userId: string, batchId: string, input: StageChunkInput, facts: StageRequestFacts,
 ): Promise<StageChunkResult> {
   const digest = crypto.createHash('sha256').update(canonicalJson(input.part), 'utf8').digest('hex');
-  const bytes = Buffer.byteLength(JSON.stringify(input.part), 'utf8');
+  const bytes = facts.partBytes;
   if (bytes > STAGE_CHUNK_MAX_BYTES) {
     throw new AppError(413, `A staged chunk may hold at most ${STAGE_CHUNK_MAX_BYTES} bytes; send smaller chunks.`,
       'IMPORT_STAGE_TOO_LARGE', { seq: input.seq, bytes, maxBytes: STAGE_CHUNK_MAX_BYTES });
   }
+  // P35.1 review E-S1: the chunk's sha256 is the SHA-256 of the exact part bytes received.
+  if (input.sha256 !== facts.partSha256) {
+    throw AppError.unprocessableEntity(`Chunk ${input.seq} does not match its sha256; send it again.`, 'IMPORT_STAGE_HASH_MISMATCH',
+      { seq: input.seq });
+  }
   assertStagedRows(input);
+  assertStagedDates(input);
   let dateFrom: string | null = null;
   let dateTo: string | null = null;
   if (input.part.type === 'txns') {
@@ -675,6 +768,10 @@ export async function stageChunk(
   }
   return await db.transaction(async (tx) => {
     const b = await loadBatch(tx, tenantId, companyId, batchId, true);
+    // P35.1 review E-S1: only the person who started the import, or an import admin, adds to it.
+    if (!facts.mayStageAny && b.createdBy !== userId) {
+      throw AppError.forbidden('Only the person who started this import, or a company administrator, can add to it.', 'IMPORT_ADMIN_REQUIRED');
+    }
     if (b.kind !== 'qbd_sdk') {
       throw AppError.conflict('Only a QuickBooks Desktop SDK import takes staged chunks.', 'IMPORT_BATCH_KIND_MISMATCH',
         { batchId, kind: b.kind });
@@ -716,8 +813,17 @@ export async function stageChunk(
     if (!duplicate) {
       const from = dateFrom && (!session.dateFrom || dateFrom < session.dateFrom) ? dateFrom : session.dateFrom;
       const to = dateTo && (!session.dateTo || dateTo > session.dateTo) ? dateTo : session.dateTo;
+      // P35.1 review E-S2: the package's running rows and bytes, under the batch row lock.
+      const totals = (session.options as PackageTotals | null) ?? {};
+      const rowCount = session.rowCount + input.part.rows.length;
+      const stagedBytes = (totals.stagedBytes ?? 0) + bytes;
+      if (rowCount > stageLimits.maxRows || stagedBytes > stageLimits.maxBytes) {
+        throw new AppError(413, 'This package is larger than one import takes.', 'IMPORT_PACKAGE_TOO_LARGE', {
+          seq: input.seq, rowCount, bytes: stagedBytes, maxRows: stageLimits.maxRows, maxBytes: stageLimits.maxBytes,
+        });
+      }
       [current] = await tx.update(importSessions).set({
-        rowCount: session.rowCount + input.part.rows.length, dateFrom: from, dateTo: to, updatedAt: new Date(),
+        rowCount, dateFrom: from, dateTo: to, options: { ...totals, stagedBytes } as never, updatedAt: new Date(),
       }).where(eq(importSessions.id, session.id)).returning() as [SessionRow];
       // The package's dates against committed journals and packages, as each chunk widens them.
       await assertNoCommittedOverlap(tx, tenantId, companyId, current.sourceSystem, current.dateFrom, current.dateTo, [current.id]);
@@ -881,6 +987,8 @@ export interface CommitRequest {
   userId: string;
   batchId: string;
   backupRef?: string | null;
+  /** P35.1 review E-S1: a qbd_sdk commit's optional package manifest. */
+  manifest?: PackageManifest;
   /** The closed-period context the job posts with (copied; the request's own is wiped when it answers). */
   lockContext?: LockDateContext;
   /** Set by the synchronous closed-period check (U-262): audited once, by the job, for the whole batch. */
@@ -957,7 +1065,7 @@ async function auditBatchOverride(tx: Tx, req: CommitRequest, operation: 'commit
  * Everything checked before the claim, outside any transaction: the batch
  * state, the sessions, the re-import refusals and the company options.
  */
-async function precheckCommit(tenantId: string, companyId: string, b: BatchRow, sessions: SessionRow[]): Promise<void> {
+async function precheckCommit(tenantId: string, companyId: string, b: BatchRow, sessions: SessionRow[], manifest?: PackageManifest): Promise<void> {
   if (b.status === 'committed') {
     throw AppError.conflict('This import was already committed.', 'IMPORT_ALREADY_COMMITTED', {
       batchId: b.id, sessionId: null, committedAt: b.committedAt ? b.committedAt.toISOString() : null,
@@ -976,7 +1084,7 @@ async function precheckCommit(tenantId: string, companyId: string, b: BatchRow, 
   assertNoBlockingErrors(sessions.filter((s) => s.role === 'post'));
   await assertSessionsImportable(db, tenantId, companyId, sessions);
   await assertBatchScopeFree(db, b);
-  if (b.kind === 'qbd_sdk') await assertPackageReady(tenantId, companyId, sessions);
+  if (b.kind === 'qbd_sdk') await assertPackageReady(tenantId, companyId, sessions, manifest);
   await assertInventoryReady(tenantId, companyId, sessions);
   const options = (b.options as BatchOptions | null) ?? {};
   await assertBatchDates(db, sessions, options);
@@ -1014,6 +1122,12 @@ async function claimForCommit(req: CommitRequest): Promise<void> {
       }
       throw busy({ batchId: b.id, status: b.status });
     }
+    // P35.1 review E-S1: the package is checked whole again under the batch row lock (no chunk can arrive now).
+    if (b.kind === 'qbd_sdk') {
+      const [pkg] = await tx.select({ id: importSessions.id }).from(importSessions)
+        .where(and(eq(importSessions.batchId, b.id), eq(importSessions.kind, QBD_SDK_PACKAGE_KIND))).limit(1);
+      if (pkg) await assertPackageComplete(tx, pkg.id, req.manifest);
+    }
     await tx.update(importBatches).set({
       status: 'committing', error: null, backupRef: req.backupRef ?? b.backupRef ?? null, updatedAt: new Date(),
     }).where(eq(importBatches.id, req.batchId));
@@ -1026,7 +1140,11 @@ export async function startCommit(req: CommitRequest): Promise<{ batchId: string
   await settleStaleBatches(req.tenantId, req.companyId);
   const b = await loadBatch(db, req.tenantId, req.companyId, req.batchId);
   const sessions = await loadSessions(db, req.batchId);
-  await precheckCommit(req.tenantId, req.companyId, b, sessions);
+  await precheckCommit(req.tenantId, req.companyId, b, sessions, req.manifest);
+  // P35.1 review E-S7: a qbd_sdk batch is never undone (its undo is the restore of the backup taken first).
+  if (b.kind === 'qbd_sdk' && !req.backupRef) {
+    throw AppError.badRequest('Back up the company before this import, and send the name of the backup.', 'IMPORT_BACKUP_REQUIRED', { batchId: b.id });
+  }
   await assertNoOtherBatchRunning(req.tenantId, req.companyId, req.batchId);
   req.override = await closedPeriodCheck(req, earliestPostingDate(sessions, ((b.options as BatchOptions | null) ?? {}).historyFrom));
   // Marked running before the claim commits, so no moment shows it 'committing' with no job here (S6).
@@ -1104,6 +1222,30 @@ export function storedErrorMessage(code: string, rowNumber?: number): string {
   return `The import stopped${rowNumber !== undefined ? ` at row ${rowNumber}` : ''} (${code}).`;
 }
 
+/**
+ * P35.1 review E-M5: the detail keys a stored batch error keeps (positions, ids, codes, counts, dates and the
+ * mapping lists the desktop maps from: source account keys, valuation item names and balances, file names); every
+ * other key a service put in its error's details is dropped (an original message, a lower layer's names, memos or
+ * amounts), since the stored error is kept in the company file, its backups and transfer files.
+ */
+export const STORED_ERROR_DETAIL_KEYS: ReadonlySet<string> = new Set([
+  'part', 'seq', 'rowInChunk', 'sourceId', 'field', 'partType', 'index', 'path', 'errors', 'errorCount', 'lineIndex',
+  'sessionId', 'sessionIds', 'batchId', 'status', 'kind', 'reason', 'code', 'check', 'chunks', 'expectedChunks', 'missingSeqs',
+  'unmappedAccountKeys', 'unmappedCount', 'accounts', 'keys', 'refs', 'refCount', 'rows', 'rowCount', 'files', 'blockers', 'blockerCount',
+  'conversionDate', 'historyFrom', 'lastDate', 'closingDate', 'date', 'asOf', 'from', 'to', 'min', 'max', 'count', 'committedAt',
+  'accountId', 'itemId', 'contactId', 'transactionId', 'txnId', 'lineId', 'txnType', 'sourceScope', 'sourceSystem', 'sourceType',
+  'entityKind', 'entityId', 'existingSessionId', 'existingTransactionId', 'reconciliationId', 'statementDate', 'saleDate', 'lockDate',
+  'canOverride', 'closingPasswordRequired', 'operation', 'cap', 'maxRows', 'maxBytes', 'bytes',
+  // U-265: the valuation's item mapping list (source item names, as unmappedAccountKeys): the desktop maps from it.
+  'items', 'itemCount',
+]);
+
+export function storedErrorDetails(details: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(details)) if (STORED_ERROR_DETAIL_KEYS.has(k)) out[k] = v;
+  return out;
+}
+
 function errorOf(e: unknown, sessionId: string | null): BatchError {
   const pgCode = (e as { code?: unknown; cause?: { code?: unknown } } | null)?.cause?.code ?? (e as { code?: unknown })?.code;
   const constraint = String((e as { constraint?: unknown; cause?: { constraint?: unknown } })?.cause?.constraint
@@ -1118,7 +1260,7 @@ function errorOf(e: unknown, sessionId: string | null): BatchError {
     const field = typeof details['field'] === 'string' ? details['field'] as string : undefined;
     // accountKey (a source account name or number) goes with the message (M6); the
     // mapping lists (unmappedAccountKeys, accounts[].sourceKey) stay: the desktop maps from them.
-    const { rowNumber: _r, failedAtIndex: _f, originalError: _o, accountKey: _k, ...rest } = details as Record<string, unknown>;
+    const rest = storedErrorDetails(details as Record<string, unknown>);
     const code = e.code ?? 'IMPORT_POST_FAILED';
     return {
       code,
