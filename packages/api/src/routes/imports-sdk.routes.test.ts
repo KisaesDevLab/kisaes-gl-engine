@@ -15,6 +15,7 @@ import { and, eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { importSessions, importBatches, importRows } from '../db/schema/index.js';
 import { importsRouter } from './imports.routes.js';
+import { importStageJson } from '../middleware/import-stage-body.js';
 import * as batchService from '../services/imports/import-batch.service.js';
 import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
 import { Harness, type Co, key } from './receivables.test-support.js';
@@ -25,7 +26,7 @@ let c: Co;
 
 beforeEach(async () => {
   h.extraCleanup = [cleanImports];
-  await h.start([['/api/v1/imports', importsRouter]]);
+  await h.start([['/api/v1/imports', importsRouter]], { before: [importStageJson] });
   c = await h.company();
 });
 afterEach(async () => {

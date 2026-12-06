@@ -22,6 +22,7 @@ import {
   companies, importBatches, importRows, importSessions, transactions, journalLines, accounts, contacts, items, tags, salesTaxCodes,
 } from '../db/schema/index.js';
 import { importsRouter } from './imports.routes.js';
+import { importStageJson } from '../middleware/import-stage-body.js';
 import { transactionsRouter } from './transactions.routes.js';
 import { paymentsRouter } from './payments.routes.js';
 import * as billPaymentService from '../services/bill-payment.service.js';
@@ -59,7 +60,7 @@ async function cleanHistorical(tenantId: string): Promise<void> {
 beforeEach(async () => {
   h.extraCleanup = [cleanImports, cleanHistorical];
   await h.start([['/api/v1/imports', importsRouter], ['/api/v1/transactions', transactionsRouter], ['/api/v1/payments', paymentsRouter],
-    ['/api/v1/credit-memos', creditMemosRouter], ['/api/v1/contacts', contactsRouter]]);
+    ['/api/v1/credit-memos', creditMemosRouter], ['/api/v1/contacts', contactsRouter]], { before: [importStageJson] });
   c = await h.company();
 });
 afterEach(async () => { await h.stop(); });
