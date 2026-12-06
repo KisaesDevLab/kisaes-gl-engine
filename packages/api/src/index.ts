@@ -294,6 +294,10 @@ async function start() {
         const pending = await sweepImportPending();
         const uploads = await sweepStaleUploads(path.join(archiveDir(), 'imports'));
         if (partial + pending + uploads > 0) console.log(`[tenant-archive] sweep removed ${partial} partial archive(s), ${pending} pending import dir(s) and ${uploads} leftover upload(s)`);
+        // U-05 E5b: finish the file removal of a company delete cut short after its commit.
+        const { sweepTenantDeleteMarkers } = await import('./services/tenant-portability/tenant-delete.service.js');
+        const deletes = await sweepTenantDeleteMarkers();
+        if (deletes > 0) console.log(`[tenant-delete] sweep handled ${deletes} delete marker(s)`);
       } catch (err) {
         console.error('Tenant archive sweep failed:', errorSummaryForLog(err));
       }

@@ -11,6 +11,7 @@
  *   PATCH  /:id            rename the tenant label (409 STALE on an expectedUpdatedAt mismatch)
  *   POST   /:id/archives   start an archive export job -> 202 {jobId, archiveId}
  *   GET    /:id/verification-totals   preview of the export's verification totals (U-283)
+ *   POST   /:id/delete     safe delete against a fresh verified backup (U-05 E5b, tenant-delete-v1)
  *
  * Every endpoint that names a tenant answers 409 WORKSPACE_TENANT for the
  * desktop workspace. Writes need an interactive session and the owner
@@ -28,7 +29,9 @@ import { validate } from '../middleware/validate.js';
 import { describe } from '../middleware/describe.js';
 import { AppError } from '../utils/errors.js';
 import { assertNotWorkspace } from '../desktop/workspace.js';
-import { isDesktop } from '../desktop/profile.js';
+import { desktopProfile, isDesktop } from '../desktop/profile.js';
+import { resolveImportPath } from './tenant-archives.routes.js';
+import { runSafeDelete } from '../services/tenant-portability/tenant-delete.service.js';
 import * as authService from '../services/auth.service.js';
 import { previewVerificationTotals, runExport } from '../services/tenant-portability/export.service.js';
 import { resolveAsOf } from '../services/tenant-portability/verification-totals.js';
@@ -37,19 +40,23 @@ import { assertPassphraseStrong, registerPassphrase, releasePassphrase } from '.
 import { assertArchiveJobAllowed, startJob } from '../services/tenant-portability/jobs.js';
 import { HOST_MAX_BYTES } from '../services/tenant-portability/format.js';
 import { agentNotAllowed, isAgentPrincipal } from '../services/principal-context.js';
+import { assertTenantNotFenced } from '../services/tenant-portability/tenant-fence.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** 403 unless the caller is a super admin or holds an active owner/admin access row on the tenant. */
-export async function assertTenantOwner(req: Request, tenantId: string): Promise<void> {
+/** 403 unless the caller is a super admin or holds an active owner/admin (ownerOnly: owner) access row on the tenant. */
+export async function assertTenantOwner(req: Request, tenantId: string, opts: { ownerOnly?: boolean } = {}): Promise<void> {
   if (!UUID_RE.test(tenantId)) throw AppError.notFound('Company not found');
+  // U-05 E5b: a company being deleted (or deleted) refuses its lifecycle routes (export, rename, a second delete).
+  assertTenantNotFenced(tenantId);
   // U-297 / Q-332: backup, restore and company changes are never an AI connection's.
   if (isAgentPrincipal(req)) throw agentNotAllowed();
   if (req.isSuperAdmin) return;
   const row = await db.query.userTenantAccess.findFirst({
     where: and(eq(userTenantAccess.userId, req.userId), eq(userTenantAccess.tenantId, tenantId), eq(userTenantAccess.isActive, true)),
   });
-  if (!row || (row.role !== 'owner' && row.role !== 'admin')) {
+  // The safe delete (tenant-delete-v1) takes the owner role itself; an admin does not pass.
+  if (!row || (row.role !== 'owner' && (opts.ownerOnly || row.role !== 'admin'))) {
     throw AppError.forbidden('Only the company owner can do this.', 'TENANT_OWNER_REQUIRED');
   }
 }
@@ -272,4 +279,78 @@ tenantsRouter.post('/:id/archives', requireSessionAuth, validate(exportArchiveSc
     }
   }, [archiveId], { transfer: body.transfer });
   res.status(202).json({ jobId: job.id, archiveId });
+});
+
+export const safeDeleteSchema = z.object({
+  /** The company name exactly as the owner typed it (compared after trimming, case-sensitive). */
+  confirmName: z.string().min(1).max(255)
+    .describe('The company name as the owner typed it; compared with the company name after trimming, case-sensitive (422 CONFIRM_NAME_MISMATCH).'),
+  archive: z.object({
+    /** Desktop only (in LAN mode, the host app only): absolute path of a fresh backup of this company. */
+    path: z.string().min(1).max(4096)
+      .describe('Absolute path of a fresh backup (.clbackup/.zip) of this company, opened read-only. Desktop only; in LAN mode the host app only.'),
+    sha256: z.string().regex(/^[0-9a-fA-F]{64}$/)
+      .describe('SHA-256 (hex) of the backup file, from the export job; the engine hashes the file again (422 ARCHIVE_HASH_MISMATCH).'),
+  }),
+  /** The passphrase the backup was written with. */
+  passphrase: z.string().min(12).max(1024),
+  /** Required when a company of the tenant has a closing-date password (U-15). */
+  closingPassword: z.string().min(1).max(1024).optional(),
+});
+
+const safeDeleteReceipt = z.object({
+  tenantId: z.string().uuid(),
+  archiveId: z.string(),
+  archiveSha256: z.string(),
+  deletedAt: z.string(),
+  deletedRows: z.record(z.number().int()),
+  accessRowsRemoved: z.number().int(),
+  filesPending: z.number().int(),
+});
+
+tenantsRouter.post('/:id/delete', requireSessionAuth, validate(safeDeleteSchema), describe({
+  summary: 'Safely delete a company against a fresh verified backup of it (tenant-delete-v1)',
+  description: 'Needs the typed company name, a fresh backup of this company (absolute path, its SHA-256 and passphrase; '
+    + 'the engine re-hashes, decrypts and verifies every part, and the backup\'s fingerprint, trial balance included, must equal '
+    + 'the live company under table locks) and the closing-date password when one is set. Refuses the workspace (409 '
+    + 'WORKSPACE_TENANT), the caller\'s own session company (409 SWITCH_TENANT_FIRST), the last company (409 LAST_COMPANY), '
+    + 'a company with users homed in it (409 USERS_HOMED_IN_TENANT), a running import commit or undo (409 IMPORT_RUNNING), '
+    + 'a backup job or in-flight changes (409 TENANT_BUSY), another session\'s maintenance hold (503 MAINTENANCE), a stale '
+    + 'backup (409 ARCHIVE_STALE {reason, tables?}) and a partial one (409 ARCHIVE_NOT_ELIGIBLE {reasons}). One transaction: '
+    + 'every table with tenant_id, child tables, cross-tenant columns and access rows; users are never deleted; a failure '
+    + 'changes nothing (500 DELETE_INCOMPLETE). Files are removed after commit (filesPending: retried by the sweep). '
+    + 'Owner of the company or super admin; never an AI connection. Audited as tenant_delete in the workspace (ids and '
+    + 'counts only).',
+  tags: ['tenants'],
+  params: z.object({ id: z.string().uuid() }),
+  response: safeDeleteReceipt,
+}), async (req, res) => {
+  const tenantId = req.params['id']!;
+  await assertTenantOwner(req, tenantId, { ownerOnly: true });
+  await assertNotWorkspace(tenantId);
+  const body = req.body as z.infer<typeof safeDeleteSchema>;
+  // A path names a file on the engine's own disk: desktop only, and in LAN mode the host app only (as path imports).
+  if (!isDesktop() || (desktopProfile().lan && req.lanClass !== 'host')) {
+    throw AppError.badRequest('Delete a company on the desktop app of the host computer.', 'VALIDATION_ERROR');
+  }
+  const archivePath = resolveImportPath(body.archive.path);
+  registerPassphrase(body.passphrase);
+  try {
+    const receipt = await runSafeDelete({
+      tenantId,
+      confirmName: body.confirmName,
+      archivePath,
+      archiveSha256: body.archive.sha256,
+      passphrase: body.passphrase,
+      closingPassword: body.closingPassword,
+    }, {
+      userId: req.userId,
+      isSuperAdmin: !!req.isSuperAdmin,
+      sessionTenantId: req.tenantId,
+      sessionChainId: req.sessionChainId,
+    });
+    res.json(receipt);
+  } finally {
+    releasePassphrase(body.passphrase);
+  }
 });

@@ -27,6 +27,7 @@ import { isDesktop } from '../desktop/profile.js';
 import { currentLanContext } from '../desktop/lan-context.js';
 import { assertMaintenanceAllowsChain, assertMaintenanceAllowsUser, holdChain, followHoldInTx, forgetMaintenanceCache } from '../desktop/maintenance.js';
 import { assertNotWorkspace, auditTenantsForUser, requireWorkspaceTenantId } from '../desktop/workspace.js';
+import { assertTenantNotFenced } from './tenant-portability/tenant-fence.js';
 
 // Cap per CLOUDFLARE_TUNNEL_PLAN Phase 3: env.MAX_SESSIONS_PER_USER (default
 // 3) concurrent sessions per user. Oldest refresh token is revoked when the
@@ -674,6 +675,9 @@ export async function switchTenant(
       && !!(await db.query.tenants.findFirst({ where: eq(tenants.id, targetTenantId), columns: { id: true } }));
     if (!exists) throw new AppError(404, 'That company does not exist.', 'TENANT_NOT_FOUND');
   }
+
+  // U-05 E5b: a company being deleted (or deleted) can not become a session.
+  assertTenantNotFenced(targetTenantId);
 
   // A scratch (test-restore) copy of an archive can never be opened, super
   // admins included (U-05, N4): it is a verified copy that the sweep removes.

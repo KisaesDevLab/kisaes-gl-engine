@@ -54,6 +54,7 @@
  * builders as a live create). Names, memos and amounts are never logged.
  */
 
+import { isTenantFenced } from '../tenant-portability/tenant-fence.js';
 import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { nextRecurrenceDate, type TemplateDraft } from '@kis-books/shared';
@@ -1003,6 +1004,8 @@ export async function processAllDueSchedules(): Promise<{ processed: number; tot
   for (const row of res.rows as Array<{ tenant_id: string; company_id: string | null; n: number }>) {
     total += Number(row.n);
     if (budget <= 0) continue;
+    // U-05 E5b: a company being deleted is skipped this tick (tenant-delete-v1).
+    if (isTenantFenced(row.tenant_id)) continue;
     const actor: Actor = { tenantId: row.tenant_id, companyId: row.company_id };
     const owners: OwnerPermissionCache = new Map();
     try {
