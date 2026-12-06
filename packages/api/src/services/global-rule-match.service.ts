@@ -243,6 +243,18 @@ function sourceTenants(sources: MatchSource[], fallback: string): string[] {
   return ids.length > 0 ? ids : [fallback];
 }
 
+/** The rule's own client(s) must be managed by this firm, so a rule can only
+ *  name (and preview) accounts and vendors of the firm's own clients. */
+async function assertSourcesInFirm(sources: MatchSource[], fallback: string, firmId: string): Promise<Set<string>> {
+  const own = new Set(sourceTenants(sources, fallback));
+  for (const t of own) {
+    if ((await activeFirmFor(t)) !== firmId) {
+      throw AppError.badRequest('This rule was written on a client this firm no longer manages', 'SOURCE_NOT_IN_FIRM');
+    }
+  }
+  return own;
+}
+
 export async function previewGlobalMatches(
   ctx: MatchContext,
   rule: ConditionalRule,
@@ -251,13 +263,14 @@ export async function previewGlobalMatches(
   const firmId = assertFirmAdmin(ctx);
   assertRuleTier(rule);
   const sources = await loadSources(rule, input.targets);
+  const own = await assertSourcesInFirm(sources, ctx.tenantId, firmId);
   const tagById = new Map<string, string | null>();
   if (sources.some((s) => s.kind === 'account')) {
     const rows = await db.select({ id: accounts.id, systemTag: accounts.systemTag }).from(accounts)
       .where(inArray(accounts.id, sources.filter((s) => s.kind === 'account').map((s) => s.sourceId)));
     for (const r of rows) tagById.set(r.id, r.systemTag ?? null);
   }
-  const { rows, total } = await listMatchClients(ctx.userId, firmId, sourceTenants(sources, ctx.tenantId), input.limit, input.offset);
+  const { rows, total } = await listMatchClients(ctx.userId, firmId, [...own], input.limit, input.offset);
   const clients: MatchClient[] = [];
   for (const c of rows) {
     const canSave = await assertBankingAccess(ctx.userId, c.tenantId, 'update').then(() => true, () => false);
@@ -276,12 +289,7 @@ export async function saveGlobalMatches(
   const wanted = [...new Map(choices.map((c) => [`${c.kind}:${c.sourceId}`, { kind: c.kind, sourceId: c.sourceId }])).values()];
   const sources = await loadSources(rule, wanted); // refuses a source that is not a target of the rule
   const sourceBy = new Map(sources.map((s) => [`${s.kind}:${s.sourceId}`, s]));
-  const own = new Set(sourceTenants(sources, ctx.tenantId));
-  for (const t of own) {
-    if ((await activeFirmFor(t)) !== firmId) {
-      throw AppError.badRequest('This rule was written on a client this firm no longer manages', 'SOURCE_NOT_IN_FIRM');
-    }
-  }
+  const own = await assertSourcesInFirm(sources, ctx.tenantId, firmId);
 
   // Check every choice before writing any, so one bad row saves nothing.
   const checkedClients = new Set<string>();

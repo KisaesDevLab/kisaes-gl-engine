@@ -178,6 +178,18 @@ describe('previewGlobalMatches', () => {
     await expect(service.previewGlobalMatches({ ...ctx(), firmRole: 'firm_staff' }, rule, { limit: 25, offset: 0 }))
       .rejects.toMatchObject({ code: 'NOT_FIRM_ADMIN' });
   });
+
+  it('refuses a rule that names another firm\'s account or vendor, without showing its name', async () => {
+    // The outsider is not managed by this firm: its account and vendor must not be read back.
+    const theirAccount = await addAccount(outsider, 'Outsider Secret Account', 'expense', '99999');
+    const theirVendor = await addVendor(outsider, 'Outsider Secret Vendor');
+    const foreign = { ...rule, actions: [{ type: 'set_account', accountId: theirAccount }, { type: 'set_vendor', vendorId: theirVendor }] } as unknown as ConditionalRule;
+    await expect(service.previewGlobalMatches(ctx(), foreign, { limit: 25, offset: 0 }))
+      .rejects.toMatchObject({ code: 'SOURCE_NOT_IN_FIRM' });
+    await expect(service.saveGlobalMatches(ctx(), foreign, [
+      { tenantId: tenantB, kind: 'account', sourceId: theirAccount, targetId: bUtilities },
+    ])).rejects.toMatchObject({ code: 'SOURCE_NOT_IN_FIRM' });
+  });
 });
 
 describe('getMappingOptions with matchText', () => {
