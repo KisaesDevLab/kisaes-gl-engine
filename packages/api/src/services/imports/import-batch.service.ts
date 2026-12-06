@@ -35,6 +35,7 @@ import { db, type DbOrTx, type Tx } from '../../db/index.js';
 import { importBatches, importSessions, importRows, transactions, companies, accounts } from '../../db/schema/index.js';
 import { importStagedRowSchemas, type ImportCommitResult } from '@kis-books/shared';
 import { AppError } from '../../utils/errors.js';
+import { isRetryable } from '../../utils/deadlock.js';
 import { claimAndRecord } from '../idempotency.service.js';
 import { runWithoutIdempotency } from '../idempotency-context.js';
 import { runWithLockContext, clearLockContextSecrets } from '../lock-context.js';
@@ -46,7 +47,7 @@ import {
 import { runAsImportJob, setStaleImportSettler } from './import-fence.js';
 import { IMPORT_STAGE_PART_MAX_BYTES } from '../../middleware/import-stage-body.js';
 import { assertScopeNotCommitted } from './import-external-ids.service.js';
-import { commitHistoricalPackage, packageFacts, assertTxnCap, checkPackageRows } from './import-historical.service.js';
+import { commitHistoricalPackage, packageFacts, assertTxnCap, checkPackageRows, latestToday } from './import-historical.service.js';
 import {
   sortSessionsForCommit, commitSessionInBatch, assertNotAlreadyCommitted, assertNoCommittedOverlap,
   toSessionDto, newBatchShared, batchSharedResult, loadParsedRows, assertValuationNotNeeded, type BatchPriorValues,
@@ -92,6 +93,9 @@ async function assertBatchScopeFree(ex: DbOrTx, b: { tenantId: string; companyId
   if (!scope) return;
   await assertScopeNotCommitted(ex, b.tenantId, b.companyId, b.sourceSystem, scope, b.id);
 }
+
+/** P35.1 review E-M2: the stored code of a commit or undo rolled back by a deadlock or lock timeout (retryable). */
+export const IMPORT_RETRY = 'IMPORT_RETRY';
 
 export interface BatchError {
   code: string;
@@ -351,14 +355,17 @@ async function assertInventoryReady(tenantId: string, companyId: string, session
  * INVENTORY_PERIOD_CLOSED when the opening stock date (the package's last
  * date) is on or before the closing date (no password lifts it).
  */
-async function assertPackageReady(tenantId: string, companyId: string, sessions: SessionRow[], manifest?: PackageManifest): Promise<void> {
+async function assertPackageReady(
+  tenantId: string, companyId: string, sessions: SessionRow[], manifest?: PackageManifest, accountMap?: Record<string, string>,
+): Promise<void> {
   const pkg = sessions.find((s) => s.kind === QBD_SDK_PACKAGE_KIND);
   if (!pkg || pkg.rowCount === 0) throw AppError.badRequest('Nothing was staged for this import.', 'IMPORT_BATCH_EMPTY');
   await assertPackageComplete(db, pkg.id, manifest);
   const facts = await packageFacts(db, pkg.id);
   assertTxnCap(facts.txns);
-  // Review S6: the list and control refusals, named by row, before the 202 (the job runs them again).
-  await checkPackageRows(db, pkg.id, pkg.dateTo);
+  // Review S6: the list and control refusals, named by row, before the 202 (the job runs them again). E-S6: a last
+  // date after today, E-M1: "create" for a system-role account.
+  await checkPackageRows(db, pkg.id, pkg.dateTo, accountMap);
   if (!facts.inventoryParts && !facts.valuation) return;
   const [co] = await db.select({ on: companies.inventoryEnabled, lockDate: companies.lockDate }).from(companies)
     .where(and(eq(companies.tenantId, tenantId), eq(companies.id, companyId)));
@@ -760,9 +767,17 @@ export async function stageChunk(
   let dateFrom: string | null = null;
   let dateTo: string | null = null;
   if (input.part.type === 'txns') {
-    for (const r of input.part.rows) {
+    const today = latestToday();
+    for (const [index, r] of input.part.rows.entries()) {
       const d = r['date'] as string;
       if (dateFrom === null || d < dateFrom) dateFrom = d;
+      // P35.1 review E-S6: the package's last date (dateTo: the opening stock date, the inventory freeze date and the
+      // tie-out's last control date) is its latest transaction that is not a void, and is never after today.
+      if (r['voided'] === true) continue;
+      if (d > today) {
+        throw AppError.unprocessableEntity(`A transaction in chunk ${input.seq} is dated after today (${today}); the package's last date can not be in the future.`,
+          'IMPORT_DATE_IN_FUTURE', { seq: input.seq, partType: 'txns', index, field: 'date', date: d, today, sourceId: String(r['sourceId'] ?? '') });
+      }
       if (dateTo === null || d > dateTo) dateTo = d;
     }
   }
@@ -1084,7 +1099,9 @@ async function precheckCommit(tenantId: string, companyId: string, b: BatchRow, 
   assertNoBlockingErrors(sessions.filter((s) => s.role === 'post'));
   await assertSessionsImportable(db, tenantId, companyId, sessions);
   await assertBatchScopeFree(db, b);
-  if (b.kind === 'qbd_sdk') await assertPackageReady(tenantId, companyId, sessions, manifest);
+  if (b.kind === 'qbd_sdk') {
+    await assertPackageReady(tenantId, companyId, sessions, manifest, ((b.options as BatchOptions | null) ?? {}).accountMap);
+  }
   await assertInventoryReady(tenantId, companyId, sessions);
   const options = (b.options as BatchOptions | null) ?? {};
   await assertBatchDates(db, sessions, options);
@@ -1235,7 +1252,7 @@ export const STORED_ERROR_DETAIL_KEYS: ReadonlySet<string> = new Set([
   'conversionDate', 'historyFrom', 'lastDate', 'closingDate', 'date', 'asOf', 'from', 'to', 'min', 'max', 'count', 'committedAt',
   'accountId', 'itemId', 'contactId', 'transactionId', 'txnId', 'lineId', 'txnType', 'sourceScope', 'sourceSystem', 'sourceType',
   'entityKind', 'entityId', 'existingSessionId', 'existingTransactionId', 'reconciliationId', 'statementDate', 'saleDate', 'lockDate',
-  'canOverride', 'closingPasswordRequired', 'operation', 'cap', 'maxRows', 'maxBytes', 'bytes',
+  'canOverride', 'closingPasswordRequired', 'operation', 'cap', 'maxRows', 'maxBytes', 'bytes', 'today', 'retryable',
   // U-265: the valuation's item mapping list (source item names, as unmappedAccountKeys): the desktop maps from it.
   'items', 'itemCount',
 ]);
@@ -1252,6 +1269,11 @@ function errorOf(e: unknown, sessionId: string | null): BatchError {
     ?? (e as { constraint?: unknown })?.constraint ?? '');
   if (pgCode === '23505' && constraint.includes('row_hash')) {
     return { code: 'IMPORT_ALREADY_COMMITTED', message: 'This file was already imported into this company.', status: 409, ...(sessionId ? { sessionId } : {}) };
+  }
+  // P35.1 review E-M2: a deadlock or a lock wait past lock_timeout (or the import fence not free in time) rolled the
+  // whole commit back through no fault of the package: retryable, commit it again.
+  if (isRetryable(e)) {
+    return { code: IMPORT_RETRY, message: storedErrorMessage(IMPORT_RETRY), status: 409, ...(sessionId ? { sessionId } : {}), details: { retryable: true } };
   }
   if (e instanceof AppError) {
     const details = e.details ?? {};
@@ -1279,6 +1301,10 @@ function errorOf(e: unknown, sessionId: string | null): BatchError {
 function toAppError(err: BatchError, original: unknown): unknown {
   if (original instanceof AppError) return original;
   if (err.code === 'IMPORT_ALREADY_COMMITTED') return new AppError(409, err.message, err.code, err.details);
+  if (err.code === IMPORT_RETRY) {
+    return new AppError(409, 'Someone else was changing the same records at the same moment. Nothing was imported; commit the import again.',
+      IMPORT_RETRY, err.details);
+  }
   return original;
 }
 

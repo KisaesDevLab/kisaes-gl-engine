@@ -307,6 +307,13 @@ function linksOf(lines: readonly InputLine[]): Map<number, string> {
   return out;
 }
 
+/** Whether a document has a live line of the item (an imported sale keeps its part lines with no movement). */
+async function soldOnLines(tx: Tx, tenantId: string, txnId: string, itemId: string): Promise<boolean> {
+  const r = await tx.execute(sql`SELECT 1 FROM journal_lines WHERE tenant_id = ${tenantId} AND transaction_id = ${txnId}
+    AND item_id = ${itemId} AND is_void_reversal = false LIMIT 1`);
+  return r.rows.length > 0;
+}
+
 /**
  * Linked returns (Q-P24e), under the item locks: each sale a credit-memo
  * line names is a posted invoice or sales receipt of this company with a
@@ -336,11 +343,19 @@ async function assertReturns(tx: Tx, tenantId: string, held: CostingLock, txnId:
   }
   for (const w of want.values()) {
     const [sale] = await tx.select({ id: transactions.id, txnType: transactions.txnType, status: transactions.status, txnDate: transactions.txnDate,
-      companyId: transactions.companyId })
+      companyId: transactions.companyId, importBatchId: transactions.importBatchId })
       .from(transactions).where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, w.saleId))).limit(1);
     const [mv] = sale ? await tx.select().from(inventoryMovements).where(and(eq(inventoryMovements.tenantId, tenantId),
       eq(inventoryMovements.transactionId, w.saleId), eq(inventoryMovements.itemId, w.itemId), sql`${inventoryMovements.sourceTransactionId} IS NULL`,
       eq(inventoryMovements.voided, false))).limit(1) : [];
+    // P35.1 review E-S9: a sale from imported books (U-276) sold the item on its lines but moved no stock (its stock
+    // is in the opening valuation), so there is no sale cost to return at: a specific 409, not a malformed request.
+    if (sale && !mv && SALE_TYPES.has(sale.txnType) && sale.status === 'posted' && (!sale.companyId || sale.companyId === held.companyId)
+      && sale.importBatchId && await soldOnLines(tx, tenantId, w.saleId, w.itemId)) {
+      throw AppError.conflict(`Line ${w.lineIndex + 1}: this sale came from the imported books and has no stock cost to return to. `
+        + 'Enter the return without linking it to the sale; it comes back at the current average cost.',
+      'INVENTORY_RETURN_IMPORTED', { lineIndex: w.lineIndex, transactionId: w.saleId });
+    }
     if (!sale || !SALE_TYPES.has(sale.txnType) || sale.status !== 'posted' || (sale.companyId && sale.companyId !== held.companyId) || !mv) {
       throw AppError.badRequest(`Line ${w.lineIndex + 1}: returnOf must name a posted invoice or sales receipt of this company that sold this item`,
         'VALIDATION_ERROR', { lineIndex: w.lineIndex, transactionId: w.saleId });
@@ -1174,10 +1189,19 @@ export function splitDerived<L extends { lineRole?: string | null; accountId: st
 
 /**
  * Whether a bulk account move would touch inventory (Q-P24q): the document
- * has stock movements, or one of the accounts is an inventory asset account.
+ * has stock movements, a line names an inventory part or carries a costing
+ * role (cogs, inventory_relief: an imported document's QuickBooks pair, which
+ * has no movement, P35.1 review E-B1), or one of the accounts is an inventory
+ * asset account.
  */
 export async function touchesInventory(tx: Tx, tenantId: string, txnId: string, accountIds: ReadonlyArray<string | undefined>): Promise<boolean> {
   if ((await movementItemIds(tx, tenantId, txnId)).length > 0) return true;
+  const part = await tx.execute(sql`
+    SELECT 1 FROM journal_lines jl LEFT JOIN items i ON i.id = jl.item_id AND i.tenant_id = jl.tenant_id
+    WHERE jl.tenant_id = ${tenantId} AND jl.transaction_id = ${txnId} AND jl.is_void_reversal = false
+      AND (i.item_type = 'inventory_part' OR jl.line_role IN ('cogs', 'inventory_relief'))
+    LIMIT 1`);
+  if (part.rows.length > 0) return true;
   return (await inventoryAssetAccounts(tx, tenantId, accountIds.filter((a): a is string => !!a))).size > 0;
 }
 
@@ -1190,7 +1214,10 @@ export const INVENTORY_ROUTE_NOTE = 'Inventory parts (inventory-costing-v1): bil
   + 'inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; '
   + 'parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts '
   + 'that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); '
-  + 'returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; a return dated before its sale '
+  + 'returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; returnOf naming a sale from '
+  + 'imported books (imports-historical-v1: it sold the item on its lines but moved no stock) is 409 INVENTORY_RETURN_IMPORTED {lineIndex, '
+  + 'transactionId}: enter the return without returnOf; bulk recategorize of a document with a part line or a cogs/inventory_relief line is 409 '
+  + 'INVENTORY_DOCUMENT; a return dated before its sale '
   + 'is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting '
   + 'a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 '
   + 'SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword '
