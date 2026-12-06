@@ -16,6 +16,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { importBatches, importSessions, transactions, accounts } from '../db/schema/index.js';
 import { importsRouter } from './imports.routes.js';
+import { importStageJson } from '../middleware/import-stage-body.js';
 import { transactionsRouter } from './transactions.routes.js';
 import { accountsRouter } from './accounts.routes.js';
 import { tagsRouter } from './tags.routes.js';
@@ -35,7 +36,7 @@ beforeEach(async () => {
   await h.start([
     ['/api/v1/imports', importsRouter], ['/api/v1/transactions', transactionsRouter],
     ['/api/v1/accounts', accountsRouter], ['/api/v1/tags', tagsRouter],
-  ]);
+  ], { before: [importStageJson] });
   c = await h.company();
 });
 afterEach(async () => {

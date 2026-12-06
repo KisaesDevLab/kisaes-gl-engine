@@ -22,8 +22,8 @@ import { isAgentPrincipal } from '../services/principal-context.js';
 
 export const tagsRouter = Router();
 tagsRouter.use(authenticate);
-tagsRouter.use(importFenceForTenantLists); // U-310
 tagsRouter.use(requireResource('tags'));
+tagsRouter.use(importFenceForTenantLists); // U-310; P35.1 review E-M4: after the permission guard, so only a caller with the right sees the running batch.
 
 // OpenAPI documentation for the tag routes (U-04 describe()).
 const tagResponse = z.object({

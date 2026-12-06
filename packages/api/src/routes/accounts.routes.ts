@@ -26,7 +26,6 @@ import { parseLimit, parseOffset } from '../utils/pagination.js';
 
 export const accountsRouter = Router();
 accountsRouter.use(authenticate);
-accountsRouter.use(importFenceForTenantLists); // U-310
 
 // Creating an account (the "+ Add" in every account dropdown) is open to
 // the firm that keeps these books, whatever the member's role — firm staff
@@ -56,7 +55,7 @@ async function canCreateAccount(req: Request, _res: Response, next: NextFunction
 // accounts permission still reaches the create handler.
 // Tagged for the MCP accept check (U-300): accepting an AI's new account needs the accounts right (stricter than the
 // route, which also lets firm staff in; never looser). Without the tag no person could accept, reject or stop one.
-accountsRouter.post('/', Object.assign(canCreateAccount, { resourceGuard: 'accounts' as const }), idempotent({
+accountsRouter.post('/', Object.assign(canCreateAccount, { resourceGuard: 'accounts' as const }), importFenceForTenantLists, idempotent({
   successStatus: 201,
   replay: async (req, entity) => ({ account: await accountsService.getById(req.tenantId, entity!.id) }),
 }), validate(createAccountSchema), async (req, res) => {
@@ -65,6 +64,7 @@ accountsRouter.post('/', Object.assign(canCreateAccount, { resourceGuard: 'accou
 });
 
 accountsRouter.use(requireResource('accounts'));
+accountsRouter.use(importFenceForTenantLists); // U-310; P35.1 review E-M4: after the permission guard, so only a caller with the right sees the running batch.
 
 accountsRouter.get('/', async (req, res) => {
   const filters = accountFiltersSchema.parse(req.query);

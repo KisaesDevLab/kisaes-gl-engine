@@ -186,6 +186,181 @@
       },
       "canonical": "v1|U-1|GeneralJournal|2024-02-29|Nº 7|P|～,,,-1.00,0;😀,,,1.00,0",
       "sha256": "d525d5d56d091e6a380744e031d2ea3949c6453105d579897f4b066b0b8522f0"
+    },
+    {
+      "name": "rule: an A/R line with no name of its own carries the header customer's key set (the engine posts it with the header contact); other lines keep their own name or none",
+      "txn": {
+        "sourceId": "I1",
+        "sourceType": "Invoice",
+        "date": "2024-01-05",
+        "number": null,
+        "voided": false,
+        "lines": [
+          {
+            "account": [
+              "A-AR",
+              "A-AR2"
+            ],
+            "name": [
+              "C1",
+              "J1"
+            ],
+            "tag": [],
+            "amount": "100.00",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "A-SALES"
+            ],
+            "name": [],
+            "tag": [],
+            "amount": "-100.00",
+            "reconciled": false
+          }
+        ]
+      },
+      "canonical": "v1|I1|Invoice|2024-01-05||P|A-AR+A-AR2,C1+J1,,100.00,0;A-SALES,,,-100.00,0",
+      "sha256": "9221364076d3a591736d201a3c285d8935a750800c6d569398b9631d05934fe3"
+    },
+    {
+      "name": "rule: an A/P line with no name of its own carries the header vendor's key set",
+      "txn": {
+        "sourceId": "B1",
+        "sourceType": "Bill",
+        "date": "2024-01-05",
+        "number": "V-1",
+        "voided": false,
+        "lines": [
+          {
+            "account": [
+              "A-EXP"
+            ],
+            "name": [],
+            "tag": [],
+            "amount": "40.00",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "A-AP"
+            ],
+            "name": [
+              "V1"
+            ],
+            "tag": [],
+            "amount": "-40.00",
+            "reconciled": false
+          }
+        ]
+      },
+      "canonical": "v1|B1|Bill|2024-01-05|V-1|P|A-AP,V1,,-40.00,0;A-EXP,,,40.00,0",
+      "sha256": "185a892a0f582e08efd6cd2fcb4a96c22bfa64a633dfed68baba20a3a6ab15aa"
+    },
+    {
+      "name": "rule: reconciled is 1 only on a bank or credit card line the source reconciled; a line on any other account the source marked reconciled is 0 (it arrives uncleared)",
+      "txn": {
+        "sourceId": "E1",
+        "sourceType": "GeneralJournal",
+        "date": "2024-01-10",
+        "number": null,
+        "voided": false,
+        "lines": [
+          {
+            "account": [
+              "A-EXP"
+            ],
+            "name": [],
+            "tag": [],
+            "amount": "5.00",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "A-EQ"
+            ],
+            "name": [],
+            "tag": [],
+            "amount": "-5.00",
+            "reconciled": false
+          }
+        ]
+      },
+      "canonical": "v1|E1|GeneralJournal|2024-01-10||P|A-EQ,,,-5.00,0;A-EXP,,,5.00,0",
+      "sha256": "1806d7622509902a5ac05dc2669a51f3e055e696d5f63f1dd1ac877b79bdc7ee"
+    },
+    {
+      "name": "rule: an Other Name (no contact in the engine) is no name: the name field is empty",
+      "txn": {
+        "sourceId": "E2",
+        "sourceType": "Paycheck",
+        "date": "2024-02-05",
+        "number": null,
+        "voided": false,
+        "lines": [
+          {
+            "account": [
+              "A-EXP"
+            ],
+            "name": [],
+            "tag": [],
+            "amount": "5.00",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "A-CHK"
+            ],
+            "name": [],
+            "tag": [],
+            "amount": "-5.00",
+            "reconciled": true
+          }
+        ]
+      },
+      "canonical": "v1|E2|Paycheck|2024-02-05||P|A-CHK,,,-5.00,1;A-EXP,,,5.00,0",
+      "sha256": "06b3730c2e2805388cd4dced9413a4b2dadd34c6e205d17e410a3184e054c36f"
+    },
+    {
+      "name": "rule: amounts: two places for a whole number of cents, every significant place below a cent (no rounding), trailing zeros dropped past two",
+      "txn": {
+        "sourceId": "E3",
+        "sourceType": "GeneralJournal",
+        "date": "2024-03-01",
+        "number": null,
+        "voided": false,
+        "lines": [
+          {
+            "account": [
+              "A-EXP"
+            ],
+            "name": [],
+            "tag": [],
+            "amount": "1.0050",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "A-EXP2"
+            ],
+            "name": [],
+            "tag": [],
+            "amount": "0.0001",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "A-EQ"
+            ],
+            "name": [],
+            "tag": [],
+            "amount": "-1.0051",
+            "reconciled": false
+          }
+        ]
+      },
+      "canonical": "v1|E3|GeneralJournal|2024-03-01||P|A-EQ,,,-1.0051,0;A-EXP,,,1.005,0;A-EXP2,,,0.0001,0",
+      "sha256": "4c93730f01d486d3aa502a0e35362a709f167939615c820692a510ee28130c5f"
     }
   ]
 }

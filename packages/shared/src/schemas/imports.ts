@@ -446,15 +446,31 @@ export const importStageDocSchema = z.object({
 /** U-276: the most transactions one qbd_sdk package may post (Q-P351n, the tested size). */
 export const IMPORT_HISTORICAL_MAX_TXNS = 100_000;
 
+/**
+ * P35.1 review E-S1 (imports-review-fixes-v2): a qbd_sdk commit's optional package manifest. chunks: how many chunks
+ * the package has (seq 0..chunks-1); chunksSha256: SHA-256 (lowercase hex) of the chunks' sha256 values (64 hex
+ * characters each, as staged) concatenated in seq order, no separator. Refused with 422 IMPORT_PACKAGE_INCOMPLETE when
+ * the staged chunks differ.
+ */
+export const importPackageManifestSchema = z.object({
+  chunks: z.number().int().min(1).max(1_000_001),
+  chunksSha256: sha256Hex,
+}).strict();
+
 export const importBatchCommitSchema = z.object({
-  /** The verified backup the client took before the commit (its file name); kept on the batch record. */
+  /**
+   * The verified backup the client took before the commit (its file name); kept on the batch record. Required for a
+   * qbd_sdk batch (400 IMPORT_BACKUP_REQUIRED; it is never undone, its undo is that backup's restore).
+   */
   backupRef: z.string().min(1).max(500).nullable().optional(),
   /** Staff confirmation for a closed period when the company has no closing-date password. */
   confirmClosedPeriod: z.boolean().optional(),
+  /** qbd_sdk only (else ignored): the package manifest checked against the staged chunks (E-S1). */
+  package: importPackageManifestSchema.optional(),
 });
 
-/** U-261: undo takes the same body (backupRef of the backup taken before the undo). */
-export const importBatchUndoSchema = importBatchCommitSchema;
+/** U-261: undo takes the same body (backupRef of the backup taken before the undo), without the package manifest. */
+export const importBatchUndoSchema = importBatchCommitSchema.omit({ package: true });
 
 export const importBatchListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),

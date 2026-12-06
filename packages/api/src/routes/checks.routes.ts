@@ -413,7 +413,7 @@ const updateCheckBodyDoc = updateCheckSchema.extend({
 checksRouter.put('/:id', idempotent({
   successStatus: 200,
   replay: async (req) => ({ check: await readCheck(req, req.params['id']!) }),
-}), closingPasswordLimiter, lockContextMiddleware, expectStamp('transactions'), validate(updateCheckSchema), describe({
+}), closingPasswordLimiter, lockContextMiddleware, expectStamp('transactions'), validate(updateCheckSchema, { edit: true }), describe({
   summary: 'Edit a check: lines, amount, payee, date, number and print status (check-edit-v1)',
   description: INVENTORY_ROUTE_NOTE + ' The reply\'s check has inventoryLines; its lines never carry derived costing lines.',
   body: updateCheckBodyDoc,
