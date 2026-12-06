@@ -44,6 +44,9 @@ import {
 import { db } from '../db/index.js';
 import { listExternalIds } from '../services/imports/import-external-ids.service.js';
 import { validate } from '../middleware/validate.js';
+import { requirePermission } from '../middleware/permission.js';
+import { importSessions } from '../db/schema/index.js';
+import { and, eq } from 'drizzle-orm';
 import { describe } from '../middleware/describe.js';
 import { idempotent } from '../middleware/idempotent.js';
 import { closingPasswordLimiter } from '../middleware/closing-password-limiter.js';
@@ -51,6 +54,7 @@ import { lockContextMiddleware, getLockContext } from '../services/lock-context.
 import type { LockDateContext } from '../services/ledger.service.js';
 import { AppError } from '../utils/errors.js';
 import * as importsService from '../services/imports/imports.service.js';
+import { QBD_SDK_PACKAGE_KIND } from '../services/imports/imports.service.js';
 import * as batchService from '../services/imports/import-batch.service.js';
 import * as tieoutService from '../services/imports/import-tieout.service.js';
 import { buildSampleWorkbook, sampleFileName } from '../services/imports/generic-templates.service.js';
@@ -288,13 +292,14 @@ importsRouter.delete('/batches/:id', requireImportAdmin, describe({
   res.json(await batchService.deleteBatch(req.tenantId, req.companyId, req.userId, id));
 });
 
-importsRouter.get('/company-state', describe({
+importsRouter.get('/company-state', requirePermission('bulk_import', 'read'), describe({
   summary: 'The company\'s books outside an import, for its preflight (imports-sdk-v1)',
   description: 'U-274. {asOf, latestPostingDate, balanceSheetNonZero}: the latest date of a posted transaction of the '
     + 'company (company-less ones count too), every source, without the postings of excludeBatchId when given (null: '
     + 'none); with asOf, whether any asset, liability or equity account has a non-zero balance on asOf from those '
     + 'postings (null without asOf). A preflight uses it to refuse a whole history over books that already exist '
-    + '(a P31 conversion registers no journal dates, so the overlap refusal alone can not see it).',
+    + '(a P31 conversion registers no journal dates, so the overlap refusal alone can not see it). P35.1 review E-M7: needs '
+    + 'read on Bulk Import (403 PERMISSION_DENIED).',
   tags: ['Imports'],
   query: importCompanyStateQuerySchema,
   response: z.object({
@@ -305,7 +310,7 @@ importsRouter.get('/company-state', describe({
   res.json(await batchService.companyPostingState(req.tenantId, req.companyId, q));
 });
 
-importsRouter.get('/external-ids', describe({
+importsRouter.get('/external-ids', requirePermission('bulk_import', 'read'), describe({
   summary: 'The external id map of this company\'s imports (import-external-ids-v1)',
   description: 'U-275. The company\'s live mappings {sourceSystem, sourceScope, sourceType, sourceId, entityKind '
     + 'account|contact|item|tag|tag_group|transaction, entityId, importBatchId, createdAt} from an import source\'s stable ids '
@@ -314,7 +319,8 @@ importsRouter.get('/external-ids', describe({
     + 'sourceId); pass nextCursor back as cursor (null on the last page). A mapping whose record no longer exists is not '
     + 'listed. Written by the import batch that creates or matches the record (unique per company, source system, scope, '
     + 'type and id); a second import of the same scope adds nothing; undo removes the rows the batch wrote and every row '
-    + 'naming a record it deletes. Another company\'s mappings are never listed.',
+    + 'naming a record it deletes. Another company\'s mappings are never listed. P35.1 review E-M7: needs read on '
+    + 'Bulk Import (403 PERMISSION_DENIED).',
   tags: ['Imports'],
   query: importExternalIdsQuerySchema,
   response: z.object({
@@ -348,7 +354,18 @@ importsRouter.post('/batches/:id/stage', validate(importStageSchema), describe({
     + '{seq, partType, errors [{index, path, code, message}] (up to 100), errorCount}, and nothing of the chunk is kept. '
     + 'DELETE /imports/batches/:id discards a draft or failed package. U-310 (imports-fence-v1): 409 '
     + 'IMPORT_COMPANY_NOT_EMPTY at every chunk when the company already holds a transaction (whatever its status); the '
-    + 'chunk is not kept.',
+    + 'chunk is not kept. P35.1 review (imports-review-fixes-v2): sha256 must be the SHA-256 (lowercase hex) of the exact '
+    + 'bytes of the body\'s top-level part value as sent (422 IMPORT_STAGE_HASH_MISMATCH {seq}; a body without exactly '
+    + 'one part is 400 VALIDATION_ERROR); a resend is the same chunk only with the same sha256 and the same content. The '
+    + 'route has its own body limit (2 MiB part plus 64 KiB; above it 413 IMPORT_STAGE_TOO_LARGE {bytes?, maxBytes, '
+    + 'maxBodyBytes}), and the part\'s bytes as sent are what the 2 MiB counts. A package holds at most 4,000,000 rows and '
+    + '2 GiB of parts in total (413 IMPORT_PACKAGE_TOO_LARGE {seq, rowCount, bytes, maxRows, maxBytes}). Every staged date '
+    + '(a transaction\'s or link\'s date, a control\'s asOf) is 1900-01-01 to today + 1 year (422 IMPORT_STAGE_DATE_OUT_OF_RANGE {seq, '
+    + 'partType, index, field, date, min, max}). Only the person who created the batch, or an owner or super admin, '
+    + 'stages into it (403 IMPORT_ADMIN_REQUIRED). P35.1 review E-S6 (imports-review-fixes-v3): the package\'s last date '
+    + '(package.dateTo) is its latest transaction that is not a void; a non-void transaction dated after today (the latest '
+    + 'calendar date anywhere, UTC+14) is 422 IMPORT_DATE_IN_FUTURE {seq, partType, index, field, date, today, sourceId} and '
+    + 'nothing of the chunk is kept.',
   tags: ['Imports'],
   body: importStageDocSchema,
   response: z.object({
@@ -359,7 +376,13 @@ importsRouter.post('/batches/:id/stage', validate(importStageSchema), describe({
   }),
 }), async (req, res) => {
   const id = uuidParam.parse(req.params['id']);
-  res.json(await batchService.stageChunk(req.tenantId, req.companyId, req.userId, id, req.body));
+  // P35.1 review E-S1: measured from the raw body by importStageJson (middleware/import-stage-body.ts, mounted in app.ts).
+  const part = req.importStagePart;
+  if (part === undefined) throw new Error('The stage route needs importStageJson ahead of the JSON parser.');
+  if (part === null) throw AppError.badRequest('The body must have exactly one part.', 'VALIDATION_ERROR');
+  res.json(await batchService.stageChunk(req.tenantId, req.companyId, req.userId, id, req.body, {
+    partSha256: part.sha256, partBytes: part.bytes, mayStageAny: isImportAdmin(req),
+  }));
 });
 
 /**
@@ -439,6 +462,23 @@ importsRouter.post('/batches/:id/commit', requireMaintenanceInLan(),
       + 'in a group), 422 IMPORT_ITEM_NOT_INVENTORY, 400 AMOUNT_SUBCENT and 422 '
       + 'IMPORT_VALUATION_REQUIRED for the inventory valuation at the last date, 409 IMPORT_INVENTORY_OFF, 409 '
       + 'INVENTORY_PERIOD_CLOSED. Everything else fails the batch with the code and row (see imports-historical-v1). '
+      + 'P35.1 review (imports-review-fixes-v2), kind qbd_sdk, before the 202: 400 IMPORT_BACKUP_REQUIRED {batchId} without '
+      + 'backupRef (the batch is never undone; its undo is that backup\'s restore); 422 IMPORT_PACKAGE_INCOMPLETE {reason '
+      + 'gap|count|hash, chunks, expectedChunks?, missingSeqs? (up to 20)} when the staged seqs are not exactly 0..N-1, or, '
+      + 'with the optional package manifest {chunks, chunksSha256 (SHA-256 of the chunks\' sha256 values concatenated in '
+      + 'seq order)}, when N or that hash differs (checked again under the batch lock at the claim). A stored batch error '
+      + 'keeps only allowlisted detail keys: positions, ids, codes, counts, dates and the mapping lists above; an original '
+      + 'message or any other key a lower layer added is dropped. '
+      + 'P35.1 review (imports-review-fixes-v3), kind qbd_sdk, before the 202 and again in the job, naming the row: 422 '
+      + 'IMPORT_DATE_IN_FUTURE {date, today} when the last date (latest non-void transaction date) is after today; 422 '
+      + 'IMPORT_ACCOUNT_MAP_SYSTEM_ROLE {field: accountMap} when options.accountMap says "create" for an account row with a '
+      + 'systemRole (map it to an account of the company or leave it out); 422 IMPORT_DUPLICATE_SOURCE_ID {part: controls, '
+      + 'field: key} for two inventory_valuation rows of one item at the last date. After the 202: 422 IMPORT_LINK_DATE '
+      + '{field: date} for an A/R link outside its own payment\'s date dated before either document. Any batch kind, commit '
+      + 'or undo: a deadlock, a lock wait past the lock timeout, or postings of the company not finishing within the '
+      + 'import fence wait (30 s) roll the job back and leave the error 409 IMPORT_RETRY {details: {retryable: true}} '
+      + '(a commit ends failed, an undo stays committed): run it again. The fence is a lock: postings take the company\'s '
+      + 'import fence key shared, the job exclusive. '
       + CLOSED_PERIOD_DOC,
     tags: ['Imports'],
     body: importBatchCommitSchema.extend({ closingPassword: z.string().optional() }),
@@ -451,6 +491,7 @@ importsRouter.post('/batches/:id/commit', requireMaintenanceInLan(),
       userId: req.userId,
       batchId,
       backupRef: req.body.backupRef ?? null,
+      ...(req.body.package ? { manifest: req.body.package } : {}),
       lockContext: batchLockContext(req),
     });
     res.status(202).json(out);
@@ -475,7 +516,10 @@ importsRouter.post('/batches/:id/undo', requireMaintenanceInLan(),
       + 'created before it looks for blockers; a posting on one of those accounts that waited for the undo fails with 409 '
       + 'ACCOUNT_NOT_FOUND instead of leaving lines on a deleted account (P31 review). U-310 (imports-historical-v1): a '
       + 'kind qbd_sdk batch is never undone: 409 IMPORT_UNDO_USE_RESTORE {batchId, backupRef} (restore the backup taken '
-      + 'before the import). ' + CLOSED_PERIOD_DOC,
+      + 'before the import). P35.1 review (imports-review-fixes-v3): the undo job takes the company\'s import fence key '
+      + 'exclusive (postings under way finish first, later ones are 409 IMPORT_RUNNING); a deadlock, a lock timeout or '
+      + 'the fence not freeing within 30 s leaves the batch committed with error 409 IMPORT_RETRY {details: {retryable: '
+      + 'true}}: undo again. ' + CLOSED_PERIOD_DOC,
     tags: ['Imports'],
     body: importBatchUndoSchema.extend({ closingPassword: z.string().optional() }),
     response: z.object({ batchId: z.string().uuid() }),
@@ -607,12 +651,17 @@ const TIEOUT_V2_DOC = 'U-309 (imports-tieout-v2): a qbd_sdk batch answers versio
   + 'diffExact (books - source), quantities for inventory, counts for reconciled and txn_count}; exact decimal strings, never '
   + 'names. allZero only when every required check is match at every date.';
 
+const TIEOUT_COST_DOC = 'P35.1 review E-S4 (imports-review-fixes-v2), version 2: one tie-out run per batch at a time (409 '
+  + 'IMPORT_BUSY {batchId, operation: tieout} while another runs, tie-out or verify); its reads run under a statement '
+  + 'timeout (503 TIEOUT_TIMEOUT {batchId, timeoutMs}).';
+
 importsRouter.post('/batches/:id/tieout', validate(importTieoutRequestSchema), describe({
   summary: 'Tie out a committed import batch (imports-tieout-v1, imports-tieout-v2)',
   description: 'Compares the batch\'s source files with the books and keeps the result on the batch (GET shows its summary: '
     + 'asOf, books, balanceRows, totals, differenceCount, allZero, counts, verifiedAt; version 2: asOf, books, controlDates, '
     + 'differenceCount, missingCount, allZero, verifiedAt, checks [{check, required, status, differenceCount}]). A verified '
-    + 'batch answers the tie-out kept at verify (its source rows are deleted). ' + TIEOUT_DOC + ' ' + TIEOUT_V2_DOC,
+    + 'batch answers the tie-out kept at verify (its source rows are deleted). ' + TIEOUT_DOC + ' ' + TIEOUT_V2_DOC + ' '
+    + TIEOUT_COST_DOC,
   tags: ['Imports'],
   body: importTieoutRequestSchema,
   response: anyTieoutSchema,
@@ -634,7 +683,7 @@ importsRouter.post('/batches/:id/verify', requireImportAdmin, validate(importTie
     + 'TIEOUT_CONTROL_MISSING when a required check is not supplied at some date, else 409 TIEOUT_NOT_ZERO while a required '
     + 'check differs; details {batchId, differenceCount, missingCount, checks [{check, status, differenceCount}] (the failing '
     + 'required checks), missing [{check, asOf}], firstDifferences [{check, asOf, sourceKeys, entityKind, entityId, reason, '
-    + 'diffExact, quantityDiff?}] (up to 20)}. ' + TIEOUT_DOC + ' ' + TIEOUT_V2_DOC,
+    + 'diffExact, quantityDiff?}] (up to 20)}. ' + TIEOUT_DOC + ' ' + TIEOUT_V2_DOC + ' ' + TIEOUT_COST_DOC,
   tags: ['Imports'],
   body: importTieoutRequestSchema,
   response: z.object({ batch: batchSchema, tieout: anyTieoutSchema }),
@@ -669,9 +718,11 @@ importsRouter.get('/batches/:id/transactions', describe({
     + 'vendorInvoiceNumber, status, contactId, contactName, total (exact; a journal entry\'s debits), sourceId (the source '
     + 'transaction id, U-309)}. Empty after undo. U-309 (imports-tieout-v2) drill-down filters: accountId / lineItemId (a line'
     + 'on it), contactId (the header or a line), dateFrom, dateTo, sourceId, and check: digest or open_doc (a qbd_sdk batch\'s '
-    + 'transactions the v2 tie-out finds different, recomputed; none once verified), outside_entries (the company\'s '
+    + 'transactions the v2 tie-out finds different; none once verified), outside_entries (the company\'s '
     + 'transactions NOT from the batch dated on or before its last date). 422 TIEOUT_CHECK_UNAVAILABLE for check on a batch '
-    + 'that is not a committed qbd_sdk batch.',
+    + 'that is not a committed qbd_sdk batch. P35.1 review E-S4 (imports-review-fixes-v2): digest and open_doc read the '
+    + 'tie-out stored by the last POST .../tieout or /verify (every transaction it found different), never computed again '
+    + 'per page; 409 TIEOUT_NOT_RUN {batchId, check} when none is stored.',
   tags: ['Imports'],
   query: importBatchTransactionsQuerySchema,
   response: z.object({
@@ -747,10 +798,28 @@ importsRouter.get('/', async (req, res) => {
   res.json(out);
 });
 
+/**
+ * P35.1 review E-S3: the one-session routes (GET, commit, DELETE /imports/:id) load a session's rows whole, and
+ * DELETE has no admin gate. A qbd_sdk package session is refused before anything is loaded: 409
+ * IMPORT_BATCH_KIND_MISMATCH {sessionId, kind: qbd_sdk_package, batchId} (read the batch with GET
+ * /imports/batches/:id, discard it with DELETE /imports/batches/:id).
+ */
+async function refusePackageSession(req: Request, id: string): Promise<void> {
+  if (!uuidParam.safeParse(id).success) return;
+  const [s] = await db.select({ kind: importSessions.kind, batchId: importSessions.batchId }).from(importSessions).where(and(
+    eq(importSessions.id, id), eq(importSessions.tenantId, req.tenantId), eq(importSessions.companyId, req.companyId),
+  )).limit(1);
+  if (s?.kind === QBD_SDK_PACKAGE_KIND) {
+    throw AppError.conflict('This is a QuickBooks Desktop package; open or discard it through its import.', 'IMPORT_BATCH_KIND_MISMATCH',
+      { sessionId: id, kind: s.kind, batchId: s.batchId });
+  }
+}
+
 // ── GET /imports/:id ──────────────────────────────────────────────
 importsRouter.get('/:id', async (req, res) => {
   const id = req.params['id'];
   if (!id) throw AppError.badRequest('Missing session id.');
+  await refusePackageSession(req, id);
   const out = await importsService.getSession(req.tenantId, req.companyId, id);
   if (!out) throw AppError.notFound('Import session not found.');
   res.json(out);
@@ -765,11 +834,14 @@ importsRouter.post('/:id/commit',  requireMaintenanceInLan(), describe({
     + '{session, result}. A failure posts nothing and leaves the session failed. 409 IMPORT_SESSION_IN_BATCH when the '
     + 'session belongs to a batch (commit the batch); 409 IMPORT_ALREADY_COMMITTED / IMPORT_PERIOD_OVERLAP (U-263); 409 '
     + 'IMPORT_BUSY while another import of the company runs; 409 IMPORT_HAS_ERRORS; 409 IMPORT_TERMINAL. dryRun validates only. '
-    + 'A commit (not a dryRun) is owner or super admin only, as a batch commit (403 IMPORT_ADMIN_REQUIRED, U-264).',
+    + 'A commit (not a dryRun) is owner or super admin only, as a batch commit (403 IMPORT_ADMIN_REQUIRED, U-264). P35.1 '
+    + 'review E-S3: GET, commit and DELETE /imports/:id refuse a QuickBooks Desktop package session before loading it (409 '
+    + 'IMPORT_BATCH_KIND_MISMATCH {sessionId, kind, batchId}; use /imports/batches/:id).',
   tags: ['Imports'],
 }), async (req, res) => {
   const id = req.params['id'];
   if (!id) throw AppError.badRequest('Missing session id.');
+  await refusePackageSession(req, id);
   const parsed = importCommitSchema.parse(req.body ?? {});
   // U-264 (E1 open point): posting through the old route needs the same right
   // as a batch commit; a dry run posts nothing and stays open to staff.
@@ -788,6 +860,7 @@ importsRouter.post('/:id/commit',  requireMaintenanceInLan(), describe({
 importsRouter.delete('/:id', async (req, res) => {
   const id = req.params['id'];
   if (!id) throw AppError.badRequest('Missing session id.');
+  await refusePackageSession(req, id);
   const ok = await importsService.deleteSession(req.tenantId, req.companyId, id);
   if (!ok) throw AppError.notFound('Import session not found.');
   res.status(204).end();

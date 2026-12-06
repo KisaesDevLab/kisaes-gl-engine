@@ -328,6 +328,9 @@ import { invoiceEmailJson } from './routes/invoices.routes.js';
 // (undocumented) operation by the OpenAPI generator, and a mount path would
 // be a new route family for the desktop gate's classification.
 app.use(invoiceEmailJson);
+// P35.1 review E-S1/E-S2: POST /imports/batches/:id/stage has its own 2 MB parser that hashes the raw `part` bytes.
+import { importStageJson } from './middleware/import-stage-body.js';
+app.use(importStageJson);
 // U-300 (mcp-step-ledger-v1): requests naming an MCP action keep the SHA-256 of the raw body.
 app.use(express.json({ limit: '10mb', verify: mcpRawBodyVerify }));
 // Desktop LAN mode only (U-292): stale-checked writes must carry their stamp (428 STALE_REQUIRED).
@@ -361,6 +364,7 @@ app.use(morgan('short'));
 // session would've worked. Super-admin tokens bypass the check (break-
 // glass).
 import { staffIpAllowlist } from './middleware/staff-ip-allowlist.js';
+import { getAuthExtension } from './services/auth-extension.js';
 app.use('/api/v1/', staffIpAllowlist());
 
 // Global rate limiter — 300 requests/minute per IP.
@@ -405,6 +409,25 @@ const globalLimiter = rateLimit({
   },
 });
 app.use('/api/', globalLimiter);
+
+// A host product's sign-in extension (MyBooks: Vibe Auth single sign-on,
+// services/auth-extension.ts). Server mode only; nothing is mounted when
+// none is registered. Its routes sit outside /api/, so the staff IP
+// allowlist is applied here, except on the paths the extension names as
+// server-to-server (the identity provider's back-channel logout). The
+// extension brings its own rate limits.
+{
+  const authExt = getAuthExtension();
+  if (authExt && !isDesktop()) {
+    const allowlist = staffIpAllowlist();
+    const exempt = new Set(authExt.allowlistExemptPaths ?? []);
+    app.use(
+      authExt.mountPath,
+      (req, res, next) => (exempt.has(req.path.replace(/\/+$/, '')) ? next() : allowlist(req, res, next)),
+      authExt.handler,
+    );
+  }
+}
 
 // Sensitive API responses must never be cached by shared proxies or by the
 // browser back/forward cache. This stamps every /api/v1/* response with a

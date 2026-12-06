@@ -239,6 +239,10 @@ export const EXCLUDED_TENANT_ARCHIVE_TABLES: Record<string, ExcludedTable> = {
   plaid_items: { category: 'secret', scope: 'none', reason: 'Plaid item access tokens' },
   oauth_clients: { category: 'secret', scope: 'none', reason: 'OAuth client secrets' },
   oauth_tokens: { category: 'secret', scope: 'none', reason: 'OAuth access and refresh token hashes' },
+  auth_identities: { category: 'job-bookkeeping', scope: 'none', reason: 'single sign-on identity links of this install (0300); a restored company signs in again and is linked anew' },
+  auth_settings: { category: 'job-bookkeeping', scope: 'none', reason: 'single sign-on settings of this install (0300; its client secret is wrapped with the install key)' },
+  auth_revocations: { category: 'job-bookkeeping', scope: 'none', reason: 'single sign-on sign-out list of this install (0300); entries live minutes' },
+  auth_sessions_oidc: { category: 'session-token', scope: 'none', reason: 'single sign-on session rows (0300), with the identity provider id_token' },
   // job-bookkeeping ──────────────────────────────────────────────────
   backup_runs: { category: 'job-bookkeeping', scope: 'none', reason: 'appliance backup run log (tenant_id is nulled on delete)' },
   storage_migrations: { category: 'job-bookkeeping', scope: 'tenant', reason: 'storage-provider migration job records' },
