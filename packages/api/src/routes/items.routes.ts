@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { createItemSchema, updateItemSchema, itemsImportSchema, itemFiltersSchema } from '@kis-books/shared';
 import { authenticate } from '../middleware/auth.js';
 import { requireResource } from '../middleware/permission.js';
-import { companyContext } from '../middleware/company.js';
+import { companyContext, importFenceForTenantLists } from '../middleware/company.js';
 import { validate } from '../middleware/validate.js';
 import { idempotent } from '../middleware/idempotent.js';
 import { describe } from '../middleware/describe.js';
@@ -20,6 +20,8 @@ export const itemsRouter = Router();
 itemsRouter.use(authenticate);
 itemsRouter.use(companyContext);
 itemsRouter.use(requireResource('items'));
+// P35.1 review E-M9: items are tenant-wide lists an import writes, as accounts, contacts and tags (U-310).
+itemsRouter.use(importFenceForTenantLists);
 
 const idParams = z.object({ id: z.string().uuid() });
 

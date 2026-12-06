@@ -15,6 +15,7 @@ import { and, eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { importExternalIds, importBatches, contacts, accounts, transactions } from '../db/schema/index.js';
 import { importsRouter } from './imports.routes.js';
+import { importStageJson } from '../middleware/import-stage-body.js';
 import * as batchService from '../services/imports/import-batch.service.js';
 import {
   recordExternalIds, resolveExternalIds, type ExternalIdScope, type ExternalIdEntry,
@@ -32,7 +33,7 @@ async function cleanExternalIds(tenantId: string) {
 
 beforeEach(async () => {
   h.extraCleanup = [cleanExternalIds, cleanImports];
-  await h.start([['/api/v1/imports', importsRouter]]);
+  await h.start([['/api/v1/imports', importsRouter]], { before: [importStageJson] });
   c = await h.company();
 });
 afterEach(async () => {

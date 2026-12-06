@@ -645,7 +645,7 @@ async function importArchive(options: ImportOptions, progress?: JobProgress): Pr
         await trackBackfill('sales_tax_liability_upgrade');
       }
 
-      // An archive made before 0300: its percentage splits (conditional rules,
+      // An archive made before 0301: its percentage splits (conditional rules,
       // staged feed items) within the old 0.01 tolerance are normalized to
       // exactly 100 as the migration did for live tenants, so they post.
       if (manifest.schema.version < PERCENT_SPLITS_NORMALIZE_SCHEMA_VERSION) {
