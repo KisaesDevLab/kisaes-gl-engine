@@ -18,6 +18,7 @@ import { hiddenAccountIdsFor, refuseHiddenIds, refuseUnconvertedReport, runAsVie
 import { refuseReportOutsideArea } from '../services/report-areas.js';
 import { assertUserUsable } from './principal-check.js';
 import { runAsPrincipal } from '../services/principal-context.js';
+import { sessionRevokedByExtension } from '../services/auth-extension.js';
 
 declare global {
   namespace Express {
@@ -235,6 +236,11 @@ async function authenticatePrincipal(req: Request, res: Response, next: NextFunc
     req.authKind = 'session';
     sid = typeof payload.sid === 'string' ? payload.sid : undefined;
     req.sessionChainId = sid;
+    // A host sign-in extension (single sign-on) may have signed this user
+    // out at its identity provider after the token was issued.
+    if (!isDesktop() && await sessionRevokedByExtension({ userId: payload.userId, tenantId: payload.tenantId, sid }, payload.iat)) {
+      throw AppError.unauthorized('You were signed out. Sign in again.', 'SESSION_REVOKED');
+    }
     if (!isDesktop()) next();
   } catch (err) {
     if (err instanceof AppError) throw err;

@@ -361,6 +361,7 @@ app.use(morgan('short'));
 // session would've worked. Super-admin tokens bypass the check (break-
 // glass).
 import { staffIpAllowlist } from './middleware/staff-ip-allowlist.js';
+import { getAuthExtension } from './services/auth-extension.js';
 app.use('/api/v1/', staffIpAllowlist());
 
 // Global rate limiter — 300 requests/minute per IP.
@@ -405,6 +406,25 @@ const globalLimiter = rateLimit({
   },
 });
 app.use('/api/', globalLimiter);
+
+// A host product's sign-in extension (MyBooks: Vibe Auth single sign-on,
+// services/auth-extension.ts). Server mode only; nothing is mounted when
+// none is registered. Its routes sit outside /api/, so the staff IP
+// allowlist is applied here, except on the paths the extension names as
+// server-to-server (the identity provider's back-channel logout). The
+// extension brings its own rate limits.
+{
+  const authExt = getAuthExtension();
+  if (authExt && !isDesktop()) {
+    const allowlist = staffIpAllowlist();
+    const exempt = new Set(authExt.allowlistExemptPaths ?? []);
+    app.use(
+      authExt.mountPath,
+      (req, res, next) => (exempt.has(req.path.replace(/\/+$/, '')) ? next() : allowlist(req, res, next)),
+      authExt.handler,
+    );
+  }
+}
 
 // Sensitive API responses must never be cached by shared proxies or by the
 // browser back/forward cache. This stamps every /api/v1/* response with a
