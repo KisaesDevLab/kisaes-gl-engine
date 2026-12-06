@@ -11,7 +11,7 @@
 // tenant-list fence after the permission guard; E-M5 stored error details;
 // E-M7 Bulk Import read on the new import reads; E-M9 items fenced.
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import 'express-async-errors';
 import crypto from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
@@ -26,9 +26,15 @@ import { tieoutLimits, __tieoutReadTestHooks } from '../services/imports/import-
 import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
 import { Harness, type Co, key } from './receivables.test-support.js';
 import { cleanImports, batchRow } from './imports-batch.test-support.js';
+import { _setOwnerOnlyGatesForTests } from '../services/owner-only-gates.js';
 
 const h = new Harness();
 let c: Co;
+
+// Owner-only checks here are the desktop rule (ClientLedger); server mode is
+// checked where it differs (the E-S1 staging case).
+beforeAll(() => _setOwnerOnlyGatesForTests(true));
+afterAll(() => _setOwnerOnlyGatesForTests(null));
 
 beforeEach(async () => {
   h.extraCleanup = [cleanImports];
@@ -137,6 +143,13 @@ describe('imports review fixes A (imports-review-fixes-v2)', () => {
     expect([other.status, other.json['error']?.code]).toEqual([403, 'IMPORT_ADMIN_REQUIRED']);
     // The owner may.
     expect((await stage(b, 1, txnsPart(['2024-01-02']))).status).toBe(200);
+    // Server mode (MyBooks): any staff member the imports routes admit may add to it.
+    _setOwnerOnlyGatesForTests(false);
+    try {
+      expect((await stage(b, 2, txnsPart(['2024-01-03']), bk2)).status).toBe(200);
+    } finally {
+      _setOwnerOnlyGatesForTests(true);
+    }
   });
 
   it('E-S1: the commit needs seqs 0..N-1 and, when sent, the manifest\'s count and chunk hash', async () => {
