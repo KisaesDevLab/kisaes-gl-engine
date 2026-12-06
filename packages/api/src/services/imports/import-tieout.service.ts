@@ -50,7 +50,7 @@ import {
   loadBatch, loadSessions, tryCompanyImportLock, toBatchDto, type BatchOptions, type BatchDto,
 } from './import-batch.service.js';
 import {
-  computeTieoutV2, refusalV2, tieoutV2Context, digestComparison, openDocDifferences, withTieoutReads, type TieoutV2,
+  computeTieoutV2, refusalV2, tieoutV2Context, publicTieout, type TieoutV2,
 } from './import-tieout-v2.service.js';
 
 type BatchRow = typeof importBatches.$inferSelect;
@@ -499,12 +499,12 @@ async function computeAny(b: BatchRow, sessions: SessionRow[], opts: { requireRe
 export async function runTieout(tenantId: string, companyId: string, batchId: string, opts: { requireReference: boolean }): Promise<Tieout | TieoutV2> {
   const b = await loadBatch(db, tenantId, companyId, batchId);
   assertCommitted(b);
-  if (b.verifiedAt && b.tieout) return b.tieout as Tieout | TieoutV2;
+  if (b.verifiedAt && b.tieout) return publicTieout(b.tieout as Tieout | TieoutV2);
   const t = await computeAny(b, await loadSessions(db, batchId), opts);
   await db.update(importBatches).set({ tieout: t as never, updatedAt: new Date() }).where(and(
     eq(importBatches.id, batchId), eq(importBatches.status, 'committed'), sql`${importBatches.verifiedAt} IS NULL`,
   ));
-  return t;
+  return publicTieout(t);
 }
 
 /**
@@ -523,7 +523,7 @@ export async function verifyBatch(
 ): Promise<{ batch: BatchDto; tieout: Tieout | TieoutV2 }> {
   const b = await loadBatch(db, tenantId, companyId, batchId);
   assertCommitted(b);
-  if (b.verifiedAt && b.tieout) return { batch: toBatchDto(b, await loadSessions(db, batchId)), tieout: b.tieout as Tieout | TieoutV2 };
+  if (b.verifiedAt && b.tieout) return { batch: toBatchDto(b, await loadSessions(db, batchId)), tieout: publicTieout(b.tieout as Tieout | TieoutV2) };
   if (process.env['NODE_ENV'] === 'test' && __tieoutTestHooks.beforeVerifyLock) await __tieoutTestHooks.beforeVerifyLock({ batchId });
   const out = await db.transaction(async (tx): Promise<{ done: { batch: BatchDto; tieout: Tieout | TieoutV2 } } | { notZero: Tieout | TieoutV2 }> => {
     if (!(await tryCompanyImportLock(tx, companyId))) {
@@ -532,7 +532,7 @@ export async function verifyBatch(
     const locked = await loadBatch(tx, tenantId, companyId, batchId, true);
     assertCommitted(locked);
     const sessions = await loadSessions(tx, batchId, true);
-    if (locked.verifiedAt && locked.tieout) return { done: { batch: toBatchDto(locked, sessions), tieout: locked.tieout as Tieout | TieoutV2 } };
+    if (locked.verifiedAt && locked.tieout) return { done: { batch: toBatchDto(locked, sessions), tieout: publicTieout(locked.tieout as Tieout | TieoutV2) } };
     // P31 review S2: the tie-out is computed here, under the company import lock with the batch and its
     // sessions locked, so the figures kept as verified are the ones checked, and the source rows are
     // deleted in the same transaction. A posting committed before this point is in the figures. (The
@@ -557,7 +557,7 @@ export async function verifyBatch(
     await auditLog(tenantId, 'update', 'import_batch', batchId, { verifiedAt: null }, {
       verifiedAt: t.verifiedAt, asOf: t.asOf, books: t.books, parsedRowsDeleted: purged,
     }, userId, tx);
-    return { done: { batch: toBatchDto(after!, await loadSessions(tx, batchId)), tieout: t } };
+    return { done: { batch: toBatchDto(after!, await loadSessions(tx, batchId)), tieout: publicTieout(t) } };
   });
   if ('notZero' in out) {
     if ('version' in out.notZero) {
@@ -644,11 +644,17 @@ export async function listBatchTransactions(
     } else if (b.verifiedAt) {
       // Verified: every required check matched, and the controls are gone (S8).
       ids = [];
-    } else if (q.check === 'digest') {
-      ids = (await withTieoutReads(() => digestComparison(ctx.scope, batchId, ctx.pkg.id, ctx.historyInventoryId, ctx.inventoryAccountIds, null))).rows
-        .map((x) => x.id).filter((x): x is string => !!x);
     } else {
-      ids = (await withTieoutReads(() => openDocDifferences(ctx))).diffs.map((d) => d.entityId).filter((x): x is string => !!x);
+      // P35.1 review E-S4: from the stored tie-out (POST .../tieout), never computed again per page.
+      const stored = b.tieout as (TieoutV2 & { version?: number }) | null;
+      if (!stored || stored.version !== 2) {
+        throw AppError.conflict('Run the tie-out of this import first.', 'TIEOUT_NOT_RUN', { batchId, check: q.check });
+      }
+      const check = q.check;
+      ids = stored.drillDown?.[check]
+        // A tie-out stored before the drill-down lists: the differences it kept (the first 100).
+        ?? (stored.checks.find((c) => c.check === check)?.differences ?? [])
+          .filter((d) => d.entityKind === 'transaction' && d.entityId).map((d) => d.entityId!);
     }
     if (q.check !== 'outside_entries') checkFilter = sql`AND t.id = ANY(${`{${ids.join(',')}}`}::uuid[])`;
   }

@@ -167,6 +167,13 @@ describe('the agent allow-list (U-299)', () => {
     // A person reaches the same routes as before.
     expect((await call('GET', '/api/v1/company')).status).toBe(200);
     expect((await call('GET', '/api/v1/company/users')).status).toBe(200);
+    // P35.1 review E-S1: app.ts mounts the stage route's own parser, which hashes the raw part (a missing mount is a 500).
+    const part = { type: 'lists', rows: [{ kind: 'account', sourceType: 'Account', sourceId: 'A1', name: 'X', fullName: 'X', accountType: 'asset', qbType: 'Bank', active: true }] };
+    const partSha = crypto.createHash('sha256').update(JSON.stringify(part)).digest('hex');
+    const stagePath = `/api/v1/imports/batches/${crypto.randomUUID()}/stage`;
+    const lying = await call('POST', stagePath, { seq: 0, sha256: '0'.repeat(64), part });
+    expect([lying.status, code(lying)]).toEqual([422, 'IMPORT_STAGE_HASH_MISMATCH']);
+    expect((await call('POST', stagePath, { seq: 0, sha256: partSha, part })).status).toBe(404);
   });
 
   it('every request runs in the connection company; naming another one is 403 (S10)', async () => {

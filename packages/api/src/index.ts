@@ -368,6 +368,13 @@ async function start() {
     if (isDesktop()) startDesktopWorker();
   };
 
+  // A host product's sign-in extension (services/auth-extension.ts): its
+  // failure is logged and never stops the server.
+  if (!isDesktop()) {
+    const { startAuthExtension } = await import('./services/auth-extension.js');
+    await startAuthExtension();
+  }
+
   // Start server
   let server: Server;
   const profile = desktopProfile();

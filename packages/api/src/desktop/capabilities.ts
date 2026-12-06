@@ -2115,7 +2115,13 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * values, opening balances, batch imports, fixed split rules) answer the same code with the field path. "10.5000" is
    * accepted. Rates, quantities, unit prices, percents and matching thresholds keep 4 places. Void, delete, reinstate and
    * tenant import copy stored lines and are not refused. Verify Data (full) adds SUBCENT_AMOUNT (warning, found and never
-   * rewritten) with detail {table, columns, description}.
+   * rewritten) with detail {table, columns, description}. Server mode only (CL_MODE unset, services/stored-subcent.ts): an
+   * amount that is ALREADY stored may be kept. An edit (PUT /transactions/:id for a journal entry, expense, transfer or
+   * deposit; PUT /bills/:id, /vendor-credits/:id, /checks/:id) may send a stored line (same account, debit and credit) or a
+   * stored document amount back unchanged; Duplicate and the recurring copy of a stored document carry its amounts. A new
+   * or changed sub-cent amount is refused as above. Paying such a bill in server mode: a whole-cent payment that leaves less
+   * than a cent writes that remainder off to the bill discount account (DISCOUNT_ACCOUNT_REQUIRED without one; discountTotal
+   * includes it) and the bill closes; the bank line stays whole cents. Desktop mode keeps the strict rule.
    */
   'whole-cent-postings-v1',
   /**
@@ -2275,7 +2281,9 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * edit, void or delete that would add or change a stock movement dated on or before it (old or new date) is 409
    * INVENTORY_FROZEN_BEFORE {date} "Stock history up to <date> came from the imported books and can't change. Date
    * this after <date>." (no password lifts it; INVENTORY_PERIOD_CLOSED is checked first and is unchanged); postings
-   * without inventory parts are not affected. Costing walks never start on or before it, and the tenant-import
+   * without inventory parts are not affected. Imported sales and purchase documents keep their inventory parts on the
+   * lines (itemId, quantity, unitPrice) with no stock movement: editing one is the same 409 whatever the new date;
+   * a void or delete moves no stock and is allowed. Costing walks never start on or before it, and the tenant-import
    * re-walk keeps the figures of rows on or before it (as for the closing date). The package's opening stock rows
    * post exactly as given: value at quantity 0 stays in the asset (no residual), quantity and value may have opposite
    * signs, and a sold-short opening row is never corrected (a later receipt's correction is on the receipt); U-276's
@@ -2312,4 +2320,40 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * lineItemId (a line's item), dateFrom, dateTo, sourceId, and each row its sourceId.
    */
   'imports-tieout-v2',
+  /**
+   * ClientLedger P35.1 engine review fixes A (no migration). Stage (POST /imports/batches/:id/stage): sha256 must be the
+   * SHA-256 of the exact bytes of the body's top-level part value (422 IMPORT_STAGE_HASH_MISMATCH {seq}); the route has
+   * its own 2 MiB (+64 KiB envelope) body limit (413 IMPORT_STAGE_TOO_LARGE); a package holds at most 4,000,000 rows and
+   * 2 GiB of parts (413 IMPORT_PACKAGE_TOO_LARGE {seq, rowCount, bytes, maxRows, maxBytes}); staged dates (a transaction's
+   * or link's date, a control's asOf) are 1900-01-01..today+1y (422 IMPORT_STAGE_DATE_OUT_OF_RANGE {seq, partType, index, field, date, min, max});
+   * only the batch's creator or an owner/super admin stages (403 IMPORT_ADMIN_REQUIRED). Commit of a qbd_sdk batch:
+   * backupRef required (400 IMPORT_BACKUP_REQUIRED); staged seqs exactly 0..N-1 and, with the optional body package
+   * {chunks, chunksSha256 = SHA-256 of the chunks' sha256 hex concatenated in seq order}, N and that hash (422
+   * IMPORT_PACKAGE_INCOMPLETE {reason gap|count|hash, chunks, expectedChunks?, missingSeqs?}). GET, commit and DELETE
+   * /imports/:id refuse a package session (409 IMPORT_BATCH_KIND_MISMATCH {sessionId, kind, batchId}). Tie-out v2: one
+   * run per batch (409 IMPORT_BUSY {batchId, operation tieout}), a statement timeout (503 TIEOUT_TIMEOUT); the drill-down
+   * (transactions?check=digest|open_doc) reads the stored tie-out (409 TIEOUT_NOT_RUN when none). A stored batch error
+   * keeps only allowlisted detail keys. GET /imports/company-state and /imports/external-ids need read on Bulk Import.
+   * The tenant-list import fence runs after the permission guard (accounts, contacts, tags) and guards items too.
+   */
+  'imports-review-fixes-v2',
+  /**
+   * ClientLedger P35.1 engine review fixes B (no migration). The package's last date (session dateTo: the opening stock
+   * date, the inventory freeze date, the tie-out's last control date; valuation, open_doc and trial-balance controls at
+   * the last date use it) is its latest NON-VOID transaction date; a non-void transaction after today (the latest
+   * calendar date anywhere, UTC+14) is 422 IMPORT_DATE_IN_FUTURE at stage {seq, partType, index, field, date, today,
+   * sourceId} and at the commit's precheck {rowNumber, part, seq, rowInChunk, sourceId, field, date, today}. Commit
+   * precheck and job: accountMap "create" on a systemRole account row is 422 IMPORT_ACCOUNT_MAP_SYSTEM_ROLE (row named,
+   * field accountMap); two inventory_valuation rows of one item at the last date are 422 IMPORT_DUPLICATE_SOURCE_ID
+   * (part controls, field key). An imported A/R application in its own payment (no inRef, or inRef = fromRef) dated
+   * the payment's date is that payment's own (applied_date null); any other is dated its link date, which must be on or
+   * after both documents (422 IMPORT_LINK_DATE). A vendor refund's deposit A/P line carries the vendor credit
+   * (source_transaction_id). A commit or undo rolled back by a deadlock, a lock timeout or the import fence not freeing
+   * in time is stored as IMPORT_RETRY (status 409, details {retryable: true}): commit again. The import fence is a lock:
+   * a posting of a company while its commit or undo job runs is 409 IMPORT_RUNNING (details may be {} when no batch is
+   * marked). returnOf naming an imported sale is 409 INVENTORY_RETURN_IMPORTED {lineIndex, transactionId}. A matched
+   * contact made "both" is audited. The digest rules are documented (packages/shared/src/utils/import-digest.ts) with
+   * golden "rule:" cases appended to packages/shared/fixtures/import-digest-golden.json (format unchanged).
+   */
+  'imports-review-fixes-v3',
 ];
