@@ -2324,4 +2324,23 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * The tenant-list import fence runs after the permission guard (accounts, contacts, tags) and guards items too.
    */
   'imports-review-fixes-v2',
+  /**
+   * ClientLedger P35.1 engine review fixes B (no migration). The package's last date (session dateTo: the opening stock
+   * date, the inventory freeze date, the tie-out's last control date; valuation, open_doc and trial-balance controls at
+   * the last date use it) is its latest NON-VOID transaction date; a non-void transaction after today (the latest
+   * calendar date anywhere, UTC+14) is 422 IMPORT_DATE_IN_FUTURE at stage {seq, partType, index, field, date, today,
+   * sourceId} and at the commit's precheck {rowNumber, part, seq, rowInChunk, sourceId, field, date, today}. Commit
+   * precheck and job: accountMap "create" on a systemRole account row is 422 IMPORT_ACCOUNT_MAP_SYSTEM_ROLE (row named,
+   * field accountMap); two inventory_valuation rows of one item at the last date are 422 IMPORT_DUPLICATE_SOURCE_ID
+   * (part controls, field key). An imported A/R application in its own payment (no inRef, or inRef = fromRef) dated
+   * the payment's date is that payment's own (applied_date null); any other is dated its link date, which must be on or
+   * after both documents (422 IMPORT_LINK_DATE). A vendor refund's deposit A/P line carries the vendor credit
+   * (source_transaction_id). A commit or undo rolled back by a deadlock, a lock timeout or the import fence not freeing
+   * in time is stored as IMPORT_RETRY (status 409, details {retryable: true}): commit again. The import fence is a lock:
+   * a posting of a company while its commit or undo job runs is 409 IMPORT_RUNNING (details may be {} when no batch is
+   * marked). returnOf naming an imported sale is 409 INVENTORY_RETURN_IMPORTED {lineIndex, transactionId}. A matched
+   * contact made "both" is audited. The digest rules are documented (packages/shared/src/utils/import-digest.ts) with
+   * golden "rule:" cases appended to packages/shared/fixtures/import-digest-golden.json (format unchanged).
+   */
+  'imports-review-fixes-v3',
 ];

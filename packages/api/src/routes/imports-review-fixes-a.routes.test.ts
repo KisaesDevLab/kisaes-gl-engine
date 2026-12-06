@@ -203,7 +203,10 @@ describe('imports review fixes A (imports-review-fixes-v2)', () => {
     next.setUTCDate(next.getUTCDate() + 1);
     const after = next.toISOString().slice(0, 10);
     for (const [d, ok] of [['1900-01-01', true], [max, true], ['1899-12-31', false], [after, false], ['9999-12-31', false], ['0999-01-01', false]] as const) {
-      const r = await stage(b, ok ? (d === max ? 1 : 0) : 5, txnsPart([d], `D${d}`));
+      // Review fixes B (E-S6): a non-void transaction after today is IMPORT_DATE_IN_FUTURE, so the upper bound is tried on a void.
+      const part = txnsPart([d], `D${d}`);
+      if (d === max) part.rows = part.rows.map((x) => ({ ...x, voided: true }));
+      const r = await stage(b, ok ? (d === max ? 1 : 0) : 5, part);
       if (ok) expect(r.status, `${d} ${JSON.stringify(r.json)}`).toBe(200);
       else {
         expect([r.status, r.json['error']], d).toEqual([422, expect.objectContaining({

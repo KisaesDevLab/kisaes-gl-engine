@@ -362,7 +362,10 @@ importsRouter.post('/batches/:id/stage', validate(importStageSchema), describe({
     + '2 GiB of parts in total (413 IMPORT_PACKAGE_TOO_LARGE {seq, rowCount, bytes, maxRows, maxBytes}). Every staged date '
     + '(a transaction\'s or link\'s date, a control\'s asOf) is 1900-01-01 to today + 1 year (422 IMPORT_STAGE_DATE_OUT_OF_RANGE {seq, '
     + 'partType, index, field, date, min, max}). Only the person who created the batch, or an owner or super admin, '
-    + 'stages into it (403 IMPORT_ADMIN_REQUIRED).',
+    + 'stages into it (403 IMPORT_ADMIN_REQUIRED). P35.1 review E-S6 (imports-review-fixes-v3): the package\'s last date '
+    + '(package.dateTo) is its latest transaction that is not a void; a non-void transaction dated after today (the latest '
+    + 'calendar date anywhere, UTC+14) is 422 IMPORT_DATE_IN_FUTURE {seq, partType, index, field, date, today, sourceId} and '
+    + 'nothing of the chunk is kept.',
   tags: ['Imports'],
   body: importStageDocSchema,
   response: z.object({
@@ -466,6 +469,16 @@ importsRouter.post('/batches/:id/commit', requireMaintenanceInLan(),
       + 'seq order)}, when N or that hash differs (checked again under the batch lock at the claim). A stored batch error '
       + 'keeps only allowlisted detail keys: positions, ids, codes, counts, dates and the mapping lists above; an original '
       + 'message or any other key a lower layer added is dropped. '
+      + 'P35.1 review (imports-review-fixes-v3), kind qbd_sdk, before the 202 and again in the job, naming the row: 422 '
+      + 'IMPORT_DATE_IN_FUTURE {date, today} when the last date (latest non-void transaction date) is after today; 422 '
+      + 'IMPORT_ACCOUNT_MAP_SYSTEM_ROLE {field: accountMap} when options.accountMap says "create" for an account row with a '
+      + 'systemRole (map it to an account of the company or leave it out); 422 IMPORT_DUPLICATE_SOURCE_ID {part: controls, '
+      + 'field: key} for two inventory_valuation rows of one item at the last date. After the 202: 422 IMPORT_LINK_DATE '
+      + '{field: date} for an A/R link outside its own payment\'s date dated before either document. Any batch kind, commit '
+      + 'or undo: a deadlock, a lock wait past the lock timeout, or postings of the company not finishing within the '
+      + 'import fence wait (30 s) roll the job back and leave the error 409 IMPORT_RETRY {details: {retryable: true}} '
+      + '(a commit ends failed, an undo stays committed): run it again. The fence is a lock: postings take the company\'s '
+      + 'import fence key shared, the job exclusive. '
       + CLOSED_PERIOD_DOC,
     tags: ['Imports'],
     body: importBatchCommitSchema.extend({ closingPassword: z.string().optional() }),
@@ -503,7 +516,10 @@ importsRouter.post('/batches/:id/undo', requireMaintenanceInLan(),
       + 'created before it looks for blockers; a posting on one of those accounts that waited for the undo fails with 409 '
       + 'ACCOUNT_NOT_FOUND instead of leaving lines on a deleted account (P31 review). U-310 (imports-historical-v1): a '
       + 'kind qbd_sdk batch is never undone: 409 IMPORT_UNDO_USE_RESTORE {batchId, backupRef} (restore the backup taken '
-      + 'before the import). ' + CLOSED_PERIOD_DOC,
+      + 'before the import). P35.1 review (imports-review-fixes-v3): the undo job takes the company\'s import fence key '
+      + 'exclusive (postings under way finish first, later ones are 409 IMPORT_RUNNING); a deadlock, a lock timeout or '
+      + 'the fence not freeing within 30 s leaves the batch committed with error 409 IMPORT_RETRY {details: {retryable: '
+      + 'true}}: undo again. ' + CLOSED_PERIOD_DOC,
     tags: ['Imports'],
     body: importBatchUndoSchema.extend({ closingPassword: z.string().optional() }),
     response: z.object({ batchId: z.string().uuid() }),
