@@ -62,6 +62,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { sql, type SQL } from 'drizzle-orm';
 import DecimalLib from 'decimal.js';
 import { db, type DbOrTx } from '../../db/index.js';
+import { AppError } from '../../utils/errors.js';
 import { arOpenItemsAsOf } from '../ar-open-items.js';
 import { apOpenItemsAsOf } from '../ap-open-items.js';
 import { getFiscalYearStart, cashBasisLinesWith, executeCashBasis } from '../report.service.js';
@@ -83,11 +84,40 @@ type SessionRow = typeof importSessions.$inferSelect;
 const readStore = new AsyncLocalStorage<DbOrTx>();
 const X = (): DbOrTx => readStore.getStore() ?? db;
 
-export async function withTieoutReads<T>(fn: () => Promise<T>): Promise<T> {
-  return db.transaction(async (tx) => {
-    await tx.execute(sql`SELECT set_config('enable_nestloop', 'off', true), set_config('jit', 'off', true)`);
-    return readStore.run(tx, fn);
-  });
+/**
+ * P35.1 review E-S4: the statement timeout of the tie-out's read transaction (SET LOCAL), so one run can not hold a
+ * connection without bound. Mutable for tests only.
+ */
+export const tieoutLimits = { statementTimeoutMs: 120_000 };
+
+/**
+ * P35.1 review E-S4: with lockBatchId, one tie-out run per batch at a time (a transaction-scoped advisory lock on
+ * the batch; 409 IMPORT_BUSY {batchId, operation: tieout} while another runs). A statement over the timeout is 503
+ * TIEOUT_TIMEOUT {batchId?, timeoutMs}.
+ */
+export async function withTieoutReads<T>(fn: () => Promise<T>, opts: { lockBatchId?: string } = {}): Promise<T> {
+  try {
+    return await db.transaction(async (tx) => {
+      if (opts.lockBatchId) {
+        const r = await tx.execute(sql`SELECT pg_try_advisory_xact_lock(hashtextextended(${`import-tieout:${opts.lockBatchId}`}, 0)) AS ok`);
+        if ((r.rows as Array<{ ok: boolean }>)[0]?.ok !== true) {
+          throw AppError.conflict('The tie-out of this import is already running. Try again when it has finished.', 'IMPORT_BUSY',
+            { batchId: opts.lockBatchId, operation: 'tieout' });
+        }
+      }
+      await tx.execute(sql`SELECT set_config('enable_nestloop', 'off', true), set_config('jit', 'off', true),
+        set_config('statement_timeout', ${String(tieoutLimits.statementTimeoutMs)}, true)`);
+      return readStore.run(tx, fn);
+    });
+  } catch (e) {
+    const code = (e as { code?: unknown; cause?: { code?: unknown } } | null)?.cause?.code ?? (e as { code?: unknown } | null)?.code;
+    if (code === '57014') {
+      throw new AppError(503, 'The tie-out took too long. Try again later.', 'TIEOUT_TIMEOUT', {
+        ...(opts.lockBatchId ? { batchId: opts.lockBatchId } : {}), timeoutMs: tieoutLimits.statementTimeoutMs,
+      });
+    }
+    throw e;
+  }
 }
 
 export const TIEOUT_V2_CHECKS = [
@@ -186,6 +216,19 @@ export interface TieoutV2 {
   /** True only when every required check matches at every date. */
   allZero: boolean;
   verifiedAt: string | null;
+  /**
+   * P35.1 review E-S4: stored only (never answered; publicTieout strips it): the engine ids of every transaction the
+   * digest and open_doc checks found different, which the drill-down (GET .../transactions?check=) reads instead of
+   * computing the tie-out again.
+   */
+  drillDown?: { digest: string[]; open_doc: string[] };
+}
+
+/** A tie-out as answered: without the stored drill-down lists. */
+export function publicTieout<T extends object>(t: T): T {
+  if (!('drillDown' in t)) return t;
+  const { drillDown: _d, ...rest } = t as T & { drillDown?: unknown };
+  return rest as T;
 }
 
 export const TIEOUT_V2_LIST_LIMIT = 100;
@@ -427,7 +470,8 @@ interface DigestRow { id: string | null; sourceId: string; date: string | null; 
  */
 export async function digestComparison(
   s: Scope, batchId: string, sessionId: string, historyInventoryId: string | null, inventoryAccountIds: string[], limit: number | null,
-): Promise<{ books: number; staged: number; mismatches: number; rows: DigestRow[] }> {
+  withIds = false,
+): Promise<{ books: number; staged: number; mismatches: number; rows: DigestRow[]; ids: string[] }> {
   const esc = (x: SQL) => SQL_ESC(x);
   const r = await X().execute(sql`
     WITH ext AS (
@@ -493,11 +537,12 @@ export async function digestComparison(
       WHERE bd.id IS NULL OR st.key IS NULL OR st.shas > 1 OR st.sha IS DISTINCT FROM bd.sha
     )
     SELECT (SELECT count(*)::int FROM bd) AS books, (SELECT count(*)::int FROM staged) AS staged, (SELECT count(*)::int FROM cmp) AS mismatches,
+      ${withIds ? sql`COALESCE((SELECT json_agg(id ORDER BY id) FROM cmp WHERE id IS NOT NULL), '[]'::json)` : sql`'[]'::json`} AS ids,
       COALESCE((SELECT json_agg(x) FROM (SELECT * FROM cmp ORDER BY date NULLS LAST, source_id COLLATE "C"
         ${limit === null ? sql`` : sql`LIMIT ${limit}`}) x), '[]'::json) AS rows`);
-  const row = (r.rows as Array<{ books: number; staged: number; mismatches: number; rows: Array<Record<string, unknown>> }>)[0]!;
+  const row = (r.rows as Array<{ books: number; staged: number; mismatches: number; ids: string[]; rows: Array<Record<string, unknown>> }>)[0]!;
   return {
-    books: row.books, staged: row.staged, mismatches: row.mismatches,
+    books: row.books, staged: row.staged, mismatches: row.mismatches, ids: row.ids,
     rows: row.rows.map((x) => ({
       id: (x['id'] as string | null) ?? null, sourceId: String(x['source_id']), date: (x['date'] as string | null) ?? null,
       booksSha: (x['books_sha'] as string | null) ?? null, sourceSha: (x['source_sha'] as string | null) ?? null,
@@ -580,7 +625,7 @@ export async function openDocDifferences(ctx: TieoutV2Context, controls?: Contro
 // ── Compute ───────────────────────────────────────────────────────
 
 export async function computeTieoutV2(b: BatchRow, sessions: SessionRow[]): Promise<TieoutV2> {
-  return withTieoutReads(() => computeIn(b, sessions));
+  return withTieoutReads(() => computeIn(b, sessions), { lockBatchId: b.id });
 }
 
 async function computeIn(b: BatchRow, sessions: SessionRow[]): Promise<TieoutV2> {
@@ -614,6 +659,7 @@ async function computeIn(b: BatchRow, sessions: SessionRow[]): Promise<TieoutV2>
     return finish(b, L, firstDate, fyMonth, dates, checks, info);
   }
   const { scope } = ctx;
+  const drill: { digest: string[]; open_doc: string[] } = { digest: [], open_doc: [] };
   const controls = await loadControls(ctx.pkg.id);
   for (const c of controls) info.controlRows[c.kind] = (info.controlRows[c.kind] ?? 0) + 1;
   const ext = await ExtMap.load(scope);
@@ -732,6 +778,7 @@ async function computeIn(b: BatchRow, sessions: SessionRow[]): Promise<TieoutV2>
   // ── Open balance per document at L ──
   {
     const od = await openDocDifferences(ctx, controls);
+    drill.open_doc = [...new Set(od.diffs.map((d) => d.entityId).filter((x): x is string => !!x))].sort();
     const cb = new CheckBuilder('open_doc');
     if (od.rows === 0 && od.booksSomething) {
       cb.push({ asOf: lastDate, status: 'not_supplied', sourceRows: 0, sourceTotalExact: null, booksTotalExact: null, differenceCount: 0 });
@@ -863,7 +910,8 @@ async function computeIn(b: BatchRow, sessions: SessionRow[]): Promise<TieoutV2>
   lap('reconciled');
   // ── Digest per transaction ──
   {
-    const dg = await digestComparison(scope, batchId, ctx.pkg.id, ctx.historyInventoryId, ctx.inventoryAccountIds, TIEOUT_V2_LIST_LIMIT);
+    const dg = await digestComparison(scope, batchId, ctx.pkg.id, ctx.historyInventoryId, ctx.inventoryAccountIds, TIEOUT_V2_LIST_LIMIT, true);
+    drill.digest = dg.ids;
     const cb = new CheckBuilder('digest');
     if (dg.staged === 0 && dg.books > 0) {
       cb.push({ asOf: lastDate, status: 'not_supplied', sourceRows: 0, sourceTotalExact: null, booksTotalExact: null, differenceCount: 0 });
@@ -984,7 +1032,7 @@ async function computeIn(b: BatchRow, sessions: SessionRow[]): Promise<TieoutV2>
     info.keySets.push({ entityKind: 'account', entityId: ctx.historyInventoryId, group: 'inventory', sourceKeys: [...new Set([...inv].flatMap((id) => ext.sources('account', id)))].sort(byUtf8) });
   }
   info.keySets.sort((a, b) => a.entityKind.localeCompare(b.entityKind) || a.entityId.localeCompare(b.entityId));
-  return finish(b, lastDate, firstDate, fyMonth, dates, checks, info);
+  return { ...finish(b, lastDate, firstDate, fyMonth, dates, checks, info), drillDown: drill };
 }
 
 function finish(

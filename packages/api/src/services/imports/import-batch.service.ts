@@ -644,6 +644,8 @@ export const STAGE_CHUNK_MAX_BYTES = IMPORT_STAGE_PART_MAX_BYTES;
  */
 export const STAGE_PACKAGE_MAX_ROWS = 4_000_000;
 export const STAGE_PACKAGE_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+/** The caps in force (mutable for tests only). */
+export const stageLimits = { maxRows: STAGE_PACKAGE_MAX_ROWS, maxBytes: STAGE_PACKAGE_MAX_BYTES };
 
 /** P35.1 review E-S4: the earliest staged date (a later bound is today + 1 year, see stagedDateBounds). */
 export const STAGE_MIN_DATE = '1900-01-01';
@@ -812,9 +814,9 @@ export async function stageChunk(
       const totals = (session.options as PackageTotals | null) ?? {};
       const rowCount = session.rowCount + input.part.rows.length;
       const stagedBytes = (totals.stagedBytes ?? 0) + bytes;
-      if (rowCount > STAGE_PACKAGE_MAX_ROWS || stagedBytes > STAGE_PACKAGE_MAX_BYTES) {
+      if (rowCount > stageLimits.maxRows || stagedBytes > stageLimits.maxBytes) {
         throw new AppError(413, 'This package is larger than one import takes.', 'IMPORT_PACKAGE_TOO_LARGE', {
-          seq: input.seq, rowCount, bytes: stagedBytes, maxRows: STAGE_PACKAGE_MAX_ROWS, maxBytes: STAGE_PACKAGE_MAX_BYTES,
+          seq: input.seq, rowCount, bytes: stagedBytes, maxRows: stageLimits.maxRows, maxBytes: stageLimits.maxBytes,
         });
       }
       [current] = await tx.update(importSessions).set({

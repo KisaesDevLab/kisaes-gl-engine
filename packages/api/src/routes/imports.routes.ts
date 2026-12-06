@@ -634,12 +634,17 @@ const TIEOUT_V2_DOC = 'U-309 (imports-tieout-v2): a qbd_sdk batch answers versio
   + 'diffExact (books - source), quantities for inventory, counts for reconciled and txn_count}; exact decimal strings, never '
   + 'names. allZero only when every required check is match at every date.';
 
+const TIEOUT_COST_DOC = 'P35.1 review E-S4 (imports-review-fixes-v2), version 2: one tie-out run per batch at a time (409 '
+  + 'IMPORT_BUSY {batchId, operation: tieout} while another runs, tie-out or verify); its reads run under a statement '
+  + 'timeout (503 TIEOUT_TIMEOUT {batchId, timeoutMs}).';
+
 importsRouter.post('/batches/:id/tieout', validate(importTieoutRequestSchema), describe({
   summary: 'Tie out a committed import batch (imports-tieout-v1, imports-tieout-v2)',
   description: 'Compares the batch\'s source files with the books and keeps the result on the batch (GET shows its summary: '
     + 'asOf, books, balanceRows, totals, differenceCount, allZero, counts, verifiedAt; version 2: asOf, books, controlDates, '
     + 'differenceCount, missingCount, allZero, verifiedAt, checks [{check, required, status, differenceCount}]). A verified '
-    + 'batch answers the tie-out kept at verify (its source rows are deleted). ' + TIEOUT_DOC + ' ' + TIEOUT_V2_DOC,
+    + 'batch answers the tie-out kept at verify (its source rows are deleted). ' + TIEOUT_DOC + ' ' + TIEOUT_V2_DOC + ' '
+    + TIEOUT_COST_DOC,
   tags: ['Imports'],
   body: importTieoutRequestSchema,
   response: anyTieoutSchema,
@@ -661,7 +666,7 @@ importsRouter.post('/batches/:id/verify', requireImportAdmin, validate(importTie
     + 'TIEOUT_CONTROL_MISSING when a required check is not supplied at some date, else 409 TIEOUT_NOT_ZERO while a required '
     + 'check differs; details {batchId, differenceCount, missingCount, checks [{check, status, differenceCount}] (the failing '
     + 'required checks), missing [{check, asOf}], firstDifferences [{check, asOf, sourceKeys, entityKind, entityId, reason, '
-    + 'diffExact, quantityDiff?}] (up to 20)}. ' + TIEOUT_DOC + ' ' + TIEOUT_V2_DOC,
+    + 'diffExact, quantityDiff?}] (up to 20)}. ' + TIEOUT_DOC + ' ' + TIEOUT_V2_DOC + ' ' + TIEOUT_COST_DOC,
   tags: ['Imports'],
   body: importTieoutRequestSchema,
   response: z.object({ batch: batchSchema, tieout: anyTieoutSchema }),
@@ -696,9 +701,11 @@ importsRouter.get('/batches/:id/transactions', describe({
     + 'vendorInvoiceNumber, status, contactId, contactName, total (exact; a journal entry\'s debits), sourceId (the source '
     + 'transaction id, U-309)}. Empty after undo. U-309 (imports-tieout-v2) drill-down filters: accountId / lineItemId (a line'
     + 'on it), contactId (the header or a line), dateFrom, dateTo, sourceId, and check: digest or open_doc (a qbd_sdk batch\'s '
-    + 'transactions the v2 tie-out finds different, recomputed; none once verified), outside_entries (the company\'s '
+    + 'transactions the v2 tie-out finds different; none once verified), outside_entries (the company\'s '
     + 'transactions NOT from the batch dated on or before its last date). 422 TIEOUT_CHECK_UNAVAILABLE for check on a batch '
-    + 'that is not a committed qbd_sdk batch.',
+    + 'that is not a committed qbd_sdk batch. P35.1 review E-S4 (imports-review-fixes-v2): digest and open_doc read the '
+    + 'tie-out stored by the last POST .../tieout or /verify (every transaction it found different), never computed again '
+    + 'per page; 409 TIEOUT_NOT_RUN {batchId, check} when none is stored.',
   tags: ['Imports'],
   query: importBatchTransactionsQuerySchema,
   response: z.object({
