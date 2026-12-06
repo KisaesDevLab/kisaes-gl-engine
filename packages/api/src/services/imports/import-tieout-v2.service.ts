@@ -90,6 +90,9 @@ const X = (): DbOrTx => readStore.getStore() ?? db;
  */
 export const tieoutLimits = { statementTimeoutMs: 120_000 };
 
+/** Test hook (NODE_ENV=test only): runs first inside the tie-out's read transaction, under its timeout. */
+export const __tieoutReadTestHooks: { inReads?: (tx: DbOrTx) => Promise<void> } = {};
+
 /**
  * P35.1 review E-S4: with lockBatchId, one tie-out run per batch at a time (a transaction-scoped advisory lock on
  * the batch; 409 IMPORT_BUSY {batchId, operation: tieout} while another runs). A statement over the timeout is 503
@@ -107,6 +110,7 @@ export async function withTieoutReads<T>(fn: () => Promise<T>, opts: { lockBatch
       }
       await tx.execute(sql`SELECT set_config('enable_nestloop', 'off', true), set_config('jit', 'off', true),
         set_config('statement_timeout', ${String(tieoutLimits.statementTimeoutMs)}, true)`);
+      if (process.env['NODE_ENV'] === 'test' && __tieoutReadTestHooks.inReads) await __tieoutReadTestHooks.inReads(tx);
       return readStore.run(tx, fn);
     });
   } catch (e) {

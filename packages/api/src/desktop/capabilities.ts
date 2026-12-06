@@ -2311,8 +2311,8 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * ClientLedger P35.1 engine review fixes A (no migration). Stage (POST /imports/batches/:id/stage): sha256 must be the
    * SHA-256 of the exact bytes of the body's top-level part value (422 IMPORT_STAGE_HASH_MISMATCH {seq}); the route has
    * its own 2 MiB (+64 KiB envelope) body limit (413 IMPORT_STAGE_TOO_LARGE); a package holds at most 4,000,000 rows and
-   * 2 GiB of parts (413 IMPORT_PACKAGE_TOO_LARGE {seq, rowCount, bytes, maxRows, maxBytes}); staged dates (date, dueDate,
-   * asOf) are 1900-01-01..today+1y (422 IMPORT_STAGE_DATE_OUT_OF_RANGE {seq, partType, index, field, date, min, max});
+   * 2 GiB of parts (413 IMPORT_PACKAGE_TOO_LARGE {seq, rowCount, bytes, maxRows, maxBytes}); staged dates (a transaction's
+   * or link's date, a control's asOf) are 1900-01-01..today+1y (422 IMPORT_STAGE_DATE_OUT_OF_RANGE {seq, partType, index, field, date, min, max});
    * only the batch's creator or an owner/super admin stages (403 IMPORT_ADMIN_REQUIRED). Commit of a qbd_sdk batch:
    * backupRef required (400 IMPORT_BACKUP_REQUIRED); staged seqs exactly 0..N-1 and, with the optional body package
    * {chunks, chunksSha256 = SHA-256 of the chunks' sha256 hex concatenated in seq order}, N and that hash (422

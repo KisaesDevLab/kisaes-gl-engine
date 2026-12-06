@@ -360,7 +360,7 @@ importsRouter.post('/batches/:id/stage', validate(importStageSchema), describe({
     + 'route has its own body limit (2 MiB part plus 64 KiB; above it 413 IMPORT_STAGE_TOO_LARGE {bytes?, maxBytes, '
     + 'maxBodyBytes}), and the part\'s bytes as sent are what the 2 MiB counts. A package holds at most 4,000,000 rows and '
     + '2 GiB of parts in total (413 IMPORT_PACKAGE_TOO_LARGE {seq, rowCount, bytes, maxRows, maxBytes}). Every staged date '
-    + '(a row\'s date, dueDate or asOf) is 1900-01-01 to today + 1 year (422 IMPORT_STAGE_DATE_OUT_OF_RANGE {seq, '
+    + '(a transaction\'s or link\'s date, a control\'s asOf) is 1900-01-01 to today + 1 year (422 IMPORT_STAGE_DATE_OUT_OF_RANGE {seq, '
     + 'partType, index, field, date, min, max}). Only the person who created the batch, or an owner or super admin, '
     + 'stages into it (403 IMPORT_ADMIN_REQUIRED).',
   tags: ['Imports'],
@@ -464,7 +464,8 @@ importsRouter.post('/batches/:id/commit', requireMaintenanceInLan(),
       + 'gap|count|hash, chunks, expectedChunks?, missingSeqs? (up to 20)} when the staged seqs are not exactly 0..N-1, or, '
       + 'with the optional package manifest {chunks, chunksSha256 (SHA-256 of the chunks\' sha256 values concatenated in '
       + 'seq order)}, when N or that hash differs (checked again under the batch lock at the claim). A stored batch error '
-      + 'keeps only position, id, code, count, date and mapping-list detail keys (never names or amounts). '
+      + 'keeps only allowlisted detail keys: positions, ids, codes, counts, dates and the mapping lists above; an original '
+      + 'message or any other key a lower layer added is dropped. '
       + CLOSED_PERIOD_DOC,
     tags: ['Imports'],
     body: importBatchCommitSchema.extend({ closingPassword: z.string().optional() }),

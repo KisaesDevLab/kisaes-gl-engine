@@ -657,8 +657,11 @@ export function stagedDateBounds(now = new Date()): { min: string; max: string }
   return { min: STAGE_MIN_DATE, max: max.toISOString().slice(0, 10) };
 }
 
-/** The date fields of staged rows (top level of a row): transaction and due dates, link dates, control dates. */
-const STAGED_DATE_FIELDS = ['date', 'dueDate', 'asOf'] as const;
+/**
+ * The staged dates that set the package's range and the tie-out's control dates: a transaction's or a link's date,
+ * a control's asOf (top level of a row). A due date (txns header) is a document's term, not a posting date: unbounded.
+ */
+const STAGED_DATE_FIELDS = ['date', 'asOf'] as const;
 
 /**
  * P35.1 review E-S4: every staged date in 1900-01-01 .. today + 1 year (a year 1000-9999 date made thousands of
@@ -1221,9 +1224,9 @@ export function storedErrorMessage(code: string, rowNumber?: number): string {
 
 /**
  * P35.1 review E-M5: the detail keys a stored batch error keeps (positions, ids, codes, counts, dates and the
- * mapping lists the desktop maps from); every other key a service put in its error's details is dropped, so the
- * stored error (kept in the company file, its backups and transfer files) never carries a name, memo or amount a
- * lower layer added.
+ * mapping lists the desktop maps from: source account keys, valuation item names and balances, file names); every
+ * other key a service put in its error's details is dropped (an original message, a lower layer's names, memos or
+ * amounts), since the stored error is kept in the company file, its backups and transfer files.
  */
 export const STORED_ERROR_DETAIL_KEYS: ReadonlySet<string> = new Set([
   'part', 'seq', 'rowInChunk', 'sourceId', 'field', 'partType', 'index', 'path', 'errors', 'errorCount', 'lineIndex',

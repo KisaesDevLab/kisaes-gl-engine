@@ -22,7 +22,7 @@ import { accountsRouter } from './accounts.routes.js';
 import { itemsRouter } from './items.routes.js';
 import { importStageJson, IMPORT_STAGE_BODY_MAX_BYTES } from '../middleware/import-stage-body.js';
 import * as batchService from '../services/imports/import-batch.service.js';
-import { tieoutLimits } from '../services/imports/import-tieout-v2.service.js';
+import { tieoutLimits, __tieoutReadTestHooks } from '../services/imports/import-tieout-v2.service.js';
 import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
 import { Harness, type Co, key } from './receivables.test-support.js';
 import { cleanImports, batchRow } from './imports-batch.test-support.js';
@@ -41,6 +41,7 @@ afterEach(async () => {
   batchService.stageLimits.maxRows = batchService.STAGE_PACKAGE_MAX_ROWS;
   batchService.stageLimits.maxBytes = batchService.STAGE_PACKAGE_MAX_BYTES;
   tieoutLimits.statementTimeoutMs = 120_000;
+  __tieoutReadTestHooks.inReads = undefined;
   await h.stop();
 });
 
@@ -214,6 +215,18 @@ describe('imports review fixes A (imports-review-fixes-v2)', () => {
     expect(await db.select({ n: importRows.rowNo }).from(importRows).where(eq(importRows.sessionId, s!.id))).toEqual(
       expect.not.arrayContaining([{ n: 5 }]));
     expect(s!.rowCount).toBe(2);
+    // A link's date and a control's asOf are bounded too; a due date (a document's term) is not.
+    const link = { type: 'links', rows: [{ kind: 'deposit', fromRef: 'X1', toRef: 'X2', amount: '1.00', date: '1899-01-01' }] };
+    const ctl = { type: 'controls', rows: [{ kind: 'txn_count', asOf: '9999-01-01', key: 'JournalEntry', count: 1 }] };
+    for (const [part, field, date] of [[link, 'date', '1899-01-01'], [ctl, 'asOf', '9999-01-01']] as const) {
+      const r = await stage(b, 6, part);
+      expect([r.status, r.json['error']?.code, r.json['error']?.details?.field, r.json['error']?.details?.date])
+        .toEqual([422, 'IMPORT_STAGE_DATE_OUT_OF_RANGE', field, date]);
+    }
+    const due = txnsPart(['2024-05-01'], 'DUE');
+    (due.rows[0] as Record<string, unknown>)['header'] = { dueDate: '2199-01-01' };
+    const dr = await stage(b, 6, due);
+    expect(dr.status, JSON.stringify(dr.json)).toBe(200);
   });
 
   it('E-S3: GET, commit and DELETE /imports/:id refuse the package session before loading it', async () => {
@@ -253,9 +266,12 @@ describe('imports review fixes A (imports-review-fixes-v2)', () => {
       const busy = await post(`/batches/${b}/tieout`, {});
       expect([busy.status, busy.json['error']]).toEqual([409, expect.objectContaining({ code: 'IMPORT_BUSY', details: { batchId: b, operation: 'tieout' } })]);
     });
-    tieoutLimits.statementTimeoutMs = 1;
+    // A read slower than the timeout (a statement of the run sleeping past it).
+    tieoutLimits.statementTimeoutMs = 50;
+    __tieoutReadTestHooks.inReads = async (tx) => { await tx.execute(sql`SELECT pg_sleep(0.5)`); };
     const slow = await post(`/batches/${b}/tieout`, {});
-    expect([slow.status, slow.json['error']]).toEqual([503, expect.objectContaining({ code: 'TIEOUT_TIMEOUT', details: { batchId: b, timeoutMs: 1 } })]);
+    expect([slow.status, slow.json['error']]).toEqual([503, expect.objectContaining({ code: 'TIEOUT_TIMEOUT', details: { batchId: b, timeoutMs: 50 } })]);
+    __tieoutReadTestHooks.inReads = undefined;
     tieoutLimits.statementTimeoutMs = 120_000;
     expect((await post(`/batches/${b}/tieout`, {})).status).toBe(200);
   });
