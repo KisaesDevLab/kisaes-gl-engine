@@ -623,7 +623,7 @@ export async function upsertMapping(
   return { sourceAccountId: row!.sourceAccountId, accountId: row!.accountId };
 }
 
-// ─── Vendor mappings (0302) ──────────────────────────────────
+// ─── Vendor mappings (0303) ──────────────────────────────────
 
 export interface ClientContactMapping {
   sourceContactId: string;

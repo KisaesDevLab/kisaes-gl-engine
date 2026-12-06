@@ -292,7 +292,7 @@ async function lookupMappedAccount(
 }
 
 // The target tenant's vendor a firm admin confirmed for `sourceContactId`
-// (tenant_firm_contact_mappings, migration 0302). Like account mappings, a
+// (tenant_firm_contact_mappings, migration 0303). Like account mappings, a
 // mapping to a since-deactivated contact reads as unmapped.
 async function lookupMappedContact(
   targetTenantId: string,
@@ -356,7 +356,7 @@ async function lookupVendorIdAcrossTenants(
   return id;
 }
 
-// A confirmed per-client vendor mapping (0302) wins. Otherwise looks up
+// A confirmed per-client vendor mapping (0303) wins. Otherwise looks up
 // `sourceContactId` (a contacts.id from any tenant) to
 // find its display_name, then findOrCreateContact in the target
 // tenant. Always succeeds when the source contact exists — the
