@@ -110799,6 +110799,144 @@
         "x-stale": "n-a"
       }
     },
+    "/api/v1/tenants/{id}/delete": {
+      "post": {
+        "description": "Needs the typed company name, a fresh backup of this company (absolute path, its SHA-256 and passphrase; the engine re-hashes, decrypts and verifies every part, and the backup's fingerprint, trial balance included, must equal the live company under table locks) and the closing-date password when one is set. Refuses the workspace (409 WORKSPACE_TENANT), the caller's own session company (409 SWITCH_TENANT_FIRST), the last company (409 LAST_COMPANY), a company with users homed in it (409 USERS_HOMED_IN_TENANT), a running import commit or undo (409 IMPORT_RUNNING), a backup job or in-flight changes (409 TENANT_BUSY), another session's maintenance hold (503 MAINTENANCE), a stale backup (409 ARCHIVE_STALE {reason, tables?}) and a partial one (409 ARCHIVE_NOT_ELIGIBLE {reasons}). One transaction: every table with tenant_id, child tables, cross-tenant columns and access rows; users are never deleted; a failure changes nothing (500 DELETE_INCOMPLETE). Files are removed after commit (filesPending: retried by the sweep). Owner of the company or super admin; never an AI connection. Audited as tenant_delete in the workspace (ids and counts only).",
+        "operationId": "post_api_v1_tenants_by_id_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "archive": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "path": {
+                        "description": "Absolute path of a fresh backup (.clbackup/.zip) of this company, opened read-only. Desktop only; in LAN mode the host app only.",
+                        "maxLength": 4096,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "sha256": {
+                        "description": "SHA-256 (hex) of the backup file, from the export job; the engine hashes the file again (422 ARCHIVE_HASH_MISMATCH).",
+                        "pattern": "^[0-9a-fA-F]{64}$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path",
+                      "sha256"
+                    ],
+                    "type": "object"
+                  },
+                  "closingPassword": {
+                    "maxLength": 1024,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "confirmName": {
+                    "description": "The company name as the owner typed it; compared with the company name after trimming, case-sensitive (422 CONFIRM_NAME_MISMATCH).",
+                    "maxLength": 255,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "passphrase": {
+                    "maxLength": 1024,
+                    "minLength": 12,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "confirmName",
+                  "archive",
+                  "passphrase"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "accessRowsRemoved": {
+                      "type": "integer"
+                    },
+                    "archiveId": {
+                      "type": "string"
+                    },
+                    "archiveSha256": {
+                      "type": "string"
+                    },
+                    "deletedAt": {
+                      "type": "string"
+                    },
+                    "deletedRows": {
+                      "additionalProperties": {
+                        "type": "integer"
+                      },
+                      "type": "object"
+                    },
+                    "filesPending": {
+                      "type": "integer"
+                    },
+                    "tenantId": {
+                      "format": "uuid",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "tenantId",
+                    "archiveId",
+                    "archiveSha256",
+                    "deletedAt",
+                    "deletedRows",
+                    "accessRowsRemoved",
+                    "filesPending"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Safely delete a company against a fresh verified backup of it (tenant-delete-v1)",
+        "tags": [
+          "tenants"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
     "/api/v1/tenants/{id}/verification-totals": {
       "get": {
         "operationId": "get_api_v1_tenants_by_id_verification_totals",
