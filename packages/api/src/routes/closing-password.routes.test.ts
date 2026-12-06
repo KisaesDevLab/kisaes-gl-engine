@@ -8,7 +8,17 @@
 // `closingPassword`, the audit rows it leaves, the rate limit, and that the
 // password and its hash never come back out (responses, audit trail).
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
+import { _setOwnerOnlyGatesForTests } from '../services/owner-only-gates.js';
+
+// The owner-only rules asserted in this file are the desktop product's (owner-only-gates.ts). The tests
+// named "server mode" switch to the MyBooks Online rule for their own duration.
+beforeAll(() => _setOwnerOnlyGatesForTests(true));
+afterAll(() => _setOwnerOnlyGatesForTests(null));
+async function inServerMode<T>(fn: () => Promise<T>): Promise<T> {
+  _setOwnerOnlyGatesForTests(false);
+  try { return await fn(); } finally { _setOwnerOnlyGatesForTests(true); }
+}
 import 'express-async-errors';
 import express from 'express';
 import http from 'http';
@@ -571,6 +581,45 @@ describe('closing date and password are Admin only (U-229, closing-date-admin-v1
     expect((await company()).closingPasswordHash).toBe(hashBefore);
     expect(await failedContexts()).toEqual(['change_password_not_admin', 'change_password_not_admin', 'change_password_not_admin']);
     expect(await auditText()).not.toContain('wrong-guess');
+  });
+
+  it('server mode: staff with company settings rights move the date and change the password with the current one', async () => {
+    await setPassword();
+    const staff = await seedUser('accountant');
+    await inServerMode(async () => {
+      // The password is still needed (423-free route: 403 without or with a wrong one).
+      const none = await call('PUT', '/api/v1/company/settings', { lockDate: '2026-09-30' }, staff.token);
+      expect(none.status).toBe(403);
+      expect(none.json.error.code).toBe('CLOSING_PASSWORD_REQUIRED');
+      const wrong = await call('PUT', '/api/v1/company/settings', { lockDate: '2026-09-30', closingPassword: 'wrong-wrong' }, staff.token);
+      expect(wrong.json.error.code).toBe('CLOSING_PASSWORD_INVALID');
+      const moved = await call('PUT', '/api/v1/company/settings', { lockDate: '2026-09-30', closingPassword: PASSWORD }, staff.token);
+      expect(moved.status, JSON.stringify(moved.json)).toBe(200);
+      expect(moved.json.settings.lockDate).toBe('2026-09-30');
+      const changed = await call('PUT', '/api/v1/company/closing-password', { currentPassword: PASSWORD, newPassword: 'another-pass' }, staff.token);
+      expect(changed.status, JSON.stringify(changed.json)).toBe(200);
+      expect(changed.json).toEqual({ closingPasswordSet: true });
+    });
+    expect(await failedContexts()).toEqual(['closing_date']);
+  });
+
+  it('server mode: the first password and an AI connection stay refused', async () => {
+    const staff = await seedUser('accountant');
+    await inServerMode(async () => {
+      const first = await call('PUT', '/api/v1/company/closing-password', { newPassword: 'a-first-password' }, staff.token);
+      expect(first.status).toBe(403);
+      expect(first.json.error.code).toBe('CLOSING_PASSWORD_OWNER_REQUIRED');
+      // With no password set, staff move the date (the rule before U-229).
+      const moved = await call('PUT', '/api/v1/company/settings', { lockDate: '2026-09-30' }, staff.token);
+      expect(moved.status, JSON.stringify(moved.json)).toBe(200);
+      expect(closingPasswordService.isClosingDateAdmin({ userRole: 'accountant', principalKind: 'agent' })).toBe(false);
+      expect(closingPasswordService.isClosingDateAdmin(undefined)).toBe(false);
+      // A read-only user has no company settings update: refused by the route's permission, not by this rule.
+      const ro = await seedUser('readonly');
+      const refused = await call('PUT', '/api/v1/company/settings', { lockDate: '2026-10-31' }, ro.token);
+      expect(refused.status).toBe(403);
+      expect((await call('PUT', '/api/v1/company/closing-password', { newPassword: 'another-first-pw' }, ro.token)).status).toBe(403);
+    });
   });
 
   it('the owner moves the date and changes the password (200); a super admin too', async () => {

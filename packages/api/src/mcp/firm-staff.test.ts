@@ -9,6 +9,16 @@
 // the clients they hold access to, with the role they hold in each.
 
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { _setOwnerOnlyGatesForTests } from '../services/owner-only-gates.js';
+
+// The owner-only rules asserted in this file are the desktop product's (owner-only-gates.ts). The tests
+// named "server mode" switch to the MyBooks Online rule for their own duration.
+beforeAll(() => _setOwnerOnlyGatesForTests(true));
+afterAll(() => _setOwnerOnlyGatesForTests(null));
+async function inServerMode<T>(fn: () => Promise<T>): Promise<T> {
+  _setOwnerOnlyGatesForTests(false);
+  try { return await fn(); } finally { _setOwnerOnlyGatesForTests(true); }
+}
 
 // This file makes far more calls on one key than the per-key limit allows in a minute.
 vi.mock('./rate-limiter.js', () => ({ checkRateLimit: () => ({ allowed: true }) }));
@@ -463,6 +473,9 @@ describe('MCP reconciliation, start to finish', () => {
 
     // Undo is an owner's act: the accountant is refused, as in the app.
     expect(failure(await call('undo_reconciliation', { ...args, reconciliation_id: reconciliationId }))).toMatch(/^RECONCILE_ADMIN_REQUIRED/);
+    // Server mode: banking write decides, as on the REST route.
+    const undone = await inServerMode(() => call('undo_reconciliation', { ...args, reconciliation_id: reconciliationId }));
+    expect(failure(undone), failure(undone)).toBeUndefined();
   });
 
   it('a worksheet started by mistake can be discarded', async () => {

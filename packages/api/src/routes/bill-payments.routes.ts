@@ -64,7 +64,10 @@ billPaymentsRouter.post('/', closingPasswordLimiter, lockContextMiddleware, idem
   summary: 'Pay bills',
   description: `Response 201 {payments}: one payment per vendor, each with billsPaid, creditsApplied, netPayment (the cash) and discountTotal. ${closedPeriodNote} ` +
     'Only posted bills and credits: otherwise 400 BILL_NOT_PAYABLE / CREDIT_NOT_AVAILABLE; ' +
-    'a bill not marked received is 409 BILL_NOT_RECEIVED (bill-received-v1). Amounts are compared exactly (no tolerance). ' + payRules,
+    'a bill not marked received is 409 BILL_NOT_RECEIVED (bill-received-v1). Amounts are compared exactly (no tolerance). '
+    + 'Server mode: when a whole-cent payment leaves less than a cent on a bill stored with a sub-cent balance (data saved before '
+    + 'whole cents), that remainder is written off to the discount account (DISCOUNT_ACCOUNT_REQUIRED without one) and the bill '
+    + 'closes; discountTotal includes it. ' + payRules,
   body: payBillsSchema.extend({ closingPassword: closingPasswordDoc, overrideConfirmed: z.boolean().optional() }),
 }), async (req, res) => {
   const result = await billPaymentService.payBills(req.tenantId, req.body, req.userId, req.companyId);

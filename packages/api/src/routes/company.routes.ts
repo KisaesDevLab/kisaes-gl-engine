@@ -223,7 +223,7 @@ companyRouter.put('/settings', requireCompanySettingsWrite, expectStamp('compani
   description: 'Response {settings}. inventoryEnabled (company-inventory-flag-v1, NULL stored = off): true adopts the active other-current-asset '
     + 'account named "Inventory Asset" or creates it, tags it inventory_asset (inventory-account-v1) and makes sure a cost of goods sold account '
     + 'exists; false while any item still has stock or value is 409 INVENTORY_IN_USE. '
-    + 'lockDate (closing-date-admin-v1, U-229): a change is for the company owner or a super admin only, 403 CLOSING_DATE_ADMIN_ONLY '
+    + 'lockDate (closing-date-admin-v1, U-229): in desktop mode a change is for the company owner or a super admin only (in server mode: anyone with company settings update, with the closing date password when one is set; never an AI connection), 403 CLOSING_DATE_ADMIN_ONLY '
     + 'for anyone else (nothing saved); an unchanged lockDate and the other settings still save with company_settings update.',
   body: updateCompanySettingsBodyDoc,
 }), async (req, res) => {
@@ -374,7 +374,7 @@ const closingPasswordBody = z.object({
 
 companyRouter.put('/closing-password', requireCompanySettingsWrite, expectStamp('companies', (req) => req.companyId, { precheck: true }), closingPasswordLimiter, validate(closingPasswordBody), describe({
   summary: 'Set, change or clear the closing-date password',
-  description: 'Owner or super admin only (closing-date-admin-v1): 403 CLOSING_DATE_ADMIN_ONLY when a password is set, '
+  description: 'Desktop mode: owner or super admin only (closing-date-admin-v1). Server mode: changing or clearing an existing password needs company settings update and the current password; setting the first one stays owner or super admin only. 403 CLOSING_DATE_ADMIN_ONLY when a password is set, '
     + '403 CLOSING_PASSWORD_OWNER_REQUIRED when none is; 403 CLOSING_PASSWORD_INVALID for a wrong currentPassword.',
   response: z.object({ closingPasswordSet: z.boolean() }),
 }), async (req, res) => {

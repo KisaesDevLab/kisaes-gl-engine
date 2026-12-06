@@ -71,6 +71,7 @@ import { runWithoutOverride } from '../lock-context.js';
 import { hiddenAccountIds, runWithoutViewer } from '../visibility.js';
 import { andVisibleTemplate, visibleTemplate } from './visibility.js';
 import { postLegacyClone } from '../recurring.service.js';
+import { copyingStoredDocument } from '../stored-subcent.js';
 import { draftRefs, draftTotal } from './draft.js';
 import { ownerMayPost, templateResource, type OwnerPermissionCache } from './permissions.js';
 import { autoUnsupported, replayDraft } from './replay.js';
@@ -416,9 +417,10 @@ async function legacyOccurrence(
 
   let txn: { id: string };
   try {
-    const posted = await postLegacyClone(actor.tenantId, {
+    // The clone keeps the source document's amounts as stored (server mode: stored-subcent.ts).
+    const posted = await copyingStoredDocument(() => postLegacyClone(actor.tenantId, {
       id: sched?.id ?? tpl.id, templateTransactionId: tpl.sourceTransactionId!, nextOccurrence: date,
-    });
+    }));
     if (!posted) throw AppError.internal('The recurring copy posted nothing');
     txn = posted;
   } catch (err) {

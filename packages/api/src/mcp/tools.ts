@@ -910,7 +910,7 @@ companyTool('cancel_reconciliation', {
 
 companyTool('undo_reconciliation', {
   title: 'Undo a completed reconciliation',
-  description: 'Reopens the latest completed reconciliation of an account. Owners only. Confirm with the user first.',
+  description: 'Reopens the latest completed reconciliation of an account. On a desktop company file, owners only. Confirm with the user first.',
   input: {
     reconciliation_id: reconId,
     mode: z.enum(['clear_checks', 'keep_checks', 'discard']).optional()
@@ -919,8 +919,9 @@ companyTool('undo_reconciliation', {
   scope: 'banking', resource: 'banking', mode: 'write', destructive: true,
   handler: async (p, ctx) => {
     await reconciliationInCompany(ctx, p.reconciliation_id);
-    // A company-admin act, as on the REST route (U-190).
-    if (!ctx.isSuperAdmin && ctx.role !== 'owner') {
+    // A company-admin act, as on the REST route (U-190): owner-only in desktop mode (owner-only-gates.ts).
+    const { ownerOnlyGates } = await import('../services/owner-only-gates.js');
+    if (ownerOnlyGates() && !ctx.isSuperAdmin && ctx.role !== 'owner') {
       throw new McpToolError('RECONCILE_ADMIN_REQUIRED', 'Only a company administrator can undo a reconciliation');
     }
     const { undo } = await import('../services/reconciliation.service.js');

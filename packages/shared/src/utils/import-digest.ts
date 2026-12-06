@@ -26,15 +26,30 @@
  *   by "+"; "" when the line has none. A line on an inventory asset account is
  *   keyed by the set of every inventory asset account's source id (they post
  *   to one history account).
- * - amount: debit − credit, "-" for negative, exactly two decimal places
- *   (whole cents), no "+", no grouping, "0" before the point ("-0.50").
- * - reconciled: "1" when the line is reconciled in the books (a bank or credit
- *   card line the source reconciled), else "0".
+ * - name, as the engine posts it (P35.1 review E-S8): a line's own name; a
+ *   line on Accounts Receivable or Accounts Payable (an account with that
+ *   system role) with no name of its own takes the transaction's header name
+ *   (customer or vendor), since the engine posts every A/R and A/P line with
+ *   its contact; an Other Name (employee, etc.: no contact in the engine) is
+ *   no name (""), on any line.
+ * - amount: debit − credit, "-" for negative, no "+", no grouping, "0" before
+ *   the point. Exactly two decimal places when it is a whole number of cents
+ *   ("106.00", "-0.50"); below a cent, every significant place and no
+ *   trailing zero, never rounded ("1.005", "0.0001"). (Posted amounts are whole
+ *   cents today; the rule keeps both sides equal if one is not.) importDigestAmount.
+ * - reconciled: "1" only when the line is on a bank or credit card account
+ *   and the source reconciled it (it posts into the account's opening
+ *   reconciliation); "0" otherwise: a cleared-only line, and a line the source
+ *   marked reconciled on any other kind of account (it arrives uncleared).
  * - escaping of every free field (ids, type, number): "%" -> "%25", "|" ->
  *   "%7C", ";" -> "%3B", "," -> "%2C", "+" -> "%2B" ("%" first). Nothing else
  *   changes: no trimming, no case folding, no Unicode normalization.
  *
  * digest = lowercase hex SHA-256 of the canonical string's UTF-8 bytes.
+ *
+ * The serializer takes lines with these rules already applied (the name filled,
+ * reconciled only where it can be); the golden cases named "rule: ..." show
+ * each rule's result.
  */
 
 export const IMPORT_DIGEST_VERSION = 'v1';
