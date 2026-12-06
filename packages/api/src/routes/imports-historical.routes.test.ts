@@ -409,9 +409,10 @@ describe('historical posting of a staged package (U-276)', () => {
     const apps = await db.execute(sql`SELECT payment_id::text AS p, invoice_id::text AS i, amount::text AS a, discount_amount::text AS d,
       applied_date::text AS dt, applied_in_txn_id::text AS inn FROM payment_applications WHERE tenant_id = ${c.tenantId} ORDER BY applied_date, amount`);
     expect(apps.rows).toEqual([
-      { p: id('PAY1'), i: id('INV1'), a: '100.0000', d: '6.0000', dt: '2023-05-01', inn: null },
-      { p: id('PAY1'), i: id('INV2'), a: '150.0000', d: '0.0000', dt: '2023-05-01', inn: null },
       { p: id('CM1'), i: id('INV2'), a: '50.0000', d: '0.0000', dt: '2023-05-15', inn: id('PAY0') },
+      // P35.1 review E-S5: an application in its own payment on its date is the payment's own (applied_date null, as native).
+      { p: id('PAY1'), i: id('INV1'), a: '100.0000', d: '6.0000', dt: null, inn: null },
+      { p: id('PAY1'), i: id('INV2'), a: '150.0000', d: '0.0000', dt: null, inn: null },
     ]);
     // The payment of 0.00 posted (not void) with no lines (finding 6).
     const pay0 = await doc('PAY0');

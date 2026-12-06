@@ -263,14 +263,14 @@ describe('qbd_sdk batches (U-274)', () => {
   it('package dates overlap committed packages both ways (409 IMPORT_PERIOD_OVERLAP); after a committed journal the company is not empty (U-310)', async () => {
     // A committed package (marked committed, no transactions: the company stays empty) refuses a journal file over its dates.
     const p = await createSdkBatch();
-    await stage(p['id'], 0, txnsPart(['2026-01-01', '2026-12-31']));
+    await stage(p['id'], 0, txnsPart(['2026-01-01', '2026-06-30'])); // never after today (E-S6)
     await markCommitted(p['id']);
     await expect(upload(c, 'gl-2026.csv', glCsv(2026, [4]), 'gl_transactions')).rejects.toMatchObject({
       code: 'IMPORT_PERIOD_OVERLAP', details: { batchId: p['id'] },
     });
     // And a second package over them, at stage.
     const q = await createSdkBatch();
-    const over = await stage(q['id'], 0, txnsPart(['2026-07-01']));
+    const over = await stage(q['id'], 0, txnsPart(['2026-05-01']));
     expect([over.status, over.json['error'].code]).toEqual([409, 'IMPORT_PERIOD_OVERLAP']);
 
     // A package staged while the company was empty, then a committed Accounting Power conversion (2025 Q1 journal):
