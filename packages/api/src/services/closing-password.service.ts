@@ -19,6 +19,7 @@ import { env } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
 import { isAgentPrincipal, type PrincipalKind } from './principal-context.js';
+import { ownerOnlyGates } from './owner-only-gates.js';
 
 /** bcrypt reads at most 72 bytes; a longer password would silently truncate. */
 export const CLOSING_PASSWORD_MAX_BYTES = 72;
@@ -166,9 +167,17 @@ function canSetFirstPassword(actor: ClosingPasswordActor): boolean {
  * company owner or a super admin only, the rule PUT /tb/closing-date already
  * used. Entering the password to post into the closed period is not
  * affected.
+ *
+ * Desktop mode only (owner-only-gates.ts). In server mode the rule before
+ * U-229 stands: whoever the route's company_settings permission lets in may
+ * move the date or change an existing password, with the current password
+ * when one is set. Never an AI connection. Setting the first password and
+ * the owner reset stay owner-only in both modes (canSetFirstPassword).
  */
 export function isClosingDateAdmin(actor: ClosingPasswordActor | undefined): boolean {
-  return !!actor && canSetFirstPassword(actor);
+  if (!actor) return false;
+  if (canSetFirstPassword(actor)) return true;
+  return !ownerOnlyGates() && !isAgentPrincipal(actor);
 }
 
 export const CLOSING_DATE_ADMIN_ONLY = 'CLOSING_DATE_ADMIN_ONLY';

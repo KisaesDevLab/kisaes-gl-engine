@@ -14,7 +14,17 @@
 // restores the company exactly. The spike's flows (receive, apply, void, pay
 // with a vendor credit) are regression checks on the imported documents.
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
+import { _setOwnerOnlyGatesForTests } from '../services/owner-only-gates.js';
+
+// The owner-only rules asserted in this file are the desktop product's (owner-only-gates.ts). The tests
+// named "server mode" switch to the MyBooks Online rule for their own duration.
+beforeAll(() => _setOwnerOnlyGatesForTests(true));
+afterAll(() => _setOwnerOnlyGatesForTests(null));
+async function inServerMode<T>(fn: () => Promise<T>): Promise<T> {
+  _setOwnerOnlyGatesForTests(false);
+  try { return await fn(); } finally { _setOwnerOnlyGatesForTests(true); }
+}
 import 'express-async-errors';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import DecimalLib from 'decimal.js';
@@ -610,5 +620,13 @@ TOTAL,,,,,,0.00
     expect(okr.status, JSON.stringify(okr.json)).toBe(200);
     expect(okr.json['result'].created).toBe(6);
     expect(await accountBalance(c, (await accountId({ name: 'Receivables before conversion' }))!, CONV)).toBe('-1850.00');
+  });
+
+  it('server mode: the old one-session commit posts for staff with the imports right, as before U-264', async () => {
+    const bk = await h.staffToken(c, { imports: 'full' });
+    const s = await uploadId('open-invoices.csv', OPEN_INVOICES, 'open_invoices');
+    const r = await inServerMode(() => h.request('POST', `/api/v1/imports/${s}/commit`, bk, {}));
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(r.json['result'].created).toBe(6);
   });
 });

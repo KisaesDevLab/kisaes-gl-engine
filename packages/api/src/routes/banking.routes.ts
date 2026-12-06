@@ -54,6 +54,7 @@ import { backfillCheckPayees, backfillFeedItemCheckPayees } from '../services/ch
 // permission the feed already requires (batch's route needs 'batch_entry').
 import { suggestAccountForContact } from '../services/batch.service.js';
 import { agentNotAllowed, isAgentPrincipal } from '../services/principal-context.js';
+import { ownerOnlyGates } from '../services/owner-only-gates.js';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
@@ -1556,14 +1557,15 @@ bankingRouter.post('/reconciliations/:id/complete', closingPasswordLimiter, lock
 });
 
 // Undo is a company-admin act (U-190): the tenant role owner, or a super
-// admin (the tb.routes.ts gate).
+// admin (the tb.routes.ts gate). Desktop mode only (owner-only-gates.ts): in
+// server mode the router's banking write permission decides, as before U-190.
 export function requireReconcileAdmin(req: Request, _res: Response, next: NextFunction) {
   // U-297 / Q-334: undoing a reconciliation is a human act.
   if (isAgentPrincipal(req)) {
     next(agentNotAllowed());
     return;
   }
-  if (req.isSuperAdmin || req.userRole === 'owner') {
+  if (req.isSuperAdmin || req.userRole === 'owner' || !ownerOnlyGates()) {
     next();
     return;
   }
@@ -1573,7 +1575,7 @@ export function requireReconcileAdmin(req: Request, _res: Response, next: NextFu
 bankingRouter.post('/reconciliations/:id/undo', requireReconcileAdmin, closingPasswordLimiter, lockContextMiddleware,
   validate(undoReconciliationSchema), describe({
     summary: 'Undo the latest completed reconciliation (reconcile-undo-v2)',
-    description: 'Owner only (403 RECONCILE_ADMIN_REQUIRED). mode: clear_checks (default; reopen with every line unticked), '
+    description: 'Desktop mode: owner or super admin only (403 RECONCILE_ADMIN_REQUIRED); server mode: the banking write permission decides. Never an AI connection (403 AGENT_NOT_ALLOWED). mode: clear_checks (default; reopen with every line unticked), '
       + 'keep_checks (reopen with the ticks as they were at finish) or discard (reopen and discard in one step). Posted service '
       + 'charge and interest entries stay in the books in every mode and are not posted again. 409 RECONCILIATION_NOT_LATEST '
       + '{latestReconciliationId} unless it is the most recent completed one of its account; 409 RECONCILIATION_IN_PROGRESS '

@@ -9,6 +9,7 @@
 // canonical rows in the import_sessions row).
 
 import { requireMaintenanceInLan } from '../desktop/maintenance.js';
+import { ownerOnlyGates } from '../services/owner-only-gates.js';
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import multer from 'multer';
 import { authenticate } from '../middleware/auth.js';
@@ -284,7 +285,7 @@ importsRouter.delete('/batches/:id', requireImportAdmin, describe({
     + 'chunk, in one transaction (nothing it staged was posted, so the books do not change); one audit row. 200 {batchId, '
     + 'deleted: true}. 409 IMPORT_BATCH_KIND_MISMATCH {kind} for another batch kind (delete its uploaded files with '
     + 'DELETE /imports/:id); 409 IMPORT_BATCH_NOT_DRAFT {status} once committing, committed, undoing or undone; 404 when '
-    + 'the batch is not in this company. Owner or super admin only (403 IMPORT_ADMIN_REQUIRED).',
+    + 'the batch is not in this company. Desktop mode: owner or super admin only (403 IMPORT_ADMIN_REQUIRED); server mode: all staff these routes admit.',
   tags: ['Imports'],
   response: z.object({ batchId: z.string().uuid(), deleted: z.literal(true) }),
 }), async (req, res) => {
@@ -389,9 +390,11 @@ importsRouter.post('/batches/:id/stage', validate(importStageSchema), describe({
  * Commit, undo and verify are company-admin acts (U-263, review S4): the
  * tenant role owner, or a super admin (as reconciliation undo, U-190).
  * Ahead of idempotent(), so a replay needs the right too.
+ * Desktop mode only (owner-only-gates.ts): in server mode any staff member
+ * the router's requireStaffWrite lets in may do them, as before U-263.
  */
 function isImportAdmin(req: Request): boolean {
-  return req.isSuperAdmin === true || req.userRole === 'owner';
+  return req.isSuperAdmin === true || req.userRole === 'owner' || !ownerOnlyGates();
 }
 
 function importAdminRequired(): AppError {
@@ -420,7 +423,7 @@ function batchLockContext(req: Request): LockDateContext {
 const CLOSED_PERIOD_DOC = 'A date on or before the closing date needs closingPassword (423 TB_PERIOD_LOCKED without it, '
   + '403 CLOSING_PASSWORD_INVALID when wrong, 429 when tried too often); with no closing-date password set, staff may send '
   + 'confirmClosedPeriod: true instead. Checked before the 202 for the earliest date; one closing_date_override audit row per '
-  + 'batch. Owner or super admin only (403 IMPORT_ADMIN_REQUIRED).';
+  + 'batch. Desktop mode: owner or super admin only (403 IMPORT_ADMIN_REQUIRED); server mode: all staff these routes admit.';
 
 importsRouter.post('/batches/:id/commit', requireMaintenanceInLan(), 
   requireImportAdmin, closingPasswordLimiter, lockContextMiddleware,
@@ -679,7 +682,7 @@ importsRouter.post('/batches/:id/verify', requireImportAdmin, validate(importTie
     + '(review S8); one audit row. Verifying a verified batch answers 200 with what it kept. 409 IMPORT_BUSY while another '
     + 'import or undo of the company runs (checked before the tie-out is computed: the tie-out is computed under the '
     + 'company import lock, in the transaction that marks the batch verified and deletes its rows; P31 review S2). '
-    + 'Owner or super admin only (403 IMPORT_ADMIN_REQUIRED). Version 2 (qbd_sdk, imports-tieout-v2): 409 '
+    + 'Desktop mode: owner or super admin only (403 IMPORT_ADMIN_REQUIRED); server mode: all staff these routes admit. Version 2 (qbd_sdk, imports-tieout-v2): 409 '
     + 'TIEOUT_CONTROL_MISSING when a required check is not supplied at some date, else 409 TIEOUT_NOT_ZERO while a required '
     + 'check differs; details {batchId, differenceCount, missingCount, checks [{check, status, differenceCount}] (the failing '
     + 'required checks), missing [{check, asOf}], firstDifferences [{check, asOf, sourceKeys, entityKind, entityId, reason, '
@@ -834,7 +837,7 @@ importsRouter.post('/:id/commit',  requireMaintenanceInLan(), describe({
     + '{session, result}. A failure posts nothing and leaves the session failed. 409 IMPORT_SESSION_IN_BATCH when the '
     + 'session belongs to a batch (commit the batch); 409 IMPORT_ALREADY_COMMITTED / IMPORT_PERIOD_OVERLAP (U-263); 409 '
     + 'IMPORT_BUSY while another import of the company runs; 409 IMPORT_HAS_ERRORS; 409 IMPORT_TERMINAL. dryRun validates only. '
-    + 'A commit (not a dryRun) is owner or super admin only, as a batch commit (403 IMPORT_ADMIN_REQUIRED, U-264). P35.1 '
+    + 'In desktop mode a commit (not a dryRun) is owner or super admin only, as a batch commit (403 IMPORT_ADMIN_REQUIRED, U-264); in server mode any staff member these routes admit may commit. P35.1 '
     + 'review E-S3: GET, commit and DELETE /imports/:id refuse a QuickBooks Desktop package session before loading it (409 '
     + 'IMPORT_BATCH_KIND_MISMATCH {sessionId, kind, batchId}; use /imports/batches/:id).',
   tags: ['Imports'],
