@@ -7,6 +7,7 @@ import DecimalLib from 'decimal.js';
 const Decimal = DecimalLib.default || DecimalLib;
 import type { JournalLineInput, TxnType, TxnStatus, PaymentMethod, BulkUpdateTransactionsInput, BulkUpdateTransactionsResult } from '@kis-books/shared';
 import { AMOUNT_SUBCENT, AMOUNT_SUBCENT_MESSAGE, CURRENCY_DECIMALS, hasSubCent } from '@kis-books/shared';
+import { isCopyingStoredDocument, keepsStoredSubCent } from './stored-subcent.js';
 import { db, type DbOrTx, type Tx } from '../db/index.js';
 import { transactionWithRetry } from '../db/transaction.js';
 import { transactions, journalLines, accounts, companies, contacts, reconciliations, reconciliationLines, bankFeedItems, transactionTags, items, tags } from '../db/schema/index.js';
@@ -683,6 +684,8 @@ export function assertBalanced(lines:ReadonlyArray<{ debit?: string | null; cred
  * updateTransaction and bill payments. Writers that copy stored lines
  * (void and delete reversals, reinstate, tenant import) are exempt so a
  * legacy sub-cent document can still be voided, deleted or restored.
+ * Server mode also keeps an amount that is already stored on an edit or a
+ * server-made copy (stored-subcent.ts, assertSubCentAmountsStored).
  */
 export function assertWholeCents(
   lines: ReadonlyArray<{ debit?: string | null; credit?: string | null }>,
@@ -710,6 +713,50 @@ export function assertWholeCentAmount(value: unknown, field: string): void {
   }
   if (hasSubCent(value) || places > CURRENCY_DECIMALS) {
     throw AppError.badRequest(`${field}: ${AMOUNT_SUBCENT_MESSAGE}`, AMOUNT_SUBCENT, { field });
+  }
+}
+
+/**
+ * Server mode (stored-subcent.ts): an edit may send back a sub-cent amount
+ * that is already stored. Each submitted line with one must equal a stored
+ * line of the transaction (same account, debit and credit, exactly; one
+ * stored line covers one submitted line), and each header amount with one
+ * must equal the stored header amount. Anything else is 400 AMOUNT_SUBCENT
+ * naming the field, as in assertWholeCents.
+ */
+async function assertSubCentAmountsStored(
+  tx: Tx,
+  tenantId: string,
+  txnId: string,
+  existing: Readonly<Record<string, unknown>>,
+  input: PostTransactionInput,
+): Promise<void> {
+  const exact = (v: string | null | undefined) => new Decimal(v || '0').toString();
+  const keyOf = (accountId: string, debit?: string | null, credit?: string | null) => `${accountId}|${exact(debit)}|${exact(credit)}`;
+  const stored = await tx.select({ accountId: journalLines.accountId, debit: journalLines.debit, credit: journalLines.credit })
+    .from(journalLines)
+    .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId), eq(journalLines.isVoidReversal, false)));
+  const pool = new Map<string, number>();
+  for (const l of stored) {
+    const k = keyOf(l.accountId, l.debit, l.credit);
+    pool.set(k, (pool.get(k) ?? 0) + 1);
+  }
+  const isSubCent = (v: unknown) => {
+    try { assertWholeCentAmount(v, ''); return false; } catch { return true; }
+  };
+  input.lines.forEach((line, i) => {
+    if (!isSubCent(line.debit) && !isSubCent(line.credit)) return;
+    const k = keyOf(line.accountId, line.debit, line.credit);
+    const left = pool.get(k) ?? 0;
+    if (left > 0) { pool.set(k, left - 1); return; }
+    assertWholeCentAmount(line.debit, `lines.${i}.debit`);
+    assertWholeCentAmount(line.credit, `lines.${i}.credit`);
+  });
+  for (const [field, value] of Object.entries(headerAmounts(input))) {
+    if (!isSubCent(value)) continue;
+    const was = existing[field];
+    const same = (typeof was === 'string' || typeof was === 'number') && new Decimal(was).equals(new Decimal(String(value).trim()));
+    if (!same) assertWholeCentAmount(value, field);
   }
 }
 
@@ -744,8 +791,8 @@ export async function postTransaction(
   // their own and calling this unsupplied.
   outerTx?: Tx,
   // U-276 (imports-historical-v1): the history an import of a whole source
-  // file brings in posts exactly as given: no default tags, no costing (no
-  // inventory part on a line), and a zero-amount or line-less transaction (a
+  // file brings in posts exactly as given: no default tags, no costing (an
+  // inventory part on a line moves no stock), and a zero-amount or line-less transaction (a
   // void, a payment of 0.00 that applies a credit) is allowed. Only inside an
   // import batch job of the same company (403 IMPORT_HISTORICAL_OUTSIDE_BATCH).
   // Balanced, whole cents, the closed-period check and the audit row stay.
@@ -780,8 +827,9 @@ export async function postTransaction(
   // memory, and a fast-fail on bad input avoids unnecessary lock churn.
   // Exact decimal comparison, no tolerance (U-65).
   const { debits: totalDebits, credits: totalCredits } = assertBalanced(input.lines);
-  // Whole cents (U-303): 400 AMOUNT_SUBCENT, never rounded.
-  assertWholeCents(input.lines, headerAmounts(input));
+  // Whole cents (U-303): 400 AMOUNT_SUBCENT, never rounded. A server-made copy
+  // of a stored document keeps its amounts in server mode (stored-subcent.ts).
+  if (!isCopyingStoredDocument()) assertWholeCents(input.lines, headerAmounts(input));
   // Sensitive accounts (U-33): 403 SENSITIVE_ACCOUNT before the closed-period check.
   await assertNoHiddenLines(input.lines.map((l) => l.accountId));
 
@@ -811,12 +859,10 @@ export async function postTransaction(
     // UNIT_QUANTITY_TOO_SMALL); the units are share-locked so their factors can't change before commit.
     await resolveLineUnits(tx, tenantId, input.lines);
     // U-276: a historical line may carry the source's derived role (cogs, inventory_relief: hidden from the form as
-    // the costing walk's lines are); it moves no stock, so the costing guards see it without the role.
+    // the costing walk's lines are) and an inventory part; it moves no stock, so the costing guards see it without
+    // them (no lock, no movement) and only keep it off the inventory asset accounts.
     const costingLock = await costing.prepareNew(tx, tenantId, companyId ?? null, input.txnType, input.txnDate,
-      historical ? input.lines.map((l) => ({ ...l, lineRole: null })) : input.lines);
-    if (historical && costingLock) {
-      throw AppError.badRequest('Historical lines carry no inventory part.', 'IMPORT_HISTORICAL_ITEM_LINE');
-    }
+      historical ? input.lines.map((l) => ({ ...l, lineRole: null, itemId: null })) : input.lines);
     if (costingLock && opts.inventoryAsGiven === true) costingLock.asGiven = true;
     if (noAmount && !costingLock && !historical) throw AppError.badRequest('Transaction must have non-zero amounts');
     // AJEs bypass the closing-date lock by design (TB module D10 /
@@ -1746,7 +1792,15 @@ export async function updateTransaction(
   assertBalanced(input.lines);
   // Whole cents (U-303): every new line, kept lines included (a legacy
   // sub-cent document is corrected or voided, not re-saved as it was).
-  assertWholeCents(input.lines, headerAmounts(input));
+  // Server mode (stored-subcent.ts): a sub-cent amount is judged against the
+  // stored row below, under the lock; one that is already stored is kept.
+  let subCentPending = false;
+  try {
+    assertWholeCents(input.lines, headerAmounts(input));
+  } catch (err) {
+    if (!keepsStoredSubCent() || !(err instanceof AppError) || err.code !== AMOUNT_SUBCENT) throw err;
+    subCentPending = true;
+  }
 
   // Wrap in a database transaction AND lock the row. Without the lock,
   // two concurrent updates of the same transaction can interleave their
@@ -1774,6 +1828,7 @@ export async function updateTransaction(
     // Sensitive accounts (U-33): old and new lines, before the closed-period check.
     await assertTxnVisible(tx, tenantId, txnId);
     await assertNoHiddenLines(input.lines.map((l) => l.accountId));
+    if (subCentPending) await assertSubCentAmountsStored(tx, tenantId, txnId, existing, input);
 
     // An invoice keeps its client while anything points at it (U-145, U-146
     // B1). Every edit path (PUT /invoices/:id, PUT /transactions/:id) comes

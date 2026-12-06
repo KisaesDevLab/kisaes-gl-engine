@@ -41,11 +41,11 @@ export const SALES_TAX_LIABILITY_SCHEMA_VERSION = 254;
 /** Schema version after 0261 (sale positions on stock rows, U-157): an older archive's import re-walk is an upgrade step (U-283). */
 export const INVENTORY_POSITION_SCHEMA_VERSION = 262;
 /**
- * Schema version after 0300: an older archive's percentage splits (conditional
+ * Schema version after 0301: an older archive's percentage splits (conditional
  * rules, staged feed items) within the old 0.01 tolerance get the migration's
  * normalization (percent_splits_normalize_tenant) on import, so they post.
  */
-export const PERCENT_SPLITS_NORMALIZE_SCHEMA_VERSION = 301;
+export const PERCENT_SPLITS_NORMALIZE_SCHEMA_VERSION = 302;
 
 /** Archive tables that no longer exist live: skipped with a warning when the archive predates `droppedIn`. */
 export const DROPPED_TABLES: Record<string, { droppedIn: number }> = {};

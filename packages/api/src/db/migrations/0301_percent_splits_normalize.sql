@@ -37,7 +37,7 @@
 -- The functions stay: a tenant archive made before this migration gets
 -- percent_splits_normalize_tenant on import (tenant-portability
 -- import.service, PERCENT_SPLITS_NORMALIZE_SCHEMA_VERSION).
--- Ordering: after 0299. Rollback: 0300_percent_splits_normalize.rollback.sql
+-- Ordering: after 0300. Rollback: 0301_percent_splits_normalize.rollback.sql
 -- (a no-op: the old totals were refused already, the audit rows hold them).
 
 CREATE OR REPLACE FUNCTION percent_split_total(p_action jsonb) RETURNS numeric
@@ -233,7 +233,7 @@ BEGIN
     v_rules_left := v_rules_left + (r->>'rulesNeedOwner')::integer;
     v_items_left := v_items_left + (r->>'itemsNeedOwner')::integer;
   END LOOP;
-  RAISE NOTICE '0300 percent splits: % rules and % feed items normalized to 100; % rules and % feed items still not 100 (the owner has to fix them)',
+  RAISE NOTICE '0301 percent splits: % rules and % feed items normalized to 100; % rules and % feed items still not 100 (the owner has to fix them)',
     v_rules, v_items, v_rules_left, v_items_left;
 END
 $do$;

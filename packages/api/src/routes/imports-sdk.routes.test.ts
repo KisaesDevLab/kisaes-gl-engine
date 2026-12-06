@@ -15,6 +15,7 @@ import { and, eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { importSessions, importBatches, importRows } from '../db/schema/index.js';
 import { importsRouter } from './imports.routes.js';
+import { importStageJson } from '../middleware/import-stage-body.js';
 import * as batchService from '../services/imports/import-batch.service.js';
 import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
 import { Harness, type Co, key } from './receivables.test-support.js';
@@ -25,7 +26,7 @@ let c: Co;
 
 beforeEach(async () => {
   h.extraCleanup = [cleanImports];
-  await h.start([['/api/v1/imports', importsRouter]]);
+  await h.start([['/api/v1/imports', importsRouter]], { before: [importStageJson] });
   c = await h.company();
 });
 afterEach(async () => {
@@ -117,10 +118,13 @@ describe('qbd_sdk batches (U-274)', () => {
     const again = await stage(b['id'], 0, part);
     expect(again.status).toBe(200);
     expect(again.json).toMatchObject({ seq: 0, duplicate: true, sessionId: first.json['sessionId'], package: { chunks: 1, rowCount: 2 } });
-    // Same content, keys in another order: the engine's canonical digest matches, so still the same chunk.
+    // P35.1 review E-S1: sha256 is the hash of the part bytes sent. Keys in another order are other bytes: the first
+    // chunk's hash is refused (422), their own hash makes another chunk under a used seq (409); nothing changes.
     const reordered = { rows: part.rows, type: part.type };
     const third = await post(`/batches/${b['id']}/stage`, { seq: 0, sha256: sha(part), part: reordered });
-    expect(third.json).toMatchObject({ duplicate: true, package: { rowCount: 2 } });
+    expect([third.status, third.json['error']?.code]).toEqual([422, 'IMPORT_STAGE_HASH_MISMATCH']);
+    const fourth = await post(`/batches/${b['id']}/stage`, { seq: 0, sha256: sha(reordered), part: reordered });
+    expect([fourth.status, fourth.json['error']?.code]).toEqual([409, 'IMPORT_STAGE_CONFLICT']);
     const sessions = await db.select().from(importSessions).where(eq(importSessions.batchId, b['id']));
     expect(sessions).toHaveLength(1);
   });
@@ -133,10 +137,9 @@ describe('qbd_sdk batches (U-274)', () => {
     const r = await stage(b['id'], 4, other);
     expect(r.status).toBe(409);
     expect(r.json['error']).toMatchObject({ code: 'IMPORT_STAGE_CONFLICT', details: { batchId: b['id'], seq: 4 } });
-    // The first chunk's hash with other content: still a conflict (the engine hashes the content itself).
+    // The first chunk's hash with other content: refused before the seq is looked at (P35.1 review E-S1).
     const lying = await post(`/batches/${b['id']}/stage`, { seq: 4, sha256: sha(part), part: other });
-    expect(lying.status).toBe(409);
-    expect(lying.json['error'].code).toBe('IMPORT_STAGE_CONFLICT');
+    expect([lying.status, lying.json['error']?.code]).toEqual([422, 'IMPORT_STAGE_HASH_MISMATCH']);
     const [s] = await db.select().from(importSessions).where(eq(importSessions.batchId, b['id']));
     expect(s).toMatchObject({ rowCount: 1, dateFrom: '2024-02-01', dateTo: '2024-02-01' });
   });
@@ -185,10 +188,16 @@ describe('qbd_sdk batches (U-274)', () => {
 
   it('a chunk above 2 MB is 413 IMPORT_STAGE_TOO_LARGE', async () => {
     const b = await createSdkBatch();
-    const big = { type: 'lists', rows: Array.from({ length: 450 }, (_, i) => ({ sourceId: `L${i}`, note: 'x'.repeat(5000) })) };
-    const r = await stage(b['id'], 0, big);
+    // Just over the part limit, within the route's body limit: the service names the seq.
+    const over = { type: 'lists', rows: Array.from({ length: 420 }, (_, i) => ({ sourceId: `L${i}`, note: 'x'.repeat(5000) })) };
+    const r = await stage(b['id'], 0, over);
     expect(r.status).toBe(413);
     expect(r.json['error']).toMatchObject({ code: 'IMPORT_STAGE_TOO_LARGE', details: { seq: 0, maxBytes: 2 * 1024 * 1024 } });
+    // Above the route's own body limit (P35.1 review E-S2): the parser refuses it, with the same code.
+    const big = { type: 'lists', rows: Array.from({ length: 450 }, (_, i) => ({ sourceId: `L${i}`, note: 'x'.repeat(5000) })) };
+    const r2 = await stage(b['id'], 0, big);
+    expect(r2.status).toBe(413);
+    expect(r2.json['error']).toMatchObject({ code: 'IMPORT_STAGE_TOO_LARGE', details: { maxBytes: 2 * 1024 * 1024 } });
   });
 
   it('another company\'s batch is 404, also in the same tenant; an unknown batch is 404', async () => {
@@ -254,14 +263,14 @@ describe('qbd_sdk batches (U-274)', () => {
   it('package dates overlap committed packages both ways (409 IMPORT_PERIOD_OVERLAP); after a committed journal the company is not empty (U-310)', async () => {
     // A committed package (marked committed, no transactions: the company stays empty) refuses a journal file over its dates.
     const p = await createSdkBatch();
-    await stage(p['id'], 0, txnsPart(['2026-01-01', '2026-12-31']));
+    await stage(p['id'], 0, txnsPart(['2026-01-01', '2026-06-30'])); // never after today (E-S6)
     await markCommitted(p['id']);
     await expect(upload(c, 'gl-2026.csv', glCsv(2026, [4]), 'gl_transactions')).rejects.toMatchObject({
       code: 'IMPORT_PERIOD_OVERLAP', details: { batchId: p['id'] },
     });
     // And a second package over them, at stage.
     const q = await createSdkBatch();
-    const over = await stage(q['id'], 0, txnsPart(['2026-07-01']));
+    const over = await stage(q['id'], 0, txnsPart(['2026-05-01']));
     expect([over.status, over.json['error'].code]).toEqual([409, 'IMPORT_PERIOD_OVERLAP']);
 
     // A package staged while the company was empty, then a committed Accounting Power conversion (2025 Q1 journal):
@@ -305,17 +314,23 @@ describe('qbd_sdk batches (U-274)', () => {
     expect((await get('/company-state?asOf=2025-13-01')).status).toBe(400);
   });
 
-  it('discarding the package session leaves an empty draft that can be staged again', async () => {
+  it('the one-session routes refuse the package session (P35.1 review E-S3); the batch route discards it', async () => {
     const b = await createSdkBatch();
     const r = await stage(b['id'], 0, listsPart);
-    const del = await h.request('DELETE', `/api/v1/imports/${r.json['sessionId']}`, c.token);
-    expect(del.status).toBe(204);
-    expect(await db.select().from(importRows).where(eq(importRows.sessionId, r.json['sessionId']))).toHaveLength(0);
-    const again = await stage(b['id'], 0, txnsPart(['2024-01-01']));
-    expect(again.json).toMatchObject({ duplicate: false, package: { chunks: 1, rowCount: 1 } });
-    expect(again.json['sessionId']).not.toBe(r.json['sessionId']);
+    const sid = r.json['sessionId'] as string;
+    const refused = { code: 'IMPORT_BATCH_KIND_MISMATCH', details: { sessionId: sid, kind: 'qbd_sdk_package', batchId: b['id'] } };
+    const read = await get(`/${sid}`);
+    expect([read.status, read.json['error']]).toEqual([409, expect.objectContaining(refused)]);
+    const dry = await post(`/${sid}/commit`, { dryRun: true });
+    expect([dry.status, dry.json['error']]).toEqual([409, expect.objectContaining(refused)]);
+    const del = await h.request('DELETE', `/api/v1/imports/${sid}`, c.token);
+    expect([del.status, del.json['error']]).toEqual([409, expect.objectContaining(refused)]);
+    expect(await db.select().from(importRows).where(eq(importRows.sessionId, sid))).toHaveLength(1);
     const sessions = await db.select().from(importSessions)
       .where(and(eq(importSessions.batchId, b['id']), eq(importSessions.kind, 'qbd_sdk_package')));
     expect(sessions).toHaveLength(1);
+    // DELETE /imports/batches/:id (owner) discards it.
+    expect((await h.request('DELETE', `/api/v1/imports/batches/${b['id']}`, c.token)).status).toBe(200);
+    expect(await db.select().from(importRows).where(eq(importRows.sessionId, sid))).toHaveLength(0);
   });
 });

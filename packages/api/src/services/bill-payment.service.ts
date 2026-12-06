@@ -24,6 +24,7 @@ import { checkLockDate, auditLockOverride, assertAccountsInScope, assertNotStale
 import { claimIdempotency, recordIdempotentEntity } from './idempotency.service.js';
 import { lockCheckCounter, assertCheckNumberRangeFree, advanceCheckCounterPast, allocateNextCheckNumber } from './check.service.js';
 import { assertBillDiscountAccount, companyBillDiscountAccountId } from './bill-discount-account.js';
+import { keepsStoredSubCent } from './stored-subcent.js';
 
 // Comparisons are exact (review S1): every amount is rounded to the
 // ledger's 4 places first (round4), so a payment may not exceed a balance
@@ -106,12 +107,19 @@ interface VendorPaymentGroup {
     cashAmount: Decimal;
     /** Early-payment discount taken on the bill (U-101), on top of amount. */
     discountAmount: Decimal;
+    /**
+     * A stored sub-cent balance's last fraction (server mode, data saved
+     * before whole cents): written off to the discount account so the bill
+     * can close. Never more than 0.0099.
+     */
+    writeOffAmount: Decimal;
     bill: typeof transactions.$inferSelect;
   }>;
   vendorCredits: Array<{ creditId: string; billId: string; amount: Decimal }>;
   totalBills: Decimal;
   totalCredits: Decimal;
   totalDiscount: Decimal;
+  totalWriteOff: Decimal;
   netPayment: Decimal;
 }
 
@@ -280,6 +288,16 @@ export async function payBills(
         );
       }
 
+      // A balance stored before whole cents (e.g. 100.005) cannot be paid to
+      // zero in whole cents: whatever whole-cent payment leaves less than a
+      // cent leaves an unpayable remainder. In server mode that remainder is
+      // written off to the discount account and the bill closes; the bank
+      // line stays whole cents. Desktop keeps the strict rule.
+      const remainder = balanceDue.minus(amount).minus(discount);
+      const writeOff = keepsStoredSubCent() && remainder.greaterThan(0) && remainder.lessThan('0.01')
+        ? remainder
+        : new Decimal('0');
+
       const grp = groups.get(bill.contactId) || {
         vendorId: bill.contactId,
         vendorBills: [],
@@ -287,11 +305,13 @@ export async function payBills(
         totalBills: new Decimal('0'),
         totalCredits: new Decimal('0'),
         totalDiscount: new Decimal('0'),
+        totalWriteOff: new Decimal('0'),
         netPayment: new Decimal('0'),
       };
-      grp.vendorBills.push({ billId: bill.id, amount, cashAmount: amount, discountAmount: discount, bill });
+      grp.vendorBills.push({ billId: bill.id, amount, cashAmount: amount, discountAmount: discount, writeOffAmount: writeOff, bill });
       grp.totalBills = grp.totalBills.plus(amount);
       grp.totalDiscount = grp.totalDiscount.plus(discount);
+      grp.totalWriteOff = grp.totalWriteOff.plus(writeOff);
       groups.set(bill.contactId, grp);
     }
 
@@ -352,13 +372,16 @@ export async function payBills(
     }
 
     // Discount account (U-101): the request's, else the company default.
-    const anyDiscount = [...groups.values()].some((g) => g.totalDiscount.greaterThan(0));
+    const anyDiscount = [...groups.values()].some((g) => g.totalDiscount.greaterThan(0) || g.totalWriteOff.greaterThan(0));
     let discountAccountId: string | null = null;
     if (anyDiscount) {
       discountAccountId = input.discountAccountId ?? await companyBillDiscountAccountId(tx, tenantId, companyId);
       if (!discountAccountId) {
+        const onlyWriteOff = [...groups.values()].every((g) => g.totalDiscount.isZero());
         throw AppError.badRequest(
-          'Choose the account for early-payment discounts, or set a default discount account in company settings.',
+          onlyWriteOff
+            ? 'A bill\'s stored balance has a fraction of a cent, which is written off to the early-payment discount account. Choose that account, or set a default discount account in company settings.'
+            : 'Choose the account for early-payment discounts, or set a default discount account in company settings.',
           'DISCOUNT_ACCOUNT_REQUIRED',
         );
       }
@@ -446,10 +469,27 @@ export async function payBills(
         });
       }
 
+      // Whole cents (U-303): this writer posts its own lines, so it applies the choke point itself.
+      // Checked before the sub-cent write-off pair, the only lines allowed a fraction.
+      assertWholeCents(lines);
+
+      if (grp.totalWriteOff.greaterThan(0)) {
+        lines.push({
+          accountId: apAccountId,
+          debit: grp.totalWriteOff.toFixed(4),
+          credit: '0',
+          description: 'Sub-cent balance written off',
+        });
+        lines.push({
+          accountId: discountAccountId!,
+          debit: '0',
+          credit: grp.totalWriteOff.toFixed(4),
+          description: 'Sub-cent balance written off',
+        });
+      }
+
       // Debits == credits exactly at the stored scale (U-65).
       assertBalanced(lines);
-      // Whole cents (U-303): this writer posts its own lines, so it applies the choke point itself.
-      assertWholeCents(lines);
 
       // Determine check number / print status
       let checkNumber: number | null = null;
@@ -551,14 +591,15 @@ export async function payBills(
       // bill): CHECK (amount >= 0 AND amount + discount_amount > 0) would
       // reject them and recomputeBillStatus reads from both tables anyway.
       // A bill with a discount keeps its row even at cash 0 (U-101).
-      const billApps = grp.vendorBills.filter((b) => b.cashAmount.greaterThan(0) || b.discountAmount.greaterThan(0));
+      const billApps = grp.vendorBills.filter((b) => b.cashAmount.greaterThan(0) || b.discountAmount.greaterThan(0) || b.writeOffAmount.greaterThan(0));
       if (billApps.length > 0) {
         await tx.insert(billPaymentApplications).values(billApps.map((b) => ({
           tenantId,
           paymentId: payment.id,
           billId: b.billId,
           amount: b.cashAmount.toFixed(4),
-          discountAmount: b.discountAmount.toFixed(4),
+          // The write-off settles the bill like a discount (recomputeBillStatus reads discount_amount).
+          discountAmount: b.discountAmount.plus(b.writeOffAmount).toFixed(4),
         })));
       }
 
@@ -590,6 +631,7 @@ export async function payBills(
         credits: grp.vendorCredits.length,
         net: grp.netPayment.toFixed(4),
         ...(grp.totalDiscount.greaterThan(0) ? { discount: grp.totalDiscount.toFixed(4), discountAccountId } : {}),
+        ...(grp.totalWriteOff.greaterThan(0) ? { subCentWriteOff: grp.totalWriteOff.toFixed(4), discountAccountId } : {}),
         ...(origin ? { source: origin.source, sourceId: origin.sourceId } : {}),
       }, userId, tx);
       if (lockOverride) {
@@ -622,7 +664,8 @@ export async function payBills(
         billsPaid: group.vendorBills.length,
         creditsApplied: group.vendorCredits.length,
         netPayment: group.netPayment.toFixed(4),
-        discountTotal: group.totalDiscount.toFixed(4),
+        // Includes a sub-cent write-off: both sit in discount_amount, as a replay reads them (U-102).
+        discountTotal: group.totalDiscount.plus(group.totalWriteOff).toFixed(4),
       })),
     };
   });

@@ -26,7 +26,7 @@ import type { DbOrTx } from '../../db/index.js';
 import { journalLines, transactionTags, transactions } from '../../db/schema/index.js';
 import { AppError } from '../../utils/errors.js';
 import { depositGroupingRefused, validateDraft } from './draft.js';
-import { isDerivedRole } from '../inventory-costing.service.js';
+import { hasInventoryPart, isDerivedRole } from '../inventory-costing.service.js';
 import { assertNoHiddenLines, hiddenAccountIds } from '../visibility.js';
 
 const Decimal = DecimalLib.default || DecimalLib;
@@ -86,7 +86,8 @@ export async function snapshotTransaction(
   )).orderBy(asc(journalLines.lineOrder));
   // A document that moves inventory (U-157, Q-P24q) is not memorized: its
   // costing lines are derived and its copy would post them again.
-  if (lines.some((l) => l.inventoryMovementId || isDerivedRole(l.lineRole))) {
+  if (lines.some((l) => l.inventoryMovementId || isDerivedRole(l.lineRole))
+    || await hasInventoryPart(exec, tenantId, lines.map((l) => l.itemId))) {
     throw AppError.conflict('A transaction with inventory items can not be memorized. Enter it again instead.', 'INVENTORY_DOCUMENT');
   }
   const headerTags = (await exec.select({ tagId: transactionTags.tagId }).from(transactionTags)

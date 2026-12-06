@@ -2105,15 +2105,22 @@
     {
       "idx": 300,
       "version": "7",
-      "when": 1796456666000,
-      "tag": "0300_percent_splits_normalize",
+      "when": 1796542000000,
+      "tag": "0300_vibe_auth",
       "breakpoints": true
     },
     {
       "idx": 301,
       "version": "7",
-      "when": 1796543006000,
-      "tag": "0301_review_1099_threshold_by_year",
+      "when": 1796542060000,
+      "tag": "0301_percent_splits_normalize",
+      "breakpoints": true
+    },
+    {
+      "idx": 302,
+      "version": "7",
+      "when": 1796542120000,
+      "tag": "0302_review_1099_threshold_by_year",
       "breakpoints": true
     },
     {

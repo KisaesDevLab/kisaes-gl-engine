@@ -24,6 +24,7 @@ import { importDigestCanonical, type ImportDigestLine } from '@kis-books/shared'
 import { db } from '../db/index.js';
 import { companies, importRows, importSessions } from '../db/schema/index.js';
 import { importsRouter } from './imports.routes.js';
+import { importStageJson } from '../middleware/import-stage-body.js';
 import * as batchService from '../services/imports/import-batch.service.js';
 import * as ledger from '../services/ledger.service.js';
 import { __tieoutV2Timings } from '../services/imports/import-tieout-v2.service.js';
@@ -46,7 +47,7 @@ async function cleanHistorical(tenantId: string): Promise<void> {
 
 beforeEach(async () => {
   h.extraCleanup = [cleanImports, cleanHistorical];
-  await h.start([['/api/v1/imports', importsRouter]]);
+  await h.start([['/api/v1/imports', importsRouter]], { before: [importStageJson] });
   c = await h.company();
 });
 afterEach(async () => { await h.stop(); });
@@ -137,7 +138,7 @@ function sourceTxns(): Row[] {
     txn('JEM1', 'journal_entry', 'GeneralJournal', '2023-08-01', { lines: [ln('A-EXP', '2.00'), ln('A-STP', '-2.00')] }),
     txn('VOID1', 'invoice', 'Invoice', '2023-09-01', { contactRef: 'C2', number: '1006', voided: true, lines: [ln('A-AR', '0.00'), ln('A-SALES', '0.00')] }),
     txn('INV6', 'invoice', 'Invoice', '2024-02-01', {
-      contactRef: 'C2', number: '1007', lines: [ln('A-AR', '80.00'), ln('A-SALES', '-80.00', { tagRef: 'T-EAST' }),
+      contactRef: 'C2', number: '1007', lines: [ln('A-AR', '80.00'), ln('A-SALES', '-80.00', { tagRef: 'T-EAST', itemRef: 'I-PART', qty: '3', rate: '26.6667' }),
         ln('A-COGS', '30.00', { itemRef: 'I-PART' }), ln('A-INV', '-30.00', { itemRef: 'I-PART' })],
     }),
     txn('BILL2', 'bill', 'Bill', '2024-03-01', { contactRef: 'V1', number: 'V-2', lines: [ln('A-EXP', '70.00'), ln('A-AP', '-70.00')] }),
