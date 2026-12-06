@@ -292,8 +292,10 @@ describe('safe company delete (tenant-delete-v1)', () => {
       }
     });
 
-    // Nothing changed.
-    expect(await tenantRowCounts(a.id)).toEqual(before);
+    // Nothing changed (the access rows this test granted aside).
+    const { user_tenant_access: _granted, ...after } = await tenantRowCounts(a.id);
+    const { user_tenant_access: _had, ...was } = before;
+    expect(after).toEqual(was);
     expect(fs.existsSync(a.attachmentFile)).toBe(true);
     // Refusals are never audited in the company (that would make the backup stale).
   }, 300_000);
