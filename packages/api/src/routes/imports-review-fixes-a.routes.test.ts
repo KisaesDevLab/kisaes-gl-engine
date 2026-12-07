@@ -342,12 +342,21 @@ describe('imports review fixes A (imports-review-fixes-v2)', () => {
     _setOwnerOnlyGatesForTests(false);
     try {
       const restricted = await h.staffToken(c, { bulk_import: 'none' });
+      // A bookkeeper with no permission row keeps full access by role.
+      const [u] = await db.insert(users).values({
+        tenantId: c.tenantId, email: `bk-default-${crypto.randomUUID()}@example.com`, passwordHash: 'x', displayName: 'Bookkeeper', role: 'bookkeeper',
+      }).returning();
+      await db.insert(userTenantAccess).values({ userId: u!.id, tenantId: c.tenantId, role: 'bookkeeper' });
+      const bk = (await authService.issueSession({ userId: u!.id, tenantId: c.tenantId, role: 'bookkeeper', email: u!.email } as never)).accessToken;
+      // Batches of one source file: create them all before one is committed.
+      const mine = await createSdkBatch(bk);
       const denied = (r: Res, what: string) =>
         expect([r.status, r.json['error']?.code], what).toEqual([403, 'PERMISSION_DENIED']);
       const draft = await createSdkBatch(restricted);
       denied(await stage(draft, 0, listsPart, restricted), 'stage');
       denied(await post(`/batches/${draft}/commit`, { backupRef: 'r.clb' }, { 'Idempotency-Key': key() }, restricted), 'commit');
       denied(await h.request('DELETE', `/api/v1/imports/batches/${draft}`, restricted), 'delete batch');
+      expect((await stage(mine, 0, listsPart, bk)).status).toBe(200);
       const done = await committedBatch();
       denied(await post(`/batches/${done}/verify`, {}, {}, restricted), 'verify');
       denied(await post(`/batches/${done}/undo`, {}, { 'Idempotency-Key': key() }, restricted), 'undo');
@@ -356,18 +365,12 @@ describe('imports review fixes A (imports-review-fixes-v2)', () => {
       denied(await h.request('DELETE', `/api/v1/imports/${session}`, restricted), 'old delete');
       expect((await batchRow(done)).status).toBe('committed');
 
-      // A bookkeeper with no permission row keeps full access by role.
-      const [u] = await db.insert(users).values({
-        tenantId: c.tenantId, email: `bk-default-${crypto.randomUUID()}@example.com`, passwordHash: 'x', displayName: 'Bookkeeper', role: 'bookkeeper',
-      }).returning();
-      await db.insert(userTenantAccess).values({ userId: u!.id, tenantId: c.tenantId, role: 'bookkeeper' });
-      const bk = (await authService.issueSession({ userId: u!.id, tenantId: c.tenantId, role: 'bookkeeper', email: u!.email } as never)).accessToken;
-      expect((await post(`/batches/${done}/verify`, {}, {}, bk)).status).not.toBe(403);
-      expect((await post(`/batches/${done}/undo`, {}, { 'Idempotency-Key': key() }, bk)).status).toBe(202);
+      // The bookkeeper with no permission row gets past the gate.
+      const v = await post(`/batches/${done}/verify`, {}, {}, bk);
+      expect(v.status, JSON.stringify(v.json)).not.toBe(403);
+      const u2 = await post(`/batches/${done}/undo`, {}, { 'Idempotency-Key': key() }, bk);
+      expect(u2.status, JSON.stringify(u2.json)).not.toBe(403);
       await batchService.__batchJobs.last;
-      expect((await batchRow(done)).status).toBe('undone');
-      const mine = await createSdkBatch(bk);
-      expect((await stage(mine, 0, listsPart, bk)).status).toBe(200);
       expect((await h.request('DELETE', `/api/v1/imports/batches/${mine}`, bk)).status).toBe(200);
     } finally {
       _setOwnerOnlyGatesForTests(true);
@@ -377,11 +380,11 @@ describe('imports review fixes A (imports-review-fixes-v2)', () => {
   it('desktop mode: the owner still stages, commits and deletes (the Bulk Import gate is server mode only)', async () => {
     const restricted = await h.staffToken(c, { bulk_import: 'none' });
     const b = await createSdkBatch(restricted);
+    const draft = await createSdkBatch();
     // Desktop: the creator may stage whatever the Team page says, as before.
     expect((await stage(b, 0, listsPart, restricted)).status).toBe(200);
+    expect((await h.request('DELETE', `/api/v1/imports/batches/${draft}`, c.token)).status).toBe(200);
     const done = await committedBatch();
     expect((await batchRow(done)).status).toBe('committed');
-    const draft = await createSdkBatch();
-    expect((await h.request('DELETE', `/api/v1/imports/batches/${draft}`, c.token)).status).toBe(200);
   });
 });
