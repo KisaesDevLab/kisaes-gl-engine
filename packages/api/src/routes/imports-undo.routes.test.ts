@@ -270,7 +270,7 @@ describe('closed periods (U-262)', () => {
 
 describe('rights (U-263)', () => {
   it('commit and undo need the owner role (403 IMPORT_ADMIN_REQUIRED)', async () => {
-    const bk = await h.staffToken(c, { imports: 'full' });
+    const bk = await h.staffToken(c, { bulk_import: 'full' });
     const s = await uploadSet(c);
     const id = await createBatch([s.coa, s.vendors, s.tb, s.gl]);
     const r = await post(`/batches/${id}/commit`, {}, bk);
@@ -284,7 +284,7 @@ describe('rights (U-263)', () => {
   });
 
   it('server mode: staff with the imports right commit and undo, as before U-263', async () => {
-    const bk = await h.staffToken(c, { imports: 'full' });
+    const bk = await h.staffToken(c, { bulk_import: 'full' });
     const s = await uploadSet(c);
     const id = await createBatch([s.coa, s.vendors, s.tb, s.gl]);
     await inServerMode(async () => {

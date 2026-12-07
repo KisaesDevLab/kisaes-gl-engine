@@ -45,7 +45,8 @@ import {
 import { db } from '../db/index.js';
 import { listExternalIds } from '../services/imports/import-external-ids.service.js';
 import { validate } from '../middleware/validate.js';
-import { requirePermission } from '../middleware/permission.js';
+import { requirePermission, resolvePermissionsForRequest } from '../middleware/permission.js';
+import { can } from '@kis-books/shared';
 import { importSessions } from '../db/schema/index.js';
 import { and, eq } from 'drizzle-orm';
 import { describe } from '../middleware/describe.js';
@@ -279,13 +280,13 @@ importsRouter.get('/batches/:id', describe({
   res.json(await batchService.getBatch(req.tenantId, req.companyId, id));
 });
 
-importsRouter.delete('/batches/:id', requireImportAdmin, describe({
+importsRouter.delete('/batches/:id', requireImportAdmin, requireBulkImportWrite, describe({
   summary: 'Delete a draft or failed QuickBooks Desktop SDK import (imports-historical-v1)',
   description: 'U-310. A kind qbd_sdk batch that is draft or failed is deleted with its package session and every staged '
     + 'chunk, in one transaction (nothing it staged was posted, so the books do not change); one audit row. 200 {batchId, '
     + 'deleted: true}. 409 IMPORT_BATCH_KIND_MISMATCH {kind} for another batch kind (delete its uploaded files with '
     + 'DELETE /imports/:id); 409 IMPORT_BATCH_NOT_DRAFT {status} once committing, committed, undoing or undone; 404 when '
-    + 'the batch is not in this company. Desktop mode: owner or super admin only (403 IMPORT_ADMIN_REQUIRED); server mode: all staff these routes admit.',
+    + 'the batch is not in this company. Desktop mode: owner or super admin only (403 IMPORT_ADMIN_REQUIRED); server mode: staff with write on Bulk Import (403 PERMISSION_DENIED).',
   tags: ['Imports'],
   response: z.object({ batchId: z.string().uuid(), deleted: z.literal(true) }),
 }), async (req, res) => {
@@ -337,7 +338,7 @@ importsRouter.get('/external-ids', requirePermission('bulk_import', 'read'), des
   res.json(await listExternalIds(db, req.tenantId, req.companyId, q));
 });
 
-importsRouter.post('/batches/:id/stage', validate(importStageSchema), describe({
+importsRouter.post('/batches/:id/stage', requireBulkImportWrite, validate(importStageSchema), describe({
   summary: 'Stage a chunk of a QuickBooks Desktop SDK package (imports-sdk-v1)',
   description: 'U-274. Adds one chunk {seq, sha256, part {type lists|txns|links|controls, rows (1-500 objects)}} to a '
     + 'qbd_sdk batch (draft or failed), with no file upload; the first chunk makes the batch\'s package session (kind '
@@ -363,7 +364,8 @@ importsRouter.post('/batches/:id/stage', validate(importStageSchema), describe({
     + '2 GiB of parts in total (413 IMPORT_PACKAGE_TOO_LARGE {seq, rowCount, bytes, maxRows, maxBytes}). Every staged date '
     + '(a transaction\'s or link\'s date, a control\'s asOf) is 1900-01-01 to today + 1 year (422 IMPORT_STAGE_DATE_OUT_OF_RANGE {seq, '
     + 'partType, index, field, date, min, max}). Only the person who created the batch, or an owner or super admin, '
-    + 'stages into it (403 IMPORT_ADMIN_REQUIRED). P35.1 review E-S6 (imports-review-fixes-v3): the package\'s last date '
+    + 'stages into it (403 IMPORT_ADMIN_REQUIRED), in server and desktop mode alike. Server mode: write (full) on Bulk '
+    + 'Import is needed too (403 PERMISSION_DENIED). P35.1 review E-S6 (imports-review-fixes-v3): the package\'s last date '
     + '(package.dateTo) is its latest transaction that is not a void; a non-void transaction dated after today (the latest '
     + 'calendar date anywhere, UTC+14) is 422 IMPORT_DATE_IN_FUTURE {seq, partType, index, field, date, today, sourceId} and '
     + 'nothing of the chunk is kept.',
@@ -382,7 +384,10 @@ importsRouter.post('/batches/:id/stage', validate(importStageSchema), describe({
   if (part === undefined) throw new Error('The stage route needs importStageJson ahead of the JSON parser.');
   if (part === null) throw AppError.badRequest('The body must have exactly one part.', 'VALIDATION_ERROR');
   res.json(await batchService.stageChunk(req.tenantId, req.companyId, req.userId, id, req.body, {
-    partSha256: part.sha256, partBytes: part.bytes, mayStageAny: isImportAdmin(req),
+    partSha256: part.sha256, partBytes: part.bytes,
+    // Release review E-S1: creator, owner or super admin, in both modes (not
+    // isImportAdmin, which admits all staff in server mode).
+    mayStageAny: req.isSuperAdmin === true || req.userRole === 'owner',
   }));
 });
 
@@ -391,7 +396,8 @@ importsRouter.post('/batches/:id/stage', validate(importStageSchema), describe({
  * tenant role owner, or a super admin (as reconciliation undo, U-190).
  * Ahead of idempotent(), so a replay needs the right too.
  * Desktop mode only (owner-only-gates.ts): in server mode any staff member
- * the router's requireStaffWrite lets in may do them, as before U-263.
+ * the router's requireStaffWrite lets in may do them, as before U-263, when
+ * they have write on Bulk Import (requireBulkImportWrite below).
  */
 function isImportAdmin(req: Request): boolean {
   return req.isSuperAdmin === true || req.userRole === 'owner' || !ownerOnlyGates();
@@ -409,6 +415,31 @@ function requireImportAdmin(req: Request, _res: Response, next: NextFunction): v
   next(importAdminRequired());
 }
 
+/**
+ * Server mode (MyBooks): the Team page's Bulk Import permission decides who
+ * may write imports (stage, commit, undo, verify, delete). Staff with no
+ * permission row keep full access by role; only a user restricted on Bulk
+ * Import is refused (403 PERMISSION_DENIED). Desktop mode is unchanged: the
+ * owner-only gates above decide there. Ahead of idempotent(), so a replay
+ * needs the right too.
+ */
+const bulkImportWriteGuard = requirePermission('bulk_import', 'create');
+async function requireBulkImportWrite(req: Request, res: Response, next: NextFunction): Promise<void> {
+  if (ownerOnlyGates()) {
+    next();
+    return;
+  }
+  await bulkImportWriteGuard(req, res, next);
+}
+
+/** The same rule inside a handler (the old commit route, where a dry run stays open). */
+async function assertBulkImportWrite(req: Request): Promise<void> {
+  if (ownerOnlyGates()) return;
+  if (!can(await resolvePermissionsForRequest(req), 'bulk_import', 'create')) {
+    throw AppError.forbidden('You do not have permission for this feature', 'PERMISSION_DENIED');
+  }
+}
+
 /** The closed-period context the batch job runs with, copied from the request's (U-262). */
 function batchLockContext(req: Request): LockDateContext {
   const reqCtx = getLockContext();
@@ -423,10 +454,11 @@ function batchLockContext(req: Request): LockDateContext {
 const CLOSED_PERIOD_DOC = 'A date on or before the closing date needs closingPassword (423 TB_PERIOD_LOCKED without it, '
   + '403 CLOSING_PASSWORD_INVALID when wrong, 429 when tried too often); with no closing-date password set, staff may send '
   + 'confirmClosedPeriod: true instead. Checked before the 202 for the earliest date; one closing_date_override audit row per '
-  + 'batch. Desktop mode: owner or super admin only (403 IMPORT_ADMIN_REQUIRED); server mode: all staff these routes admit.';
+  + 'batch. Desktop mode: owner or super admin only (403 IMPORT_ADMIN_REQUIRED); server mode: staff with write on Bulk Import '
+  + '(403 PERMISSION_DENIED).';
 
 importsRouter.post('/batches/:id/commit', requireMaintenanceInLan(), 
-  requireImportAdmin, closingPasswordLimiter, lockContextMiddleware,
+  requireImportAdmin, requireBulkImportWrite, closingPasswordLimiter, lockContextMiddleware,
   idempotent({ successStatus: 202, replay: async (req) => ({ batchId: req.params['id'] }) }),
   validate(importBatchCommitSchema), describe({
     summary: 'Commit an import batch in the background (imports-batch-v1)',
@@ -501,7 +533,7 @@ importsRouter.post('/batches/:id/commit', requireMaintenanceInLan(),
   });
 
 importsRouter.post('/batches/:id/undo', requireMaintenanceInLan(), 
-  requireImportAdmin, closingPasswordLimiter, lockContextMiddleware,
+  requireImportAdmin, requireBulkImportWrite, closingPasswordLimiter, lockContextMiddleware,
   idempotent({ successStatus: 202, replay: async (req) => ({ batchId: req.params['id'] }) }),
   validate(importBatchUndoSchema), describe({
     summary: 'Undo a committed import batch in the background (imports-batch-v1)',
@@ -673,7 +705,7 @@ importsRouter.post('/batches/:id/tieout', validate(importTieoutRequestSchema), d
   res.json(await tieoutService.runTieout(req.tenantId, req.companyId, id, req.body));
 });
 
-importsRouter.post('/batches/:id/verify', requireImportAdmin, validate(importTieoutRequestSchema), describe({
+importsRouter.post('/batches/:id/verify', requireImportAdmin, requireBulkImportWrite, validate(importTieoutRequestSchema), describe({
   summary: 'Verify a committed import batch (imports-tieout-v1)',
   description: 'Recomputes the tie-out. 409 TIEOUT_NOT_ZERO {batchId, differenceCount, firstDifferences [{section '
     + 'accounts|arItems|apItems|inventoryItems|balanceRows|totals, key (balanceRows: the balance key; totals: ar|ap|inventory; '
@@ -682,7 +714,7 @@ importsRouter.post('/batches/:id/verify', requireImportAdmin, validate(importTie
     + '(review S8); one audit row. Verifying a verified batch answers 200 with what it kept. 409 IMPORT_BUSY while another '
     + 'import or undo of the company runs (checked before the tie-out is computed: the tie-out is computed under the '
     + 'company import lock, in the transaction that marks the batch verified and deletes its rows; P31 review S2). '
-    + 'Desktop mode: owner or super admin only (403 IMPORT_ADMIN_REQUIRED); server mode: all staff these routes admit. Version 2 (qbd_sdk, imports-tieout-v2): 409 '
+    + 'Desktop mode: owner or super admin only (403 IMPORT_ADMIN_REQUIRED); server mode: staff with write on Bulk Import (403 PERMISSION_DENIED). Version 2 (qbd_sdk, imports-tieout-v2): 409 '
     + 'TIEOUT_CONTROL_MISSING when a required check is not supplied at some date, else 409 TIEOUT_NOT_ZERO while a required '
     + 'check differs; details {batchId, differenceCount, missingCount, checks [{check, status, differenceCount}] (the failing '
     + 'required checks), missing [{check, asOf}], firstDifferences [{check, asOf, sourceKeys, entityKind, entityId, reason, '
@@ -837,7 +869,7 @@ importsRouter.post('/:id/commit',  requireMaintenanceInLan(), describe({
     + '{session, result}. A failure posts nothing and leaves the session failed. 409 IMPORT_SESSION_IN_BATCH when the '
     + 'session belongs to a batch (commit the batch); 409 IMPORT_ALREADY_COMMITTED / IMPORT_PERIOD_OVERLAP (U-263); 409 '
     + 'IMPORT_BUSY while another import of the company runs; 409 IMPORT_HAS_ERRORS; 409 IMPORT_TERMINAL. dryRun validates only. '
-    + 'In desktop mode a commit (not a dryRun) is owner or super admin only, as a batch commit (403 IMPORT_ADMIN_REQUIRED, U-264); in server mode any staff member these routes admit may commit. P35.1 '
+    + 'In desktop mode a commit (not a dryRun) is owner or super admin only, as a batch commit (403 IMPORT_ADMIN_REQUIRED, U-264); in server mode staff with write on Bulk Import may commit (403 PERMISSION_DENIED). P35.1 '
     + 'review E-S3: GET, commit and DELETE /imports/:id refuse a QuickBooks Desktop package session before loading it (409 '
     + 'IMPORT_BATCH_KIND_MISMATCH {sessionId, kind, batchId}; use /imports/batches/:id).',
   tags: ['Imports'],
@@ -849,6 +881,7 @@ importsRouter.post('/:id/commit',  requireMaintenanceInLan(), describe({
   // U-264 (E1 open point): posting through the old route needs the same right
   // as a batch commit; a dry run posts nothing and stays open to staff.
   if (!parsed.dryRun && !isImportAdmin(req)) throw importAdminRequired();
+  if (!parsed.dryRun) await assertBulkImportWrite(req);
   const out = await importsService.commitSession(
     req.tenantId,
     req.companyId,
@@ -860,7 +893,7 @@ importsRouter.post('/:id/commit',  requireMaintenanceInLan(), describe({
 });
 
 // ── DELETE /imports/:id ───────────────────────────────────────────
-importsRouter.delete('/:id', async (req, res) => {
+importsRouter.delete('/:id', requireBulkImportWrite, async (req, res) => {
   const id = req.params['id'];
   if (!id) throw AppError.badRequest('Missing session id.');
   await refusePackageSession(req, id);
