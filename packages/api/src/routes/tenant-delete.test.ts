@@ -421,4 +421,42 @@ describe('safe company delete (tenant-delete-v1)', () => {
     expect(fs.existsSync(kept)).toBe(false);
     expect(fs.existsSync(b.attachmentFile)).toBe(true);
   }, 300_000);
+
+  it('never removes a file outside the deleted company\'s own folders, whatever its rows say', async () => {
+    const uploads = process.env['UPLOAD_DIR']!;
+    const bRel = path.relative(uploads, b.attachmentFile).split(path.sep).join('/');
+    expect(del.isOwnedUploadPath(bRel, b.id)).toBe(true);
+    const dead = crypto.randomUUID();
+    expect(del.isOwnedUploadPath(bRel, dead)).toBe(false);
+    expect(del.isOwnedUploadPath(`${dead}/../${bRel}`, dead)).toBe(false);
+    expect(del.isOwnedUploadPath(`signatures/${dead}/x.enc`, dead)).toBe(true);
+    expect(del.isOwnedUploadPath(`attachments/${dead}/x.bin`, dead)).toBe(true);
+    // A marker of a deleted company whose rows named another company's file.
+    const marker = path.join(uploads, '.tenant-deletes', `${dead}.json`);
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(marker, JSON.stringify({ tenantId: dead, keys: [bRel], local: [bRel, `../${bRel}`], logos: [] }));
+    await del.sweepTenantDeleteMarkers();
+    expect(fs.existsSync(b.attachmentFile)).toBe(true);
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('the session holding maintenance may delete (Discard runs under the restore hold)', async () => {
+    const e = await makeCompany('E');
+    const bk = await backup(e.id);
+    const chain = crypto.randomUUID();
+    await q(`INSERT INTO sessions (user_id, refresh_token_hash, expires_at, chain_id) VALUES ($1, $2, now() + interval '1 hour', $3)`, [ownerId, crypto.randomUUID(), chain]);
+    await q(`INSERT INTO desktop_maintenance (id, holder_session, holder_user) VALUES (1, $1, $2)`, [chain, ownerId]);
+    const m = await import('../desktop/maintenance.js');
+    m.forgetMaintenanceCache();
+    try {
+      const holder = jwt.sign({ userId: ownerId, tenantId: workspaceId, role: 'owner', isSuperAdmin: true, sid: chain }, jwtSecret, { expiresIn: '30m' });
+      const r = await call('POST', `/api/v1/tenants/${e.id}/delete`, body(e, bk), holder);
+      expect(r.status, JSON.stringify(r.json)).toBe(200);
+      expect(await tenantRowCounts(e.id)).toEqual({});
+    } finally {
+      await q('DELETE FROM desktop_maintenance');
+      await q('DELETE FROM sessions WHERE chain_id = $1', [chain]);
+      m.forgetMaintenanceCache();
+    }
+  }, 300_000);
 });

@@ -80,6 +80,8 @@ export function tenantFenceGate(req: Request, res: Response): void {
   if (p.startsWith(AUTH_PREFIX)) return;
   if (deleted.has(id)) throw tenantDeleted();
   if (fenced.has(id)) throw tenantBusy();
+  // A caller without a real response (a stub) can't report its end: it is checked, not counted.
+  if (typeof (res as { on?: unknown } | undefined)?.on !== 'function') return;
   inFlight.set(id, (inFlight.get(id) ?? 0) + 1);
   let done = false;
   const finish = () => {

@@ -330,28 +330,70 @@ function removeMarker(tenantId: string): void {
   } catch { /* best effort */ }
 }
 
-/** Removes the files of a deleted company; returns how many could not be removed. */
+/** Legacy storage layout `{domain}/{tenantId}/...` (storage-keys.ts). */
+const LEGACY_DOMAINS = new Set(['attachments', 'reports', 'w9', 'receipts', 'documents', 'question-attachments']);
+
+/**
+ * True when `rel` (relative to UPLOAD_DIR) lies in one of the company's own
+ * folders: `<id>/`, `signatures/<id>/`, `payroll/<id>/` or the legacy
+ * `<domain>/<id>/`. A file anywhere else (another company's, a shared logo)
+ * is never removed by a company delete, whatever a row of it says.
+ */
+export function isOwnedUploadPath(rel: string, tenantId: string): boolean {
+  if (rel.includes('\0')) return false;
+  const parts = path.posix.normalize(rel.replace(/\\/g, '/').replace(/^\/+/, '')).split('/');
+  if (parts.some((p) => p === '..' || p === '')) return false;
+  const id = tenantId.toLowerCase();
+  if (parts.length >= 2 && parts[0]!.toLowerCase() === id) return true;
+  if (parts.length >= 3 && (parts[0] === 'signatures' || parts[0] === 'payroll' || LEGACY_DOMAINS.has(parts[0]!)) && parts[1]!.toLowerCase() === id) return true;
+  return false;
+}
+
+/** Logo columns (FILE_COLUMNS `logo-url`): a logo is removed only when none of them uses it any more. */
+const LOGO_COLUMNS = Object.entries(FILE_COLUMNS).filter(([, r]) => r.resolver === 'logo-url').map(([k]) => k.split('.') as [string, string]);
+
+async function logoInUse(logo: string): Promise<boolean> {
+  for (const [table, column] of LOGO_COLUMNS) {
+    if (!IDENT_RE.test(table) || !IDENT_RE.test(column)) return true;
+    try {
+      const r = await db.execute(sql`SELECT 1 FROM ${sql.identifier(table)} WHERE ${sql.identifier(column)} = ${logo} LIMIT 1`);
+      if (r.rows.length > 0) return true;
+    } catch {
+      return true; // can't tell: keep the file
+    }
+  }
+  return false;
+}
+
+/** Removes the files of a deleted company; returns how many could not be removed (the sweep retries them). */
 async function removeFiles(marker: FileMarker, provider: StorageProvider | null): Promise<number> {
   let pending = 0;
+  let skipped = 0;
   const root = uploadDir();
   for (const key of marker.keys) {
+    if (!isOwnedUploadPath(key, marker.tenantId)) {
+      skipped++;
+      continue;
+    }
     try {
-      if (provider) await provider.delete(key);
+      if (!provider) throw new Error('no provider');
+      await provider.delete(key);
     } catch {
-      // A local file of a key that the provider can not reach is removed below with its folder.
+      // A local file the provider can't reach is removed here (or with its folder below).
       const local = inside(root, key);
-      if (local) {
-        try {
-          fs.rmSync(local, { force: true });
-        } catch {
-          pending++;
-        }
-      } else {
+      try {
+        if (local) fs.rmSync(local, { force: true });
+        else pending++;
+      } catch {
         pending++;
       }
     }
   }
   for (const rel of marker.local) {
+    if (!isOwnedUploadPath(rel, marker.tenantId)) {
+      skipped++;
+      continue;
+    }
     const full = inside(root, rel);
     if (!full) continue;
     try {
@@ -361,11 +403,10 @@ async function removeFiles(marker: FileMarker, provider: StorageProvider | null)
     }
   }
   for (const logo of marker.logos) {
-    const r = await db.execute(sql`
-      SELECT 1 FROM companies WHERE logo_url = ${logo}
-      UNION ALL SELECT 1 FROM invoice_templates WHERE logo_url = ${logo} LIMIT 1`).catch(() => ({ rows: [1] }));
-    if (r.rows.length > 0) continue;
-    const full = inside(path.join(root, 'logos'), logo.slice('/uploads/logos/'.length));
+    if (await logoInUse(logo)) continue;
+    const name = logo.slice('/uploads/logos/'.length);
+    if (!/^[A-Za-z0-9._-]+$/.test(name) || name.startsWith('.')) continue;
+    const full = inside(path.join(root, 'logos'), name);
     if (!full) continue;
     try {
       fs.rmSync(full, { force: true });
@@ -383,6 +424,7 @@ async function removeFiles(marker: FileMarker, provider: StorageProvider | null)
       pending++;
     }
   }
+  if (skipped > 0) console.warn(`[tenant-delete] tenant ${marker.tenantId}: ${skipped} file reference(s) outside the company's folders left in place`);
   return pending;
 }
 
@@ -560,6 +602,11 @@ export async function runSafeDelete(input: SafeDeleteInput, caller: SafeDeleteCa
   const auditTenant = await auditTenantFor(caller, tenantId);
 
   await raiseFence(tenantId);
+  // An export may have started during the archive check: the fence stops new ones, this catches one under way.
+  if (activeJobResources().has(tenantId)) {
+    liftFence(tenantId);
+    throw new ArchiveError('TENANT_BUSY', 'A backup or restore of this company is running. Try again when it is done.');
+  }
   let committed = false;
   // Assigned inside the transaction callback (no narrowing to null here).
   let marker = null as FileMarker | null;
