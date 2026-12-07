@@ -10,13 +10,17 @@
 // the drill-down from the stored tie-out; E-S7 backupRef required; E-M4 the
 // tenant-list fence after the permission guard; E-M5 stored error details;
 // E-M7 Bulk Import read on the new import reads; E-M9 items fenced.
+// Release review (MyBooks combined release): staging is creator-or-owner in
+// server mode too, and in server mode the import writes need write on Bulk
+// Import.
 
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import 'express-async-errors';
 import crypto from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { importBatches, importRows, importSessions } from '../db/schema/index.js';
+import { importBatches, importRows, importSessions, users, userTenantAccess } from '../db/schema/index.js';
+import * as authService from '../services/auth.service.js';
 import { importsRouter } from './imports.routes.js';
 import { accountsRouter } from './accounts.routes.js';
 import { itemsRouter } from './items.routes.js';
@@ -24,7 +28,7 @@ import { importStageJson, IMPORT_STAGE_BODY_MAX_BYTES } from '../middleware/impo
 import * as batchService from '../services/imports/import-batch.service.js';
 import { tieoutLimits, __tieoutReadTestHooks } from '../services/imports/import-tieout-v2.service.js';
 import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
-import { Harness, type Co, key } from './receivables.test-support.js';
+import { Harness, type Co, type Res, key } from './receivables.test-support.js';
 import { cleanImports, batchRow } from './imports-batch.test-support.js';
 import { _setOwnerOnlyGatesForTests } from '../services/owner-only-gates.js';
 
@@ -143,10 +147,13 @@ describe('imports review fixes A (imports-review-fixes-v2)', () => {
     expect([other.status, other.json['error']?.code]).toEqual([403, 'IMPORT_ADMIN_REQUIRED']);
     // The owner may.
     expect((await stage(b, 1, txnsPart(['2024-01-02']))).status).toBe(200);
-    // Server mode (MyBooks): any staff member the imports routes admit may add to it.
+    // Server mode (MyBooks) too, since the release review: the creator, an
+    // owner or a super admin; not another staff member.
     _setOwnerOnlyGatesForTests(false);
     try {
-      expect((await stage(b, 2, txnsPart(['2024-01-03']), bk2)).status).toBe(200);
+      const srv = await stage(b, 2, txnsPart(['2024-01-03']), bk2);
+      expect([srv.status, srv.json['error']?.code]).toEqual([403, 'IMPORT_ADMIN_REQUIRED']);
+      expect((await stage(b, 2, txnsPart(['2024-01-03']), bk1)).status).toBe(200);
     } finally {
       _setOwnerOnlyGatesForTests(true);
     }
@@ -329,5 +336,52 @@ describe('imports review fixes A (imports-review-fixes-v2)', () => {
     expect(read.status).toBe(200);
     await db.update(importBatches).set({ status: 'draft' }).where(eq(importBatches.id, b));
     expect((await h.request('POST', '/api/v1/items', c.token, { name: 'Fence item', incomeAccountId: c.roles['income'] }, second)).status).toBe(201);
+  });
+
+  it('server mode: stage, commit, undo, verify and delete need write on Bulk Import', async () => {
+    _setOwnerOnlyGatesForTests(false);
+    try {
+      const restricted = await h.staffToken(c, { bulk_import: 'none' });
+      const denied = (r: Res, what: string) =>
+        expect([r.status, r.json['error']?.code], what).toEqual([403, 'PERMISSION_DENIED']);
+      const draft = await createSdkBatch(restricted);
+      denied(await stage(draft, 0, listsPart, restricted), 'stage');
+      denied(await post(`/batches/${draft}/commit`, { backupRef: 'r.clb' }, { 'Idempotency-Key': key() }, restricted), 'commit');
+      denied(await h.request('DELETE', `/api/v1/imports/batches/${draft}`, restricted), 'delete batch');
+      const done = await committedBatch();
+      denied(await post(`/batches/${done}/verify`, {}, {}, restricted), 'verify');
+      denied(await post(`/batches/${done}/undo`, {}, { 'Idempotency-Key': key() }, restricted), 'undo');
+      const session = crypto.randomUUID();
+      denied(await post(`/${session}/commit`, {}, {}, restricted), 'old commit');
+      denied(await h.request('DELETE', `/api/v1/imports/${session}`, restricted), 'old delete');
+      expect((await batchRow(done)).status).toBe('committed');
+
+      // A bookkeeper with no permission row keeps full access by role.
+      const [u] = await db.insert(users).values({
+        tenantId: c.tenantId, email: `bk-default-${crypto.randomUUID()}@example.com`, passwordHash: 'x', displayName: 'Bookkeeper', role: 'bookkeeper',
+      }).returning();
+      await db.insert(userTenantAccess).values({ userId: u!.id, tenantId: c.tenantId, role: 'bookkeeper' });
+      const bk = (await authService.issueSession({ userId: u!.id, tenantId: c.tenantId, role: 'bookkeeper', email: u!.email } as never)).accessToken;
+      expect((await post(`/batches/${done}/verify`, {}, {}, bk)).status).not.toBe(403);
+      expect((await post(`/batches/${done}/undo`, {}, { 'Idempotency-Key': key() }, bk)).status).toBe(202);
+      await batchService.__batchJobs.last;
+      expect((await batchRow(done)).status).toBe('undone');
+      const mine = await createSdkBatch(bk);
+      expect((await stage(mine, 0, listsPart, bk)).status).toBe(200);
+      expect((await h.request('DELETE', `/api/v1/imports/batches/${mine}`, bk)).status).toBe(200);
+    } finally {
+      _setOwnerOnlyGatesForTests(true);
+    }
+  });
+
+  it('desktop mode: the owner still stages, commits and deletes (the Bulk Import gate is server mode only)', async () => {
+    const restricted = await h.staffToken(c, { bulk_import: 'none' });
+    const b = await createSdkBatch(restricted);
+    // Desktop: the creator may stage whatever the Team page says, as before.
+    expect((await stage(b, 0, listsPart, restricted)).status).toBe(200);
+    const done = await committedBatch();
+    expect((await batchRow(done)).status).toBe('committed');
+    const draft = await createSdkBatch();
+    expect((await h.request('DELETE', `/api/v1/imports/batches/${draft}`, c.token)).status).toBe(200);
   });
 });
