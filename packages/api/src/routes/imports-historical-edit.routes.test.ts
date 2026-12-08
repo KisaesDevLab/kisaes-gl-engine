@@ -15,7 +15,8 @@ import crypto from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { Decimal } from 'decimal.js';
 import { db } from '../db/index.js';
-import { companies, transactions } from '../db/schema/index.js';
+import bcrypt from 'bcrypt';
+import { auditLog, companies, tags, transactionTags, transactions } from '../db/schema/index.js';
 import { importsRouter } from './imports.routes.js';
 import { importStageJson } from '../middleware/import-stage-body.js';
 import { transactionsRouter } from './transactions.routes.js';
@@ -99,6 +100,11 @@ function pkg() {
       tax: [{ kind: 'sale', taxItemRef: 'TR1', amount: '-2.00', base: '-25.00' }],
     }),
     txn('PAY1', 'customer_payment', 'ReceivePayment', '2024-11-20', { contactRef: 'C1', lines: [ln('A-UF', '15.00'), ln('A-AR', '-15.00')] }),
+    // #1052, paid in full by PAY2.
+    txn('INV1052', 'invoice', 'Invoice', '2024-11-19', {
+      contactRef: 'C1', number: '1052', lines: [ln('A-AR', '20.00'), ln('A-OTHER', '-20.00', { description: 'Fee' })],
+    }),
+    txn('PAY2', 'customer_payment', 'ReceivePayment', '2024-11-22', { contactRef: 'C1', lines: [ln('A-UF', '20.00'), ln('A-AR', '-20.00')] }),
     txn('DEP1', 'deposit', 'Deposit', '2024-11-21', { lines: [ln('A-CHK', '15.00'), ln('A-UF', '-15.00')] }),
     txn('BILL1', 'bill', 'Bill', '2024-11-10', {
       contactRef: 'V1', number: 'V-77', header: { vendorInvoiceNumber: 'V-77', dueDate: '2024-12-10', termsRef: 'TM-N30' },
@@ -112,6 +118,7 @@ function pkg() {
   ];
   const links: Row[] = [
     { kind: 'ar', fromRef: 'PAY1', toRef: 'INV1050', amount: '15.00', date: '2024-11-20' },
+    { kind: 'ar', fromRef: 'PAY2', toRef: 'INV1052', amount: '20.00', date: '2024-11-22' },
     { kind: 'deposit', fromRef: 'PAY1', toRef: 'DEP1', amount: '15.00', date: '2024-11-21' },
     { kind: 'ap', fromRef: 'BP1', toRef: 'BILL1', amount: '100.00', date: '2024-11-25' },
   ];
@@ -429,5 +436,108 @@ describe('imported history keeps its posting on header edits (imports-historical
     expect(r.json['error']?.['code']).toMatch(/PERIOD|LOCK|CLOS/);
     const [after] = await db.select({ memo: transactions.memo }).from(transactions).where(eq(transactions.id, id('INV1050')));
     expect(after!.memo).toBeNull();
+
+    // With the closing-date password: the header edit goes through, audited as an override; the posting stays.
+    await db.update(companies).set({ closingPasswordHash: await bcrypt.hash('close sesame', 4) })
+      .where(and(eq(companies.id, c.companyId), eq(companies.tenantId, c.tenantId)));
+    const before = await posted(id('INV1050'));
+    const ok = await call('PUT', `/invoices/${id('INV1050')}`, { ...invoiceBody(inv, 'closed memo'), closingPassword: 'close sesame' });
+    expect(ok.status, JSON.stringify(ok.json)).toBe(200);
+    expect(ok.json['invoice']).toMatchObject({ memo: 'closed memo', total: '108.0000', taxAmount: '8.0000' });
+    expect(await posted(id('INV1050'))).toEqual(before);
+    const overrides = await db.select().from(auditLog).where(and(
+      eq(auditLog.tenantId, c.tenantId), eq(auditLog.entityType, 'closing_date_override')));
+    expect(overrides).toHaveLength(1);
+    expect(JSON.stringify(overrides[0])).toContain(id('INV1050'));
   }, 120_000);
+
+  it('bulk update skips imported history for a category, source or payee change; a tag goes on', async () => {
+    const before = await posted(id('INV1050'));
+    const bal = await balances();
+    for (const change of [
+      { setCategoryAccountId: id('A-OTHER') },
+      { moveFromAccountId: id('A-SALES'), moveToAccountId: id('A-OTHER') },
+      { setPayeeContactId: id('V1') },
+    ]) {
+      const r = await call('POST', '/transactions/bulk-update', { txnIds: [id('INV1050'), id('JE1')], ...change });
+      expect(r.status, JSON.stringify(r.json)).toBe(200);
+      expect(r.json['updated']).toBe(0);
+      expect(r.json['skipped']).toEqual(expect.arrayContaining([
+        { id: id('INV1050'), reason: 'import_historical' }, { id: id('JE1'), reason: 'import_historical' },
+      ]));
+    }
+    expect(await posted(id('INV1050'))).toEqual(before);
+    expect(await balances()).toEqual(bal);
+
+    // Tags are reporting only: a bulk tag rewrite applies, the amounts stay.
+    const [tag] = await db.insert(tags).values({ tenantId: c.tenantId, name: 'Edit Bulk Tag' }).returning();
+    const r = await call('POST', '/transactions/bulk-update', { txnIds: [id('INV1050')], setTagId: tag!.id });
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(r.json['skipped']).toEqual([]);
+    const after = await posted(id('INV1050'));
+    const untagged = (p: typeof after) => ({ ...p, lines: p.lines.map((l) => ({ ...l, tag_id: null })) });
+    expect(untagged(after)).toEqual(untagged(before));
+    expect(after.lines.some((l) => l['tag_id'] === tag!.id)).toBe(true);
+    expect(await balances()).toEqual(bal);
+  }, 120_000);
+
+  it('a header edit writes line and header tags (reporting only), nothing else', async () => {
+    const [t1, t2] = await db.insert(tags).values([{ tenantId: c.tenantId, name: 'Edit Line Tag' }, { tenantId: c.tenantId, name: 'Edit Head Tag' }]).returning();
+    const inv = (await call('GET', `/invoices/${id('INV1050')}`)).json['invoice'] as Body;
+    const before = await posted(id('INV1050'));
+    const bal = await balances();
+    const body = invoiceBody(inv, 'tagged');
+    const r = await call('PUT', `/invoices/${id('INV1050')}`, { ...body, tagIds: [t2!.id], lines: [{ ...body['lines'][0], tagId: t1!.id }] });
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    const after = await posted(id('INV1050'));
+    const salesLine = (p: typeof after) => p.lines.find((l) => l['account_id'] === id('A-SALES'))!;
+    expect(salesLine(after)['tag_id']).toBe(t1!.id);
+    expect({ ...salesLine(after), tag_id: null }).toEqual({ ...salesLine(before), tag_id: null });
+    expect(after.lines.map((l) => [l['id'], l['debit'], l['credit']])).toEqual(before.lines.map((l) => [l['id'], l['debit'], l['credit']]));
+    expect([after.header, after.tax, after.apps]).toEqual([before.header, before.tax, before.apps]);
+    const junction = await db.select({ tagId: transactionTags.tagId }).from(transactionTags).where(eq(transactionTags.transactionId, id('INV1050')));
+    expect(junction.map((x) => x.tagId)).toContain(t2!.id);
+    expect(await balances()).toEqual(bal);
+    // A tag of another tenant: 400, nothing written.
+    const bad = await call('PUT', `/invoices/${id('INV1050')}`, {
+      ...body, expectedUpdatedAt: r.json['invoice']['updatedAt'], lines: [{ ...body['lines'][0], tagId: crypto.randomUUID() }],
+    });
+    expect(bad.status, JSON.stringify(bad.json)).toBe(400);
+  }, 120_000);
+
+  it('a paid imported invoice takes a memo edit; a stale journal entry or deposit edit is 409 STALE', async () => {
+    const inv = (await call('GET', `/invoices/${id('INV1052')}`)).json['invoice'] as Body;
+    expect([inv['invoiceStatus'], inv['balanceDue']]).toEqual(['paid', '0.0000']);
+    const before = await posted(id('INV1052'));
+    const r = await call('PUT', `/invoices/${id('INV1052')}`, invoiceBody(inv, 'paid memo'));
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(r.json['invoice']).toMatchObject({ memo: 'paid memo', invoiceStatus: 'paid', balanceDue: '0.0000' });
+    expect(await posted(id('INV1052'))).toEqual(before);
+    expectLocked(await call('PUT', `/invoices/${id('INV1052')}`, {
+      ...invoiceBody(inv, 'x'), txnDate: '2024-11-20', expectedUpdatedAt: r.json['invoice']['updatedAt'],
+    }), 'txnDate');
+
+    const stale = '2000-01-01T00:00:00.000Z';
+    const jeBody = {
+      txnType: 'journal_entry', txnDate: '2024-11-30', memo: 'stale', expectedUpdatedAt: stale,
+      lines: [{ accountId: id('A-EXP'), debit: '30.00', credit: '0', description: 'Depreciation' }, { accountId: id('A-EQ'), debit: '0', credit: '30.00' }],
+    };
+    let s = await call('PUT', `/transactions/${id('JE1')}`, jeBody);
+    expect([s.status, s.json['error']?.['code']], JSON.stringify(s.json)).toEqual([409, 'STALE']);
+    const depBody = { txnType: 'deposit', txnDate: '2024-11-21', depositToAccountId: id('A-CHK'), memo: 'stale', expectedUpdatedAt: stale,
+      lines: [{ accountId: id('A-UF'), amount: '15.00', sourceTransactionId: id('PAY1') }] };
+    s = await call('PUT', `/transactions/${id('DEP1')}`, depBody);
+    expect([s.status, s.json['error']?.['code']], JSON.stringify(s.json)).toEqual([409, 'STALE']);
+    // The current stamp goes through.
+    const dep = (await call('GET', `/transactions/${id('DEP1')}`)).json['transaction'] as Body;
+    s = await call('PUT', `/transactions/${id('DEP1')}`, { ...depBody, expectedUpdatedAt: dep['updatedAt'] });
+    expect(s.status, JSON.stringify(s.json)).toBe(200);
+    const [m] = await db.select({ memo: transactions.memo }).from(transactions).where(eq(transactions.id, id('JE1')));
+    expect(m!.memo).toBe('Year end');
+  }, 120_000);
+
+  it('GET /transactions/:id with an id that is not a uuid is 404', async () => {
+    const r = await call('GET', '/transactions/not-a-uuid');
+    expect(r.status, JSON.stringify(r.json)).toBe(404);
+  });
 });

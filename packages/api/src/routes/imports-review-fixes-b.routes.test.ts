@@ -24,6 +24,7 @@ import { creditMemosRouter } from './credit-memos.routes.js';
 import * as batchService from '../services/imports/import-batch.service.js';
 import * as billPaymentService from '../services/bill-payment.service.js';
 import * as ledger from '../services/ledger.service.js';
+import * as costing from '../services/inventory-costing.service.js';
 import { buildProfitAndLoss } from '../services/report.service.js';
 import { importFenceKey, importFenceLimits } from '../services/imports/import-fence.js';
 import { latestToday } from '../services/imports/import-historical.service.js';
@@ -344,7 +345,7 @@ describe('imports review fixes B (imports-review-fixes-v3)', () => {
     for (const id of ['I1', 'B1', 'E1', 'E2']) expect(books.get(id), id).toBe(rule.get(id));
   });
 
-  it('E-S9 and E-B1: a return against an imported sale is 409 INVENTORY_RETURN_IMPORTED; bulk recategorize of it is 409 INVENTORY_DOCUMENT', async () => {
+  it('E-S9 and E-B1: a return against an imported sale is 409 INVENTORY_RETURN_IMPORTED; it still counts as inventory', async () => {
     const { ids } = await committed(stockPackage(), { inventory: true });
     const memo = await h.request('POST', '/api/v1/credit-memos', c.token, {
       contactId: ids.get('C2'), txnDate: '2025-01-10',
@@ -359,8 +360,13 @@ describe('imports review fixes B (imports-review-fixes-v3)', () => {
     }, { 'Idempotency-Key': key() });
     expect(plain.status, JSON.stringify(plain.json)).toBe(201);
     // E-B1: the imported sale has a part line and QuickBooks' cost pair but no movement: still inventory.
-    await expect(ledger.bulkUpdateTransactions(c.tenantId, { txnIds: [ids.get('I-STK')!], setCategoryAccountId: ids.get('A-EXP') } as never,
-      undefined, c.companyId)).rejects.toMatchObject({ code: 'INVENTORY_DOCUMENT' });
+    await db.transaction(async (tx) => {
+      expect(await costing.touchesInventory(tx, c.tenantId, ids.get('I-STK')!, [ids.get('A-EXP')])).toBe(true);
+    });
+    // Bulk recategorize skips it before that, as imported history (imports-historical-edit-v1).
+    const bulk = await ledger.bulkUpdateTransactions(c.tenantId, { txnIds: [ids.get('I-STK')!], setCategoryAccountId: ids.get('A-EXP') } as never,
+      undefined, c.companyId);
+    expect(bulk).toEqual({ updated: 0, skipped: [{ id: ids.get('I-STK'), reason: 'import_historical' }] });
   });
 
   it('E-M1: accountMap "create" on a system-role row is refused before the 202, naming the row', async () => {

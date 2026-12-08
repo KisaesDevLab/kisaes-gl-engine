@@ -381,6 +381,8 @@ transactionsRouter.get('/:id', describe({
   params: z.object({ id: z.string().uuid() }),
   response: recordResponseDoc('transaction'),
 }), async (req, res) => {
+  // An id that is not a uuid names no transaction: 404, not a database error.
+  if (!z.string().uuid().safeParse(req.params['id']).success) throw AppError.notFound('Transaction not found');
   const txn = await transactionReport.getTransactionDetail(req.tenantId, req.params['id']!, req.companyId);
   res.json({ transaction: txn });
 });
