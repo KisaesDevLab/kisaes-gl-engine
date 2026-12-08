@@ -94,7 +94,7 @@ import {
 } from './plan.js';
 import { applyArchiveSession, TENANT_LOCK_NAMESPACE, withArchiveConnection, xactLockTenantExclusive, type ArchiveClient } from './session.js';
 import {
-  isDeletedTenant, isTenantFenced, jobsInFlightFor, liftFence, markTenantDeleted, pruneDeletedTenants, raiseFence,
+  isDeletedTenant, isTenantFenced, jobsInFlightFor, liftFence, markTenantDeleted, pruneDeletedTenants, raiseFence, tenantBusy,
 } from './tenant-fence.js';
 
 const IDENT_RE = /^[a-z_][a-z0-9_]*$/;
@@ -515,8 +515,10 @@ async function removeFiles(marker: FileMarker, provider: StorageProvider | null)
     // one that is not here is the provider's (a remote store), best effort.
     const local = inside(root, key);
     const r = local ? removeOwned(local, owned) : 'refused';
-    if (r === 'gone' && provider) await provider.delete(key).catch(() => undefined);
-    else tally(r);
+    tally(r);
+    // A remote copy (a remote store, or the local-fallback wrapper's remote side) goes too; never after a refusal:
+    // a local provider would follow the link the real-path check refused.
+    if ((r === 'gone' || r === 'removed') && provider) await provider.delete(key).catch(() => undefined);
   }
   for (const rel of marker.local) {
     if (!owned(rel)) {
@@ -811,14 +813,17 @@ async function deleteAgainst(input: SafeDeleteInput, caller: SafeDeleteCaller, t
   const provider = await getProviderForTenant(tenantId).catch(() => null);
   const auditTenant = await auditTenantFor(caller, tenantId);
 
-  await raiseFence(tenantId);
-  // An export may have started during the archive check: the fence stops new ones, this catches one under way.
-  if (activeJobResources().has(tenantId)) {
-    liftFence(tenantId);
-    throw backupRunning();
-  }
+  // Registered before the fence goes up: the sweep must not settle this company's marker (or lift its fence) while
+  // the fence drains.
+  if (deletesRunning.has(tenantId)) throw tenantBusy();
   deletesRunning.add(tenantId);
   try {
+    await raiseFence(tenantId);
+    // An export may have started during the archive check: the fence stops new ones, this catches one under way.
+    if (activeJobResources().has(tenantId)) {
+      liftFence(tenantId);
+      throw backupRunning();
+    }
     return await purge({ input, caller, tenantId, hashes, held, plan, manifest, sha, provider, auditTenant });
   } finally {
     deletesRunning.delete(tenantId);

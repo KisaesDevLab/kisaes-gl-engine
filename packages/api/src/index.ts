@@ -294,12 +294,17 @@ async function start() {
         const pending = await sweepImportPending();
         const uploads = await sweepStaleUploads(path.join(archiveDir(), 'imports'));
         if (partial + pending + uploads > 0) console.log(`[tenant-archive] sweep removed ${partial} partial archive(s), ${pending} pending import dir(s) and ${uploads} leftover upload(s)`);
-        // U-05 E5b: finish the file removal of a company delete cut short after its commit.
+      } catch (err) {
+        console.error('Tenant archive sweep failed:', errorSummaryForLog(err));
+      }
+      // U-05 E5b, on its own (an archive sweep failure must not skip it): settle company deletes cut short and drop
+      // deleted ids whose company a whole-database restore brought back.
+      try {
         const { sweepTenantDeleteMarkers } = await import('./services/tenant-portability/tenant-delete.service.js');
         const deletes = await sweepTenantDeleteMarkers();
         if (deletes > 0) console.log(`[tenant-delete] sweep handled ${deletes} delete marker(s)`);
       } catch (err) {
-        console.error('Tenant archive sweep failed:', errorSummaryForLog(err));
+        console.error('Tenant delete sweep failed:', errorSummaryForLog(err));
       }
     };
     await sweepArchives();

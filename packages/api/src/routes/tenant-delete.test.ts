@@ -594,6 +594,25 @@ describe('safe company delete (tenant-delete-v1)', () => {
     }
   }, 300_000);
 
+  it('M2: on a desktop a report-pack job resolves its company from the run and goes through the fence', async () => {
+    const { JOB_HANDLERS } = await import('../queue/handlers.js');
+    const fence = await import('../services/tenant-portability/tenant-fence.js');
+    // An unknown run: the lookup finds no company and the service skips it, as before.
+    await expect(JOB_HANDLERS['report-pack']({ runId: crypto.randomUUID() } as never, {} as never)).resolves.toBeUndefined();
+    // A run of a company being deleted fails the attempt (the lookup ran: TENANT_BUSY comes from the run's company).
+    const runTenant = b.id;
+    const [pack] = await q<{ id: string }>(`INSERT INTO report_packs (tenant_id, company_id, name, created_by) VALUES ($1, (SELECT id FROM companies WHERE tenant_id = $1 LIMIT 1), 'td pack', $2) RETURNING id`, [runTenant, ownerId]);
+    const [run] = await q<{ id: string }>(`INSERT INTO report_pack_runs (pack_id, tenant_id, company_id) VALUES ($1, $2, (SELECT id FROM companies WHERE tenant_id = $2 LIMIT 1)) RETURNING id`, [pack!.id, runTenant]);
+    try {
+      await fence.raiseFence(runTenant);
+      await expect(JOB_HANDLERS['report-pack']({ runId: run!.id } as never, {} as never)).rejects.toMatchObject({ code: 'TENANT_BUSY' });
+    } finally {
+      fence.liftFence(runTenant);
+      await q('DELETE FROM report_pack_runs WHERE id = $1', [run!.id]);
+      await q('DELETE FROM report_packs WHERE id = $1', [pack!.id]);
+    }
+  });
+
   it('M3: a busy table gives TENANT_BUSY at once instead of waiting on the lock', async () => {
     const h = await makeCompany('H');
     const bk = await backup(h.id);
