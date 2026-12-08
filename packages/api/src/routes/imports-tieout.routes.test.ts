@@ -330,7 +330,7 @@ describe('U-267 QuickBooks Desktop conversion tie-out', () => {
 
   it('verify needs the owner (403 IMPORT_ADMIN_REQUIRED); tie-out, spot-check and the transaction list do not', async () => {
     const id = await commit(await qbdSet());
-    const bk = await h.staffToken(c, { imports: 'full' });
+    const bk = await h.staffToken(c, { bulk_import: 'full' });
     const v = await post(`/batches/${id}/verify`, {}, bk);
     expect(v.status).toBe(403);
     expect(v.json['error'].code).toBe('IMPORT_ADMIN_REQUIRED');

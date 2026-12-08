@@ -609,7 +609,7 @@ TOTAL,,,,,,0.00
   });
 
   it('the old one-session commit needs the admin right (403 IMPORT_ADMIN_REQUIRED); a dry run does not', async () => {
-    const bk = await h.staffToken(c, { imports: 'full' });
+    const bk = await h.staffToken(c, { bulk_import: 'full' });
     const s = await uploadId('open-invoices.csv', OPEN_INVOICES, 'open_invoices');
     const dry = await h.request('POST', `/api/v1/imports/${s}/commit`, bk, { dryRun: true });
     expect(dry.status, JSON.stringify(dry.json)).toBe(200);
@@ -623,7 +623,7 @@ TOTAL,,,,,,0.00
   });
 
   it('server mode: the old one-session commit posts for staff with the imports right, as before U-264', async () => {
-    const bk = await h.staffToken(c, { imports: 'full' });
+    const bk = await h.staffToken(c, { bulk_import: 'full' });
     const s = await uploadId('open-invoices.csv', OPEN_INVOICES, 'open_invoices');
     const r = await inServerMode(() => h.request('POST', `/api/v1/imports/${s}/commit`, bk, {}));
     expect(r.status, JSON.stringify(r.json)).toBe(200);
