@@ -164,6 +164,8 @@ export const _deleteTestHooks: {
   shuffleTies?: (ready: string[]) => string[];
   /** Runs after each plan step; a throw interrupts the purge (the transaction rolls back). */
   afterStep?: (step: DeleteStep, index: number) => void | Promise<void>;
+  /** Runs at the start of every lock attempt (M3 timing). */
+  beforeLockAttempt?: (attempt: number) => void;
   /** Runs right after the COMMIT statement returned; a throw simulates an error reported after the commit applied. */
   afterCommitStatement?: () => void | Promise<void>;
   /** Runs after COMMIT, before the files are removed; a throw simulates a crash there. */
@@ -340,9 +342,19 @@ function realTarget(full: string, allowed: (rel: string) => boolean): string | n
   return rel !== null && allowed(rel) ? target : null;
 }
 
-/** Removes a file, a folder (its links are removed, never followed) or a link itself. */
+/**
+ * Removes a file, a link itself, or a folder walked by hand: every entry is
+ * lstat'ed and a symlink or junction in it is removed as a link, never
+ * entered (not left to fs.rm's platform behavior).
+ */
 function removeEntry(target: string): void {
-  const st = fs.lstatSync(target);
+  let st: fs.Stats;
+  try {
+    st = fs.lstatSync(target);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw err;
+  }
   if (st.isSymbolicLink()) {
     try {
       fs.unlinkSync(target);
@@ -351,7 +363,12 @@ function removeEntry(target: string): void {
     }
     return;
   }
-  fs.rmSync(target, { recursive: st.isDirectory(), force: true });
+  if (st.isDirectory()) {
+    for (const name of fs.readdirSync(target)) removeEntry(path.join(target, name));
+    fs.rmdirSync(target);
+    return;
+  }
+  fs.rmSync(target, { force: true });
 }
 
 /**
@@ -834,6 +851,7 @@ async function purge(ctx: PurgeContext): Promise<SafeDeleteReceipt> {
       try {
         let dp: DeletePlan | null = null;
         for (let attempt = 1; dp === null; attempt++) {
+          _deleteTestHooks.beforeLockAttempt?.(attempt);
           await client.query('BEGIN');
           await applyArchiveSession(client);
           // The record-stamp and change-feed triggers stay off: workstations reload once (epoch) instead.

@@ -243,6 +243,17 @@ describe('safe company delete (tenant-delete-v1)', () => {
     // Another company's backup.
     r = await call('POST', `/api/v1/tenants/${b.id}/delete`, body(b, backupA));
     expect([r.status, codeOf(r)]).toEqual([409, 'ARCHIVE_NOT_ELIGIBLE']);
+    // L1: a backup saved in the company's own folder (the delete would remove it with the company).
+    const insideCopy = path.join(process.env['UPLOAD_DIR']!, a.id, 'backups', 'inside.clbackup');
+    fs.mkdirSync(path.dirname(insideCopy), { recursive: true });
+    fs.copyFileSync(backupA.path, insideCopy);
+    try {
+      r = await call('POST', url, body(a, { path: insideCopy, sha256: backupA.sha256 }));
+      expect([r.status, codeOf(r)]).toEqual([409, 'ARCHIVE_NOT_ELIGIBLE']);
+      expect((r.json['error'] as { details: { reasons: string[] } }).details.reasons).toEqual(['archive-in-company-folder']);
+    } finally {
+      fs.rmSync(path.dirname(insideCopy), { recursive: true, force: true });
+    }
     // The workspace; the caller's own session company.
     r = await call('POST', `/api/v1/tenants/${workspaceId}/delete`, body(a, backupA));
     expect([r.status, codeOf(r)]).toEqual([409, 'WORKSPACE_TENANT']);
@@ -327,6 +338,24 @@ describe('safe company delete (tenant-delete-v1)', () => {
     expect(failed[0]!.n).toBe(1);
   }, 300_000);
 
+  it('H1: ten wrong closing-date passwords lock the user out (429); other refusals never count', async () => {
+    const url = `/api/v1/tenants/${a.id}/delete`;
+    const guesser = await makeUser('owner', a.id);
+    const tok = jwtFor(guesser, workspaceId, false, 'owner');
+    for (let i = 0; i < 12; i++) {
+      const r = await call('POST', url, body(a, backupA, { confirmName: 'not the name', closingPassword: 'whatever it is' }), tok);
+      expect([r.status, codeOf(r)]).toEqual([422, 'CONFIRM_NAME_MISMATCH']);
+    }
+    for (let i = 0; i < 10; i++) {
+      const r = await call('POST', url, body(a, backupA, { closingPassword: `guess number ${i}` }), tok);
+      expect([r.status, codeOf(r)]).toEqual([403, 'CLOSING_PASSWORD_INVALID']);
+    }
+    // The eleventh is refused before the password is tried, the right one included.
+    const limited = await call('POST', url, body(a, backupA, { closingPassword: 'closing pass 1' }), tok);
+    expect([limited.status, codeOf(limited)]).toEqual([429, 'CLOSING_PASSWORD_RATE_LIMIT']);
+    expect((await q('SELECT 1 FROM tenants WHERE id = $1', [a.id])).length).toBe(1);
+  }, 300_000);
+
   it('deletes the company, all of its rows and files, and nothing else', async () => {
     const otherBefore = await tenantRowCounts(b.id);
     const usersBefore = (await q<{ n: number }>('SELECT count(*)::int AS n FROM users'))[0]!.n;
@@ -370,6 +399,16 @@ describe('safe company delete (tenant-delete-v1)', () => {
     expect(again.status).toBeGreaterThanOrEqual(400);
     const companies = await call('GET', '/api/v1/tenants');
     expect((companies.json as unknown as Array<{ id: string }>).some((t) => t.id === a.id)).toBe(false);
+
+    // L5: after a restart (the in-memory sets gone) the token is still refused: the deleted set is kept on disk,
+    // and the boot sweep keeps the id (its row is gone).
+    const fence = await import('../services/tenant-portability/tenant-fence.js');
+    fence._simulateRestartForTests();
+    await del.sweepTenantDeleteMarkers();
+    const restarted = await call('GET', '/api/v1/accounts', undefined, left);
+    expect([restarted.status, codeOf(restarted)]).toEqual([409, 'TENANT_DELETED']);
+    const switched = await call('POST', '/api/v1/auth/switch-tenant', { tenantId: a.id }, left);
+    expect(switched.status).toBeGreaterThanOrEqual(400);
   }, 300_000);
 
   it('an interrupted purge changes nothing, and the delete then succeeds under a shuffled order', async () => {
@@ -405,8 +444,10 @@ describe('safe company delete (tenant-delete-v1)', () => {
     del._deleteTestHooks.afterCommit = () => {
       throw new Error('crash after commit');
     };
+    // M1: the company is gone, so the delete reports it (the files are pending for the sweep), never a 500.
     const r = await call('POST', `/api/v1/tenants/${d.id}/delete`, body(d, bk));
-    expect(r.status).toBe(500);
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(r.json['filesPending'] as number).toBeGreaterThan(0);
     expect((await q('SELECT 1 FROM tenants WHERE id = $1', [d.id])).length).toBe(0);
     const marker = path.join(process.env['UPLOAD_DIR']!, '.tenant-deletes', `${d.id}.json`);
     expect(fs.existsSync(marker)).toBe(true);
@@ -439,6 +480,162 @@ describe('safe company delete (tenant-delete-v1)', () => {
     expect(fs.existsSync(b.attachmentFile)).toBe(true);
     expect(fs.existsSync(marker)).toBe(false);
   });
+
+  it('L4: never follows a symlink or junction out of the company\'s folders (L3: legacy folders go)', async () => {
+    const uploads = process.env['UPLOAD_DIR']!;
+    const dead = crypto.randomUUID();
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const out1 = path.join(dataDir, `outside-1-${dead}`);
+    const out2 = path.join(dataDir, `outside-2-${dead}`);
+    fs.mkdirSync(out1, { recursive: true });
+    fs.mkdirSync(out2, { recursive: true });
+    fs.writeFileSync(path.join(out1, 'a.txt'), 'keep');
+    fs.writeFileSync(path.join(out2, 'b.txt'), 'keep');
+    // A link inside the company folder, and a row key that goes through it.
+    fs.mkdirSync(path.join(uploads, dead), { recursive: true });
+    fs.symlinkSync(out1, path.join(uploads, dead, 'linked'), linkType);
+    // The company's signatures folder is itself a link.
+    fs.mkdirSync(path.join(uploads, 'signatures'), { recursive: true });
+    fs.symlinkSync(out2, path.join(uploads, 'signatures', dead), linkType);
+    // L3: a legacy <domain>/<id>/ folder.
+    const legacy = path.join(uploads, 'receipts', dead);
+    fs.mkdirSync(legacy, { recursive: true });
+    fs.writeFileSync(path.join(legacy, 'r.bin'), 'x');
+    const marker = path.join(uploads, '.tenant-deletes', `${dead}.json`);
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(marker, JSON.stringify({ tenantId: dead, keys: [`${dead}/linked/a.txt`], local: [`signatures/${dead}/b.txt`], logos: [] }));
+    await del.sweepTenantDeleteMarkers();
+    // The files the links pointed at are untouched; the links and the company's folders are gone.
+    expect(fs.readFileSync(path.join(out1, 'a.txt'), 'utf8')).toBe('keep');
+    expect(fs.readFileSync(path.join(out2, 'b.txt'), 'utf8')).toBe('keep');
+    expect(fs.existsSync(path.join(uploads, dead))).toBe(false);
+    expect(() => fs.lstatSync(path.join(uploads, 'signatures', dead))).toThrow();
+    expect(fs.existsSync(legacy)).toBe(false);
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('L4: a file symlink in the company folder is removed as a link, its target kept', async (ctx) => {
+    const uploads = process.env['UPLOAD_DIR']!;
+    const dead = crypto.randomUUID();
+    const target = path.join(dataDir, `outside-file-${dead}.txt`);
+    fs.writeFileSync(target, 'keep');
+    const link = path.join(uploads, dead, 'evil.bin');
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    try {
+      fs.symlinkSync(target, link, 'file');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EPERM') {
+        console.warn('skipped: this Windows account can not create file symlinks (needs Developer Mode or admin); the junction cases cover links');
+        fs.rmSync(path.dirname(link), { recursive: true, force: true });
+        ctx.skip();
+        return;
+      }
+      throw err;
+    }
+    const marker = path.join(uploads, '.tenant-deletes', `${dead}.json`);
+    fs.writeFileSync(marker, JSON.stringify({ tenantId: dead, keys: [], local: [`${dead}/evil.bin`], logos: [] }));
+    await del.sweepTenantDeleteMarkers();
+    expect(fs.readFileSync(target, 'utf8')).toBe('keep');
+    expect(() => fs.lstatSync(link)).toThrow();
+    expect(fs.existsSync(path.join(uploads, dead))).toBe(false);
+  });
+
+  it('M1: an error reported by COMMIT after it applied is a finished delete, not "nothing changed"', async () => {
+    const f = await makeCompany('F');
+    const bk = await backup(f.id);
+    del._deleteTestHooks.afterCommitStatement = () => {
+      throw new Error('connection reset after commit');
+    };
+    const r = await call('POST', `/api/v1/tenants/${f.id}/delete`, body(f, bk));
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(r.json).toMatchObject({ tenantId: f.id, filesPending: 0 });
+    expect((await q('SELECT 1 FROM tenants WHERE id = $1', [f.id])).length).toBe(0);
+    expect(await tenantRowCounts(f.id)).toEqual({});
+    expect(fs.existsSync(f.attachmentFile)).toBe(false);
+    expect(fs.existsSync(path.join(process.env['UPLOAD_DIR']!, '.tenant-deletes', `${f.id}.json`))).toBe(false);
+    const left = await call('GET', '/api/v1/accounts', undefined, jwtFor(ownerId, f.id));
+    expect([left.status, codeOf(left)]).toEqual([409, 'TENANT_DELETED']);
+  }, 300_000);
+
+  it('M2: a running background job blocks the delete, or is waited for when it finishes', async () => {
+    const g = await makeCompany('G');
+    const bk = await backup(g.id);
+    const url = `/api/v1/tenants/${g.id}/delete`;
+    const fence = await import('../services/tenant-portability/tenant-fence.js');
+    const before = await tenantRowCounts(g.id);
+    let release: () => void = () => undefined;
+    try {
+      // A job that outlasts the drain window: 409 TENANT_BUSY {reason: 'jobs-running'}, nothing changed.
+      fence.tenantFenceLimits.drainMs = 200;
+      let job = fence.runTenantJob(g.id, () => new Promise<void>((res) => { release = res; }));
+      let r = await call('POST', url, body(g, bk));
+      expect([r.status, codeOf(r)]).toEqual([409, 'TENANT_BUSY']);
+      expect((r.json['error'] as { details: { reason: string } }).details.reason).toBe('jobs-running');
+      expect(await tenantRowCounts(g.id)).toEqual(before);
+      release();
+      await job;
+
+      // A job that ends while the fence waits: the delete goes ahead after it, and new jobs are refused meanwhile.
+      fence.tenantFenceLimits.drainMs = 60_000;
+      job = fence.runTenantJob(g.id, () => new Promise<void>((res) => { release = res; }));
+      const pending = call('POST', url, body(g, bk));
+      for (let i = 0; i < 2400 && !fence.isTenantFenced(g.id); i++) await new Promise((res) => setTimeout(res, 25));
+      expect(fence.isTenantFenced(g.id)).toBe(true);
+      await expect(fence.runTenantJob(g.id, async () => undefined)).rejects.toMatchObject({ code: 'TENANT_BUSY' });
+      expect((await q('SELECT 1 FROM tenants WHERE id = $1', [g.id])).length).toBe(1);
+      release();
+      await job;
+      r = await pending;
+      expect(r.status, JSON.stringify(r.json)).toBe(200);
+      expect(await tenantRowCounts(g.id)).toEqual({});
+    } finally {
+      release();
+      fence.tenantFenceLimits.drainMs = 5_000;
+    }
+  }, 300_000);
+
+  it('M3: a busy table gives TENANT_BUSY at once instead of waiting on the lock', async () => {
+    const h = await makeCompany('H');
+    const bk = await backup(h.id);
+    const url = `/api/v1/tenants/${h.id}/delete`;
+    const before = await tenantRowCounts(h.id);
+    const { withArchiveConnection } = await import('../services/tenant-portability/session.js');
+    // Another company's writer holds a row lock mode on a table the delete locks.
+    let release: () => void = () => undefined;
+    const hold = new Promise<void>((res) => { release = res; });
+    let lockedNow: () => void = () => undefined;
+    const locked = new Promise<void>((res) => { lockedNow = res; });
+    const holder = withArchiveConnection(async (c) => {
+      await c.query('BEGIN');
+      await c.query('LOCK TABLE accounts IN ROW EXCLUSIVE MODE');
+      lockedNow();
+      await hold;
+      await c.query('ROLLBACK');
+    });
+    await locked;
+    const limits = { ...del.tenantDeleteLimits };
+    del.tenantDeleteLimits.lockAttempts = 3;
+    del.tenantDeleteLimits.lockRetryMs = 50;
+    const attempts: number[] = [];
+    del._deleteTestHooks.beforeLockAttempt = () => { attempts.push(Date.now()); };
+    try {
+      const r = await call('POST', url, body(h, bk));
+      const done = Date.now();
+      expect([r.status, codeOf(r)]).toEqual([409, 'TENANT_BUSY']);
+      expect((r.json['error'] as { details: { reason: string } }).details.reason).toBe('locks');
+      expect(attempts.length).toBe(3);
+      // lock_timeout is 5 s: a waiting lock would take that long per attempt.
+      expect(done - attempts[0]!).toBeLessThan(2_000);
+      expect(await tenantRowCounts(h.id)).toEqual(before);
+    } finally {
+      release();
+      await holder;
+      Object.assign(del.tenantDeleteLimits, limits);
+    }
+    // The fence was lifted; with the table free the delete succeeds.
+    const ok = await call('POST', url, body(h, bk));
+    expect(ok.status, JSON.stringify(ok.json)).toBe(200);
+  }, 300_000);
 
   it('the session holding maintenance may delete (Discard runs under the restore hold)', async () => {
     const e = await makeCompany('E');
