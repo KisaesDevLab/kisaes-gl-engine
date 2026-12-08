@@ -2076,7 +2076,10 @@ export async function updatePayment(
     if (unchanged) {
       // Memo and refNo only: nothing is set aside, no invoice reopens (review
       // E-B2). It still changes the payment, so its date meets the closing
-      // date (review SF4).
+      // date (review SF4). It claims the request's Idempotency-Key as the
+      // ledger edit would (imports-historical-edit-v1 review: it wrote unclaimed).
+      const { claimAndRecord } = await import('./idempotency.service.js');
+      await claimAndRecord(tx, 'transaction', paymentId);
       await ledger.checkLockDate(tx, tenantId, payment.txnDate, payment.companyId, undefined, {
         txnId: paymentId, oldDate: payment.txnDate, newDate: payment.txnDate,
       });
