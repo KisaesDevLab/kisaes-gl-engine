@@ -26,7 +26,10 @@ export const closingPasswordLimiter = rateLimit({
   // A non-admin refused a closing-date or password change (U-229, 403
   // CLOSING_DATE_ADMIN_ONLY) tried no password, so that is no strike;
   // routes mark it with markClosingDateAdminRefusal.
-  requestWasSuccessful: (_req, res) => res.statusCode < 400 || res.locals['closingDateAdminRefused'] === true,
+  // A route that also refuses for other reasons (the company delete) marks every
+  // refusal but a wrong password with countOnlyWrongClosingPassword.
+  requestWasSuccessful: (_req, res) => res.statusCode < 400 || res.locals['closingDateAdminRefused'] === true
+    || res.locals['closingPasswordNotTried'] === true,
   skip: (req) => {
     const body = req.body as Record<string, unknown> | undefined;
     if (!body || typeof body !== 'object') return true;
@@ -55,6 +58,20 @@ export async function markClosingDateAdminRefusal<T>(res: Response, fn: () => Pr
     return await fn();
   } catch (err) {
     if ((err as { code?: unknown } | null)?.code === 'CLOSING_DATE_ADMIN_ONLY') res.locals['closingDateAdminRefused'] = true;
+    throw err;
+  }
+}
+
+/**
+ * Runs `fn` on a route whose refusals are mostly not about the password (the
+ * company delete: a stale backup, a busy company, ...): only a 403
+ * CLOSING_PASSWORD_INVALID from it counts toward closingPasswordLimiter.
+ */
+export async function countOnlyWrongClosingPassword<T>(res: Response, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if ((err as { code?: unknown } | null)?.code !== 'CLOSING_PASSWORD_INVALID') res.locals['closingPasswordNotTried'] = true;
     throw err;
   }
 }

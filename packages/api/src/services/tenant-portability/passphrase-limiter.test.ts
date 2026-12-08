@@ -5,7 +5,7 @@
 import { describe, it, expect, beforeEach, afterAll } from 'vitest';
 import {
   _configurePassphraseLimiterForTests, _resetPassphraseLimiterForTests,
-  assertPassphraseAttemptAllowed, clearPassphraseFailures, recordPassphraseFailure,
+  assertPassphraseAttemptAllowed, recordPassphraseFailure,
 } from './passphrase-limiter.js';
 
 beforeEach(() => {
@@ -32,13 +32,15 @@ describe('passphrase limiter (M3)', () => {
     expect(() => assertPassphraseAttemptAllowed('u2', t0 + 10)).not.toThrow();
   });
 
-  it('forgets failures after the window and on a successful passphrase', () => {
+  it('forgets failures only after the window (a right passphrase does not reset the count, L6)', async () => {
     const t0 = 2_000_000;
     for (let i = 0; i < 3; i++) recordPassphraseFailure('u1', t0);
     expect(() => assertPassphraseAttemptAllowed('u1', t0 + 999)).toThrow();
     expect(() => assertPassphraseAttemptAllowed('u1', t0 + 1000)).not.toThrow();
+    // Nothing clears the count on success any more.
+    const mod = await import('./passphrase-limiter.js');
+    expect('clearPassphraseFailures' in mod).toBe(false);
     for (let i = 0; i < 3; i++) recordPassphraseFailure('u1', t0 + 2000);
-    clearPassphraseFailures('u1');
-    expect(() => assertPassphraseAttemptAllowed('u1', t0 + 2001)).not.toThrow();
+    expect(() => assertPassphraseAttemptAllowed('u1', t0 + 2001)).toThrow();
   });
 });

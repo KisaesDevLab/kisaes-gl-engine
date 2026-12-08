@@ -32,6 +32,7 @@ import { assertNotWorkspace } from '../desktop/workspace.js';
 import { desktopProfile, isDesktop } from '../desktop/profile.js';
 import { resolveImportPath } from './tenant-archives.routes.js';
 import { runSafeDelete } from '../services/tenant-portability/tenant-delete.service.js';
+import { closingPasswordLimiter, countOnlyWrongClosingPassword } from '../middleware/closing-password-limiter.js';
 import * as authService from '../services/auth.service.js';
 import { previewVerificationTotals, runExport } from '../services/tenant-portability/export.service.js';
 import { resolveAsOf } from '../services/tenant-portability/verification-totals.js';
@@ -308,7 +309,9 @@ const safeDeleteReceipt = z.object({
   filesPending: z.number().int(),
 });
 
-tenantsRouter.post('/:id/delete', requireSessionAuth, validate(safeDeleteSchema), describe({
+// H1: wrong closing-date passwords count toward the per-user closing-password limit every posting route shares
+// (429 CLOSING_PASSWORD_RATE_LIMIT); no other refusal of the delete counts.
+tenantsRouter.post('/:id/delete', requireSessionAuth, validate(safeDeleteSchema), closingPasswordLimiter, describe({
   summary: 'Safely delete a company against a fresh verified backup of it (tenant-delete-v1)',
   description: 'Needs the typed company name, a fresh backup of this company (absolute path, its SHA-256 and passphrase; '
     + 'the engine re-hashes, decrypts and verifies every part, and the backup\'s fingerprint, trial balance included, must equal '
@@ -316,15 +319,20 @@ tenantsRouter.post('/:id/delete', requireSessionAuth, validate(safeDeleteSchema)
     + 'WORKSPACE_TENANT), the caller\'s own session company (409 SWITCH_TENANT_FIRST), the last company (409 LAST_COMPANY), '
     + 'a company with users homed in it (409 USERS_HOMED_IN_TENANT), a running import commit or undo (409 IMPORT_RUNNING), '
     + 'a backup job or in-flight changes (409 TENANT_BUSY), another session\'s maintenance hold (503 MAINTENANCE), a stale '
-    + 'backup (409 ARCHIVE_STALE {reason, tables?}) and a partial one (409 ARCHIVE_NOT_ELIGIBLE {reasons}). One transaction: '
+    + 'backup (409 ARCHIVE_STALE {reason, tables?}), a partial one or one saved in the company\'s own folder (409 '
+    + 'ARCHIVE_NOT_ELIGIBLE {reasons}), a backup file changed or replaced during the delete (422 ARCHIVE_HASH_MISMATCH), '
+    + 'busy tables (409 TENANT_BUSY {reason: \'locks\'}, never waiting) and a running background task (409 TENANT_BUSY '
+    + '{reason: \'jobs-running\'}). Wrong closing-date passwords share the per-user limit of every posting route (429 '
+    + 'CLOSING_PASSWORD_RATE_LIMIT after 10 in 15 minutes). One transaction: '
     + 'every table with tenant_id, child tables, cross-tenant columns and access rows; users are never deleted; a failure '
-    + 'changes nothing (500 DELETE_INCOMPLETE). Files are removed after commit (filesPending: retried by the sweep). '
+    + 'changes nothing (500 DELETE_INCOMPLETE; {reason: \'commit-unknown\'} when the commit could not be confirmed: the sweep '
+    + 'finishes or undoes it). Files are removed after commit (filesPending: retried by the sweep). '
     + 'Owner of the company or super admin; never an AI connection. Audited as tenant_delete in the workspace (ids and '
     + 'counts only).',
   tags: ['tenants'],
   params: z.object({ id: z.string().uuid() }),
   response: safeDeleteReceipt,
-}), async (req, res) => {
+}), async (req, res) => countOnlyWrongClosingPassword(res, async () => {
   const tenantId = req.params['id']!;
   await assertTenantOwner(req, tenantId, { ownerOnly: true });
   await assertNotWorkspace(tenantId);
@@ -353,4 +361,4 @@ tenantsRouter.post('/:id/delete', requireSessionAuth, validate(safeDeleteSchema)
   } finally {
     releasePassphrase(body.passphrase);
   }
-});
+}));
