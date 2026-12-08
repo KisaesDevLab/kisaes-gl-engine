@@ -29,6 +29,7 @@ import { AppError } from '../utils/errors.js';
 import { INVENTORY_PREVIEW_NOTE, INVENTORY_ROUTE_NOTE } from '../services/inventory-costing.service.js';
 import { inventoryWarningsContext } from '../services/inventory-warnings-context.js';
 import { mcpRawBodyVerify } from '../services/mcp-step-ledger.js';
+import { HISTORICAL_EDIT_NOTE } from '../services/imports/historical-lock.js';
 
 export const invoicesRouter = Router();
 invoicesRouter.use(authenticate);
@@ -151,7 +152,7 @@ const keyedInvoiceById = (successStatus: 200 | 201) => idempotent({
 
 invoicesRouter.put('/:id', closingPasswordLimiter, lockContextMiddleware, keyedInvoiceById(200), validate(createInvoiceSchema), describe({
   summary: 'Edit an invoice',
-  description: 'Response 200 {invoice, warnings} as committed (its updatedAt is the next expectedUpdatedAt). expectedUpdatedAt (invoice-edit-v1): mismatch 409 STALE '
+  description: HISTORICAL_EDIT_NOTE + ' ' + 'Response 200 {invoice, warnings} as committed (its updatedAt is the next expectedUpdatedAt). expectedUpdatedAt (invoice-edit-v1): mismatch 409 STALE '
     + '(details.updatedAt), nothing changes. A void or paid invoice is 400; one of another company 404. Terms: an omitted paymentTerms keeps the invoice\'s; the due date '
     + 'is recomputed when the date or the terms change (unless dueDate is sent), else kept. Omitted poNumber, customerMessage, hideZeroLines, internalNotes, tagIds and '
     + 'printLater keep their values. A finance-charge invoice (finance-charges-v1) keeps its client: a contactId change is 409 '

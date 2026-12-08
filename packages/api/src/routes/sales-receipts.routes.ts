@@ -18,6 +18,7 @@ import * as salesDocs from '../services/sales-docs.service.js';
 import { mountSalesDocEmail } from './sales-doc-email.js';
 import { inventoryWarningsContext } from '../services/inventory-warnings-context.js';
 import { INVENTORY_PREVIEW_NOTE, INVENTORY_ROUTE_NOTE } from '../services/inventory-costing.service.js';
+import { HISTORICAL_EDIT_NOTE } from '../services/imports/historical-lock.js';
 
 /**
  * Sales receipts (U-143, sales-receipt-lines-v1): a cash sale on the invoice
@@ -88,7 +89,7 @@ salesReceiptsRouter.put('/:id',closingPasswordLimiter, lockContextMiddleware, id
   replay: async (req) => ({ salesReceipt: await salesDocs.getSalesReceiptRecord(db, req.tenantId, req.params['id']!, req.companyId), warnings: [] }),
 }), validate(salesReceiptSchema), describe({
   summary: 'Edit a sales receipt (sales-receipt-lines-v1)',
-  description: `Response {salesReceipt: SalesReceiptRecord, warnings}. ${rules} expectedUpdatedAt: mismatch 409 STALE; the closing ` +
+  description: HISTORICAL_EDIT_NOTE + ' ' + `Response {salesReceipt: SalesReceiptRecord, warnings}. ${rules} expectedUpdatedAt: mismatch 409 STALE; the closing ` +
     'date meets the old and the new date; a receipt in a deposit can\'t change its deposit account or amount (409 TXN_DEPOSITED). ' +
     `depositToAccountId omitted keeps the current one. ${closedPeriodNote}`,
   body: salesReceiptSchema.extend(closing),

@@ -44,6 +44,7 @@ import * as featureFlags from '../services/feature-flags.service.js';
 import { INVENTORY_ROUTE_NOTE } from '../services/inventory-costing.service.js';
 import { inventoryWarningsContext } from '../services/inventory-warnings-context.js';
 import { copyingStoredDocument, parseEditBody } from '../services/stored-subcent.js';
+import { HISTORICAL_EDIT_NOTE } from '../services/imports/historical-lock.js';
 
 export const transactionsRouter = Router();
 transactionsRouter.use(authenticate);
@@ -250,7 +251,7 @@ transactionsRouter.post('/', keyedCreate, describe({
 
 transactionsRouter.put('/:id', apDocumentPermission('update'), keyedById, expectStamp('transactions'), describe({
   summary: 'Edit a transaction (body per txnType; deposit, transfer, expense and journal entry documented)',
-  description: INVENTORY_ROUTE_NOTE + ' ' + 'Response 200 `{transaction}`; a deposit adds `clearingWouldGoNegative` (boolean). A deposit edit on a transaction that is not a deposit is 404. ' +
+  description: HISTORICAL_EDIT_NOTE + ' ' + INVENTORY_ROUTE_NOTE + ' ' + 'Response 200 `{transaction}`; a deposit adds `clearingWouldGoNegative` (boolean). A deposit edit on a transaction that is not a deposit is 404. ' +
     'A journal entry edit: reverseOn omitted keeps the automatic reversal on its stored date (re-posted there when the edit changes it), null removes it, ' +
     'a date moves or creates it; replacing or removing a reversal changed since it was created is 409 REVERSAL_EDITED. ' +
     'ledger-guards-v1: a deposit edit that sends a linked line (payment or vendor refund) back without its sourceTransactionId while keeping an unlinked line on that account is 409 DEPOSIT_LINKS_DROPPED (details.sourceTransactionIds); ' +

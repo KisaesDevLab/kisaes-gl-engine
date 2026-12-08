@@ -26,6 +26,7 @@ import { assertNotDeposited, releaseDepositLinks, liveDepositsForSource } from '
 import { releaseBilledCosts, assertSourceLinksIntact, billedInvoicesForLines } from './billable-links.js';
 import * as salesTaxRows from './sales-tax.service.js';
 import * as costing from './inventory-costing.service.js';
+import { isHistorical, historicalLockedError } from './imports/historical-lock.js';
 import { resolveLineUnits } from './unit-lines.service.js';
 import { reopenDraftsOfDeletedTransaction } from './document-draft-reopen.service.js';
 import { carryLineReferences } from './line-identity.service.js';
@@ -1856,6 +1857,13 @@ export async function updateTransaction(
     if (existing.txnType === 'bad_debt_recovery' || input.txnType === 'bad_debt_recovery') {
       throw AppError.badRequest('A recovered bad debt cannot be edited; void it and record it again.', 'TXN_EDIT_UNSUPPORTED', { txnType: 'bad_debt_recovery' });
     }
+
+    // A transaction a history import posted keeps its posting
+    // (imports-historical-edit-v1): the document routes write a header-only
+    // edit without coming here, so every edit that reaches the ledger is 409
+    // IMPORT_HISTORICAL_LOCKED (INVENTORY_FROZEN_BEFORE for one with parts
+    // inside the freeze date, as before). Void and delete don't come here.
+    if (isHistorical(existing)) throw await historicalLockedError(tx, tenantId, txnId);
 
     // A check or journal entry linked to a sales tax agency (U-150): its paid
     // lines carry its date and its Sales Tax Payable debit, so an edit that

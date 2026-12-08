@@ -58,6 +58,7 @@ import { AppError } from '../utils/errors.js';
 import { exactAmount } from '../utils/money.js';
 import { auditLog } from '../middleware/audit.js';
 import * as ledger from './ledger.service.js';
+import * as historicalEdit from './imports/historical-edit.js';
 import {
   liveDepositsForSource, recomputeVendorCreditBalance, releaseDepositLinks, type DepositLinkRow,
 } from './deposit-links.service.js';
@@ -437,6 +438,37 @@ async function assertLinksNotDropped(
   );
 }
 
+/**
+ * The edit of a deposit a history import posted (imports-historical-edit-v1):
+ * the request must send the deposit back as GET reads it (date, deposit-to
+ * account = its first line, every other line in order: account, amount,
+ * description, and name, tag and source when sent; no cash back). Then only
+ * the memo is written; its lines and links stay as imported. Else 409
+ * IMPORT_HISTORICAL_LOCKED {changed}.
+ */
+async function historicalDepositEdit(tx: Tx, tenantId: string, txnId: string, input: CreateDepositInput, userId?: string) {
+  const [row] = await tx.select().from(transactions).where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, txnId))).limit(1);
+  const [head] = await tx.select({ accountId: journalLines.accountId }).from(journalLines)
+    .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId), eq(journalLines.isVoidReversal, false)))
+    .orderBy(journalLines.lineOrder, journalLines.id).limit(1);
+  await historicalEdit.assertHeaderOnly(tx, tenantId, txnId, [
+    ...historicalEdit.headerChanges([
+      ['txnDate', input.txnDate, row!.txnDate],
+      ['depositToAccountId', input.depositToAccountId, head?.accountId ?? null],
+      ['cashBack', input.cashBack ? 'sent' : undefined, null],
+    ]),
+    ...historicalEdit.lineChanges('deposit', input.lines.map((l) => ({
+      accountId: l.accountId, amount: l.amount, description: l.description, tagId: l.tagId, contactId: l.contactId,
+      sourceTransactionId: l.sourceTransactionId,
+    })), await historicalEdit.storedFormLines(tx, tenantId, txnId, 'deposit')),
+  ]);
+  await historicalEdit.applyHeaderEdit(tx, tenantId, row!, { memo: input.memo || null }, userId);
+  const [fresh] = await tx.select().from(transactions).where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, txnId))).limit(1);
+  const lines = await tx.select().from(journalLines).where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId)))
+    .orderBy(journalLines.lineOrder, journalLines.id);
+  return { transaction: { ...fresh!, lines }, clearingWouldGoNegative: false };
+}
+
 /** Edit, with the Payments Clearing warning (PUT /transactions/:id). */
 export async function updateDepositWithWarnings(
   tenantId: string, txnId: string, input: CreateDepositInput, userId?: string, companyId?: string,
@@ -448,6 +480,7 @@ export async function updateDepositWithWarnings(
     // an edit and a create never wait on each other in opposite orders.
     const [existing] = await tx.select({
       id: transactions.id, companyId: transactions.companyId, status: transactions.status, txnType: transactions.txnType,
+      source: transactions.source,
     })
       .from(transactions)
       .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, txnId)))
@@ -458,6 +491,10 @@ export async function updateDepositWithWarnings(
     if (!existing || existing.txnType !== 'deposit' || existing.status === 'deleted'
       || (companyId && existing.companyId && existing.companyId !== companyId)) {
       throw AppError.notFound('Transaction not found');
+    }
+    // A history import's deposit (imports-historical-edit-v1): header only.
+    if (historicalEdit.isHistorical(existing) && existing.status === 'posted') {
+      return historicalDepositEdit(tx, tenantId, txnId, input, userId);
     }
     await validateCashBackAccount(tx, tenantId, input);
     // A void deposit is refused by updateTransaction; its links were

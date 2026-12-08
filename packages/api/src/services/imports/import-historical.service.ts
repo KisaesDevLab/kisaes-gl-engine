@@ -69,6 +69,7 @@ import { findSystemAccountId } from '../system-accounts.service.js';
 import { INVENTORY_DOCUMENT_TYPES } from '../inventory-costing.service.js';
 import { recordExternalIds, type ExternalIdEntry, type RecordResult } from './import-external-ids.service.js';
 import { historyAccount, inventoryAssetAccountIds, type CommitSessionContext } from './imports.service.js';
+import { HISTORICAL_SOURCE } from './historical-lock.js';
 
 /** The engine's exact decimal setup for money (40 digits, as the sales tax and payment services). */
 const Decimal = BaseDecimal.clone({ precision: 40, rounding: BaseDecimal.ROUND_HALF_UP });
@@ -76,8 +77,8 @@ type Decimal = InstanceType<typeof Decimal>;
 
 type PartType = 'lists' | 'txns' | 'links' | 'controls';
 
-/** transactions.source of what a historical package posted; source_id is the source's transaction id. */
-export const HISTORICAL_SOURCE = 'import_historical';
+/** transactions.source of what a historical package posted (historical-lock.ts); source_id is the source's transaction id. */
+export { HISTORICAL_SOURCE };
 
 const SALES_TYPES = new Set(['invoice', 'credit_memo', 'cash_sale']);
 const AR_TYPES = new Set(['invoice', 'credit_memo', 'customer_payment']);

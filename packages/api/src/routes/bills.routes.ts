@@ -23,6 +23,7 @@ import { db } from '../db/index.js';
 import { AppError } from '../utils/errors.js';
 import { INVENTORY_ROUTE_NOTE } from '../services/inventory-costing.service.js';
 import { inventoryWarningsContext } from '../services/inventory-warnings-context.js';
+import { HISTORICAL_EDIT_NOTE } from '../services/imports/historical-lock.js';
 
 export const billsRouter = Router();
 billsRouter.use(authenticate);
@@ -129,7 +130,7 @@ const keyedBillById = idempotent({
 
 billsRouter.put('/:id', closingPasswordLimiter, lockContextMiddleware, keyedBillById, validate(updateBillSchema, { edit: true }), describe({
   summary: 'Edit a bill',
-  description: `Response 200 {bill} as committed (its updatedAt is the next expectedUpdatedAt). ${closedPeriodNote} ` +
+  description: HISTORICAL_EDIT_NOTE + ' ' + `Response 200 {bill} as committed (its updatedAt is the next expectedUpdatedAt). ${closedPeriodNote} ` +
     'expectedUpdatedAt (ap-edit-v1): mismatch 409 STALE (details.updatedAt), nothing changes. ' +
     'With payments or credits applied the vendor, date and total stay (400), the terms stay, and billReceived can\'t become false (409 BILL_HAS_PAYMENTS). ' +
     'paymentTerms may also be the bill\'s stored free-text terms from before the table, sent back unchanged (its stored due date is kept unless dueDate is sent). ' +

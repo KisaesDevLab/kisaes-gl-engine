@@ -9,7 +9,8 @@ import { transactions, accounts, contacts } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import * as ledger from './ledger.service.js';
 import { escapeLike } from '../utils/sql-like.js';
-import { buildApLines, assertApLineRefs, keepUnchangedLineDetails, recomputeVendorCreditBalance } from './bill.service.js';
+import { buildApLines, assertApLineRefs, keepUnchangedLineDetails, recomputeVendorCreditBalance, historicalApLine } from './bill.service.js';
+import * as historicalEdit from './imports/historical-edit.js';
 import { relinkDraftAttachments } from './attachment.service.js';
 import { COMPANY_ROW_LOCK_SQL } from './company-row-lock.js';
 
@@ -144,6 +145,22 @@ export async function updateVendorCredit(tenantId: string, creditId: string, inp
     if (existing.txnType !== 'vendor_credit') throw AppError.badRequest('Not a vendor credit');
     if (existing.status === 'void') throw AppError.badRequest('Cannot edit a void vendor credit');
     ledger.assertNotStale(existing, input.expectedUpdatedAt, 'This vendor credit');
+    // A history import's vendor credit (imports-historical-edit-v1): header
+    // only, also while applied (its lines and total stay, so its applications
+    // stay right). The request must send it back as GET reads it (vendor,
+    // date, every line but Accounts Payable); then memo and vendor reference
+    // are written. Else 409 IMPORT_HISTORICAL_LOCKED {changed}.
+    if (historicalEdit.isHistorical(existing)) {
+      await historicalEdit.assertHeaderOnly(tx, tenantId, creditId, [
+        ...historicalEdit.headerChanges([['txnDate', input.txnDate, existing.txnDate], ['contactId', input.contactId, existing.contactId]]),
+        ...historicalEdit.lineChanges('vendor_credit', input.lines.map(historicalApLine),
+          await historicalEdit.storedFormLines(tx, tenantId, creditId, 'vendor_credit')),
+      ]);
+      await historicalEdit.applyHeaderEdit(tx, tenantId, existing, {
+        memo: input.memo || null, vendorInvoiceNumber: input.vendorInvoiceNumber || null,
+      }, userId);
+      return;
+    }
     await ledger.assertApDocumentUnapplied(tx, tenantId, existing, { includeRefunds: true });
 
     const apAccountId = await getApAccountId(tx, tenantId);

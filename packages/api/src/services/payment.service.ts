@@ -33,6 +33,7 @@ import { transactionWithRetry } from '../db/transaction.js';
 import { transactions, accounts, paymentApplications, companies, contacts, journalLines } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import * as ledger from './ledger.service.js';
+import { isHistorical, historicalLockedError } from './imports/historical-lock.js';
 import { auditLog } from '../middleware/audit.js';
 import { liveDepositsForSource } from './deposit-links.service.js';
 import { getBalances } from './contacts.service.js';
@@ -2053,6 +2054,19 @@ export async function updatePayment(
     const unchanged = dec(payment.total).equals(parsed.amount) && oldDepositTo === input.depositTo && sameApps && sameCredits
       && payment.txnDate === input.date && payment.contactId === input.customerId
       && (input.paymentMethod ?? payment.paymentMethod) === payment.paymentMethod;
+    // A history import's payment (imports-historical-edit-v1) takes the memo
+    // and refNo edit below only: anything else is 409 IMPORT_HISTORICAL_LOCKED.
+    if (!unchanged && isHistorical(payment)) {
+      throw await historicalLockedError(tx, tenantId, paymentId, [
+        ...(dec(payment.total).equals(parsed.amount) ? [] : ['amount']),
+        ...(oldDepositTo === input.depositTo ? [] : ['depositTo']),
+        ...(sameApps ? [] : ['applications']),
+        ...(sameCredits ? [] : ['credits']),
+        ...(payment.txnDate === input.date ? [] : ['date']),
+        ...(payment.contactId === input.customerId ? [] : ['customerId']),
+        ...((input.paymentMethod ?? payment.paymentMethod) === payment.paymentMethod ? [] : ['paymentMethod']),
+      ]);
+    }
     if (deposits.length > 0 && !unchanged) {
       throw AppError.conflict(
         'This payment is in a deposit. Remove it from the deposit first, or record a bounced check.',

@@ -455,6 +455,17 @@ export async function prepareNew(tx: Tx, tenantId: string, companyId: string | n
  * delete mirrors its lines and moves no stock, so it stays allowed.
  */
 async function assertNotFrozenHistory(tx: Tx, tenantId: string, txnId: string) {
+  const err = await frozenHistoryError(tx, tenantId, txnId);
+  if (err) throw err;
+}
+
+/**
+ * The 409 INVENTORY_FROZEN_BEFORE an edit of this document gets (an imported
+ * document with inventory parts dated on or before the freeze date), or null.
+ * The historical-edit guard (imports-historical-edit-v1) answers a changed
+ * edit of such a document with it, as before.
+ */
+export async function frozenHistoryError(tx: DbOrTx, tenantId: string, txnId: string): Promise<AppError | null> {
   const r = await tx.execute(sql`
     SELECT c.inventory_frozen_through::text AS frozen
     FROM transactions t JOIN companies c ON c.id = t.company_id AND c.tenant_id = t.tenant_id
@@ -463,12 +474,11 @@ async function assertNotFrozenHistory(tx: Tx, tenantId: string, txnId: string) {
       WHERE jl.tenant_id = t.tenant_id AND jl.transaction_id = t.id AND jl.is_void_reversal = false AND jl.inventory_movement_id IS NULL
         AND (i.item_type = 'inventory_part' OR jl.line_role IN ('cogs', 'inventory_relief')))`);
   const frozen = (r.rows[0] as { frozen: string } | undefined)?.frozen;
-  if (frozen) {
-    throw AppError.conflict(
-      `This transaction has inventory items and came from the imported books. Stock history up to ${frozen} can't change, so it can't be edited.`,
-      'INVENTORY_FROZEN_BEFORE', { date: frozen },
-    );
-  }
+  if (!frozen) return null;
+  return AppError.conflict(
+    `This transaction has inventory items and came from the imported books. Stock history up to ${frozen} can't change, so it can't be edited.`,
+    'INVENTORY_FROZEN_BEFORE', { date: frozen },
+  );
 }
 
 /** Before an edit writes anything: the guards on the new lines, then the lock over old and new parts. */

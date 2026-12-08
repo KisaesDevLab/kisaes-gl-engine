@@ -20,6 +20,7 @@ import { db } from '../db/index.js';
 import * as paymentService from '../services/payment.service.js';
 import { listWriteOffs, recordRecovery, recoveryRecord } from '../services/bad-debt-recovery.service.js';
 import { deadlockAsRetry } from '../utils/deadlock.js';
+import { HISTORICAL_EDIT_NOTE } from '../services/imports/historical-lock.js';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -252,7 +253,7 @@ paymentsRouter.put('/:id', closingPasswordLimiter, lockContextMiddleware, idempo
   replay: async (req) => ({ payment: await paymentService.getPayment(req.tenantId, req.params['id']!, req.companyId) }),
 }), validate(updateCustomerPaymentSchema), describe({
   summary: 'Edit a customer payment (receive-payment-v1)',
-  description: 'Response {payment: PaymentRecord}. One database transaction: the closing date is checked for the old and the new ' +
+  description: HISTORICAL_EDIT_NOTE + ' ' + 'Response {payment: PaymentRecord}. One database transaction: the closing date is checked for the old and the new ' +
     'date, the old applications are set aside and their invoices restored, the header and lines rewritten, the new applications ' +
     'validated and written. expectedBalanceDue is the invoice\'s balance with this payment\'s own share added back (POST ' +
     '/payments/preview with editingPaymentId returns it). expectedUpdatedAt: mismatch 409 STALE. A deposited payment takes memo and ' +
