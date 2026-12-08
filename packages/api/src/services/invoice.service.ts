@@ -30,6 +30,7 @@ import { deriveHeaderTags } from './tags/derive-header-tags.js';
 import { listSendHistory, recordSendEvent } from './document-send.service.js';
 import * as billing from './billable-costs.service.js';
 import * as invoiceTemplates from './invoice-template.service.js';
+import * as historicalEdit from './imports/historical-edit.js';
 import { activeLinksForInvoice, assertMarkupAccount, lockSourceTransactions, releaseBilledCosts } from './billable-links.js';
 import { billableFigures, parseMarkupPercent, type BillableFigures } from '../utils/invoice-compute.js';
 
@@ -684,6 +685,65 @@ async function assertPricingLinesSent(
   }
 }
 
+/**
+ * The edit of an invoice a history import posted (imports-historical-edit-v1):
+ * the request must send the invoice back as GET /invoices/:id reads it (date,
+ * client, terms, due date, sales tax, header tags and the form lines: every
+ * line but A/R, Sales Tax Payable and derived lines; historical-edit.ts).
+ * Then memo, number, internal notes, P.O. number, message, hide-zero-lines,
+ * layout and print-later are written, nothing else: its lines, tax rows,
+ * totals, terms and payments stay as imported. Else 409
+ * IMPORT_HISTORICAL_LOCKED {changed}.
+ */
+async function historicalInvoiceEdit(
+  tx: Tx, tenantId: string, existing: typeof transactions.$inferSelect, input: CreateInvoiceInput, userId: string | undefined,
+  scope: string | undefined,
+): Promise<documentNumbers.DocumentNumberWarning[]> {
+  const lineEdit = await historicalEdit.formLines(tx, tenantId, existing.id, 'invoice', input.lines.map((l) => ({
+    accountId: l.accountId, itemId: l.itemId, quantity: l.quantity, unitPrice: l.unitPrice, description: l.description,
+    tagId: l.tagId, taxCodeId: l.taxCodeId, isTaxable: l.isTaxable, serviceDate: l.serviceDate, unitId: l.unitId, taxRate: l.taxRate,
+    extras: { discountPercent: l.discountPercent, billableSourceLineId: l.billableSourceLineId, markupPercent: l.markupPercent },
+  })));
+  const changes = [
+    ...historicalEdit.headerChanges([
+      ['txnDate', input.txnDate, existing.txnDate],
+      ['contactId', input.contactId, existing.contactId],
+      ['dueDate', input.dueDate, existing.dueDate],
+      ['paymentTerms', input.paymentTerms, existing.paymentTerms],
+      ['termsDays', input.termsDays, existing.termsDays, 'dec'],
+      ['salesTaxId', input.salesTaxId, await historicalEdit.effectiveSalesTaxId(tx, tenantId, existing)],
+      ['useCurrentRates', input.useCurrentRates === true ? true : undefined, false, 'exact'],
+      ['releaseBillableSourceLineIds', input.releaseBillableSourceLineIds?.length ? 'sent' : undefined, null],
+    ]),
+    ...lineEdit.changes,
+  ];
+  await historicalEdit.assertHeaderOnly(tx, tenantId, existing.id, changes);
+  const newNumber = input.txnNumber?.trim();
+  let warnings: documentNumbers.DocumentNumberWarning[] = [];
+  if (newNumber && newNumber !== existing.txnNumber) {
+    warnings = await documentNumbers.checkDuplicate(tenantId, 'invoice', newNumber, {
+      companyId: scope, excludeId: existing.id, warnOnly: input.warnOnly === true, executor: tx,
+    });
+  }
+  await historicalEdit.applyHeaderEdit(tx, tenantId, existing, {
+    // As a full edit: a memo left out clears it; the other fields left out keep theirs.
+    memo: input.memo || null,
+    ...(newNumber ? { txnNumber: newNumber } : {}),
+    ...(input.internalNotes !== undefined ? { internalNotes: input.internalNotes || null } : {}),
+    ...(input.poNumber !== undefined ? { poNumber: input.poNumber || null } : {}),
+    ...(input.customerMessage !== undefined ? { customerMessage: input.customerMessage || null } : {}),
+    ...(input.hideZeroLines !== undefined ? { hideZeroLines: input.hideZeroLines } : {}),
+    ...(input.layoutId !== undefined ? { layoutId: input.layoutId } : {}),
+  }, userId, { lineTags: lineEdit.lineTags });
+  // Tags are reporting only: header tags sent are written (left out: kept), as a full edit.
+  if (input.tagIds !== undefined) {
+    await historicalEdit.assertTagsHere(tx, tenantId, input.tagIds);
+    await writeSalesDocumentTags(tx, tenantId, existing.id, existing.companyId, input.tagIds);
+  }
+  if (input.printLater !== undefined) await formsPrint.setPrintLater(tx, tenantId, existing.id, input.printLater, scope);
+  return warnings;
+}
+
 export async function updateInvoice(tenantId: string, invoiceId: string, input: CreateInvoiceInput, userId?: string, companyId?: string) {
   return (await updateInvoiceWithWarnings(tenantId, invoiceId, input, userId, companyId)).invoice;
 }
@@ -711,6 +771,14 @@ export async function updateInvoiceWithWarnings(
     }
     if (existing.txnType !== 'invoice') throw AppError.badRequest('Not an invoice');
     if (existing.status === 'void') throw AppError.badRequest('Cannot edit a void invoice');
+    // A history import's invoice (imports-historical-edit-v1): header only,
+    // also when paid (its lines and total stay, so its payments stay right).
+    if (historicalEdit.isHistorical(existing)) {
+      ledger.assertNotStale(existing, input.expectedUpdatedAt, 'This invoice');
+      const hScope = companyId ?? existing.companyId ?? undefined;
+      await invoiceTemplates.assertInvoiceLayout(tx, tenantId, input.layoutId, existing.companyId, existing.layoutId);
+      return historicalInvoiceEdit(tx, tenantId, existing, input, userId, hScope);
+    }
     if (existing.invoiceStatus === 'paid') throw AppError.badRequest('Cannot edit a paid invoice');
     ledger.assertNotStale(existing, input.expectedUpdatedAt, 'This invoice');
     // The client can't move while a payment, credit or finance-charge
@@ -857,7 +925,9 @@ export async function getInvoice(tenantId: string, invoiceId: string, companyId?
   const codes = await salesTaxSvc.codesById(db, tenantId, txn.lines.map((l) => l.taxCodeId));
   const lines = txn.lines.map((l) => ({ ...l, accountSystemTag: tagOf.get(l.accountId) ?? null, taxCode: l.taxCodeId ? codes.get(l.taxCodeId) ?? null : null }));
   const salesTax = await salesTaxSvc.documentSalesTax(db, tenantId, txn);
-  return { ...txn, lines, tagIds: tagRows.map((r) => r.tagId), sendHistory, billableCosts, salesTax };
+  // The posted sale tax rows (imports-historical-edit-v1): with taxAmount, what the books hold.
+  const salesTaxRows = await salesTaxSvc.documentSalesTaxRows(db, tenantId, invoiceId);
+  return { ...txn, lines, tagIds: tagRows.map((r) => r.tagId), sendHistory, billableCosts, salesTax, salesTaxRows };
 }
 
 /**

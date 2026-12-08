@@ -21,6 +21,7 @@ import { mountSalesDocEmail } from './sales-doc-email.js';
 import { deadlockAsRetry } from '../utils/deadlock.js';
 import { inventoryWarningsContext } from '../services/inventory-warnings-context.js';
 import { INVENTORY_PREVIEW_NOTE, INVENTORY_ROUTE_NOTE } from '../services/inventory-costing.service.js';
+import { HISTORICAL_EDIT_NOTE, SOURCE_NOTE, recordResponseDoc } from '../services/imports/historical-lock.js';
 
 /**
  * Credit memos as A/R credit sources (U-137, credit-memo-apply-v1). A memo's
@@ -138,8 +139,9 @@ creditMemosRouter.post('/', closingPasswordLimiter, lockContextMiddleware, idemp
 
 creditMemosRouter.get('/:id', describe({
   summary: 'Get a credit memo (credit-memo-edit-v1)',
-  description: `Response {creditMemo: CreditMemoRecord}. Another company's memo is 404. ${memoRecordNote}`,
+  description: SOURCE_NOTE + ' ' + `Response {creditMemo: CreditMemoRecord}. Another company's memo is 404. ${memoRecordNote}`,
   params: z.object({ id: z.string().uuid() }),
+  response: recordResponseDoc('creditMemo', { salesTaxRows: true }),
 }), async (req, res) => {
   res.json({ creditMemo: await salesDocs.getCreditMemoRecord(db, req.tenantId, req.params['id']!, req.companyId) });
 });
@@ -156,7 +158,7 @@ creditMemosRouter.put('/:id', closingPasswordLimiter, lockContextMiddleware, ide
   replay: async (req) => ({ creditMemo: await salesDocs.getCreditMemoRecord(db, req.tenantId, req.params['id']!, req.companyId), warnings: [] }),
 }), validate(creditMemoUpdateSchema), describe({
   summary: 'Edit a credit memo (credit-memo-edit-v1)',
-  description: `Response {creditMemo: CreditMemoRecord, warnings}. ${lineRules} expectedUpdatedAt: mismatch 409 STALE. The closing ` +
+  description: HISTORICAL_EDIT_NOTE + ' ' + `Response {creditMemo: CreditMemoRecord, warnings}. ${lineRules} expectedUpdatedAt: mismatch 409 STALE. The closing ` +
     'date meets the old date, the new date and every live refund\'s date. 409 CREDIT_IN_USE {inUse} when the new total is below what ' +
     'is applied and refunded, or the client changes while an application or refund is live; 400 SOURCE_DATE_AFTER_USE {firstUsed} ' +
     'when the new date is after its first later use; 400 CREDIT_MEMO_TOTAL_NOT_POSITIVE. Live applications are kept; a non-empty ' +

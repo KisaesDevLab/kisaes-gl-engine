@@ -21171,7 +21171,7 @@
     },
     "/api/v1/bill-payments/{id}": {
       "get": {
-        "description": "Response {payment} with billApplications (amount = cash, discountAmount) and creditApplications. Each bill application carries `bill` and each credit application `credit` (the vendor credit): {txnNumber, vendorInvoiceNumber, txnDate, total (decimal string)} or null (U-108, check-reprint-audit-v1). A payment of another company is 404 (U-104).",
+        "description": "source (imports-historical-edit-v1): where the transaction came from, null when entered; import_historical = a history import, which takes header-only edits (409 IMPORT_HISTORICAL_LOCKED otherwise). Response {payment} with billApplications (amount = cash, discountAmount) and creditApplications. Each bill application carries `bill` and each credit application `credit` (the vendor credit): {txnNumber, vendorInvoiceNumber, txnDate, total (decimal string)} or null (U-108, check-reprint-audit-v1). A payment of another company is 404 (U-104).",
         "operationId": "get_api_v1_bill_payments_by_id",
         "parameters": [
           {
@@ -21185,6 +21185,38 @@
           }
         ],
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "payment": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "source": {
+                          "description": "where the transaction came from: import_historical for a history import, null when entered here",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "source"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "payment"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
           "default": {
             "description": "Response not yet documented in this specification."
           }
@@ -22414,6 +22446,7 @@
     },
     "/api/v1/bills/{id}": {
       "get": {
+        "description": "source (imports-historical-edit-v1): where the transaction came from, null when entered; import_historical = a history import, which takes header-only edits (409 IMPORT_HISTORICAL_LOCKED otherwise).",
         "operationId": "get_api_v1_bills_by_id",
         "parameters": [
           {
@@ -22427,6 +22460,38 @@
           }
         ],
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "bill": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "source": {
+                          "description": "where the transaction came from: import_historical for a history import, null when entered here",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "source"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "bill"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
           "default": {
             "description": "Response not yet documented in this specification."
           }
@@ -22448,7 +22513,7 @@
         "x-mcp-step": "none"
       },
       "put": {
-        "description": "Response 200 {bill} as committed (its updatedAt is the next expectedUpdatedAt). Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; returnOf naming a sale from imported books (imports-historical-v1: it sold the item on its lines but moved no stock) is 409 INVENTORY_RETURN_IMPORTED {lineIndex, transactionId}: enter the return without returnOf; bulk recategorize of a document with a part line or a cogs/inventory_relief line is 409 INVENTORY_DOCUMENT; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; on or before the company's inventory freeze date (old or new date, imports-inventory-freeze-v1) 409 INVENTORY_FROZEN_BEFORE {date}, also any edit of an imported document with parts dated on or before it; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. A bill dated on or before the closing date (for an edit, the old or the new date) needs closingPassword (or a staff overrideConfirmed): 423 TB_PERIOD_LOCKED, 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT; an allowed one writes a closing_date_override audit row (ap-closing-v1). expectedUpdatedAt (ap-edit-v1): mismatch 409 STALE (details.updatedAt), nothing changes. With payments or credits applied the vendor, date and total stay (400), the terms stay, and billReceived can't become false (409 BILL_HAS_PAYMENTS). paymentTerms may also be the bill's stored free-text terms from before the table, sent back unchanged (its stored due date is kept unless dueDate is sent). A line sent back unchanged (same position, account, amount and description) that omits itemId, quantity, unitPrice, contactId and isBillable keeps its stored ones; null clears them. Lines (bill-lines-v1): itemId?, quantity? (decimal string > 0, at most 4 places, below 100,000,000), unitPrice? (decimal string >= 0, at most 4 places), amount (decimal string, at most 4 places), accountId, description?, tagId?, contactId? (a customer of the company), isBillable? (needs contactId). quantity and unitPrice both: amount must equal round(quantity x unitPrice, 2, half away from zero), else 400 LINE_AMOUNT_MISMATCH (details.lineIndex, details.expected); unitPrice without quantity 400 LINE_QTY_RATE_INCOMPLETE (details.lineIndex); quantity with amount and no unitPrice is accepted. Terms (bill-terms-v1): paymentTerms is a code from GET /payment-terms; custom takes termsDays and optional discountPercent + discountDays (both or neither, days fewer than termsDays). The due date and discount date are computed by calendar arithmetic unless dueDate / discountDate is sent (the owner override, stored as dueDateOverridden / discountDateOverridden). billReceived (bill-received-v1): default true; false keeps the bill out of /bills/payable and Pay Bills.",
+        "description": "imports-historical-edit-v1: a transaction a history import posted (source import_historical) takes a header-only edit: the body sends it back as GET reads it (same date, contact, posting header fields and form lines; a line description left out = none) and only header fields (memo, number or reference, message, notes, layout, print-later) and tags (reporting only: line tagId and header tagIds are written) are written; its line amounts, tax rows, totals and applications stay as imported. Any other edit is 409 IMPORT_HISTORICAL_LOCKED {transactionId, changed[]} (409 INVENTORY_FROZEN_BEFORE {date} for one with inventory parts inside the freeze date); void and delete are unchanged. Response 200 {bill} as committed (its updatedAt is the next expectedUpdatedAt). Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; returnOf naming a sale from imported books (imports-historical-v1: it sold the item on its lines but moved no stock) is 409 INVENTORY_RETURN_IMPORTED {lineIndex, transactionId}: enter the return without returnOf; bulk recategorize of a document with a part line or a cogs/inventory_relief line is 409 INVENTORY_DOCUMENT; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; on or before the company's inventory freeze date (old or new date, imports-inventory-freeze-v1) 409 INVENTORY_FROZEN_BEFORE {date}, also any edit of an imported document with parts dated on or before it; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. A bill dated on or before the closing date (for an edit, the old or the new date) needs closingPassword (or a staff overrideConfirmed): 423 TB_PERIOD_LOCKED, 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT; an allowed one writes a closing_date_override audit row (ap-closing-v1). expectedUpdatedAt (ap-edit-v1): mismatch 409 STALE (details.updatedAt), nothing changes. With payments or credits applied the vendor, date and total stay (400), the terms stay, and billReceived can't become false (409 BILL_HAS_PAYMENTS). paymentTerms may also be the bill's stored free-text terms from before the table, sent back unchanged (its stored due date is kept unless dueDate is sent). A line sent back unchanged (same position, account, amount and description) that omits itemId, quantity, unitPrice, contactId and isBillable keeps its stored ones; null clears them. Lines (bill-lines-v1): itemId?, quantity? (decimal string > 0, at most 4 places, below 100,000,000), unitPrice? (decimal string >= 0, at most 4 places), amount (decimal string, at most 4 places), accountId, description?, tagId?, contactId? (a customer of the company), isBillable? (needs contactId). quantity and unitPrice both: amount must equal round(quantity x unitPrice, 2, half away from zero), else 400 LINE_AMOUNT_MISMATCH (details.lineIndex, details.expected); unitPrice without quantity 400 LINE_QTY_RATE_INCOMPLETE (details.lineIndex); quantity with amount and no unitPrice is accepted. Terms (bill-terms-v1): paymentTerms is a code from GET /payment-terms; custom takes termsDays and optional discountPercent + discountDays (both or neither, days fewer than termsDays). The due date and discount date are computed by calendar arithmetic unless dueDate / discountDate is sent (the owner override, stored as dueDateOverridden / discountDateOverridden). billReceived (bill-received-v1): default true; false keeps the bill out of /bills/payable and Pay Bills.",
         "operationId": "put_api_v1_bills_by_id",
         "parameters": [
           {
@@ -32081,7 +32146,7 @@
     },
     "/api/v1/credit-memos/{id}": {
       "get": {
-        "description": "Response {creditMemo: CreditMemoRecord}. Another company's memo is 404. CreditMemoRecord: {id, number, date, customerId, lines: [{accountId, itemId, description, quantity, unitPrice, amount, isTaxable, taxRate, taxAmount, tagId, serviceDate}], totals: {subtotal, taxTotal, total}, memo, customerMessage, hideZeroLines, layoutId, printLater, updatedAt, status, applications: [{invoiceId, invoiceNumber, amount, appliedDate, voided}], refunds: [{refundId, date, amount, method, voided}], remaining, sendHistory: [{id, method: printed|email|pdf, recipients, sentAt, userId}] (oldest first; sales-doc-email-v1)}. applications[].appliedDate is null for rows applied when the memo was saved.",
+        "description": "source (imports-historical-edit-v1): where the transaction came from, null when entered; import_historical = a history import, which takes header-only edits (409 IMPORT_HISTORICAL_LOCKED otherwise). Response {creditMemo: CreditMemoRecord}. Another company's memo is 404. CreditMemoRecord: {id, number, date, customerId, lines: [{accountId, itemId, description, quantity, unitPrice, amount, isTaxable, taxRate, taxAmount, tagId, serviceDate}], totals: {subtotal, taxTotal, total}, memo, customerMessage, hideZeroLines, layoutId, printLater, updatedAt, status, applications: [{invoiceId, invoiceNumber, amount, appliedDate, voided}], refunds: [{refundId, date, amount, method, voided}], remaining, sendHistory: [{id, method: printed|email|pdf, recipients, sentAt, userId}] (oldest first; sales-doc-email-v1)}. applications[].appliedDate is null for rows applied when the memo was saved.",
         "operationId": "get_api_v1_credit_memos_by_id",
         "parameters": [
           {
@@ -32095,6 +32160,142 @@
           }
         ],
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "creditMemo": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "salesTaxRows": {
+                          "description": "the tax the document posted, one row per tax item or agency",
+                          "items": {
+                            "additionalProperties": true,
+                            "properties": {
+                              "agencyContactId": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "agencyId": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "agencyName": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "base": {
+                                "type": "string"
+                              },
+                              "rate": {
+                                "description": "6 decimals",
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "salesTaxId": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "tax": {
+                                "description": "the tax posted, 4 decimals",
+                                "type": "string"
+                              },
+                              "taxCodeId": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "taxItemId": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "taxItemName": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "salesTaxId",
+                              "taxItemId",
+                              "taxItemName",
+                              "agencyId",
+                              "agencyContactId",
+                              "agencyName",
+                              "rate",
+                              "base",
+                              "tax",
+                              "taxCodeId"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "source": {
+                          "description": "where the transaction came from: import_historical for a history import, null when entered here",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "source",
+                        "salesTaxRows"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "creditMemo"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
           "default": {
             "description": "Response not yet documented in this specification."
           }
@@ -32116,7 +32317,7 @@
         "x-mcp-step": "none"
       },
       "put": {
-        "description": "Response {creditMemo: CreditMemoRecord, warnings}. Lines as invoice lines (itemId or accountId, quantity, unitPrice (at most 4 places), discountPercent, isTaxable, taxRate, tagId, serviceDate); billable-cost fields are 400 VALIDATION_ERROR. Line = round2(qty x rate) half away from zero; tax once per rate (P20). Posting: Dr each income line, Dr Sales Tax Payable the tax, Cr A/R the total. expectedUpdatedAt: mismatch 409 STALE. The closing date meets the old date, the new date and every live refund's date. 409 CREDIT_IN_USE {inUse} when the new total is below what is applied and refunded, or the client changes while an application or refund is live; 400 SOURCE_DATE_AFTER_USE {firstUsed} when the new date is after its first later use; 400 CREDIT_MEMO_TOTAL_NOT_POSITIVE. Live applications are kept; a non-empty applications list is 400 VALIDATION_ERROR on PUT (apply with /apply, take off with /unapply). A change dated on or before the closing date needs closingPassword (or a staff overrideConfirmed): without it 423 CLOSED_PERIOD; a wrong password 403; too many tries 429. Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; returnOf naming a sale from imported books (imports-historical-v1: it sold the item on its lines but moved no stock) is 409 INVENTORY_RETURN_IMPORTED {lineIndex, transactionId}: enter the return without returnOf; bulk recategorize of a document with a part line or a cogs/inventory_relief line is 409 INVENTORY_DOCUMENT; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; on or before the company's inventory freeze date (old or new date, imports-inventory-freeze-v1) 409 INVENTORY_FROZEN_BEFORE {date}, also any edit of an imported document with parts dated on or before it; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. Lines: returnOf {transactionId} | null; on PUT, omitted keeps the stored link of the line at the same position with the same item. The record's lines carry returnOf and it has inventoryLines.",
+        "description": "imports-historical-edit-v1: a transaction a history import posted (source import_historical) takes a header-only edit: the body sends it back as GET reads it (same date, contact, posting header fields and form lines; a line description left out = none) and only header fields (memo, number or reference, message, notes, layout, print-later) and tags (reporting only: line tagId and header tagIds are written) are written; its line amounts, tax rows, totals and applications stay as imported. Any other edit is 409 IMPORT_HISTORICAL_LOCKED {transactionId, changed[]} (409 INVENTORY_FROZEN_BEFORE {date} for one with inventory parts inside the freeze date); void and delete are unchanged. Response {creditMemo: CreditMemoRecord, warnings}. Lines as invoice lines (itemId or accountId, quantity, unitPrice (at most 4 places), discountPercent, isTaxable, taxRate, tagId, serviceDate); billable-cost fields are 400 VALIDATION_ERROR. Line = round2(qty x rate) half away from zero; tax once per rate (P20). Posting: Dr each income line, Dr Sales Tax Payable the tax, Cr A/R the total. expectedUpdatedAt: mismatch 409 STALE. The closing date meets the old date, the new date and every live refund's date. 409 CREDIT_IN_USE {inUse} when the new total is below what is applied and refunded, or the client changes while an application or refund is live; 400 SOURCE_DATE_AFTER_USE {firstUsed} when the new date is after its first later use; 400 CREDIT_MEMO_TOTAL_NOT_POSITIVE. Live applications are kept; a non-empty applications list is 400 VALIDATION_ERROR on PUT (apply with /apply, take off with /unapply). A change dated on or before the closing date needs closingPassword (or a staff overrideConfirmed): without it 423 CLOSED_PERIOD; a wrong password 403; too many tries 429. Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; returnOf naming a sale from imported books (imports-historical-v1: it sold the item on its lines but moved no stock) is 409 INVENTORY_RETURN_IMPORTED {lineIndex, transactionId}: enter the return without returnOf; bulk recategorize of a document with a part line or a cogs/inventory_relief line is 409 INVENTORY_DOCUMENT; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; on or before the company's inventory freeze date (old or new date, imports-inventory-freeze-v1) 409 INVENTORY_FROZEN_BEFORE {date}, also any edit of an imported document with parts dated on or before it; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. Lines: returnOf {transactionId} | null; on PUT, omitted keeps the stored link of the line at the same position with the same item. The record's lines carry returnOf and it has inventoryLines.",
         "operationId": "put_api_v1_credit_memos_by_id",
         "parameters": [
           {
@@ -49595,7 +49796,7 @@
     },
     "/api/v1/invoices/{id}": {
       "get": {
-        "description": "Response {invoice}: the transaction with its lines (serviceDate, itemId, taxRate, taxAmount, accountSystemTag: the systemTag of the line account, so accounts_receivable and sales_tax_payable mark the engine own A/R and tax lines), poNumber, customerMessage, hideZeroLines, tagIds and sendHistory [{id, method: printed|email|pdf, recipients, sentAt, userId}] oldest first (kept across edits). An invoice of another company is 404; another transaction type is 400.",
+        "description": "source (imports-historical-edit-v1): where the transaction came from, null when entered; import_historical = a history import, which takes header-only edits (409 IMPORT_HISTORICAL_LOCKED otherwise). Response {invoice}: the transaction with its lines (serviceDate, itemId, taxRate, taxAmount, accountSystemTag: the systemTag of the line account, so accounts_receivable and sales_tax_payable mark the engine own A/R and tax lines), poNumber, customerMessage, hideZeroLines, tagIds and sendHistory [{id, method: printed|email|pdf, recipients, sentAt, userId}] oldest first (kept across edits). An invoice of another company is 404; another transaction type is 400.",
         "operationId": "get_api_v1_invoices_by_id",
         "parameters": [
           {
@@ -49609,6 +49810,142 @@
           }
         ],
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "invoice": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "salesTaxRows": {
+                          "description": "the tax the document posted, one row per tax item or agency",
+                          "items": {
+                            "additionalProperties": true,
+                            "properties": {
+                              "agencyContactId": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "agencyId": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "agencyName": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "base": {
+                                "type": "string"
+                              },
+                              "rate": {
+                                "description": "6 decimals",
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "salesTaxId": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "tax": {
+                                "description": "the tax posted, 4 decimals",
+                                "type": "string"
+                              },
+                              "taxCodeId": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "taxItemId": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "taxItemName": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "salesTaxId",
+                              "taxItemId",
+                              "taxItemName",
+                              "agencyId",
+                              "agencyContactId",
+                              "agencyName",
+                              "rate",
+                              "base",
+                              "tax",
+                              "taxCodeId"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "source": {
+                          "description": "where the transaction came from: import_historical for a history import, null when entered here",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "source",
+                        "salesTaxRows"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "invoice"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
           "default": {
             "description": "Response not yet documented in this specification."
           }
@@ -49630,7 +49967,7 @@
         "x-mcp-step": "none"
       },
       "put": {
-        "description": "Response 200 {invoice, warnings} as committed (its updatedAt is the next expectedUpdatedAt). expectedUpdatedAt (invoice-edit-v1): mismatch 409 STALE (details.updatedAt), nothing changes. A void or paid invoice is 400; one of another company 404. Terms: an omitted paymentTerms keeps the invoice's; the due date is recomputed when the date or the terms change (unless dueDate is sent), else kept. Omitted poNumber, customerMessage, hideZeroLines, internalNotes, tagIds and printLater keep their values. A finance-charge invoice (finance-charges-v1) keeps its client: a contactId change is 409 FINANCE_CHARGE_CLIENT_CHANGE (\"Void it and assess again for the right client\"); amount and date edits are allowed. Any other invoice with a live payment or credit applied keeps its client too: 409 INVOICE_HAS_PAYMENTS {payments, credits} (invoice-client-guard-v1); unapply first. An edit down to exactly the amount paid makes the invoice paid. Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; returnOf naming a sale from imported books (imports-historical-v1: it sold the item on its lines but moved no stock) is 409 INVENTORY_RETURN_IMPORTED {lineIndex, transactionId}: enter the return without returnOf; bulk recategorize of a document with a part line or a cogs/inventory_relief line is 409 INVENTORY_DOCUMENT; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; on or before the company's inventory freeze date (old or new date, imports-inventory-freeze-v1) 409 INVENTORY_FROZEN_BEFORE {date}, also any edit of an imported document with parts dated on or before it; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. An invoice dated on or before the closing date (for an edit, the old or the new date) needs closingPassword (or a staff overrideConfirmed): 423 TB_PERIOD_LOCKED, 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT; an allowed one writes a closing_date_override audit row (invoice-edit-v1). Money (sales-cents-v1): each line amount is round2(quantity x unitPrice), half away from zero (quantity and unitPrice: decimal strings, at most 4 places, either may be negative); tax is round2(taxable base x rate) once per rate, allocated to the taxable lines by largest remainder so line taxAmounts sum to the tax; on a document whose subtotal is above 0.00 a rate whose taxable base is below 0.00 taxes 0.00 (its lines tax 0.00; the negative lines still lower the total; Q-P20ag), while a document whose subtotal is 0.00 or less (a return) reverses its tax (Q-P20aj). a taxable line without taxRate takes the request company's default rate; rates are rounded to 4 places. Totals and amounts are stored at 4 places, exact to the cent. Golden cases: packages/shared/fixtures/invoice-golden.json. Lines (invoice-fields-v1): itemId (an item of the company) supplies the income account when accountId is omitted and the taxable flag when isTaxable is omitted; serviceDate YYYY-MM-DD. Header: poNumber, customerMessage (printed; memo stays internal), tagIds (header tags), hideZeroLines. Terms (invoice-terms-v1): paymentTerms is a code from GET /payment-terms (custom takes termsDays), omitted the client's default, else the company's; dueDate sent wins (stored as overridden), else computed. A customer, item or tag of another company is 400 VALIDATION_ERROR. Pricing (invoice-pricing-v1, item-kinds-sales-v1, price-levels-v1): quantity omitted is 1; unitPrice omitted takes the client's price level (a fixed level price for the item, else round2(item price x (1 + level percent / 100)) half away from zero), else the item's price, else 400 VALIDATION_ERROR. A discount item's line is -round2(group x discountPercent / 100) (discountPercent sent, else the item's) or -|unitPrice| (sent, else the item's amount), where the group is the signed sum of the lines since the last subtotal line (a discount right under a subtotal takes that subtotal's lines; stacked discounts under it compound); a percent of a group at or below 0.00 is 0.00; sending both is 400. Discounts are taxable unless isTaxable is false: a taxable discount reduces the taxable base. A subtotal item's line shows the sum of the lines since the previous subtotal, is not part of the totals, is never taxed and posts $0. Lines read back with discountPercent and unitPriceSource (input | item | price_level | price_level_percent | none). On PUT a line without unitPrice is priced again: send the stored unitPrice to keep it. A PUT on an invoice with discount or subtotal lines that sends no itemId on any line is 409 INVOICE_LINES_MISSING and nothing changes (a client that does not know items would drop them): send every non-A/R, non-tax line back, a discount as {itemId, discountPercent} or {itemId, unitPrice}, a subtotal as {itemId}. pricingLinesComplete: true (PUT, invoice-pricing-lines-v1) says the lines sent are every line the invoice keeps, so a discount or subtotal left out was removed on purpose and the check is skipped. Golden cases: packages/shared/fixtures/invoice-golden.json pricingCases. Billable costs (billable-costs-v1, U-128): a line {billableSourceLineId (GET /billable-costs sourceLineId), accountId (required: the income account the cost credits), markupPercent? (a percent, \"10\" = 10 %, 0-1000)} bills that cost whole, once, to its own customer (the invoice contactId); itemId, quantity and unitPrice come from the cost (400 BILLABLE_FIELDS_READONLY). costAmount = round2(cost), markupAmount = round2(costAmount x markupPercent / 100), none on a negative cost; amount = cost + markup, one visible line, rate = amount / quantity (unitPriceSource billable_cost); isTaxable defaults to true. Journal: a billable_cost line on accountId and, when the markup is not 0, a billable_markup line on the company billableMarkupAccountId (400 MARKUP_ACCOUNT_REQUIRED without one; kept on edit). PUT must re-send every cost the invoice bills or name it in releaseBillableSourceLineIds (409 BILLABLE_LINES_MISSING {sourceLineIds}); a void or delete through any route releases them. Errors: 409 BILLABLE_ALREADY_BILLED (details.conflicts [{sourceLineId, invoiceId?, invoiceNumber?}], named only within the company), 409 BILLABLE_COST_UNAVAILABLE (stale id, not billable, source void / deleted / of another company: reload), 400 BILLABLE_CONTACT_MISMATCH, 400 BILLABLE_DUPLICATE_LINE, 400 BILLABLE_INCOME_ACCOUNT_REQUIRED, 409 INVOICE_TOTAL_BELOW_PAID (an edit below the amount paid), 409 RETRY (deadlock: retry). GET returns billableCosts [{sourceLineId, sourceTransactionId, sourceTxnType, sourceNumber, costAmount, markupPercent, markupAmount, amount, displayRate, quantity, incomeAccountId, markupAccountId, costLineId, markupLineId, billed}]; lines carry lineRole and billableSourceLineId. Golden: invoice-golden.json billableCases.",
+        "description": "imports-historical-edit-v1: a transaction a history import posted (source import_historical) takes a header-only edit: the body sends it back as GET reads it (same date, contact, posting header fields and form lines; a line description left out = none) and only header fields (memo, number or reference, message, notes, layout, print-later) and tags (reporting only: line tagId and header tagIds are written) are written; its line amounts, tax rows, totals and applications stay as imported. Any other edit is 409 IMPORT_HISTORICAL_LOCKED {transactionId, changed[]} (409 INVENTORY_FROZEN_BEFORE {date} for one with inventory parts inside the freeze date); void and delete are unchanged. Response 200 {invoice, warnings} as committed (its updatedAt is the next expectedUpdatedAt). expectedUpdatedAt (invoice-edit-v1): mismatch 409 STALE (details.updatedAt), nothing changes. A void or paid invoice is 400; one of another company 404. Terms: an omitted paymentTerms keeps the invoice's; the due date is recomputed when the date or the terms change (unless dueDate is sent), else kept. Omitted poNumber, customerMessage, hideZeroLines, internalNotes, tagIds and printLater keep their values. A finance-charge invoice (finance-charges-v1) keeps its client: a contactId change is 409 FINANCE_CHARGE_CLIENT_CHANGE (\"Void it and assess again for the right client\"); amount and date edits are allowed. Any other invoice with a live payment or credit applied keeps its client too: 409 INVOICE_HAS_PAYMENTS {payments, credits} (invoice-client-guard-v1); unapply first. An edit down to exactly the amount paid makes the invoice paid. Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; returnOf naming a sale from imported books (imports-historical-v1: it sold the item on its lines but moved no stock) is 409 INVENTORY_RETURN_IMPORTED {lineIndex, transactionId}: enter the return without returnOf; bulk recategorize of a document with a part line or a cogs/inventory_relief line is 409 INVENTORY_DOCUMENT; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; on or before the company's inventory freeze date (old or new date, imports-inventory-freeze-v1) 409 INVENTORY_FROZEN_BEFORE {date}, also any edit of an imported document with parts dated on or before it; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. An invoice dated on or before the closing date (for an edit, the old or the new date) needs closingPassword (or a staff overrideConfirmed): 423 TB_PERIOD_LOCKED, 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT; an allowed one writes a closing_date_override audit row (invoice-edit-v1). Money (sales-cents-v1): each line amount is round2(quantity x unitPrice), half away from zero (quantity and unitPrice: decimal strings, at most 4 places, either may be negative); tax is round2(taxable base x rate) once per rate, allocated to the taxable lines by largest remainder so line taxAmounts sum to the tax; on a document whose subtotal is above 0.00 a rate whose taxable base is below 0.00 taxes 0.00 (its lines tax 0.00; the negative lines still lower the total; Q-P20ag), while a document whose subtotal is 0.00 or less (a return) reverses its tax (Q-P20aj). a taxable line without taxRate takes the request company's default rate; rates are rounded to 4 places. Totals and amounts are stored at 4 places, exact to the cent. Golden cases: packages/shared/fixtures/invoice-golden.json. Lines (invoice-fields-v1): itemId (an item of the company) supplies the income account when accountId is omitted and the taxable flag when isTaxable is omitted; serviceDate YYYY-MM-DD. Header: poNumber, customerMessage (printed; memo stays internal), tagIds (header tags), hideZeroLines. Terms (invoice-terms-v1): paymentTerms is a code from GET /payment-terms (custom takes termsDays), omitted the client's default, else the company's; dueDate sent wins (stored as overridden), else computed. A customer, item or tag of another company is 400 VALIDATION_ERROR. Pricing (invoice-pricing-v1, item-kinds-sales-v1, price-levels-v1): quantity omitted is 1; unitPrice omitted takes the client's price level (a fixed level price for the item, else round2(item price x (1 + level percent / 100)) half away from zero), else the item's price, else 400 VALIDATION_ERROR. A discount item's line is -round2(group x discountPercent / 100) (discountPercent sent, else the item's) or -|unitPrice| (sent, else the item's amount), where the group is the signed sum of the lines since the last subtotal line (a discount right under a subtotal takes that subtotal's lines; stacked discounts under it compound); a percent of a group at or below 0.00 is 0.00; sending both is 400. Discounts are taxable unless isTaxable is false: a taxable discount reduces the taxable base. A subtotal item's line shows the sum of the lines since the previous subtotal, is not part of the totals, is never taxed and posts $0. Lines read back with discountPercent and unitPriceSource (input | item | price_level | price_level_percent | none). On PUT a line without unitPrice is priced again: send the stored unitPrice to keep it. A PUT on an invoice with discount or subtotal lines that sends no itemId on any line is 409 INVOICE_LINES_MISSING and nothing changes (a client that does not know items would drop them): send every non-A/R, non-tax line back, a discount as {itemId, discountPercent} or {itemId, unitPrice}, a subtotal as {itemId}. pricingLinesComplete: true (PUT, invoice-pricing-lines-v1) says the lines sent are every line the invoice keeps, so a discount or subtotal left out was removed on purpose and the check is skipped. Golden cases: packages/shared/fixtures/invoice-golden.json pricingCases. Billable costs (billable-costs-v1, U-128): a line {billableSourceLineId (GET /billable-costs sourceLineId), accountId (required: the income account the cost credits), markupPercent? (a percent, \"10\" = 10 %, 0-1000)} bills that cost whole, once, to its own customer (the invoice contactId); itemId, quantity and unitPrice come from the cost (400 BILLABLE_FIELDS_READONLY). costAmount = round2(cost), markupAmount = round2(costAmount x markupPercent / 100), none on a negative cost; amount = cost + markup, one visible line, rate = amount / quantity (unitPriceSource billable_cost); isTaxable defaults to true. Journal: a billable_cost line on accountId and, when the markup is not 0, a billable_markup line on the company billableMarkupAccountId (400 MARKUP_ACCOUNT_REQUIRED without one; kept on edit). PUT must re-send every cost the invoice bills or name it in releaseBillableSourceLineIds (409 BILLABLE_LINES_MISSING {sourceLineIds}); a void or delete through any route releases them. Errors: 409 BILLABLE_ALREADY_BILLED (details.conflicts [{sourceLineId, invoiceId?, invoiceNumber?}], named only within the company), 409 BILLABLE_COST_UNAVAILABLE (stale id, not billable, source void / deleted / of another company: reload), 400 BILLABLE_CONTACT_MISMATCH, 400 BILLABLE_DUPLICATE_LINE, 400 BILLABLE_INCOME_ACCOUNT_REQUIRED, 409 INVOICE_TOTAL_BELOW_PAID (an edit below the amount paid), 409 RETRY (deadlock: retry). GET returns billableCosts [{sourceLineId, sourceTransactionId, sourceTxnType, sourceNumber, costAmount, markupPercent, markupAmount, amount, displayRate, quantity, incomeAccountId, markupAccountId, costLineId, markupLineId, billed}]; lines carry lineRole and billableSourceLineId. Golden: invoice-golden.json billableCases.",
         "operationId": "put_api_v1_invoices_by_id",
         "parameters": [
           {
@@ -59987,7 +60324,7 @@
     },
     "/api/v1/payments/{id}": {
       "get": {
-        "description": "Response {payment: PaymentRecord}. A payment of another company is 404. PaymentRecord: {id, txnType, txnNumber, customerId, date, amount, depositTo, paymentMethod, refNo, memo, updatedAt, status (posted | void), depositedIn? {depositId, date}, bounce? {returnId, date}, applications: [{invoiceId, invoiceNumber, amount, discount, writeOff, appliedDate, appliedLater, appliedInTxnId, voided, reversed}] (every row, live and set aside; its credit applied later carries that date, appliedLater true and, when applied inside another payment, that payment's id), creditApplications: [{sourcePaymentId, invoiceId, invoiceNumber, amount, fromDeposit}] (the live credits applied inside this payment; send them back on PUT to keep them), writeOffAccountId, discountAccountId (the accounts its live write-offs and discounts went to, or null), depositTo (null when it received no money), unappliedRemaining (amount - live applications - live refunds; 0.00 when void or bounced), holdsDeposit, depositRemaining}; money as 2-place strings.",
+        "description": "source (imports-historical-edit-v1): where the transaction came from, null when entered; import_historical = a history import, which takes header-only edits (409 IMPORT_HISTORICAL_LOCKED otherwise). Response {payment: PaymentRecord}. A payment of another company is 404. PaymentRecord: {id, txnType, txnNumber, customerId, date, amount, depositTo, paymentMethod, refNo, memo, updatedAt, status (posted | void), depositedIn? {depositId, date}, bounce? {returnId, date}, applications: [{invoiceId, invoiceNumber, amount, discount, writeOff, appliedDate, appliedLater, appliedInTxnId, voided, reversed}] (every row, live and set aside; its credit applied later carries that date, appliedLater true and, when applied inside another payment, that payment's id), creditApplications: [{sourcePaymentId, invoiceId, invoiceNumber, amount, fromDeposit}] (the live credits applied inside this payment; send them back on PUT to keep them), writeOffAccountId, discountAccountId (the accounts its live write-offs and discounts went to, or null), depositTo (null when it received no money), unappliedRemaining (amount - live applications - live refunds; 0.00 when void or bounced), holdsDeposit, depositRemaining}; money as 2-place strings.",
         "operationId": "get_api_v1_payments_by_id",
         "parameters": [
           {
@@ -60001,6 +60338,38 @@
           }
         ],
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "payment": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "source": {
+                          "description": "where the transaction came from: import_historical for a history import, null when entered here",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "source"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "payment"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
           "default": {
             "description": "Response not yet documented in this specification."
           }
@@ -60022,7 +60391,7 @@
         "x-mcp-step": "none"
       },
       "put": {
-        "description": "Response {payment: PaymentRecord}. One database transaction: the closing date is checked for the old and the new date, the old applications are set aside and their invoices restored, the header and lines rewritten, the new applications validated and written. expectedBalanceDue is the invoice's balance with this payment's own share added back (POST /payments/preview with editingPaymentId returns it). expectedUpdatedAt: mismatch 409 STALE. A deposited payment takes memo and refNo only (still checked against the closing date): any other change is 409 TXN_DEPOSITED {depositIds}. A bounced payment is 409 PAYMENT_BOUNCED. 409 STALE also when the payment was deposited or changed while this waited for its locks. A body equal to the saved payment but for memo and refNo (applications with their amounts, discounts, write-offs and accounts, and creditApplications as PaymentRecord.creditApplications lists them) changes only the header: nothing is set aside and no invoice reopens. Leaving out a credit applied inside it gives it back to its source. 409 CREDIT_IN_USE also for another customerId while any of its credit is applied elsewhere or refunded. 400 NO_MONEY_RECEIVED for a 0.00 payment. Amounts are decimal strings in whole cents (at most 2 places; trailing zeros to 4 places accepted), compared exactly with no tolerance (Q-P21g): more places is 400 VALIDATION_ERROR. An invoice takes at most its cent balance, round2(balance_due) half away from zero; a legacy sub-cent residue is never posted (Q-P21t). applications[].expectedBalanceDue (optional) is the invoice's balanceDueExact as read, echoed unchanged: a different stored balance is 409 INVOICE_BALANCE_CHANGED {invoiceId, balanceDue, balanceDueExact} and nothing posts. 400 AMOUNT_REQUIRED (amount 0); 400 APPLICATIONS_EXCEED_AMOUNT (the applications add up to more than the amount; less is fine, the rest stays an A/R credit); 400 OVERAPPLIED {invoiceId, balanceDue} (more than the cent balance; a paid or void invoice takes 0.00); 400 INVOICE_NOT_FOR_CUSTOMER {invoiceId}; 400 DEPOSIT_ACCOUNT_INVALID (not an asset of this company, or A/R or Customer Deposits); 400 TOO_MANY_APPLICATIONS (more than 1,000); 404 for a customer or invoice of another company. payment-settle-v1 / payment-discounts-v1: applications may be empty (the whole amount stays a credit); applications[].writeOffAmount and .discountAmount settle more of the invoice (cash + discount + write-off + credits <= the cent balance, else OVERAPPLIED); amount may be 0.00 only with a write-off or discount (then no deposit line). Posting: Dr depositTo amount, Dr writeOffAccountId (default the company setting writeOffAccountId) the write-offs, Dr discountAccountId (default salesDiscountAccountId) the discounts, Cr A/R the sum. 400 WRITE_OFF_ACCOUNT_REQUIRED / WRITE_OFF_ACCOUNT_INVALID, DISCOUNT_ACCOUNT_REQUIRED / DISCOUNT_ACCOUNT_INVALID (A/R, A/P, Payments Clearing, Customer Deposits, depositTo, inactive, another company). creditApplications [{sourcePaymentId, invoiceId, amount, expectedBalanceDue?}] apply existing credits of the same client in the same transaction (no GL effect; the source is locked): over its remaining 409 CREDIT_NOT_AVAILABLE {sourcePaymentId, remaining}; a bounced source 409 PAYMENT_BOUNCED; another client 400 CREDIT_NOT_FOR_CUSTOMER. customer-deposits-v1: holdAsDeposit true holds the whole amount as a customer deposit (Dr depositTo, Cr the Customer Deposits liability, created on first use); applications or credits with it are 400 DEPOSIT_WITH_APPLICATIONS. A held deposit as a creditApplications source draws on it: one customer payment per deposit inside this one (Dr Customer Deposits, Cr A/R, fromDepositId, source_txn_id = this payment), voided with it; over its remaining 409 DEPOSIT_NOT_AVAILABLE. bankFeedItemId (feed-customer-payments-v1): the pending bank-feed line this payment is, matched in the same transaction; depositTo must be its bank account and amount exactly its amount (400 FEED_ITEM_MISMATCH); not pending 409 FEED_ITEM_NOT_PENDING; still flagged as a possible duplicate 409 FEED_ITEM_POSSIBLE_DUPLICATE {id, possibleDuplicateOf} (feed-guards-v1; keep or remove it first with POST /banking/feed/:id/duplicate). sales-tax-ssuta-v1 (U-153): while the company setting salesTaxSsuta is on, a discount D and a write-off W carry their share of the invoice's sales tax (d, w: the running total over cash + discount + write-off, split by largest remainder): Dr Sales Tax Payable d + w, the discount line D - d, the write-off line W - w; the shares are stored with the application (discount and bad-debt tax rows) and a bounce gives back exactly those. Off (the default): as before. 409 WRITE_OFF_RECOVERED on PUT, void and bounce while a write-off of the payment is recovered (U-154). A change dated on or before the closing date needs closingPassword (or a staff overrideConfirmed): 423 TB_PERIOD_LOCKED, 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT.",
+        "description": "imports-historical-edit-v1: a transaction a history import posted (source import_historical) takes a header-only edit: the body sends it back as GET reads it (same date, contact, posting header fields and form lines; a line description left out = none) and only header fields (memo, number or reference, message, notes, layout, print-later) and tags (reporting only: line tagId and header tagIds are written) are written; its line amounts, tax rows, totals and applications stay as imported. Any other edit is 409 IMPORT_HISTORICAL_LOCKED {transactionId, changed[]} (409 INVENTORY_FROZEN_BEFORE {date} for one with inventory parts inside the freeze date); void and delete are unchanged. Response {payment: PaymentRecord}. One database transaction: the closing date is checked for the old and the new date, the old applications are set aside and their invoices restored, the header and lines rewritten, the new applications validated and written. expectedBalanceDue is the invoice's balance with this payment's own share added back (POST /payments/preview with editingPaymentId returns it). expectedUpdatedAt: mismatch 409 STALE. A deposited payment takes memo and refNo only (still checked against the closing date): any other change is 409 TXN_DEPOSITED {depositIds}. A bounced payment is 409 PAYMENT_BOUNCED. 409 STALE also when the payment was deposited or changed while this waited for its locks. A body equal to the saved payment but for memo and refNo (applications with their amounts, discounts, write-offs and accounts, and creditApplications as PaymentRecord.creditApplications lists them) changes only the header: nothing is set aside and no invoice reopens. Leaving out a credit applied inside it gives it back to its source. 409 CREDIT_IN_USE also for another customerId while any of its credit is applied elsewhere or refunded. 400 NO_MONEY_RECEIVED for a 0.00 payment. Amounts are decimal strings in whole cents (at most 2 places; trailing zeros to 4 places accepted), compared exactly with no tolerance (Q-P21g): more places is 400 VALIDATION_ERROR. An invoice takes at most its cent balance, round2(balance_due) half away from zero; a legacy sub-cent residue is never posted (Q-P21t). applications[].expectedBalanceDue (optional) is the invoice's balanceDueExact as read, echoed unchanged: a different stored balance is 409 INVOICE_BALANCE_CHANGED {invoiceId, balanceDue, balanceDueExact} and nothing posts. 400 AMOUNT_REQUIRED (amount 0); 400 APPLICATIONS_EXCEED_AMOUNT (the applications add up to more than the amount; less is fine, the rest stays an A/R credit); 400 OVERAPPLIED {invoiceId, balanceDue} (more than the cent balance; a paid or void invoice takes 0.00); 400 INVOICE_NOT_FOR_CUSTOMER {invoiceId}; 400 DEPOSIT_ACCOUNT_INVALID (not an asset of this company, or A/R or Customer Deposits); 400 TOO_MANY_APPLICATIONS (more than 1,000); 404 for a customer or invoice of another company. payment-settle-v1 / payment-discounts-v1: applications may be empty (the whole amount stays a credit); applications[].writeOffAmount and .discountAmount settle more of the invoice (cash + discount + write-off + credits <= the cent balance, else OVERAPPLIED); amount may be 0.00 only with a write-off or discount (then no deposit line). Posting: Dr depositTo amount, Dr writeOffAccountId (default the company setting writeOffAccountId) the write-offs, Dr discountAccountId (default salesDiscountAccountId) the discounts, Cr A/R the sum. 400 WRITE_OFF_ACCOUNT_REQUIRED / WRITE_OFF_ACCOUNT_INVALID, DISCOUNT_ACCOUNT_REQUIRED / DISCOUNT_ACCOUNT_INVALID (A/R, A/P, Payments Clearing, Customer Deposits, depositTo, inactive, another company). creditApplications [{sourcePaymentId, invoiceId, amount, expectedBalanceDue?}] apply existing credits of the same client in the same transaction (no GL effect; the source is locked): over its remaining 409 CREDIT_NOT_AVAILABLE {sourcePaymentId, remaining}; a bounced source 409 PAYMENT_BOUNCED; another client 400 CREDIT_NOT_FOR_CUSTOMER. customer-deposits-v1: holdAsDeposit true holds the whole amount as a customer deposit (Dr depositTo, Cr the Customer Deposits liability, created on first use); applications or credits with it are 400 DEPOSIT_WITH_APPLICATIONS. A held deposit as a creditApplications source draws on it: one customer payment per deposit inside this one (Dr Customer Deposits, Cr A/R, fromDepositId, source_txn_id = this payment), voided with it; over its remaining 409 DEPOSIT_NOT_AVAILABLE. bankFeedItemId (feed-customer-payments-v1): the pending bank-feed line this payment is, matched in the same transaction; depositTo must be its bank account and amount exactly its amount (400 FEED_ITEM_MISMATCH); not pending 409 FEED_ITEM_NOT_PENDING; still flagged as a possible duplicate 409 FEED_ITEM_POSSIBLE_DUPLICATE {id, possibleDuplicateOf} (feed-guards-v1; keep or remove it first with POST /banking/feed/:id/duplicate). sales-tax-ssuta-v1 (U-153): while the company setting salesTaxSsuta is on, a discount D and a write-off W carry their share of the invoice's sales tax (d, w: the running total over cash + discount + write-off, split by largest remainder): Dr Sales Tax Payable d + w, the discount line D - d, the write-off line W - w; the shares are stored with the application (discount and bad-debt tax rows) and a bounce gives back exactly those. Off (the default): as before. 409 WRITE_OFF_RECOVERED on PUT, void and bounce while a write-off of the payment is recovered (U-154). A change dated on or before the closing date needs closingPassword (or a staff overrideConfirmed): 423 TB_PERIOD_LOCKED, 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT.",
         "operationId": "put_api_v1_payments_by_id",
         "parameters": [
           {
@@ -84003,7 +84372,7 @@
     },
     "/api/v1/sales-receipts/{id}": {
       "get": {
-        "description": "Response {salesReceipt: SalesReceiptRecord}. Another company's receipt is 404. SalesReceiptRecord: {id, number, date, customerId, depositToAccountId, paymentMethod, refNo, lines, totals: {subtotal, taxTotal, total}, memo, customerMessage, hideZeroLines, layoutId, printLater, updatedAt, status, deposited, sendHistory: [{id, method: printed|email|pdf, recipients, sentAt, userId}] (oldest first; sales-doc-email-v1)}.",
+        "description": "source (imports-historical-edit-v1): where the transaction came from, null when entered; import_historical = a history import, which takes header-only edits (409 IMPORT_HISTORICAL_LOCKED otherwise). Response {salesReceipt: SalesReceiptRecord}. Another company's receipt is 404. SalesReceiptRecord: {id, number, date, customerId, depositToAccountId, paymentMethod, refNo, lines, totals: {subtotal, taxTotal, total}, memo, customerMessage, hideZeroLines, layoutId, printLater, updatedAt, status, deposited, sendHistory: [{id, method: printed|email|pdf, recipients, sentAt, userId}] (oldest first; sales-doc-email-v1)}.",
         "operationId": "get_api_v1_sales_receipts_by_id",
         "parameters": [
           {
@@ -84017,6 +84386,142 @@
           }
         ],
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "salesReceipt": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "salesTaxRows": {
+                          "description": "the tax the document posted, one row per tax item or agency",
+                          "items": {
+                            "additionalProperties": true,
+                            "properties": {
+                              "agencyContactId": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "agencyId": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "agencyName": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "base": {
+                                "type": "string"
+                              },
+                              "rate": {
+                                "description": "6 decimals",
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "salesTaxId": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "tax": {
+                                "description": "the tax posted, 4 decimals",
+                                "type": "string"
+                              },
+                              "taxCodeId": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "taxItemId": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "taxItemName": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "salesTaxId",
+                              "taxItemId",
+                              "taxItemName",
+                              "agencyId",
+                              "agencyContactId",
+                              "agencyName",
+                              "rate",
+                              "base",
+                              "tax",
+                              "taxCodeId"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "source": {
+                          "description": "where the transaction came from: import_historical for a history import, null when entered here",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "source",
+                        "salesTaxRows"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "salesReceipt"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
           "default": {
             "description": "Response not yet documented in this specification."
           }
@@ -84038,7 +84543,7 @@
         "x-mcp-step": "none"
       },
       "put": {
-        "description": "Response {salesReceipt: SalesReceiptRecord, warnings}. Lines as invoice lines (itemId or accountId, quantity, unitPrice, discountPercent, isTaxable, taxRate, tagId, serviceDate); billable-cost fields are 400 VALIDATION_ERROR. Posting: Dr depositToAccountId (default Payments Clearing) the total, Cr each income line, Cr Sales Tax Payable the tax. A total below 0.00 (a return with money back) to Payments Clearing is 400 NEGATIVE_RECEIPT_NEEDS_BANK; a deposit account that is not an asset of this company (or is A/R / Customer Deposits) is 400 DEPOSIT_ACCOUNT_INVALID. expectedUpdatedAt: mismatch 409 STALE; the closing date meets the old and the new date; a receipt in a deposit can't change its deposit account or amount (409 TXN_DEPOSITED). depositToAccountId omitted keeps the current one. A change dated on or before the closing date needs closingPassword (or a staff overrideConfirmed): without it 423 CLOSED_PERIOD; a wrong password 403; too many tries 429. Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; returnOf naming a sale from imported books (imports-historical-v1: it sold the item on its lines but moved no stock) is 409 INVENTORY_RETURN_IMPORTED {lineIndex, transactionId}: enter the return without returnOf; bulk recategorize of a document with a part line or a cogs/inventory_relief line is 409 INVENTORY_DOCUMENT; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; on or before the company's inventory freeze date (old or new date, imports-inventory-freeze-v1) 409 INVENTORY_FROZEN_BEFORE {date}, also any edit of an imported document with parts dated on or before it; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. The record has inventoryLines.",
+        "description": "imports-historical-edit-v1: a transaction a history import posted (source import_historical) takes a header-only edit: the body sends it back as GET reads it (same date, contact, posting header fields and form lines; a line description left out = none) and only header fields (memo, number or reference, message, notes, layout, print-later) and tags (reporting only: line tagId and header tagIds are written) are written; its line amounts, tax rows, totals and applications stay as imported. Any other edit is 409 IMPORT_HISTORICAL_LOCKED {transactionId, changed[]} (409 INVENTORY_FROZEN_BEFORE {date} for one with inventory parts inside the freeze date); void and delete are unchanged. Response {salesReceipt: SalesReceiptRecord, warnings}. Lines as invoice lines (itemId or accountId, quantity, unitPrice, discountPercent, isTaxable, taxRate, tagId, serviceDate); billable-cost fields are 400 VALIDATION_ERROR. Posting: Dr depositToAccountId (default Payments Clearing) the total, Cr each income line, Cr Sales Tax Payable the tax. A total below 0.00 (a return with money back) to Payments Clearing is 400 NEGATIVE_RECEIPT_NEEDS_BANK; a deposit account that is not an asset of this company (or is A/R / Customer Deposits) is 400 DEPOSIT_ACCOUNT_INVALID. expectedUpdatedAt: mismatch 409 STALE; the closing date meets the old and the new date; a receipt in a deposit can't change its deposit account or amount (409 TXN_DEPOSITED). depositToAccountId omitted keeps the current one. A change dated on or before the closing date needs closingPassword (or a staff overrideConfirmed): without it 423 CLOSED_PERIOD; a wrong password 403; too many tries 429. Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; returnOf naming a sale from imported books (imports-historical-v1: it sold the item on its lines but moved no stock) is 409 INVENTORY_RETURN_IMPORTED {lineIndex, transactionId}: enter the return without returnOf; bulk recategorize of a document with a part line or a cogs/inventory_relief line is 409 INVENTORY_DOCUMENT; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; on or before the company's inventory freeze date (old or new date, imports-inventory-freeze-v1) 409 INVENTORY_FROZEN_BEFORE {date}, also any edit of an imported document with parts dated on or before it; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. The record has inventoryLines.",
         "operationId": "put_api_v1_sales_receipts_by_id",
         "parameters": [
           {
@@ -112249,6 +112754,7 @@
         "x-stale": "stale(updatedAt)"
       },
       "get": {
+        "description": "Response {transaction}. source (imports-historical-edit-v1): where the transaction came from, null when entered; import_historical = a history import, which takes header-only edits (409 IMPORT_HISTORICAL_LOCKED otherwise).",
         "operationId": "get_api_v1_transactions_by_id",
         "parameters": [
           {
@@ -112256,11 +112762,44 @@
             "name": "id",
             "required": true,
             "schema": {
+              "format": "uuid",
               "type": "string"
             }
           }
         ],
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "transaction": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "source": {
+                          "description": "where the transaction came from: import_historical for a history import, null when entered here",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "source"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "transaction"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
           "default": {
             "description": "Response not yet documented in this specification."
           }
@@ -112273,6 +112812,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Get a transaction (journal entry, deposit, check, expense, transfer and any other kind) with its lines",
         "tags": [
           "transactions"
         ],
@@ -112281,7 +112821,7 @@
         "x-mcp-step": "none"
       },
       "put": {
-        "description": "Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; returnOf naming a sale from imported books (imports-historical-v1: it sold the item on its lines but moved no stock) is 409 INVENTORY_RETURN_IMPORTED {lineIndex, transactionId}: enter the return without returnOf; bulk recategorize of a document with a part line or a cogs/inventory_relief line is 409 INVENTORY_DOCUMENT; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; on or before the company's inventory freeze date (old or new date, imports-inventory-freeze-v1) 409 INVENTORY_FROZEN_BEFORE {date}, also any edit of an imported document with parts dated on or before it; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. Response 200 `{transaction}`; a deposit adds `clearingWouldGoNegative` (boolean). A deposit edit on a transaction that is not a deposit is 404. A journal entry edit: reverseOn omitted keeps the automatic reversal on its stored date (re-posted there when the edit changes it), null removes it, a date moves or creates it; replacing or removing a reversal changed since it was created is 409 REVERSAL_EDITED. ledger-guards-v1: a deposit edit that sends a linked line (payment or vendor refund) back without its sourceTransactionId while keeping an unlinked line on that account is 409 DEPOSIT_LINKS_DROPPED (details.sourceTransactionIds); an expense edit of a printed check that changes its printed face (amount, payee, memo line, bank account, date) is 409 CHECK_PRINTED (details.checkNumber, printedAt, changedFields), edit it with PUT /checks/:id; a check keeps its own header tags. A finance-charge invoice keeps its client: a contactId change is 409 FINANCE_CHARGE_CLIENT_CHANGE; another invoice with a live payment or credit applied: 409 INVOICE_HAS_PAYMENTS (invoice-client-guard-v1). An entry cleared in a completed reconciliation keeps its date and balance-sheet lines: a change to either is 409 RECONCILED_TRANSACTION (details.action update, field txnDate | lines, reconciliationId, statementDate; reconcile-qa-v1).",
+        "description": "imports-historical-edit-v1: a transaction a history import posted (source import_historical) takes a header-only edit: the body sends it back as GET reads it (same date, contact, posting header fields and form lines; a line description left out = none) and only header fields (memo, number or reference, message, notes, layout, print-later) and tags (reporting only: line tagId and header tagIds are written) are written; its line amounts, tax rows, totals and applications stay as imported. Any other edit is 409 IMPORT_HISTORICAL_LOCKED {transactionId, changed[]} (409 INVENTORY_FROZEN_BEFORE {date} for one with inventory parts inside the freeze date); void and delete are unchanged. Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; returnOf naming a sale from imported books (imports-historical-v1: it sold the item on its lines but moved no stock) is 409 INVENTORY_RETURN_IMPORTED {lineIndex, transactionId}: enter the return without returnOf; bulk recategorize of a document with a part line or a cogs/inventory_relief line is 409 INVENTORY_DOCUMENT; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; on or before the company's inventory freeze date (old or new date, imports-inventory-freeze-v1) 409 INVENTORY_FROZEN_BEFORE {date}, also any edit of an imported document with parts dated on or before it; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. Response 200 `{transaction}`; a deposit adds `clearingWouldGoNegative` (boolean). A deposit edit on a transaction that is not a deposit is 404. A journal entry edit: reverseOn omitted keeps the automatic reversal on its stored date (re-posted there when the edit changes it), null removes it, a date moves or creates it; replacing or removing a reversal changed since it was created is 409 REVERSAL_EDITED. ledger-guards-v1: a deposit edit that sends a linked line (payment or vendor refund) back without its sourceTransactionId while keeping an unlinked line on that account is 409 DEPOSIT_LINKS_DROPPED (details.sourceTransactionIds); an expense edit of a printed check that changes its printed face (amount, payee, memo line, bank account, date) is 409 CHECK_PRINTED (details.checkNumber, printedAt, changedFields), edit it with PUT /checks/:id; a check keeps its own header tags. A finance-charge invoice keeps its client: a contactId change is 409 FINANCE_CHARGE_CLIENT_CHANGE; another invoice with a live payment or credit applied: 409 INVOICE_HAS_PAYMENTS (invoice-client-guard-v1). An entry cleared in a completed reconciliation keeps its date and balance-sheet lines: a change to either is 409 RECONCILED_TRANSACTION (details.action update, field txnDate | lines, reconciliationId, statementDate; reconcile-qa-v1).",
         "operationId": "put_api_v1_transactions_by_id",
         "parameters": [
           {
@@ -114052,6 +114592,7 @@
     },
     "/api/v1/vendor-credits/{id}": {
       "get": {
+        "description": "source (imports-historical-edit-v1): where the transaction came from, null when entered; import_historical = a history import, which takes header-only edits (409 IMPORT_HISTORICAL_LOCKED otherwise).",
         "operationId": "get_api_v1_vendor_credits_by_id",
         "parameters": [
           {
@@ -114065,6 +114606,38 @@
           }
         ],
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "credit": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "source": {
+                          "description": "where the transaction came from: import_historical for a history import, null when entered here",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "source"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "credit"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
           "default": {
             "description": "Response not yet documented in this specification."
           }
@@ -114086,7 +114659,7 @@
         "x-mcp-step": "none"
       },
       "put": {
-        "description": "Response 200 {credit} as committed. Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; returnOf naming a sale from imported books (imports-historical-v1: it sold the item on its lines but moved no stock) is 409 INVENTORY_RETURN_IMPORTED {lineIndex, transactionId}: enter the return without returnOf; bulk recategorize of a document with a part line or a cogs/inventory_relief line is 409 INVENTORY_DOCUMENT; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; on or before the company's inventory freeze date (old or new date, imports-inventory-freeze-v1) 409 INVENTORY_FROZEN_BEFORE {date}, also any edit of an imported document with parts dated on or before it; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. A credit dated on or before the closing date (for an edit, the old or the new date) needs closingPassword (or a staff overrideConfirmed): 423 TB_PERIOD_LOCKED, 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT (ap-closing-v1). Lines take itemId, quantity, unitPrice, tagId and contactId as bill lines do (bill-lines-v1); isBillable may only be false or absent. Refused while a bill payment applies it or a deposit refunds it: 409 CREDIT_APPLIED (details.applications, details.refundDepositIds). expectedUpdatedAt: mismatch 409 STALE (details.updatedAt). The open balance is recomputed.",
+        "description": "imports-historical-edit-v1: a transaction a history import posted (source import_historical) takes a header-only edit: the body sends it back as GET reads it (same date, contact, posting header fields and form lines; a line description left out = none) and only header fields (memo, number or reference, message, notes, layout, print-later) and tags (reporting only: line tagId and header tagIds are written) are written; its line amounts, tax rows, totals and applications stay as imported. Any other edit is 409 IMPORT_HISTORICAL_LOCKED {transactionId, changed[]} (409 INVENTORY_FROZEN_BEFORE {date} for one with inventory parts inside the freeze date); void and delete are unchanged. Response 200 {credit} as committed. Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; returnOf naming a sale from imported books (imports-historical-v1: it sold the item on its lines but moved no stock) is 409 INVENTORY_RETURN_IMPORTED {lineIndex, transactionId}: enter the return without returnOf; bulk recategorize of a document with a part line or a cogs/inventory_relief line is 409 INVENTORY_DOCUMENT; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; on or before the company's inventory freeze date (old or new date, imports-inventory-freeze-v1) 409 INVENTORY_FROZEN_BEFORE {date}, also any edit of an imported document with parts dated on or before it; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. A credit dated on or before the closing date (for an edit, the old or the new date) needs closingPassword (or a staff overrideConfirmed): 423 TB_PERIOD_LOCKED, 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT (ap-closing-v1). Lines take itemId, quantity, unitPrice, tagId and contactId as bill lines do (bill-lines-v1); isBillable may only be false or absent. Refused while a bill payment applies it or a deposit refunds it: 409 CREDIT_APPLIED (details.applications, details.refundDepositIds). expectedUpdatedAt: mismatch 409 STALE (details.updatedAt). The open balance is recomputed.",
         "operationId": "put_api_v1_vendor_credits_by_id",
         "parameters": [
           {

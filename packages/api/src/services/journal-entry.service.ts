@@ -3,6 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import DecimalLib from 'decimal.js';
 import type { CreateJournalEntryInput } from '@kis-books/shared';
 import { db, type DbOrTx, type Tx } from '../db/index.js';
 import { transactionWithRetry } from '../db/transaction.js';
@@ -10,6 +11,9 @@ import { accounts, journalLines, transactions } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import * as ledger from './ledger.service.js';
 import { assertContactsInScope } from './line-contacts.service.js';
+import * as historicalEdit from './imports/historical-edit.js';
+
+const Decimal = DecimalLib.default || DecimalLib;
 
 const CONTROL_TAGS = ['accounts_receivable', 'accounts_payable'];
 
@@ -141,6 +145,33 @@ export async function updateJournalEntry(tenantId: string, txnId: string, input:
     const reversal = existing.txnType === 'journal_entry' && existing.status === 'posted'
       ? await ledger.findLiveReversal(tx, tenantId, txnId)
       : null;
+    // A history import's entry (imports-historical-edit-v1): header only. The
+    // request must send the entry back as GET reads it (date, basis, every
+    // line: account, debit, credit, description, and name and tag when sent)
+    // and set no reversal; then memo, number and the adjusting flag are
+    // written. Else 409 IMPORT_HISTORICAL_LOCKED {changed}.
+    if (historicalEdit.isHistorical(existing) && existing.status === 'posted') {
+      historicalEdit.checkStamp(existing);
+      const lineEdit = await historicalEdit.formLines(tx, tenantId, txnId, 'journal_entry', input.lines.map((l) => ({
+        accountId: l.accountId, amount: new Decimal(l.debit || '0').minus(l.credit || '0').toFixed(),
+        description: l.description, tagId: l.tagId, contactId: l.contactId, quantity: l.quantity, unitPrice: l.unitPrice,
+      })));
+      await historicalEdit.assertHeaderOnly(tx, tenantId, txnId, [
+        ...historicalEdit.headerChanges([
+          ['txnType', existing.txnType === 'journal_entry' ? undefined : 'journal_entry', existing.txnType, 'exact'],
+          ['txnDate', input.txnDate, existing.txnDate],
+          ['basis', input.basis, existing.basis ?? 'both'],
+          ['reverseOn', input.reverseOn ?? undefined, reversal?.txnDate ?? null],
+        ]),
+        ...lineEdit.changes,
+      ]);
+      await historicalEdit.applyHeaderEdit(tx, tenantId, existing, {
+        memo: input.memo || null,
+        ...(input.txnNumber !== undefined ? { txnNumber: input.txnNumber.trim() || null } : {}),
+        ...(input.isAdjusting !== undefined ? { isAdjusting: input.isAdjusting } : {}),
+      }, userId, { lineTags: lineEdit.lineTags });
+      return { ...await loadEntry(tx, tenantId, txnId), reversalTransactionId: reversal?.id ?? null, reverseOn: reversal?.txnDate ?? null };
+    }
     const targetReverseOn = input.reverseOn === undefined ? (reversal?.txnDate ?? null) : input.reverseOn;
     assertReverseOn(input.txnDate, targetReverseOn);
     const originalLines = reversal

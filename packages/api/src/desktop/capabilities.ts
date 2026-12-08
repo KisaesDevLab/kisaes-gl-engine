@@ -2390,4 +2390,35 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * Audited as tenant_delete in the workspace: ids, archive and row counts, never a name or an amount.
    */
   'tenant-delete-v1',
+  /**
+   * ClientLedger P35.1 QA F11 (no migration). A transaction a history import posted (source import_historical, U-276)
+   * keeps its posting. PUT /invoices/:id, /credit-memos/:id, /sales-receipts/:id, /bills/:id, /vendor-credits/:id,
+   * /payments/:id and /transactions/:id (journal_entry, deposit) take a header-only edit: the body sends the document
+   * back as its GET reads it (same date, contact, posting header fields: terms, due date, sales tax and no
+   * useCurrentRates, deposit-to account, payment amount and applications; the same form lines
+   * in order: account (or the same itemId with accountId left out), itemId, amount (bills, credits, deposits; debit and
+   * credit on an entry) or quantity (left out = 1) and unitPrice (a line stored without either: quantity 1 and
+   * unitPrice = its amount), description (left out = none), and tax code, taxable, taxRate, name, service date, unit
+   * and deposit source when sent; numbers compare as decimals). The form lines are every line but the head
+   * (A/R, A/P, deposit-to), Sales Tax Payable and derived (lineRole) lines. Then only header fields are written: memo,
+   * number or reference (txnNumber, vendorInvoiceNumber, refNo), customerMessage, poNumber, internalNotes,
+   * hideZeroLines, layoutId, printLater, paymentMethod (receipt), billReceived, isAdjusting, and tags: tags are
+   * reporting only, so line tagId and header tagIds that differ are written (left out: kept), also through
+   * POST /transactions/bulk-update setTagId and the tag routes. A paid invoice takes the edit too; expectedUpdatedAt
+   * is checked (409 STALE). Every journal line amount, tax
+   * row, cost of goods pair, total, balance, term and application stays as imported, nothing is recomputed (the
+   * closing date still applies, audited). Any other edit is 409 IMPORT_HISTORICAL_LOCKED {transactionId, changed[]}
+   * "This entry came from your QuickBooks history. You can change its memo and reference; to change amounts, void it
+   * and enter a new one." (409 INVENTORY_FROZEN_BEFORE {date} as before for a document with inventory parts inside the
+   * freeze date); every other edit path (checks, expenses, transfers, PUT /transactions/:id cash_sale) is 409 too;
+   * POST /transactions/bulk-update skips them with reason import_historical for a category, source-account or payee
+   * change. Void
+   * and delete are unchanged. Read-back: GET /invoices/:id, /credit-memos/:id and /sales-receipts/:id add
+   * salesTaxRows [{salesTaxId, taxItemId, taxItemName, agencyId, agencyContactId, agencyName, rate, base, tax, taxCodeId}] (the
+   * posted sale rows, 4 places; negative on a credit memo), and an imported document with no sales tax of its own
+   * whose rows all name one reports it as salesTax (its members' rates and tax). subtotal, taxAmount, total and
+   * balanceDue are the posted figures. Every GET /:id record (invoice, credit memo, sales receipt, payment, bill
+   * payment, bill, vendor credit, /transactions/:id) reports source (import_historical, else null).
+   */
+  'imports-historical-edit-v1',
 ];

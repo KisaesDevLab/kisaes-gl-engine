@@ -867,6 +867,23 @@ describe('inventory freeze date and opening stock as given (U-311, imports-inven
     await expect(updateBill(c.tenantId, id('BILLP'), {
       contactId: id('V1'), txnDate: '2024-07-15', lines: [{ accountId: id('A-INV'), amount: '100.00', itemId: part, quantity: '10', unitPrice: '10.00' }],
     } as never, c.userId, c.companyId)).rejects.toMatchObject({ code: 'INVENTORY_FROZEN_BEFORE' });
+    // A header-only edit (imports-historical-edit-v1) keeps the document, its part line and derived pair as imported.
+    const linesOf = async (t: string) => (await ledger.getTransaction(c.tenantId, id(t), c.companyId)).lines
+      .map((l) => [l.id, l.accountId, l.debit, l.credit, l.itemId, l.lineRole]);
+    const invLines = await linesOf('INVP');
+    const billLinesBefore = await linesOf('BILLP');
+    const { updateInvoice } = await import('../services/invoice.service.js');
+    await updateInvoice(c.tenantId, id('INVP'), {
+      contactId: id('C1'), txnDate: '2024-02-01', txnNumber: 'P-1', memo: 'checked', lines: [{ itemId: part, quantity: '3', unitPrice: '20' }],
+    } as never, c.userId, c.companyId);
+    const billPart = (await ledger.getTransaction(c.tenantId, id('BILLP'), c.companyId)).lines.find((l) => l.itemId === part)!;
+    await updateBill(c.tenantId, id('BILLP'), {
+      contactId: id('V1'), txnDate: '2024-02-04', memo: 'checked', vendorInvoiceNumber: 'P-4',
+      lines: [{ accountId: billPart.accountId, amount: '100.00', itemId: part, quantity: '10', unitPrice: '10.00' }],
+    } as never, c.userId, c.companyId);
+    expect([await linesOf('INVP'), await linesOf('BILLP')]).toEqual([invLines, billLinesBefore]);
+    const memos = await db.select({ memo: transactions.memo }).from(transactions).where(sql`${transactions.id} IN (${id('INVP')}, ${id('BILLP')})`);
+    expect(memos.map((m) => m.memo)).toEqual(['checked', 'checked']);
     // It can't be memorized either (as a native document with parts).
     const { snapshotTransaction } = await import('../services/templates/snapshot.js');
     const [billRow] = await db.select().from(transactions).where(eq(transactions.id, id('BILLP')));

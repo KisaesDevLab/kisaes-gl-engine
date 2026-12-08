@@ -38,6 +38,7 @@ import { getBalances } from './contacts.service.js';
 import { liveDepositsForSource } from './deposit-links.service.js';
 import { listSendHistory } from './document-send.service.js';
 import * as costing from './inventory-costing.service.js';
+import * as historicalEdit from './imports/historical-edit.js';
 
 /** A form's send history (U-126), as GET /invoices/:id returns it; on both records since U-144 (sales-doc-email-v1). */
 export type SendHistory = Awaited<ReturnType<typeof listSendHistory>>;
@@ -182,6 +183,8 @@ async function documentLines(executor: DbOrTx, tenantId: string, row: TxnRow, si
 
 export interface CreditMemoRecord {
   id: string; number: string | null; date: string; customerId: string | null;
+  /** Where it came from (import_historical: a history import, imports-historical-edit-v1); null when entered. */
+  source: string | null;
   lines: SalesDocumentLineRecord[];
   totals: { subtotal: string; taxTotal: string; total: string };
   memo: string | null; customerMessage: string | null; hideZeroLines: boolean; layoutId: string | null; printLater: boolean;
@@ -193,6 +196,8 @@ export interface CreditMemoRecord {
   sendHistory: SendHistory;
   /** U-147: the memo's sales tax with its members' (negative) tax; null without one. */
   salesTax: Awaited<ReturnType<typeof salesTaxSvc.documentSalesTax>>;
+  /** imports-historical-edit-v1: the posted sale tax rows (negative on a memo). */
+  salesTaxRows: Awaited<ReturnType<typeof salesTaxSvc.documentSalesTaxRows>>;
   /** U-157 B3: the costing walk's lines (returned units back into stock), never in `lines`. */
   inventoryLines: InventoryLineRecord[];
 }
@@ -225,7 +230,7 @@ export async function getCreditMemoRecord(executor: DbOrTx, tenantId: string, id
   const total = new Decimal(row.total ?? '0');
   const lines = await documentLines(executor, tenantId, row, -1);
   return {
-    id: row.id, number: row.txnNumber, date: row.txnDate, customerId: row.contactId,
+    id: row.id, number: row.txnNumber, date: row.txnDate, customerId: row.contactId, source: row.source ?? null,
     lines,
     totals: {
       subtotal: m2(row.subtotal ?? lines.reduce((s, l) => s.plus(l.amount), new Decimal(0))),
@@ -239,13 +244,18 @@ export async function getCreditMemoRecord(executor: DbOrTx, tenantId: string, id
     remaining: row.status === 'posted' ? m2(Decimal.max(total.minus(used), 0)) : '0.00',
     sendHistory: await listSendHistory(executor, tenantId, id),
     salesTax: await salesTaxSvc.documentSalesTax(executor, tenantId, row),
+    salesTaxRows: await salesTaxSvc.documentSalesTaxRows(executor, tenantId, id),
     inventoryLines: await inventoryLinesOf(executor, tenantId, id),
   };
 }
 
 export interface SalesReceiptRecord {
   salesTax: Awaited<ReturnType<typeof salesTaxSvc.documentSalesTax>>;
+  /** imports-historical-edit-v1: the posted sale tax rows. */
+  salesTaxRows: Awaited<ReturnType<typeof salesTaxSvc.documentSalesTaxRows>>;
   id: string; number: string | null; date: string; customerId: string | null; depositToAccountId: string | null;
+  /** Where it came from (import_historical: a history import, imports-historical-edit-v1); null when entered. */
+  source: string | null;
   paymentMethod: string | null; refNo: string | null;
   lines: SalesDocumentLineRecord[];
   totals: { subtotal: string; taxTotal: string; total: string };
@@ -268,7 +278,7 @@ export async function getSalesReceiptRecord(executor: DbOrTx, tenantId: string, 
   const row = await loadDoc(executor, tenantId, id, 'cash_sale', companyId);
   const lines = await documentLines(executor, tenantId, row, 1);
   return {
-    id: row.id, number: row.txnNumber, date: row.txnDate, customerId: row.contactId,
+    id: row.id, number: row.txnNumber, date: row.txnDate, customerId: row.contactId, source: row.source ?? null,
     depositToAccountId: await headAccount(executor, tenantId, id),
     paymentMethod: row.paymentMethod ?? null, refNo: row.referenceNumber ?? null,
     lines,
@@ -282,8 +292,70 @@ export async function getSalesReceiptRecord(executor: DbOrTx, tenantId: string, 
     deposited: (await liveDepositsForSource(executor, tenantId, id)).length > 0,
     sendHistory: await listSendHistory(executor, tenantId, id),
     salesTax: await salesTaxSvc.documentSalesTax(executor, tenantId, row),
+    salesTaxRows: await salesTaxSvc.documentSalesTaxRows(executor, tenantId, id),
     inventoryLines: await inventoryLinesOf(executor, tenantId, id),
   };
+}
+
+/**
+ * The edit of a credit memo or sales receipt a history import posted
+ * (imports-historical-edit-v1): the request must send the document back as
+ * its GET reads it (date, client, sales tax, header tags, deposit account,
+ * form lines; historical-edit.ts). Then memo, number, message,
+ * hide-zero-lines, layout, print-later and, on a receipt, payment method and
+ * reference are written; its lines, tax rows, totals and applications stay
+ * as imported. Else 409 IMPORT_HISTORICAL_LOCKED {changed}.
+ */
+async function historicalSalesDocEdit(
+  tx: Tx, tenantId: string, row: TxnRow, kind: 'credit_memo' | 'cash_sale', input: CreditMemoInput | SalesReceiptInput,
+  userId: string | undefined, companyId: string | undefined,
+): Promise<documentNumbers.DocumentNumberWarning[]> {
+  const receipt = kind === 'cash_sale' ? input as SalesReceiptInput : null;
+  const lineEdit = await historicalEdit.formLines(tx, tenantId, row.id, kind, input.lines.map((l) => ({
+    accountId: l.accountId, itemId: l.itemId, quantity: l.quantity, unitPrice: l.unitPrice, description: l.description,
+    tagId: l.tagId, taxCodeId: l.taxCodeId, isTaxable: l.isTaxable, serviceDate: l.serviceDate, unitId: l.unitId, taxRate: l.taxRate,
+    extras: {
+      discountPercent: l.discountPercent, billableSourceLineId: l.billableSourceLineId, markupPercent: l.markupPercent,
+      returnOf: 'returnOf' in l ? (l as { returnOf?: unknown }).returnOf : undefined,
+    },
+  })));
+  const changes = [
+    ...historicalEdit.headerChanges([
+      ['txnDate', input.txnDate, row.txnDate],
+      // A receipt's client left out is none, as a full edit reads it.
+      ['contactId', receipt ? receipt.contactId ?? null : input.contactId, row.contactId],
+      ['salesTaxId', input.salesTaxId, await historicalEdit.effectiveSalesTaxId(tx, tenantId, row)],
+      ['useCurrentRates', input.useCurrentRates === true ? true : undefined, false, 'exact'],
+      ['depositToAccountId', receipt?.depositToAccountId, receipt ? await headAccount(tx, tenantId, row.id) : null],
+    ]),
+    ...lineEdit.changes,
+  ];
+  await historicalEdit.assertHeaderOnly(tx, tenantId, row.id, changes);
+  const newNumber = input.txnNumber?.trim();
+  let warnings: documentNumbers.DocumentNumberWarning[] = [];
+  if (newNumber && newNumber !== row.txnNumber) {
+    warnings = await documentNumbers.checkDuplicate(tenantId, kind, newNumber, {
+      companyId, excludeId: row.id, warnOnly: input.warnOnly === true, executor: tx,
+    });
+  }
+  if (input.layoutId !== undefined) await invoiceTemplates.assertInvoiceLayout(tx, tenantId, input.layoutId, row.companyId, row.layoutId);
+  await historicalEdit.applyHeaderEdit(tx, tenantId, row, {
+    // As a full edit: a memo left out clears it; the other fields left out keep theirs.
+    memo: input.memo || null,
+    ...(newNumber ? { txnNumber: newNumber } : {}),
+    ...(input.customerMessage !== undefined ? { customerMessage: input.customerMessage || null } : {}),
+    ...(input.hideZeroLines !== undefined ? { hideZeroLines: input.hideZeroLines } : {}),
+    ...(input.layoutId !== undefined ? { layoutId: input.layoutId } : {}),
+    ...(receipt?.paymentMethod !== undefined ? { paymentMethod: receipt.paymentMethod } : {}),
+    ...(receipt?.refNo !== undefined ? { referenceNumber: receipt.refNo || null } : {}),
+  }, userId, { lineTags: lineEdit.lineTags });
+  // Tags are reporting only: header tags sent are written (left out: kept), as a full edit.
+  if (input.tagIds !== undefined) {
+    await historicalEdit.assertTagsHere(tx, tenantId, input.tagIds);
+    await writeSalesDocumentTags(tx, tenantId, row.id, row.companyId, input.tagIds);
+  }
+  if (input.printLater !== undefined) await formsPrint.setPrintLater(tx, tenantId, row.id, input.printLater, companyId);
+  return warnings;
 }
 
 // ─── Credit memos ───────────────────────────────────────────────────
@@ -417,6 +489,11 @@ export async function updateCreditMemoDocument(tenantId: string, id: string, inp
     }
     if (row.status !== 'posted') throw AppError.badRequest('Cannot update a void transaction');
     ledger.assertNotStale(row, input.expectedUpdatedAt, 'This credit memo');
+    // A history import's credit memo (imports-historical-edit-v1): header only.
+    if (historicalEdit.isHistorical(row)) {
+      const warnings = await historicalSalesDocEdit(tx, tenantId, row, 'credit_memo', input, userId, companyId);
+      return { creditMemo: await getCreditMemoRecord(tx, tenantId, id, companyId), warnings };
+    }
     const doc = await computeSalesDocument(tx, tenantId, input, companyId, { existingId: id });
     const total = new Decimal(doc.computed.total);
     if (!total.greaterThan(0)) throw notPositive(doc.computed.total);
@@ -562,6 +639,11 @@ export async function updateSalesReceipt(tenantId: string, id: string, input: Sa
     }
     if (row.status !== 'posted') throw AppError.badRequest('Cannot update a void transaction');
     ledger.assertNotStale(row, input.expectedUpdatedAt, 'This sales receipt');
+    // A history import's sales receipt (imports-historical-edit-v1): header only.
+    if (historicalEdit.isHistorical(row)) {
+      const warnings = await historicalSalesDocEdit(tx, tenantId, row, 'cash_sale', input, userId, companyId);
+      return { salesReceipt: await getSalesReceiptRecord(tx, tenantId, id, companyId), warnings };
+    }
     const doc = await computeSalesDocument(tx, tenantId, input, companyId, { existingId: id });
     const dep = await receiptDepositTo(tx, tenantId, companyId, input.depositToAccountId ?? (await headAccount(tx, tenantId, id)) ?? undefined,
       new Decimal(doc.computed.total));

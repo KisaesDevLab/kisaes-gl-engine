@@ -26,6 +26,7 @@ import { assertNotDeposited, releaseDepositLinks, liveDepositsForSource } from '
 import { releaseBilledCosts, assertSourceLinksIntact, billedInvoicesForLines } from './billable-links.js';
 import * as salesTaxRows from './sales-tax.service.js';
 import * as costing from './inventory-costing.service.js';
+import { isHistorical, historicalLockedError } from './imports/historical-lock.js';
 import { resolveLineUnits } from './unit-lines.service.js';
 import { reopenDraftsOfDeletedTransaction } from './document-draft-reopen.service.js';
 import { carryLineReferences } from './line-identity.service.js';
@@ -97,7 +98,7 @@ async function loadItemDefaultTagMap(
 // silently dropping the secondary tags. We detect that here and audit-log
 // it so multi-tag tenants have a paper trail and can reconcile with
 // ADR 0XX §5.3 multi-tag-per-line future work.
-async function syncTransactionTagsFromLines(
+export async function syncTransactionTagsFromLines(
   executor: DbOrTx,
   tenantId: string,
   companyId: string | null,
@@ -1857,6 +1858,13 @@ export async function updateTransaction(
       throw AppError.badRequest('A recovered bad debt cannot be edited; void it and record it again.', 'TXN_EDIT_UNSUPPORTED', { txnType: 'bad_debt_recovery' });
     }
 
+    // A transaction a history import posted keeps its posting
+    // (imports-historical-edit-v1): the document routes write a header-only
+    // edit without coming here, so every edit that reaches the ledger is 409
+    // IMPORT_HISTORICAL_LOCKED (INVENTORY_FROZEN_BEFORE for one with parts
+    // inside the freeze date, as before). Void and delete don't come here.
+    if (isHistorical(existing)) throw await historicalLockedError(tx, tenantId, txnId);
+
     // A check or journal entry linked to a sales tax agency (U-150): its paid
     // lines carry its date and its Sales Tax Payable debit, so an edit that
     // changes either is 409 SALES_TAX_LINKED (unlink first, edit, link again).
@@ -3009,6 +3017,13 @@ export async function bulkUpdateTransactions(
       // M5): a bulk payee change would move a bill to another vendor under
       // its payments, a category or source move would rewrite its lines.
       if (AP_DOCUMENT_TYPES.includes(txn.txnType)) { skipped.push({ id: txnId, reason: 'ap_document' }); continue; }
+      // A history import's transaction keeps its posting
+      // (imports-historical-edit-v1): a category, source-account or payee
+      // change is skipped. A tag-only rewrite goes through (tags are
+      // reporting only; they post nothing).
+      if (isHistorical(txn) && (setCategoryAccountId !== undefined || moveToAccountId !== undefined || setPayeeContactId !== undefined)) {
+        skipped.push({ id: txnId, reason: 'import_historical' }); continue;
+      }
       // A payment linked to a sales tax agency (U-150): a category or source
       // move could take its Sales Tax Payable line away from its paid lines.
       if ((setCategoryAccountId !== undefined || moveToAccountId !== undefined) && await hasSalesTaxLink(tx, tenantId, txnId)) {
