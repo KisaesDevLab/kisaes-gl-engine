@@ -721,7 +721,8 @@ interface HeldArchive {
 
 /** True while the path still names the held file, unchanged (same file id, size and modification time). */
 async function stillSameArchive(held: HeldArchive, archivePath: string): Promise<boolean> {
-  const same = (a: fs.BigIntStats, b: fs.BigIntStats) => a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs;
+  // No `dev`: on Windows a handle's stat and a path's stat report different device numbers for the same file.
+  const same = (a: fs.BigIntStats, b: fs.BigIntStats) => a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs;
   try {
     const now = await held.handle.stat({ bigint: true });
     const atPath = await fs.promises.stat(archivePath, { bigint: true });
