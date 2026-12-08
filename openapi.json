@@ -21171,7 +21171,7 @@
     },
     "/api/v1/bill-payments/{id}": {
       "get": {
-        "description": "Response {payment} with billApplications (amount = cash, discountAmount) and creditApplications. Each bill application carries `bill` and each credit application `credit` (the vendor credit): {txnNumber, vendorInvoiceNumber, txnDate, total (decimal string)} or null (U-108, check-reprint-audit-v1). A payment of another company is 404 (U-104).",
+        "description": "source (imports-historical-edit-v1): where the transaction came from, null when entered; import_historical = a history import, which takes header-only edits (409 IMPORT_HISTORICAL_LOCKED otherwise). Response {payment} with billApplications (amount = cash, discountAmount) and creditApplications. Each bill application carries `bill` and each credit application `credit` (the vendor credit): {txnNumber, vendorInvoiceNumber, txnDate, total (decimal string)} or null (U-108, check-reprint-audit-v1). A payment of another company is 404 (U-104).",
         "operationId": "get_api_v1_bill_payments_by_id",
         "parameters": [
           {
@@ -22414,6 +22414,7 @@
     },
     "/api/v1/bills/{id}": {
       "get": {
+        "description": "source (imports-historical-edit-v1): where the transaction came from, null when entered; import_historical = a history import, which takes header-only edits (409 IMPORT_HISTORICAL_LOCKED otherwise).",
         "operationId": "get_api_v1_bills_by_id",
         "parameters": [
           {
@@ -32081,7 +32082,7 @@
     },
     "/api/v1/credit-memos/{id}": {
       "get": {
-        "description": "Response {creditMemo: CreditMemoRecord}. Another company's memo is 404. CreditMemoRecord: {id, number, date, customerId, lines: [{accountId, itemId, description, quantity, unitPrice, amount, isTaxable, taxRate, taxAmount, tagId, serviceDate}], totals: {subtotal, taxTotal, total}, memo, customerMessage, hideZeroLines, layoutId, printLater, updatedAt, status, applications: [{invoiceId, invoiceNumber, amount, appliedDate, voided}], refunds: [{refundId, date, amount, method, voided}], remaining, sendHistory: [{id, method: printed|email|pdf, recipients, sentAt, userId}] (oldest first; sales-doc-email-v1)}. applications[].appliedDate is null for rows applied when the memo was saved.",
+        "description": "source (imports-historical-edit-v1): where the transaction came from, null when entered; import_historical = a history import, which takes header-only edits (409 IMPORT_HISTORICAL_LOCKED otherwise). Response {creditMemo: CreditMemoRecord}. Another company's memo is 404. CreditMemoRecord: {id, number, date, customerId, lines: [{accountId, itemId, description, quantity, unitPrice, amount, isTaxable, taxRate, taxAmount, tagId, serviceDate}], totals: {subtotal, taxTotal, total}, memo, customerMessage, hideZeroLines, layoutId, printLater, updatedAt, status, applications: [{invoiceId, invoiceNumber, amount, appliedDate, voided}], refunds: [{refundId, date, amount, method, voided}], remaining, sendHistory: [{id, method: printed|email|pdf, recipients, sentAt, userId}] (oldest first; sales-doc-email-v1)}. applications[].appliedDate is null for rows applied when the memo was saved.",
         "operationId": "get_api_v1_credit_memos_by_id",
         "parameters": [
           {
@@ -49595,7 +49596,7 @@
     },
     "/api/v1/invoices/{id}": {
       "get": {
-        "description": "Response {invoice}: the transaction with its lines (serviceDate, itemId, taxRate, taxAmount, accountSystemTag: the systemTag of the line account, so accounts_receivable and sales_tax_payable mark the engine own A/R and tax lines), poNumber, customerMessage, hideZeroLines, tagIds and sendHistory [{id, method: printed|email|pdf, recipients, sentAt, userId}] oldest first (kept across edits). An invoice of another company is 404; another transaction type is 400.",
+        "description": "source (imports-historical-edit-v1): where the transaction came from, null when entered; import_historical = a history import, which takes header-only edits (409 IMPORT_HISTORICAL_LOCKED otherwise). Response {invoice}: the transaction with its lines (serviceDate, itemId, taxRate, taxAmount, accountSystemTag: the systemTag of the line account, so accounts_receivable and sales_tax_payable mark the engine own A/R and tax lines), poNumber, customerMessage, hideZeroLines, tagIds and sendHistory [{id, method: printed|email|pdf, recipients, sentAt, userId}] oldest first (kept across edits). An invoice of another company is 404; another transaction type is 400.",
         "operationId": "get_api_v1_invoices_by_id",
         "parameters": [
           {
@@ -59987,7 +59988,7 @@
     },
     "/api/v1/payments/{id}": {
       "get": {
-        "description": "Response {payment: PaymentRecord}. A payment of another company is 404. PaymentRecord: {id, txnType, txnNumber, customerId, date, amount, depositTo, paymentMethod, refNo, memo, updatedAt, status (posted | void), depositedIn? {depositId, date}, bounce? {returnId, date}, applications: [{invoiceId, invoiceNumber, amount, discount, writeOff, appliedDate, appliedLater, appliedInTxnId, voided, reversed}] (every row, live and set aside; its credit applied later carries that date, appliedLater true and, when applied inside another payment, that payment's id), creditApplications: [{sourcePaymentId, invoiceId, invoiceNumber, amount, fromDeposit}] (the live credits applied inside this payment; send them back on PUT to keep them), writeOffAccountId, discountAccountId (the accounts its live write-offs and discounts went to, or null), depositTo (null when it received no money), unappliedRemaining (amount - live applications - live refunds; 0.00 when void or bounced), holdsDeposit, depositRemaining}; money as 2-place strings.",
+        "description": "source (imports-historical-edit-v1): where the transaction came from, null when entered; import_historical = a history import, which takes header-only edits (409 IMPORT_HISTORICAL_LOCKED otherwise). Response {payment: PaymentRecord}. A payment of another company is 404. PaymentRecord: {id, txnType, txnNumber, customerId, date, amount, depositTo, paymentMethod, refNo, memo, updatedAt, status (posted | void), depositedIn? {depositId, date}, bounce? {returnId, date}, applications: [{invoiceId, invoiceNumber, amount, discount, writeOff, appliedDate, appliedLater, appliedInTxnId, voided, reversed}] (every row, live and set aside; its credit applied later carries that date, appliedLater true and, when applied inside another payment, that payment's id), creditApplications: [{sourcePaymentId, invoiceId, invoiceNumber, amount, fromDeposit}] (the live credits applied inside this payment; send them back on PUT to keep them), writeOffAccountId, discountAccountId (the accounts its live write-offs and discounts went to, or null), depositTo (null when it received no money), unappliedRemaining (amount - live applications - live refunds; 0.00 when void or bounced), holdsDeposit, depositRemaining}; money as 2-place strings.",
         "operationId": "get_api_v1_payments_by_id",
         "parameters": [
           {
@@ -84003,7 +84004,7 @@
     },
     "/api/v1/sales-receipts/{id}": {
       "get": {
-        "description": "Response {salesReceipt: SalesReceiptRecord}. Another company's receipt is 404. SalesReceiptRecord: {id, number, date, customerId, depositToAccountId, paymentMethod, refNo, lines, totals: {subtotal, taxTotal, total}, memo, customerMessage, hideZeroLines, layoutId, printLater, updatedAt, status, deposited, sendHistory: [{id, method: printed|email|pdf, recipients, sentAt, userId}] (oldest first; sales-doc-email-v1)}.",
+        "description": "source (imports-historical-edit-v1): where the transaction came from, null when entered; import_historical = a history import, which takes header-only edits (409 IMPORT_HISTORICAL_LOCKED otherwise). Response {salesReceipt: SalesReceiptRecord}. Another company's receipt is 404. SalesReceiptRecord: {id, number, date, customerId, depositToAccountId, paymentMethod, refNo, lines, totals: {subtotal, taxTotal, total}, memo, customerMessage, hideZeroLines, layoutId, printLater, updatedAt, status, deposited, sendHistory: [{id, method: printed|email|pdf, recipients, sentAt, userId}] (oldest first; sales-doc-email-v1)}.",
         "operationId": "get_api_v1_sales_receipts_by_id",
         "parameters": [
           {
@@ -112249,6 +112250,7 @@
         "x-stale": "stale(updatedAt)"
       },
       "get": {
+        "description": "Response {transaction}. source (imports-historical-edit-v1): where the transaction came from, null when entered; import_historical = a history import, which takes header-only edits (409 IMPORT_HISTORICAL_LOCKED otherwise).",
         "operationId": "get_api_v1_transactions_by_id",
         "parameters": [
           {
@@ -112256,6 +112258,7 @@
             "name": "id",
             "required": true,
             "schema": {
+              "format": "uuid",
               "type": "string"
             }
           }
@@ -112273,6 +112276,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Get a transaction (journal entry, deposit, check, expense, transfer and any other kind) with its lines",
         "tags": [
           "transactions"
         ],
@@ -114052,6 +114056,7 @@
     },
     "/api/v1/vendor-credits/{id}": {
       "get": {
+        "description": "source (imports-historical-edit-v1): where the transaction came from, null when entered; import_historical = a history import, which takes header-only edits (409 IMPORT_HISTORICAL_LOCKED otherwise).",
         "operationId": "get_api_v1_vendor_credits_by_id",
         "parameters": [
           {
