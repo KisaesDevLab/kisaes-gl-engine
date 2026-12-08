@@ -72,7 +72,7 @@ export interface SentLine {
   sourceTransactionId?: string | null;
   /** A line's own tax rate: sent, it must be the stored one. */
   taxRate?: string | null;
-  /** Fields an imported line never has (discount percent, billable cost, markup, billable flag, return link): any value is a change. */
+  /** Fields an imported line never has (discount percent, billable cost, markup, billable flag, return link). A value in any of them is a change. */
   extras?: Record<string, unknown>;
 }
 
