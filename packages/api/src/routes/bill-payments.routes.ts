@@ -14,6 +14,7 @@ import { closingPasswordLimiter } from '../middleware/closing-password-limiter.j
 import { lockContextMiddleware } from '../services/lock-context.js';
 import { idempotent } from '../middleware/idempotent.js';
 import * as billPaymentService from '../services/bill-payment.service.js';
+import { SOURCE_NOTE } from '../services/imports/historical-lock.js';
 
 export const billPaymentsRouter = Router();
 billPaymentsRouter.use(authenticate);
@@ -93,7 +94,7 @@ billPaymentsRouter.get('/posting-defaults', describe({
 
 billPaymentsRouter.get('/:id', describe({
   summary: 'Get a bill payment',
-  description: 'Response {payment} with billApplications (amount = cash, discountAmount) and creditApplications. ' +
+  description: SOURCE_NOTE + ' ' + 'Response {payment} with billApplications (amount = cash, discountAmount) and creditApplications. ' +
     'Each bill application carries `bill` and each credit application `credit` (the vendor credit): ' +
     '{txnNumber, vendorInvoiceNumber, txnDate, total (decimal string)} or null (U-108, check-reprint-audit-v1). ' +
     'A payment of another company is 404 (U-104).',

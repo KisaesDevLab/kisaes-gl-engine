@@ -997,6 +997,8 @@ export interface PaymentRecord {
   customerId: string | null;
   date: string;
   amount: string;
+  /** Where it came from (import_historical: a history import, imports-historical-edit-v1); null when entered. */
+  source: string | null;
   depositTo: string | null;
   paymentMethod: string | null;
   refNo: string | null;
@@ -1095,6 +1097,7 @@ export async function getPaymentRecord(executor: DbOrTx, tenantId: string, payme
     id: p.id,
     txnType: 'customer_payment',
     txnNumber: p.txnNumber,
+    source: p.source ?? null,
     customerId: p.contactId,
     date: p.txnDate,
     amount: money2(round2(p.total ?? '0')),

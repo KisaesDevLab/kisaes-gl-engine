@@ -25,6 +25,7 @@ import { billsRouter } from './bills.routes.js';
 import { vendorCreditsRouter } from './vendor-credits.routes.js';
 import { creditMemosRouter } from './credit-memos.routes.js';
 import { salesReceiptsRouter } from './sales-receipts.routes.js';
+import { billPaymentsRouter } from './bill-payments.routes.js';
 import * as batchService from '../services/imports/import-batch.service.js';
 import * as ledger from '../services/ledger.service.js';
 import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
@@ -228,7 +229,7 @@ beforeEach(async () => {
   h.extraCleanup = [cleanImports, cleanHistorical];
   await h.start([['/api/v1/imports', importsRouter], ['/api/v1/transactions', transactionsRouter], ['/api/v1/payments', paymentsRouter],
     ['/api/v1/invoices', invoicesRouter], ['/api/v1/bills', billsRouter], ['/api/v1/vendor-credits', vendorCreditsRouter],
-    ['/api/v1/credit-memos', creditMemosRouter], ['/api/v1/sales-receipts', salesReceiptsRouter]], { before: [importStageJson] });
+    ['/api/v1/credit-memos', creditMemosRouter], ['/api/v1/sales-receipts', salesReceiptsRouter], ['/api/v1/bill-payments', billPaymentsRouter]], { before: [importStageJson] });
   c = await h.company();
   await importPackage();
 });
@@ -252,7 +253,9 @@ describe('imported history keeps its posting on header edits (imports-historical
     const before = await posted(id('INV1050'));
     const bal = await balances();
     const body = invoiceBody(inv, 'QA memo 1050');
+    // Exactly what the desktop sends for an item-less imported line: unitPrice = the read-back amount, no quantity.
     expect(body['lines']).toEqual([{ accountId: id('A-SALES'), description: 'Sales', unitPrice: '100.00', isTaxable: false }]);
+    expect(inv['source']).toBe('import_historical');
 
     // Changes to amounts, lines, date, client, tax or terms: refused, nothing changes.
     expectLocked(await call('PUT', `/invoices/${id('INV1050')}`, { ...body, lines: [{ ...body['lines'][0], unitPrice: '110.00' }] }), 'lines.0.unitPrice');
@@ -294,6 +297,7 @@ describe('imported history keeps its posting on header edits (imports-historical
     expect(await posted(id('INV1051'))).toEqual(invBefore);
 
     const sr = (await call('GET', `/sales-receipts/${id('SR1')}`)).json['salesReceipt'] as Body;
+    expect(sr['source']).toBe('import_historical');
     expect([sr['totals'], sr['salesTaxRows'][0]['tax']]).toEqual([{ subtotal: '50.00', taxTotal: '4.00', total: '54.00' }, '4.0000']);
     const srBefore = await posted(id('SR1'));
     const srBody = { ...salesDocBody(sr, 'receipt memo'), refNo: 'R-9' };
@@ -304,6 +308,9 @@ describe('imported history keeps its posting on header edits (imports-historical
     expect(await posted(id('SR1'))).toEqual(srBefore);
 
     const cm = (await call('GET', `/credit-memos/${id('CM1')}`)).json['creditMemo'] as Body;
+    expect(cm['source']).toBe('import_historical');
+    // Item-less imported lines go back as unitPrice = amount with no quantity.
+    expect(salesDocBody(cm, 'x')['lines']).toEqual([{ accountId: id('A-SALES'), unitPrice: '25.00', isTaxable: false }]);
     expect([cm['totals'], cm['salesTaxRows'][0]['tax']]).toEqual([{ subtotal: '25.00', taxTotal: '2.00', total: '27.00' }, '-2.0000']);
     const cmBefore = await posted(id('CM1'));
     const cmBody = salesDocBody(cm, 'memo memo');
@@ -312,6 +319,27 @@ describe('imported history keeps its posting on header edits (imports-historical
     expect(r.status, JSON.stringify(r.json)).toBe(200);
     expect(r.json['creditMemo']).toMatchObject({ memo: 'memo memo', totals: { total: '27.00' } });
     expect(await posted(id('CM1'))).toEqual(cmBefore);
+  }, 120_000);
+
+  it('every record reports its source, so a client can lock imported ones up front', async () => {
+    const got = async (path: string, k: string) => ((await call('GET', path)).json[k] as Body)['source'];
+    expect([
+      await got(`/invoices/${id('INV1050')}`, 'invoice'),
+      await got(`/credit-memos/${id('CM1')}`, 'creditMemo'),
+      await got(`/sales-receipts/${id('SR1')}`, 'salesReceipt'),
+      await got(`/bills/${id('BILL1')}`, 'bill'),
+      await got(`/vendor-credits/${id('VC1')}`, 'credit'),
+      await got(`/payments/${id('PAY1')}`, 'payment'),
+      await got(`/bill-payments/${id('BP1')}`, 'payment'),
+      await got(`/transactions/${id('DEP1')}`, 'transaction'),
+      await got(`/transactions/${id('JE1')}`, 'transaction'),
+      await got(`/transactions/${id('BP1')}`, 'transaction'),
+    ]).toEqual(Array(10).fill('import_historical'));
+    // One entered here: null.
+    const je = await ledger.postTransaction(c.tenantId, {
+      txnType: 'journal_entry', txnDate: '2025-01-05', lines: [{ accountId: id('A-EXP'), debit: '1.00', credit: '0' }, { accountId: id('A-EQ'), debit: '0', credit: '1.00' }],
+    } as never, c.userId, c.companyId);
+    expect(await got(`/transactions/${je.id}`, 'transaction')).toBeNull();
   }, 120_000);
 
   it('a bill (paid in part), a vendor credit, a journal entry, a deposit and a payment: header edits only', async () => {

@@ -183,6 +183,8 @@ async function documentLines(executor: DbOrTx, tenantId: string, row: TxnRow, si
 
 export interface CreditMemoRecord {
   id: string; number: string | null; date: string; customerId: string | null;
+  /** Where it came from (import_historical: a history import, imports-historical-edit-v1); null when entered. */
+  source: string | null;
   lines: SalesDocumentLineRecord[];
   totals: { subtotal: string; taxTotal: string; total: string };
   memo: string | null; customerMessage: string | null; hideZeroLines: boolean; layoutId: string | null; printLater: boolean;
@@ -228,7 +230,7 @@ export async function getCreditMemoRecord(executor: DbOrTx, tenantId: string, id
   const total = new Decimal(row.total ?? '0');
   const lines = await documentLines(executor, tenantId, row, -1);
   return {
-    id: row.id, number: row.txnNumber, date: row.txnDate, customerId: row.contactId,
+    id: row.id, number: row.txnNumber, date: row.txnDate, customerId: row.contactId, source: row.source ?? null,
     lines,
     totals: {
       subtotal: m2(row.subtotal ?? lines.reduce((s, l) => s.plus(l.amount), new Decimal(0))),
@@ -252,6 +254,8 @@ export interface SalesReceiptRecord {
   /** imports-historical-edit-v1: the posted sale tax rows. */
   salesTaxRows: Awaited<ReturnType<typeof salesTaxSvc.documentSalesTaxRows>>;
   id: string; number: string | null; date: string; customerId: string | null; depositToAccountId: string | null;
+  /** Where it came from (import_historical: a history import, imports-historical-edit-v1); null when entered. */
+  source: string | null;
   paymentMethod: string | null; refNo: string | null;
   lines: SalesDocumentLineRecord[];
   totals: { subtotal: string; taxTotal: string; total: string };
@@ -274,7 +278,7 @@ export async function getSalesReceiptRecord(executor: DbOrTx, tenantId: string, 
   const row = await loadDoc(executor, tenantId, id, 'cash_sale', companyId);
   const lines = await documentLines(executor, tenantId, row, 1);
   return {
-    id: row.id, number: row.txnNumber, date: row.txnDate, customerId: row.contactId,
+    id: row.id, number: row.txnNumber, date: row.txnDate, customerId: row.contactId, source: row.source ?? null,
     depositToAccountId: await headAccount(executor, tenantId, id),
     paymentMethod: row.paymentMethod ?? null, refNo: row.referenceNumber ?? null,
     lines,

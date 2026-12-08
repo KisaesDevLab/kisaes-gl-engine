@@ -29,7 +29,7 @@ import { AppError } from '../utils/errors.js';
 import { INVENTORY_PREVIEW_NOTE, INVENTORY_ROUTE_NOTE } from '../services/inventory-costing.service.js';
 import { inventoryWarningsContext } from '../services/inventory-warnings-context.js';
 import { mcpRawBodyVerify } from '../services/mcp-step-ledger.js';
-import { HISTORICAL_EDIT_NOTE } from '../services/imports/historical-lock.js';
+import { HISTORICAL_EDIT_NOTE, SOURCE_NOTE } from '../services/imports/historical-lock.js';
 
 export const invoicesRouter = Router();
 invoicesRouter.use(authenticate);
@@ -133,7 +133,7 @@ invoicesRouter.post('/preview', validate(previewInvoiceSchema), describe({
 
 invoicesRouter.get('/:id', describe({
   summary: 'Get an invoice',
-  description: 'Response {invoice}: the transaction with its lines (serviceDate, itemId, taxRate, taxAmount, accountSystemTag: the systemTag of the line account, so accounts_receivable and sales_tax_payable mark the engine own A/R and tax lines), poNumber, customerMessage, hideZeroLines, '
+  description: SOURCE_NOTE + ' ' + 'Response {invoice}: the transaction with its lines (serviceDate, itemId, taxRate, taxAmount, accountSystemTag: the systemTag of the line account, so accounts_receivable and sales_tax_payable mark the engine own A/R and tax lines), poNumber, customerMessage, hideZeroLines, '
     + 'tagIds and sendHistory [{id, method: printed|email|pdf, recipients, sentAt, userId}] oldest first (kept across edits). '
     + 'An invoice of another company is 404; another transaction type is 400.',
   params: idParams,

@@ -52,3 +52,7 @@ export const HISTORICAL_EDIT_NOTE = 'imports-historical-edit-v1: a transaction a
   + 'header fields (memo, number or reference, message, notes, layout, print-later) are written; its lines, tax rows, totals and '
   + 'applications stay as imported. Any other edit is 409 IMPORT_HISTORICAL_LOCKED {transactionId, changed[]} (409 '
   + 'INVENTORY_FROZEN_BEFORE {date} for one with inventory parts inside the freeze date); void and delete are unchanged.';
+
+/** The GET route note (describe()) of every record that reports where it came from. */
+export const SOURCE_NOTE = 'source (imports-historical-edit-v1): where the transaction came from, null when entered; '
+  + 'import_historical = a history import, which takes header-only edits (409 IMPORT_HISTORICAL_LOCKED otherwise).';

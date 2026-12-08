@@ -20,7 +20,7 @@ import { db } from '../db/index.js';
 import * as paymentService from '../services/payment.service.js';
 import { listWriteOffs, recordRecovery, recoveryRecord } from '../services/bad-debt-recovery.service.js';
 import { deadlockAsRetry } from '../utils/deadlock.js';
-import { HISTORICAL_EDIT_NOTE } from '../services/imports/historical-lock.js';
+import { HISTORICAL_EDIT_NOTE, SOURCE_NOTE } from '../services/imports/historical-lock.js';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -384,7 +384,7 @@ paymentsRouter.get('/write-off-recoveries/:id', describe({
 
 paymentsRouter.get('/:id', describe({
   summary: 'Get a customer payment (receive-payment-v1)',
-  description: `Response {payment: PaymentRecord}. A payment of another company is 404. ${paymentRecordNote}`,
+  description: SOURCE_NOTE + ' ' + `Response {payment: PaymentRecord}. A payment of another company is 404. ${paymentRecordNote}`,
   params: z.object({ id: z.string().uuid() }),
 }), async (req, res) => {
   const payment = await paymentService.getPaymentRecord(db, req.tenantId, req.params['id']!, req.companyId);
