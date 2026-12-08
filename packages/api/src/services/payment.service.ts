@@ -33,6 +33,7 @@ import { transactionWithRetry } from '../db/transaction.js';
 import { transactions, accounts, paymentApplications, companies, contacts, journalLines } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import * as ledger from './ledger.service.js';
+import { claimAndRecord } from './idempotency.service.js';
 import { isHistorical, historicalLockedError } from './imports/historical-lock.js';
 import { auditLog } from '../middleware/audit.js';
 import { liveDepositsForSource } from './deposit-links.service.js';
@@ -1654,7 +1655,6 @@ export async function unapplyPayment(
   opts: { expectedUpdatedAt?: string; companyId?: string; userId?: string } = {},
 ) {
   await db.transaction(async (tx) => {
-    const { claimAndRecord } = await import('./idempotency.service.js');
     await claimAndRecord(tx, 'transaction', paymentId);
     const { payment } = await lockPaymentScope(tx, tenantId, paymentId);
     if (!payment || payment.txnType !== 'customer_payment' || payment.status === 'deleted' || ledger.inOtherCompany(payment, opts.companyId)) {
@@ -2081,7 +2081,6 @@ export async function updatePayment(
       // E-B2). It still changes the payment, so its date meets the closing
       // date (review SF4). It claims the request's Idempotency-Key as the
       // ledger edit would (imports-historical-edit-v1 review: it wrote unclaimed).
-      const { claimAndRecord } = await import('./idempotency.service.js');
       await claimAndRecord(tx, 'transaction', paymentId);
       await ledger.checkLockDate(tx, tenantId, payment.txnDate, payment.companyId, undefined, {
         txnId: paymentId, oldDate: payment.txnDate, newDate: payment.txnDate,
@@ -2186,7 +2185,6 @@ export async function applyCredit(
   tenantId: string, paymentId: string, input: ApplyPaymentCreditInput, userId?: string, companyId?: string,
 ): Promise<ApplyCreditResult> {
   return db.transaction(async (tx) => {
-    const { claimAndRecord } = await import('./idempotency.service.js');
     await claimAndRecord(tx, 'transaction', paymentId);
     const payment = (await lockPayments(tx, tenantId, [paymentId])).get(paymentId);
     if (!payment || payment.txnType !== 'customer_payment' || payment.status === 'deleted' || ledger.inOtherCompany(payment, companyId)) {
@@ -2311,7 +2309,6 @@ export async function applyCreditMemo(
   tenantId: string, memoId: string, input: ApplyPaymentCreditInput, userId?: string, companyId?: string,
 ): Promise<ApplyCreditResult> {
   return db.transaction(async (tx) => {
-    const { claimAndRecord } = await import('./idempotency.service.js');
     await claimAndRecord(tx, 'transaction', memoId);
     const memo = await lockCreditMemo(tx, tenantId, memoId, companyId);
     if (memo.status !== 'posted') throw AppError.badRequest('This credit memo is void.');
@@ -2332,7 +2329,6 @@ export async function unapplyCreditMemo(
   opts: { expectedUpdatedAt?: string; companyId?: string; userId?: string } = {},
 ): Promise<{ remaining: string }> {
   return db.transaction(async (tx) => {
-    const { claimAndRecord } = await import('./idempotency.service.js');
     await claimAndRecord(tx, 'transaction', memoId);
     const memo = await lockCreditMemo(tx, tenantId, memoId, opts.companyId);
     if (memo.status !== 'posted') throw AppError.badRequest('This credit memo is void.');

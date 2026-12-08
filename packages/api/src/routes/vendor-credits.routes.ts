@@ -17,7 +17,7 @@ import * as vendorCreditService from '../services/vendor-credit.service.js';
 import { pickEnum } from '../utils/list-query.js';
 import { INVENTORY_ROUTE_NOTE } from '../services/inventory-costing.service.js';
 import { inventoryWarningsContext } from '../services/inventory-warnings-context.js';
-import { HISTORICAL_EDIT_NOTE, SOURCE_NOTE } from '../services/imports/historical-lock.js';
+import { HISTORICAL_EDIT_NOTE, SOURCE_NOTE, recordResponseDoc } from '../services/imports/historical-lock.js';
 
 export const vendorCreditsRouter = Router();
 vendorCreditsRouter.use(authenticate);
@@ -79,7 +79,7 @@ vendorCreditsRouter.post('/', closingPasswordLimiter, lockContextMiddleware, key
   res.status(201).json({ credit: await vendorCreditService.getVendorCredit(req.tenantId, credit.id, req.companyId) });
 });
 
-vendorCreditsRouter.get('/:id', describe({ summary: 'Get a vendor credit', description: SOURCE_NOTE, params: idParams }), async (req, res) => {
+vendorCreditsRouter.get('/:id', describe({ summary: 'Get a vendor credit', description: SOURCE_NOTE, params: idParams, response: recordResponseDoc('credit') }), async (req, res) => {
   const credit = await vendorCreditService.getVendorCredit(req.tenantId, req.params['id']!, req.companyId);
   res.json({ credit });
 });

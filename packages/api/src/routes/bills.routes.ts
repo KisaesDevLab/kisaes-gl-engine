@@ -23,7 +23,7 @@ import { db } from '../db/index.js';
 import { AppError } from '../utils/errors.js';
 import { INVENTORY_ROUTE_NOTE } from '../services/inventory-costing.service.js';
 import { inventoryWarningsContext } from '../services/inventory-warnings-context.js';
-import { HISTORICAL_EDIT_NOTE, SOURCE_NOTE } from '../services/imports/historical-lock.js';
+import { HISTORICAL_EDIT_NOTE, SOURCE_NOTE, recordResponseDoc } from '../services/imports/historical-lock.js';
 
 export const billsRouter = Router();
 billsRouter.use(authenticate);
@@ -115,7 +115,7 @@ billsRouter.post('/', closingPasswordLimiter, lockContextMiddleware, idempotent(
   res.status(201).json({ bill: await billService.getBill(req.tenantId, bill.id, req.companyId) });
 });
 
-billsRouter.get('/:id', describe({ summary: 'Get a bill (header, terms, received flag and lines)', description: SOURCE_NOTE, params: idParams }), async (req, res) => {
+billsRouter.get('/:id', describe({ summary: 'Get a bill (header, terms, received flag and lines)', description: SOURCE_NOTE, params: idParams, response: recordResponseDoc('bill') }), async (req, res) => {
   const bill = await billService.getBill(req.tenantId, req.params['id']!, req.companyId);
   res.json({ bill });
 });

@@ -699,6 +699,11 @@ async function historicalInvoiceEdit(
   tx: Tx, tenantId: string, existing: typeof transactions.$inferSelect, input: CreateInvoiceInput, userId: string | undefined,
   scope: string | undefined,
 ): Promise<documentNumbers.DocumentNumberWarning[]> {
+  const lineEdit = await historicalEdit.formLines(tx, tenantId, existing.id, 'invoice', input.lines.map((l) => ({
+    accountId: l.accountId, itemId: l.itemId, quantity: l.quantity, unitPrice: l.unitPrice, description: l.description,
+    tagId: l.tagId, taxCodeId: l.taxCodeId, isTaxable: l.isTaxable, serviceDate: l.serviceDate, unitId: l.unitId, taxRate: l.taxRate,
+    extras: { discountPercent: l.discountPercent, billableSourceLineId: l.billableSourceLineId, markupPercent: l.markupPercent },
+  })));
   const changes = [
     ...historicalEdit.headerChanges([
       ['txnDate', input.txnDate, existing.txnDate],
@@ -710,12 +715,7 @@ async function historicalInvoiceEdit(
       ['useCurrentRates', input.useCurrentRates === true ? true : undefined, false, 'exact'],
       ['releaseBillableSourceLineIds', input.releaseBillableSourceLineIds?.length ? 'sent' : undefined, null],
     ]),
-    ...await historicalEdit.headerTagChanges(tx, tenantId, existing.id, input.tagIds),
-    ...historicalEdit.lineChanges('invoice', input.lines.map((l) => ({
-      accountId: l.accountId, itemId: l.itemId, quantity: l.quantity, unitPrice: l.unitPrice, description: l.description,
-      tagId: l.tagId, taxCodeId: l.taxCodeId, isTaxable: l.isTaxable, serviceDate: l.serviceDate, unitId: l.unitId, taxRate: l.taxRate,
-      extras: { discountPercent: l.discountPercent, billableSourceLineId: l.billableSourceLineId, markupPercent: l.markupPercent },
-    })), await historicalEdit.storedFormLines(tx, tenantId, existing.id, 'invoice')),
+    ...lineEdit.changes,
   ];
   await historicalEdit.assertHeaderOnly(tx, tenantId, existing.id, changes);
   const newNumber = input.txnNumber?.trim();
@@ -734,7 +734,12 @@ async function historicalInvoiceEdit(
     ...(input.customerMessage !== undefined ? { customerMessage: input.customerMessage || null } : {}),
     ...(input.hideZeroLines !== undefined ? { hideZeroLines: input.hideZeroLines } : {}),
     ...(input.layoutId !== undefined ? { layoutId: input.layoutId } : {}),
-  }, userId);
+  }, userId, { lineTags: lineEdit.lineTags });
+  // Tags are reporting only: header tags sent are written (left out: kept), as a full edit.
+  if (input.tagIds !== undefined) {
+    await historicalEdit.assertTagsHere(tx, tenantId, input.tagIds);
+    await writeSalesDocumentTags(tx, tenantId, existing.id, existing.companyId, input.tagIds);
+  }
   if (input.printLater !== undefined) await formsPrint.setPrintLater(tx, tenantId, existing.id, input.printLater, scope);
   return warnings;
 }
@@ -766,6 +771,14 @@ export async function updateInvoiceWithWarnings(
     }
     if (existing.txnType !== 'invoice') throw AppError.badRequest('Not an invoice');
     if (existing.status === 'void') throw AppError.badRequest('Cannot edit a void invoice');
+    // A history import's invoice (imports-historical-edit-v1): header only,
+    // also when paid (its lines and total stay, so its payments stay right).
+    if (historicalEdit.isHistorical(existing)) {
+      ledger.assertNotStale(existing, input.expectedUpdatedAt, 'This invoice');
+      const hScope = companyId ?? existing.companyId ?? undefined;
+      await invoiceTemplates.assertInvoiceLayout(tx, tenantId, input.layoutId, existing.companyId, existing.layoutId);
+      return historicalInvoiceEdit(tx, tenantId, existing, input, userId, hScope);
+    }
     if (existing.invoiceStatus === 'paid') throw AppError.badRequest('Cannot edit a paid invoice');
     ledger.assertNotStale(existing, input.expectedUpdatedAt, 'This invoice');
     // The client can't move while a payment, credit or finance-charge
@@ -775,8 +788,6 @@ export async function updateInvoiceWithWarnings(
 
     const scope = companyId ?? existing.companyId ?? undefined;
     await invoiceTemplates.assertInvoiceLayout(tx, tenantId, input.layoutId, existing.companyId, existing.layoutId);
-    // A history import's invoice (imports-historical-edit-v1): header only.
-    if (historicalEdit.isHistorical(existing)) return historicalInvoiceEdit(tx, tenantId, existing, input, userId, scope);
 
     // Billable costs (U-128 rules 2-3, S2): every cost the invoice bills is
     // re-sent (kept) or named in releaseBillableSourceLineIds (released);

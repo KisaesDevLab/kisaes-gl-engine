@@ -13,23 +13,29 @@
  *     Accounts Receivable / Payable, Sales Tax Payable and derived lines such
  *     as cost of goods are the engine's and are never sent): account (or the
  *     same item when the account is left out), item, amount, quantity, rate,
- *     description, and tag, tax code, taxable flag, name, service date and
- *     unit when sent. Numbers compare as decimals ("100" = "100.0000").
+ *     description (left out = none), and tax code, taxable flag, name,
+ *     service date and unit when sent. Numbers compare as decimals
+ *     ("100" = "100.0000").
  *
- * Then only its header fields (memo, number or reference, message, ...) are
- * written: every journal line, tax row, application and link stays as
- * imported, nothing is recomputed. Anything else is 409
+ * Then only its header fields (memo, number or reference, message, ...) and
+ * its tags are written: tags are reporting only (they post nothing), so a
+ * line or header tag that differs is written, never a change. Every journal
+ * line amount, tax row, application and link stays as imported, nothing is
+ * recomputed. Anything else is 409
  * IMPORT_HISTORICAL_LOCKED (historical-lock.ts) with details.changed.
  */
 
 import DecimalLib from 'decimal.js';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Tx } from '../../db/index.js';
-import { transactions } from '../../db/schema/index.js';
+import { journalLines, tags, transactionTags, transactions } from '../../db/schema/index.js';
+import { deriveHeaderTags } from '../tags/derive-header-tags.js';
 import { auditLog } from '../../middleware/audit.js';
 import { claimIdempotency, recordIdempotentEntity } from '../idempotency.service.js';
 import * as ledger from '../ledger.service.js';
+import { checkExpectedStamp } from '../stale-context.js';
 import { rowsSalesTaxId } from '../sales-tax.service.js';
+import { AppError } from '../../utils/errors.js';
 import { historicalLockedError } from './historical-lock.js';
 
 export { isHistorical } from './historical-lock.js';
@@ -44,15 +50,15 @@ export type FormKind = 'invoice' | 'credit_memo' | 'cash_sale' | 'bill' | 'vendo
 
 /** A stored form line, its amount in the form's orientation (an invoice line's credit, a bill line's debit; a journal line debit - credit). */
 export interface StoredFormLine {
-  accountId: string; amount: Dec; itemId: string | null; quantity: string | null; unitPrice: string | null;
+  id: string; accountId: string; amount: Dec; itemId: string | null; quantity: string | null; unitPrice: string | null;
   description: string | null; tagId: string | null; taxCodeId: string | null; isTaxable: boolean; contactId: string | null;
   serviceDate: string | null; unitId: string | null; sourceTransactionId: string | null; taxRate: string | null;
 }
 
 /**
  * A line as the request sends it. undefined is "not sent": the account only
- * with the same item; tag, tax code, taxable, name, service date, unit and
- * deposit source keep the stored value. Description is compared as sent
+ * with the same item; tax code, taxable, name, service date, unit and
+ * deposit source keep the stored value. A tag sent is written (lineTagChanges). Description is compared as sent
  * (left out = none). amount is the form's amount where the body has one;
  * else quantity (left out = 1) and unitPrice describe it.
  */
@@ -83,7 +89,7 @@ const DEBIT_KINDS = new Set<FormKind>(['credit_memo', 'bill', 'journal_entry']);
 /** The stored form lines of a document, in line order, as its reader shows them. */
 export async function storedFormLines(tx: Tx, tenantId: string, txnId: string, kind: FormKind): Promise<StoredFormLine[]> {
   const res = await tx.execute(sql`
-    SELECT jl.account_id, a.system_tag, jl.debit::text AS debit, jl.credit::text AS credit, jl.item_id,
+    SELECT jl.id::text AS id, jl.account_id, a.system_tag, jl.debit::text AS debit, jl.credit::text AS credit, jl.item_id,
       jl.quantity::text AS quantity, jl.unit_price::text AS unit_price, jl.description, jl.tag_id, jl.tax_code_id,
       jl.is_taxable, jl.contact_id, to_char(jl.service_date, 'YYYY-MM-DD') AS service_date, jl.unit_id,
       jl.source_transaction_id, jl.line_role, jl.tax_rate::text AS tax_rate
@@ -106,6 +112,7 @@ export async function storedFormLines(tx: Tx, tenantId: string, txnId: string, k
   }
   const sign = DEBIT_KINDS.has(kind) ? 1 : -1;
   return rows.map((r) => ({
+    id: String(r['id']),
     accountId: String(r['account_id']),
     amount: new Decimal(String(r['debit'])).minus(String(r['credit'])).times(sign),
     itemId: (r['item_id'] as string | null) ?? null,
@@ -173,7 +180,6 @@ export function lineChanges(kind: FormKind, sent: readonly SentLine[], stored: r
       at('amount');
     }
     if (text(s.description) !== text(st.description)) at('description');
-    if (s.tagId !== undefined && (s.tagId ?? null) !== st.tagId) at('tagId');
     if (s.taxCodeId !== undefined && (s.taxCodeId ?? null) !== st.taxCodeId) at('taxCodeId');
     if (s.isTaxable !== undefined && s.isTaxable !== null && s.isTaxable !== st.isTaxable) at('isTaxable');
     if (s.contactId !== undefined && (s.contactId ?? null) !== st.contactId) at('contactId');
@@ -186,6 +192,27 @@ export function lineChanges(kind: FormKind, sent: readonly SentLine[], stored: r
     }
   });
   return out;
+}
+
+/**
+ * Tags are reporting only (they post nothing): a sent line tag that differs
+ * is written on the stored line (applyHeaderEdit), never a change. Call
+ * after assertHeaderOnly (the lines match one to one).
+ */
+export function lineTagChanges(sent: readonly SentLine[], stored: readonly StoredFormLine[]): Array<{ lineId: string; tagId: string | null }> {
+  return sent.flatMap((s, i) => {
+    const st = stored[i];
+    return st && s.tagId !== undefined && (s.tagId ?? null) !== st.tagId ? [{ lineId: st.id, tagId: s.tagId ?? null }] : [];
+  });
+}
+
+/** A form's sent lines against its stored ones: the changes, and the line tags to write (tags change freely). */
+export async function formLines(
+  tx: Tx, tenantId: string, txnId: string, kind: FormKind, sent: readonly SentLine[],
+): Promise<{ changes: string[]; lineTags: Array<{ lineId: string; tagId: string | null }> }> {
+  const stored = await storedFormLines(tx, tenantId, txnId, kind);
+  const changes = lineChanges(kind, sent, stored);
+  return { changes, lineTags: changes.length > 0 ? [] : lineTagChanges(sent, stored) };
 }
 
 /** How a header field compares: text ("" = none), a decimal, or exact. */
@@ -207,6 +234,11 @@ export function headerChanges(fields: ReadonlyArray<readonly [string, unknown, u
   return out;
 }
 
+/** The request's expected stamp (U-291) against the locked row, once: a stale request is 409 STALE before it is compared. */
+export function checkStamp(row: TxnRow): void {
+  checkExpectedStamp('transactions', row.id, row);
+}
+
 /** Throws the refusal when anything posting-related changes. */
 export async function assertHeaderOnly(tx: Tx, tenantId: string, txnId: string, changes: readonly string[]): Promise<void> {
   if (changes.length > 0) throw await historicalLockedError(tx, tenantId, txnId, changes);
@@ -218,9 +250,15 @@ export async function assertHeaderOnly(tx: Tx, tenantId: string, txnId: string, 
  * date, audited override), then only the given columns and updatedAt. Its
  * lines, tax rows and links are not touched. Audited with the old values.
  */
-export async function applyHeaderEdit(tx: Tx, tenantId: string, existing: TxnRow, set: TxnSet, userId?: string): Promise<void> {
+export async function applyHeaderEdit(
+  tx: Tx, tenantId: string, existing: TxnRow, set: TxnSet, userId?: string,
+  opts: { lineTags?: ReadonlyArray<{ lineId: string; tagId: string | null }> } = {},
+): Promise<void> {
   await claimIdempotency(tx);
   await recordIdempotentEntity(tx, 'transaction', existing.id);
+  // The request's expected stamp (U-291, stale-all-v1: PUT /transactions/:id
+  // expectedUpdatedAt), compared under the caller's row lock as a full edit does.
+  checkExpectedStamp('transactions', existing.id, existing);
   await ledger.assertTxnVisible(tx, tenantId, existing.id);
   const override = await ledger.checkLockDate(tx, tenantId, existing.txnDate, existing.companyId, undefined, { deferAudit: true });
   if (override) {
@@ -229,20 +267,38 @@ export async function applyHeaderEdit(tx: Tx, tenantId: string, existing: TxnRow
   const changed = Object.fromEntries(Object.entries(set).filter(([, v]) => v !== undefined)) as TxnSet;
   await tx.update(transactions).set({ ...changed, updatedAt: new Date() })
     .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, existing.id)));
+  const lineTags = opts.lineTags ?? [];
+  await assertTagsHere(tx, tenantId, lineTags.map((t) => t.tagId));
+  if (lineTags.length > 0) await writeLineTags(tx, tenantId, existing, lineTags);
   const before = Object.fromEntries(Object.keys(changed).map((k) => [k, (existing as Record<string, unknown>)[k] ?? null]));
-  await auditLog(tenantId, 'update', 'transaction', existing.id, before, { ...changed, via: 'historical_header_edit' }, userId, tx);
+  await auditLog(tenantId, 'update', 'transaction', existing.id, before,
+    { ...changed, ...(lineTags.length > 0 ? { lineTags } : {}), via: 'historical_header_edit' }, userId, tx);
+}
+
+/** 400 when a tag sent is not this tenant's (as a full edit). */
+export async function assertTagsHere(tx: Tx, tenantId: string, tagIds: ReadonlyArray<string | null>): Promise<void> {
+  const ids = [...new Set(tagIds.filter((v): v is string => !!v))];
+  if (ids.length === 0) return;
+  const found = await tx.select({ id: tags.id }).from(tags).where(and(eq(tags.tenantId, tenantId), inArray(tags.id, ids)));
+  if (found.length !== ids.length) throw AppError.badRequest('A tag on this entry was not found', 'VALIDATION_ERROR');
+}
+
+/** Line tags written in place (same line ids), then the transaction's tag set re-derived, its header-only tags kept. */
+async function writeLineTags(tx: Tx, tenantId: string, existing: TxnRow, lineTags: ReadonlyArray<{ lineId: string; tagId: string | null }>) {
+  const linesOf = () => tx.select({ tagId: journalLines.tagId }).from(journalLines)
+    .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, existing.id), eq(journalLines.isVoidReversal, false)));
+  const fromLines = new Set(deriveHeaderTags(await linesOf()));
+  const junction = await tx.select({ tagId: transactionTags.tagId }).from(transactionTags)
+    .where(and(eq(transactionTags.tenantId, tenantId), eq(transactionTags.transactionId, existing.id)));
+  const keep = junction.map((r) => r.tagId).filter((id) => !fromLines.has(id));
+  for (const t of lineTags) {
+    await tx.update(journalLines).set({ tagId: t.tagId })
+      .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, existing.id), eq(journalLines.id, t.lineId)));
+  }
+  await ledger.syncTransactionTagsFromLines(tx, tenantId, existing.companyId ?? null, existing.id, await linesOf(), keep);
 }
 
 /** The document's own sales tax, as the read-back reports it (stored, else the one its tax rows name). */
 export async function effectiveSalesTaxId(tx: Tx, tenantId: string, row: TxnRow): Promise<string | null> {
   return row.salesTaxId ?? await rowsSalesTaxId(tx, tenantId, row.id);
-}
-
-/** "tagIds" when a sent header tag set differs from the transaction's tags (order aside); none when not sent. */
-export async function headerTagChanges(tx: Tx, tenantId: string, txnId: string, sent: readonly string[] | undefined): Promise<string[]> {
-  if (sent === undefined) return [];
-  const r = await tx.execute(sql`SELECT tag_id::text AS id FROM transaction_tags WHERE tenant_id = ${tenantId} AND transaction_id = ${txnId}`);
-  const stored = new Set((r.rows as Array<{ id: string }>).map((x) => x.id));
-  const mine = new Set(sent);
-  return mine.size === stored.size && [...mine].every((id) => stored.has(id)) ? [] : ['tagIds'];
 }

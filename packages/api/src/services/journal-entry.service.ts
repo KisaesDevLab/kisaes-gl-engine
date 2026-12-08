@@ -151,6 +151,11 @@ export async function updateJournalEntry(tenantId: string, txnId: string, input:
     // and set no reversal; then memo, number and the adjusting flag are
     // written. Else 409 IMPORT_HISTORICAL_LOCKED {changed}.
     if (historicalEdit.isHistorical(existing) && existing.status === 'posted') {
+      historicalEdit.checkStamp(existing);
+      const lineEdit = await historicalEdit.formLines(tx, tenantId, txnId, 'journal_entry', input.lines.map((l) => ({
+        accountId: l.accountId, amount: new Decimal(l.debit || '0').minus(l.credit || '0').toFixed(),
+        description: l.description, tagId: l.tagId, contactId: l.contactId, quantity: l.quantity, unitPrice: l.unitPrice,
+      })));
       await historicalEdit.assertHeaderOnly(tx, tenantId, txnId, [
         ...historicalEdit.headerChanges([
           ['txnType', existing.txnType === 'journal_entry' ? undefined : 'journal_entry', existing.txnType, 'exact'],
@@ -158,16 +163,13 @@ export async function updateJournalEntry(tenantId: string, txnId: string, input:
           ['basis', input.basis, existing.basis ?? 'both'],
           ['reverseOn', input.reverseOn ?? undefined, reversal?.txnDate ?? null],
         ]),
-        ...historicalEdit.lineChanges('journal_entry', input.lines.map((l) => ({
-          accountId: l.accountId, amount: new Decimal(l.debit || '0').minus(l.credit || '0').toFixed(),
-          description: l.description, tagId: l.tagId, contactId: l.contactId, quantity: l.quantity, unitPrice: l.unitPrice,
-        })), await historicalEdit.storedFormLines(tx, tenantId, txnId, 'journal_entry')),
+        ...lineEdit.changes,
       ]);
       await historicalEdit.applyHeaderEdit(tx, tenantId, existing, {
         memo: input.memo || null,
         ...(input.txnNumber !== undefined ? { txnNumber: input.txnNumber.trim() || null } : {}),
         ...(input.isAdjusting !== undefined ? { isAdjusting: input.isAdjusting } : {}),
-      }, userId);
+      }, userId, { lineTags: lineEdit.lineTags });
       return { ...await loadEntry(tx, tenantId, txnId), reversalTransactionId: reversal?.id ?? null, reverseOn: reversal?.txnDate ?? null };
     }
     const targetReverseOn = input.reverseOn === undefined ? (reversal?.txnDate ?? null) : input.reverseOn;

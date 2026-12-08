@@ -44,7 +44,7 @@ import * as featureFlags from '../services/feature-flags.service.js';
 import { INVENTORY_ROUTE_NOTE } from '../services/inventory-costing.service.js';
 import { inventoryWarningsContext } from '../services/inventory-warnings-context.js';
 import { copyingStoredDocument, parseEditBody } from '../services/stored-subcent.js';
-import { HISTORICAL_EDIT_NOTE, SOURCE_NOTE } from '../services/imports/historical-lock.js';
+import { HISTORICAL_EDIT_NOTE, SOURCE_NOTE, recordResponseDoc } from '../services/imports/historical-lock.js';
 
 export const transactionsRouter = Router();
 transactionsRouter.use(authenticate);
@@ -379,6 +379,7 @@ transactionsRouter.get('/:id', describe({
   summary: 'Get a transaction (journal entry, deposit, check, expense, transfer and any other kind) with its lines',
   description: `Response {transaction}. ${SOURCE_NOTE}`,
   params: z.object({ id: z.string().uuid() }),
+  response: recordResponseDoc('transaction'),
 }), async (req, res) => {
   const txn = await transactionReport.getTransactionDetail(req.tenantId, req.params['id']!, req.companyId);
   res.json({ transaction: txn });

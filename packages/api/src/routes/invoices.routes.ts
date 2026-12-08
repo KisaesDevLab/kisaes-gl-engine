@@ -29,7 +29,7 @@ import { AppError } from '../utils/errors.js';
 import { INVENTORY_PREVIEW_NOTE, INVENTORY_ROUTE_NOTE } from '../services/inventory-costing.service.js';
 import { inventoryWarningsContext } from '../services/inventory-warnings-context.js';
 import { mcpRawBodyVerify } from '../services/mcp-step-ledger.js';
-import { HISTORICAL_EDIT_NOTE, SOURCE_NOTE } from '../services/imports/historical-lock.js';
+import { HISTORICAL_EDIT_NOTE, SOURCE_NOTE, recordResponseDoc } from '../services/imports/historical-lock.js';
 
 export const invoicesRouter = Router();
 invoicesRouter.use(authenticate);
@@ -137,6 +137,7 @@ invoicesRouter.get('/:id', describe({
     + 'tagIds and sendHistory [{id, method: printed|email|pdf, recipients, sentAt, userId}] oldest first (kept across edits). '
     + 'An invoice of another company is 404; another transaction type is 400.',
   params: idParams,
+  response: recordResponseDoc('invoice', { salesTaxRows: true }),
 }), async (req, res) => {
   const invoice = await invoiceService.getInvoice(req.tenantId, req.params['id']!, req.companyId);
   res.json({ invoice });

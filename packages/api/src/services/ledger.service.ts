@@ -98,7 +98,7 @@ async function loadItemDefaultTagMap(
 // silently dropping the secondary tags. We detect that here and audit-log
 // it so multi-tag tenants have a paper trail and can reconcile with
 // ADR 0XX §5.3 multi-tag-per-line future work.
-async function syncTransactionTagsFromLines(
+export async function syncTransactionTagsFromLines(
   executor: DbOrTx,
   tenantId: string,
   companyId: string | null,
@@ -3017,6 +3017,13 @@ export async function bulkUpdateTransactions(
       // M5): a bulk payee change would move a bill to another vendor under
       // its payments, a category or source move would rewrite its lines.
       if (AP_DOCUMENT_TYPES.includes(txn.txnType)) { skipped.push({ id: txnId, reason: 'ap_document' }); continue; }
+      // A history import's transaction keeps its posting
+      // (imports-historical-edit-v1): a category, source-account or payee
+      // change is skipped. A tag-only rewrite goes through (tags are
+      // reporting only; they post nothing).
+      if (isHistorical(txn) && (setCategoryAccountId !== undefined || moveToAccountId !== undefined || setPayeeContactId !== undefined)) {
+        skipped.push({ id: txnId, reason: 'import_historical' }); continue;
+      }
       // A payment linked to a sales tax agency (U-150): a category or source
       // move could take its Sales Tax Payable line away from its paid lines.
       if ((setCategoryAccountId !== undefined || moveToAccountId !== undefined) && await hasSalesTaxLink(tx, tenantId, txnId)) {

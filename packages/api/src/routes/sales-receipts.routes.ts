@@ -18,7 +18,7 @@ import * as salesDocs from '../services/sales-docs.service.js';
 import { mountSalesDocEmail } from './sales-doc-email.js';
 import { inventoryWarningsContext } from '../services/inventory-warnings-context.js';
 import { INVENTORY_PREVIEW_NOTE, INVENTORY_ROUTE_NOTE } from '../services/inventory-costing.service.js';
-import { HISTORICAL_EDIT_NOTE, SOURCE_NOTE } from '../services/imports/historical-lock.js';
+import { HISTORICAL_EDIT_NOTE, SOURCE_NOTE, recordResponseDoc } from '../services/imports/historical-lock.js';
 
 /**
  * Sales receipts (U-143, sales-receipt-lines-v1): a cash sale on the invoice
@@ -73,6 +73,7 @@ salesReceiptsRouter.get('/:id', describe({
   summary: 'Get a sales receipt (sales-receipt-lines-v1)',
   description: SOURCE_NOTE + ' ' + `Response {salesReceipt: SalesReceiptRecord}. Another company's receipt is 404. ${recordNote}`,
   params: z.object({ id: z.string().uuid() }),
+  response: recordResponseDoc('salesReceipt', { salesTaxRows: true }),
 }), async (req, res) => {
   res.json({ salesReceipt: await salesDocs.getSalesReceiptRecord(db, req.tenantId, req.params['id']!, req.companyId) });
 });

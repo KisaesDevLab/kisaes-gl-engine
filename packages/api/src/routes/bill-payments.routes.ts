@@ -14,7 +14,7 @@ import { closingPasswordLimiter } from '../middleware/closing-password-limiter.j
 import { lockContextMiddleware } from '../services/lock-context.js';
 import { idempotent } from '../middleware/idempotent.js';
 import * as billPaymentService from '../services/bill-payment.service.js';
-import { SOURCE_NOTE } from '../services/imports/historical-lock.js';
+import { SOURCE_NOTE, recordResponseDoc } from '../services/imports/historical-lock.js';
 
 export const billPaymentsRouter = Router();
 billPaymentsRouter.use(authenticate);
@@ -99,6 +99,7 @@ billPaymentsRouter.get('/:id', describe({
     '{txnNumber, vendorInvoiceNumber, txnDate, total (decimal string)} or null (U-108, check-reprint-audit-v1). ' +
     'A payment of another company is 404 (U-104).',
   params: z.object({ id: z.string().uuid() }),
+  response: recordResponseDoc('payment'),
 }), async (req, res) => {
   const payment = await billPaymentService.getBillPayment(req.tenantId, req.params['id']!, req.companyId);
   res.json({ payment });

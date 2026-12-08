@@ -524,6 +524,7 @@ export function historicalApLine(l: CreateBillInput['lines'][number]): historica
  * imported. Else 409 IMPORT_HISTORICAL_LOCKED {changed}.
  */
 async function historicalBillEdit(tx: Tx, tenantId: string, existing: typeof transactions.$inferSelect, input: CreateBillInput, userId?: string) {
+  const lineEdit = await historicalEdit.formLines(tx, tenantId, existing.id, 'bill', input.lines.map(historicalApLine));
   const changes = [
     ...historicalEdit.headerChanges([
       ['txnDate', input.txnDate, existing.txnDate],
@@ -535,7 +536,7 @@ async function historicalBillEdit(tx: Tx, tenantId: string, existing: typeof tra
       ['discountDays', input.discountDays, existing.discountDays, 'dec'],
       ['discountDate', input.discountDate, existing.discountDate],
     ]),
-    ...historicalEdit.lineChanges('bill', input.lines.map(historicalApLine), await historicalEdit.storedFormLines(tx, tenantId, existing.id, 'bill')),
+    ...lineEdit.changes,
   ];
   await historicalEdit.assertHeaderOnly(tx, tenantId, existing.id, changes);
   const billReceived = input.billReceived ?? existing.billReceived;
@@ -548,7 +549,7 @@ async function historicalBillEdit(tx: Tx, tenantId: string, existing: typeof tra
     vendorInvoiceNumber: input.vendorInvoiceNumber || null,
     billReceived,
     ...(input.internalNotes !== undefined ? { internalNotes: input.internalNotes || null } : {}),
-  }, userId);
+  }, userId, { lineTags: lineEdit.lineTags });
 }
 
 /**

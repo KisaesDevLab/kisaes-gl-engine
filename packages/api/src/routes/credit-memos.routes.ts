@@ -21,7 +21,7 @@ import { mountSalesDocEmail } from './sales-doc-email.js';
 import { deadlockAsRetry } from '../utils/deadlock.js';
 import { inventoryWarningsContext } from '../services/inventory-warnings-context.js';
 import { INVENTORY_PREVIEW_NOTE, INVENTORY_ROUTE_NOTE } from '../services/inventory-costing.service.js';
-import { HISTORICAL_EDIT_NOTE, SOURCE_NOTE } from '../services/imports/historical-lock.js';
+import { HISTORICAL_EDIT_NOTE, SOURCE_NOTE, recordResponseDoc } from '../services/imports/historical-lock.js';
 
 /**
  * Credit memos as A/R credit sources (U-137, credit-memo-apply-v1). A memo's
@@ -141,6 +141,7 @@ creditMemosRouter.get('/:id', describe({
   summary: 'Get a credit memo (credit-memo-edit-v1)',
   description: SOURCE_NOTE + ' ' + `Response {creditMemo: CreditMemoRecord}. Another company's memo is 404. ${memoRecordNote}`,
   params: z.object({ id: z.string().uuid() }),
+  response: recordResponseDoc('creditMemo', { salesTaxRows: true }),
 }), async (req, res) => {
   res.json({ creditMemo: await salesDocs.getCreditMemoRecord(db, req.tenantId, req.params['id']!, req.companyId) });
 });

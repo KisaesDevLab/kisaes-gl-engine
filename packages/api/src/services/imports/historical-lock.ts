@@ -14,6 +14,7 @@
  * its backstop for every edit path.
  */
 
+import { z } from 'zod';
 import type { DbOrTx } from '../../db/index.js';
 import { AppError } from '../../utils/errors.js';
 import { frozenHistoryError } from '../inventory-costing.service.js';
@@ -48,11 +49,37 @@ export async function historicalLockedError(executor: DbOrTx, tenantId: string, 
 
 /** The PUT route note (describe()) of every document a history import posts. */
 export const HISTORICAL_EDIT_NOTE = 'imports-historical-edit-v1: a transaction a history import posted (source import_historical) takes a '
-  + 'header-only edit: the body sends it back as GET reads it (same date, contact, posting header fields and form lines) and only '
-  + 'header fields (memo, number or reference, message, notes, layout, print-later) are written; its lines, tax rows, totals and '
+  + 'header-only edit: the body sends it back as GET reads it (same date, contact, posting header fields and form lines; a line '
+  + 'description left out = none) and only header fields (memo, number or reference, message, notes, layout, print-later) and tags '
+  + '(reporting only: line tagId and header tagIds are written) are written; its line amounts, tax rows, totals and '
   + 'applications stay as imported. Any other edit is 409 IMPORT_HISTORICAL_LOCKED {transactionId, changed[]} (409 '
   + 'INVENTORY_FROZEN_BEFORE {date} for one with inventory parts inside the freeze date); void and delete are unchanged.';
 
 /** The GET route note (describe()) of every record that reports where it came from. */
 export const SOURCE_NOTE = 'source (imports-historical-edit-v1): where the transaction came from, null when entered; '
   + 'import_historical = a history import, which takes header-only edits (409 IMPORT_HISTORICAL_LOCKED otherwise).';
+
+/** OpenAPI: a record's source (SOURCE_NOTE). */
+export const sourceDoc = z.string().nullable()
+  .describe('where the transaction came from: import_historical for a history import, null when entered here');
+
+/** OpenAPI: a sales document's tax rows as stored (imports-historical-edit-v1). */
+export const salesTaxRowsDoc = z.array(z.object({
+  salesTaxId: z.string().uuid().nullable(),
+  taxItemId: z.string().uuid().nullable(),
+  taxItemName: z.string().nullable(),
+  agencyId: z.string().uuid().nullable(),
+  agencyContactId: z.string().uuid().nullable(),
+  agencyName: z.string().nullable(),
+  rate: z.string().nullable().describe('6 decimals'),
+  base: z.string(),
+  tax: z.string().describe('the tax posted, 4 decimals'),
+  taxCodeId: z.string().uuid().nullable(),
+})).describe('the tax the document posted, one row per tax item or agency');
+
+/** OpenAPI: the 200 reply `{key: record}` of a GET /:id, naming the fields this capability adds (the rest pass through). */
+export function recordResponseDoc(key: string, opts: { salesTaxRows?: boolean } = {}) {
+  return z.object({
+    [key]: z.object({ source: sourceDoc, ...(opts.salesTaxRows ? { salesTaxRows: salesTaxRowsDoc } : {}) }).passthrough(),
+  });
+}

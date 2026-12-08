@@ -451,18 +451,20 @@ async function historicalDepositEdit(tx: Tx, tenantId: string, txnId: string, in
   const [head] = await tx.select({ accountId: journalLines.accountId }).from(journalLines)
     .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId), eq(journalLines.isVoidReversal, false)))
     .orderBy(journalLines.lineOrder, journalLines.id).limit(1);
+  historicalEdit.checkStamp(row!);
+  const lineEdit = await historicalEdit.formLines(tx, tenantId, txnId, 'deposit', input.lines.map((l) => ({
+    accountId: l.accountId, amount: l.amount, description: l.description, tagId: l.tagId, contactId: l.contactId,
+    sourceTransactionId: l.sourceTransactionId,
+  })));
   await historicalEdit.assertHeaderOnly(tx, tenantId, txnId, [
     ...historicalEdit.headerChanges([
       ['txnDate', input.txnDate, row!.txnDate],
       ['depositToAccountId', input.depositToAccountId, head?.accountId ?? null],
       ['cashBack', input.cashBack ? 'sent' : undefined, null],
     ]),
-    ...historicalEdit.lineChanges('deposit', input.lines.map((l) => ({
-      accountId: l.accountId, amount: l.amount, description: l.description, tagId: l.tagId, contactId: l.contactId,
-      sourceTransactionId: l.sourceTransactionId,
-    })), await historicalEdit.storedFormLines(tx, tenantId, txnId, 'deposit')),
+    ...lineEdit.changes,
   ]);
-  await historicalEdit.applyHeaderEdit(tx, tenantId, row!, { memo: input.memo || null }, userId);
+  await historicalEdit.applyHeaderEdit(tx, tenantId, row!, { memo: input.memo || null }, userId, { lineTags: lineEdit.lineTags });
   const [fresh] = await tx.select().from(transactions).where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, txnId))).limit(1);
   const lines = await tx.select().from(journalLines).where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId)))
     .orderBy(journalLines.lineOrder, journalLines.id);

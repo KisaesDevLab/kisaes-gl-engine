@@ -311,6 +311,14 @@ async function historicalSalesDocEdit(
   userId: string | undefined, companyId: string | undefined,
 ): Promise<documentNumbers.DocumentNumberWarning[]> {
   const receipt = kind === 'cash_sale' ? input as SalesReceiptInput : null;
+  const lineEdit = await historicalEdit.formLines(tx, tenantId, row.id, kind, input.lines.map((l) => ({
+    accountId: l.accountId, itemId: l.itemId, quantity: l.quantity, unitPrice: l.unitPrice, description: l.description,
+    tagId: l.tagId, taxCodeId: l.taxCodeId, isTaxable: l.isTaxable, serviceDate: l.serviceDate, unitId: l.unitId, taxRate: l.taxRate,
+    extras: {
+      discountPercent: l.discountPercent, billableSourceLineId: l.billableSourceLineId, markupPercent: l.markupPercent,
+      returnOf: 'returnOf' in l ? (l as { returnOf?: unknown }).returnOf : undefined,
+    },
+  })));
   const changes = [
     ...historicalEdit.headerChanges([
       ['txnDate', input.txnDate, row.txnDate],
@@ -320,15 +328,7 @@ async function historicalSalesDocEdit(
       ['useCurrentRates', input.useCurrentRates === true ? true : undefined, false, 'exact'],
       ['depositToAccountId', receipt?.depositToAccountId, receipt ? await headAccount(tx, tenantId, row.id) : null],
     ]),
-    ...await historicalEdit.headerTagChanges(tx, tenantId, row.id, input.tagIds),
-    ...historicalEdit.lineChanges(kind, input.lines.map((l) => ({
-      accountId: l.accountId, itemId: l.itemId, quantity: l.quantity, unitPrice: l.unitPrice, description: l.description,
-      tagId: l.tagId, taxCodeId: l.taxCodeId, isTaxable: l.isTaxable, serviceDate: l.serviceDate, unitId: l.unitId, taxRate: l.taxRate,
-      extras: {
-        discountPercent: l.discountPercent, billableSourceLineId: l.billableSourceLineId, markupPercent: l.markupPercent,
-        returnOf: 'returnOf' in l ? (l as { returnOf?: unknown }).returnOf : undefined,
-      },
-    })), await historicalEdit.storedFormLines(tx, tenantId, row.id, kind)),
+    ...lineEdit.changes,
   ];
   await historicalEdit.assertHeaderOnly(tx, tenantId, row.id, changes);
   const newNumber = input.txnNumber?.trim();
@@ -348,7 +348,12 @@ async function historicalSalesDocEdit(
     ...(input.layoutId !== undefined ? { layoutId: input.layoutId } : {}),
     ...(receipt?.paymentMethod !== undefined ? { paymentMethod: receipt.paymentMethod } : {}),
     ...(receipt?.refNo !== undefined ? { referenceNumber: receipt.refNo || null } : {}),
-  }, userId);
+  }, userId, { lineTags: lineEdit.lineTags });
+  // Tags are reporting only: header tags sent are written (left out: kept), as a full edit.
+  if (input.tagIds !== undefined) {
+    await historicalEdit.assertTagsHere(tx, tenantId, input.tagIds);
+    await writeSalesDocumentTags(tx, tenantId, row.id, row.companyId, input.tagIds);
+  }
   if (input.printLater !== undefined) await formsPrint.setPrintLater(tx, tenantId, row.id, input.printLater, companyId);
   return warnings;
 }

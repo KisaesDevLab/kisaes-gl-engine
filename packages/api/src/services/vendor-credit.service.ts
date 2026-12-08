@@ -151,14 +151,14 @@ export async function updateVendorCredit(tenantId: string, creditId: string, inp
     // date, every line but Accounts Payable); then memo and vendor reference
     // are written. Else 409 IMPORT_HISTORICAL_LOCKED {changed}.
     if (historicalEdit.isHistorical(existing)) {
+      const lineEdit = await historicalEdit.formLines(tx, tenantId, creditId, 'vendor_credit', input.lines.map(historicalApLine));
       await historicalEdit.assertHeaderOnly(tx, tenantId, creditId, [
         ...historicalEdit.headerChanges([['txnDate', input.txnDate, existing.txnDate], ['contactId', input.contactId, existing.contactId]]),
-        ...historicalEdit.lineChanges('vendor_credit', input.lines.map(historicalApLine),
-          await historicalEdit.storedFormLines(tx, tenantId, creditId, 'vendor_credit')),
+        ...lineEdit.changes,
       ]);
       await historicalEdit.applyHeaderEdit(tx, tenantId, existing, {
         memo: input.memo || null, vendorInvoiceNumber: input.vendorInvoiceNumber || null,
-      }, userId);
+      }, userId, { lineTags: lineEdit.lineTags });
       return;
     }
     await ledger.assertApDocumentUnapplied(tx, tenantId, existing, { includeRefunds: true });
