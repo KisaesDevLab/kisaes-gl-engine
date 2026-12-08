@@ -2359,4 +2359,35 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * golden "rule:" cases appended to packages/shared/fixtures/import-digest-golden.json (format unchanged).
    */
   'imports-review-fixes-v3',
+  /**
+   * U-05 E5b (ClientLedger P35.1; no migration). Safe company delete: POST /api/v1/tenants/{id}/delete {confirmName,
+   * archive: {path, sha256}, passphrase, closingPassword?} -> 200 {tenantId, archiveId, archiveSha256, deletedAt,
+   * deletedRows: {table: n}, accessRowsRemoved, filesPending}. Desktop host app only (path on the engine's disk; LAN: host
+   * only); the owner of the company or a super admin, never an AI connection (403 TENANT_OWNER_REQUIRED /
+   * AGENT_NOT_ALLOWED). The engine re-hashes the backup (422 ARCHIVE_HASH_MISMATCH), opens and verifies every part with
+   * the passphrase (the import's codes), and needs it to be a full backup of this company (409 ARCHIVE_NOT_ELIGIBLE
+   * {reasons, warningCodes?, serverFeatureTables?}) made by this schema whose fingerprint (rows, digests, trial balance)
+   * equals the live company under table locks (409 ARCHIVE_STALE {reason: schema|changed, tables?}). Refusals: 409
+   * WORKSPACE_TENANT, SWITCH_TENANT_FIRST (the caller's session company), LAST_COMPANY, USERS_HOMED_IN_TENANT,
+   * IMPORT_RUNNING (a commit or undo), TENANT_BUSY (a backup job; {reason: 'in-flight'} requests, 'jobs-running'
+   * background jobs that outlast the 5 s drain, 'locks' busy tables: taken NOWAIT and retried briefly, never waited on),
+   * 503 MAINTENANCE (another session's hold; the holder may delete), 422 CONFIRM_NAME_MISMATCH (trimmed,
+   * case-sensitive), 403 CLOSING_PASSWORD_REQUIRED / CLOSING_PASSWORD_INVALID (any company of it with a closing-date
+   * password; wrong ones count toward the per-user closing-password limit every posting route shares: 429
+   * CLOSING_PASSWORD_RATE_LIMIT after 10 in 15 minutes; no other refusal counts). A backup saved in the company's own
+   * upload folders is refused (409 ARCHIVE_NOT_ELIGIBLE {reasons: ['archive-in-company-folder']}); the backup is hashed
+   * from one handle held until COMMIT and a file changed or replaced at the path meanwhile is 422 ARCHIVE_HASH_MISMATCH.
+   * The hold, the jobs and the closing-date password are checked again under the locks. One transaction over every
+   * table with tenant_id (read from the catalog), the child tables, cross-tenant columns and access rows; users are
+   * never deleted; any failure changes nothing (500 DELETE_INCOMPLETE). An error reported by COMMIT is settled by the
+   * tenants row (gone: 200); when it can't be read, 500 DELETE_INCOMPLETE {reason: 'commit-unknown'} and the sweep
+   * finishes or undoes it. While it runs the company is fenced (its sessions 409 TENANT_BUSY); afterwards 409
+   * TENANT_DELETED, across restarts too (the deleted ids are kept in UPLOAD_DIR/.tenant-deletes/deleted-tenants.json),
+   * and the change feed epoch rotates. Files go after commit, never through a symlink or junction out of the company's
+   * folders (its legacy <domain>/<id>/ folders included); a marker lets the sweep finish (filesPending > 0 then);
+   * backup files are never removed. A correct archive passphrase no longer clears earlier wrong ones (all archive
+   * routes).
+   * Audited as tenant_delete in the workspace: ids, archive and row counts, never a name or an amount.
+   */
+  'tenant-delete-v1',
 ];

@@ -20,6 +20,8 @@ export const ARCHIVE_ERROR_STATUS = {
   ARCHIVE_UNSUPPORTED_REFERENCE: 422,
   ARCHIVE_NOT_ELIGIBLE: 409,
   ARCHIVE_STALE: 409,
+  /** Safe delete (U-05 E5b): the archive file's SHA-256 is not the one the request names. */
+  ARCHIVE_HASH_MISMATCH: 422,
   ARCHIVE_TOO_LARGE: 422,
   FILE_MISSING: 422,
   FILE_SIZE_MISMATCH: 422,

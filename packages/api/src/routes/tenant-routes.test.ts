@@ -286,7 +286,7 @@ describe('lifecycle routes', () => {
     const failed = await waitJob(wrong.json['jobId'] as string);
     expect(failed['status']).toBe('failed');
     expect((failed['error'] as { code: string }).code).toBe('ARCHIVE_PASSPHRASE_INVALID');
-    // M3: after the limit of wrong passphrases the user waits (429), before any key derivation; a right one clears it.
+    // M3: after the limit of wrong passphrases the user waits (429), before any key derivation.
     const limiter = await import('../services/tenant-portability/passphrase-limiter.js');
     limiter._configurePassphraseLimiterForTests({ maxFailures: 2 });
     try {

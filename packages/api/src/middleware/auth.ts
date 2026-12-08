@@ -14,6 +14,7 @@ import { apiKeyAuth } from './api-key-auth.js';
 import { consumeDownloadToken } from '../utils/download-token.js';
 import { desktopProfile, isDesktop } from '../desktop/profile.js';
 import { workspaceFence } from '../desktop/workspace.js';
+import { tenantFenceGate } from '../services/tenant-portability/tenant-fence.js';
 import { hiddenAccountIdsFor, refuseHiddenIds, refuseUnconvertedReport, runAsViewer } from '../services/visibility.js';
 import { refuseReportOutsideArea } from '../services/report-areas.js';
 import { assertUserUsable } from './principal-check.js';
@@ -79,7 +80,10 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
       next(err);
       return;
     }
-    refuseUnconvertedReport(req)
+    // U-05 E5b (tenant-delete-v1): a company being deleted (or deleted) refuses its sessions.
+    Promise.resolve()
+      .then(() => tenantFenceGate(req, res))
+      .then(() => refuseUnconvertedReport(req))
       .then(() => refuseReportOutsideArea(req))
       .then(() => refuseHiddenIds(req))
       // Resolve the hidden set now, on the pool, so no service ever needs a
