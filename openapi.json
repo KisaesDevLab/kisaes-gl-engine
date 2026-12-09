@@ -41114,6 +41114,13 @@
                                 "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
                                 "type": "string"
                               },
+                              "digestVersion": {
+                                "enum": [
+                                  1,
+                                  2
+                                ],
+                                "type": "number"
+                              },
                               "fiscalYearStartMonth": {
                                 "maximum": 12,
                                 "minimum": 1,
@@ -41465,6 +41472,13 @@
                         "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
                         "type": "string"
                       },
+                      "digestVersion": {
+                        "enum": [
+                          1,
+                          2
+                        ],
+                        "type": "number"
+                      },
                       "fiscalYearStartMonth": {
                         "maximum": 12,
                         "minimum": 1,
@@ -41771,6 +41785,13 @@
                             "cutoffDate": {
                               "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
                               "type": "string"
+                            },
+                            "digestVersion": {
+                              "enum": [
+                                1,
+                                2
+                              ],
+                              "type": "number"
                             },
                             "fiscalYearStartMonth": {
                               "maximum": 12,
@@ -42369,6 +42390,13 @@
                             "cutoffDate": {
                               "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
                               "type": "string"
+                            },
+                            "digestVersion": {
+                              "enum": [
+                                1,
+                                2
+                              ],
+                              "type": "number"
                             },
                             "fiscalYearStartMonth": {
                               "maximum": 12,
@@ -45157,6 +45185,14 @@
                         "differenceCount": {
                           "type": "integer"
                         },
+                        "digestVersion": {
+                          "description": "imports-digest-v2: the digest version the digest check compared (options.digestVersion of the batch, else 1); absent on a tie-out stored before it",
+                          "enum": [
+                            1,
+                            2
+                          ],
+                          "type": "number"
+                        },
                         "firstDate": {
                           "description": "the date control dates count from: cutoff - 1 with a cutoff (imports-cutoff-v1), else the first date of the package",
                           "type": [
@@ -45986,6 +46022,13 @@
                             "cutoffDate": {
                               "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
                               "type": "string"
+                            },
+                            "digestVersion": {
+                              "enum": [
+                                1,
+                                2
+                              ],
+                              "type": "number"
                             },
                             "fiscalYearStartMonth": {
                               "maximum": 12,
@@ -47121,6 +47164,14 @@
                             },
                             "differenceCount": {
                               "type": "integer"
+                            },
+                            "digestVersion": {
+                              "description": "imports-digest-v2: the digest version the digest check compared (options.digestVersion of the batch, else 1); absent on a tie-out stored before it",
+                              "enum": [
+                                1,
+                                2
+                              ],
+                              "type": "number"
                             },
                             "firstDate": {
                               "description": "the date control dates count from: cutoff - 1 with a cutoff (imports-cutoff-v1), else the first date of the package",

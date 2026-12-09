@@ -83,6 +83,8 @@ export interface BatchOptions {
   sourceScope?: string;
   /** imports-cutoff-v1: kind qbd_sdk only: history from this fiscal year start; the tie-out starts at cutoff - 1. */
   cutoffDate?: string;
+  /** U-315: kind qbd_sdk only: the digest version of its digest controls (absent = 1). */
+  digestVersion?: 1 | 2;
 }
 
 /** YYYY-MM-DD plus n days. */
@@ -612,7 +614,8 @@ export async function createBatch(tenantId: string, companyId: string, userId: s
     if (input.sourceSystem !== 'quickbooks_desktop') {
       throw AppError.badRequest('A QuickBooks Desktop SDK import comes from QuickBooks Desktop.', 'IMPORT_SOURCE_MISMATCH');
     }
-  } else if (ids.length === 0 || options.packageSha256 !== undefined || options.sourceScope !== undefined || options.cutoffDate !== undefined) {
+  } else if (ids.length === 0 || options.packageSha256 !== undefined || options.sourceScope !== undefined || options.cutoffDate !== undefined
+    || options.digestVersion !== undefined) {
     throw AppError.badRequest('An import groups one or more uploaded files.', 'IMPORT_BATCH_KIND_MISMATCH');
   }
   return await db.transaction(async (tx) => {

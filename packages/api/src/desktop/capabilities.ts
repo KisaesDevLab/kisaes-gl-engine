@@ -2460,4 +2460,16 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * (information) is not_comparable on every date of such a batch.
    */
   'imports-cutoff-v1',
+  /**
+   * U-315 (ClientLedger P35.1b E2): digest version 2. POST /imports/batches (kind qbd_sdk) takes options.digestVersion
+   * 1 | 2 (absent = 1, stored on the batch; another kind refuses it, 400). A version 2 batch's digest controls are
+   * importDigestCanonicalV2 (packages/shared/src/utils/import-digest.ts; golden casesV2 in
+   * packages/shared/fixtures/import-digest-golden.json): "v2|" and each line "account,name,class,item,qty,amount,
+   * reconciled", item = the key set of the item posted on the line ("" when none), qty = the posted quantity, trim_scale
+   * ("" when none). The tie-out's digest check compares the batch's version (TieoutV2.digestVersion); version 2's key
+   * sets come from this batch's external id rows (a record it has none for, its keys kept from an earlier batch of the
+   * scope, takes the scope's rows). A batch with no digestVersion (every one staged before it) compares version 1
+   * exactly as before.
+   */
+  'imports-digest-v2',
 ];

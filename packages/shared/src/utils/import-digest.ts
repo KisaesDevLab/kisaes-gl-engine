@@ -50,15 +50,41 @@
  * The serializer takes lines with these rules already applied (the name filled,
  * reconciled only where it can be); the golden cases named "rule: ..." show
  * each rule's result.
+ *
+ * Version 2 (U-315, imports-digest-v2; importDigestCanonicalV2) adds each
+ * line's item and quantity as posted; everything else is version 1's:
+ *
+ * canonical = "v2|" txnId "|" txnType "|" date "|" number "|" state "|" lines
+ *
+ * - lines: each "account,name,class,item,qty,amount,reconciled", sorted and
+ *   joined as in version 1 (zero amounts left out).
+ * - item: the KEY SET of the item the engine posted on the line: the source
+ *   ids of every source item that became that engine item; "" when the line
+ *   has none. The engine keeps an item where the history import keeps it: any
+ *   item with an account, but an inventory part only on a form line (no
+ *   lineRole) of a document type that moves stock (invoice, sales receipt,
+ *   bill, vendor credit, expense...), never on a journal entry.
+ * - qty: the posted quantity (only a line with an item has one), its trailing
+ *   zeros and point removed (PostgreSQL trim_scale: "2.0000" -> "2",
+ *   "-0.5000" -> "-0.5", "0" -> "0"), with its sign as posted; "" when none.
+ *   importDigestQty.
+ *
+ * A batch says which version it compares (digestVersion, absent = 1); the
+ * golden file's casesV2 pin version 2.
  */
 
 export const IMPORT_DIGEST_VERSION = 'v1';
+export const IMPORT_DIGEST_VERSION_2 = 'v2';
 
 export interface ImportDigestLine {
   /** Key sets: the source ids (unsorted, unescaped; duplicates ignored). */
   account: readonly string[];
   name: readonly string[];
   tag: readonly string[];
+  /** Version 2 only: the posted item's key set (absent or [] = none). */
+  item?: readonly string[];
+  /** Version 2 only: the posted quantity as a decimal string (absent or null = none). */
+  qty?: string | null;
   /** debit − credit, a decimal string. */
   amount: string;
   reconciled: boolean;
@@ -119,6 +145,38 @@ export function importDigestCanonical(t: ImportDigestTxn): string {
   lines.sort(compareUtf8);
   return [
     IMPORT_DIGEST_VERSION, importDigestEscape(t.sourceId), importDigestEscape(t.sourceType), t.date,
+    importDigestEscape(t.number ?? ''), t.voided ? 'V' : 'P', t.voided ? '' : lines.join(';'),
+  ].join('|');
+}
+
+/**
+ * A posted quantity as version 2 writes it: PostgreSQL trim_scale (no trailing zeros, no point without decimals, "0"
+ * before the point, "-" for negative, never rounded); "" for none.
+ */
+export function importDigestQty(qty: string | null | undefined): string {
+  if (qty === null || qty === undefined) return '';
+  const m = /^([+-]?)(\d*)(?:\.(\d*))?$/.exec(qty.trim());
+  if (!m || (m[2] === '' && (m[3] ?? '') === '')) throw new Error('Not a decimal quantity.');
+  const int = (m[2] ?? '').replace(/^0+/, '') || '0';
+  const frac = (m[3] ?? '').replace(/0+$/, '');
+  const zero = int === '0' && frac === '';
+  return `${m[1] === '-' && !zero ? '-' : ''}${int}${frac ? `.${frac}` : ''}`;
+}
+
+/** The version 2 canonical string of one transaction (see the module comment). */
+export function importDigestCanonicalV2(t: ImportDigestTxn): string {
+  const lines: string[] = [];
+  for (const l of t.lines) {
+    const amount = importDigestAmount(l.amount);
+    if (amount === null) continue;
+    lines.push([
+      importDigestKeySet(l.account), importDigestKeySet(l.name), importDigestKeySet(l.tag), importDigestKeySet(l.item ?? []),
+      importDigestQty(l.qty), amount, l.reconciled ? '1' : '0',
+    ].join(','));
+  }
+  lines.sort(compareUtf8);
+  return [
+    IMPORT_DIGEST_VERSION_2, importDigestEscape(t.sourceId), importDigestEscape(t.sourceType), t.date,
     importDigestEscape(t.number ?? ''), t.voided ? 'V' : 'P', t.voided ? '' : lines.join(';'),
   ].join('|');
 }

@@ -20,7 +20,7 @@ import 'express-async-errors';
 import crypto from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { Decimal } from 'decimal.js';
-import { importDigestCanonical, type ImportDigestLine } from '@kis-books/shared';
+import { importDigestCanonical, importDigestCanonicalV2, type ImportDigestLine } from '@kis-books/shared';
 import { db } from '../db/index.js';
 import { companies, importRows, importSessions } from '../db/schema/index.js';
 import { importsRouter } from './imports.routes.js';
@@ -206,8 +206,14 @@ function txnCountControls(p: Pkg, asOf: string): Row[] {
   return [...by].map(([k, n]) => ({ kind: 'txn_count', asOf, key: k, count: n }));
 }
 
-/** The per-transaction digests from the source books (packages/shared import-digest; key sets as the desktop derives them). */
-function digestControls(p: Pkg): Row[] {
+/** Document types whose form lines keep an inventory part (inventory-costing INVENTORY_DOCUMENT_TYPES). */
+const STOCK_DOC_TYPES = new Set(['bill', 'expense', 'vendor_credit', 'invoice', 'cash_sale', 'credit_memo', 'inventory_adjustment']);
+
+/**
+ * The per-transaction digests from the source books (packages/shared import-digest; key sets as the desktop derives
+ * them). Version 2 (U-315) adds each line's item and quantity where the engine keeps the item.
+ */
+function digestControls(p: Pkg, version: 1 | 2 = 1): Row[] {
   const acct = accountsOf(p);
   const sets = new Map<string, string[]>();
   const byRole = new Map<string, string[]>();
@@ -234,12 +240,15 @@ function digestControls(p: Pkg): Row[] {
       // An A/R or A/P line with no name takes the transaction's (typed documents).
       const name = (l['contactRef'] as string | undefined)
         ?? ((role === 'accounts_receivable' || role === 'accounts_payable') && t['type'] !== 'journal_entry' ? t['contactRef'] as string : undefined);
+      const item = l['itemRef'] ? p.lists.find((r) => r['kind'] === 'item' && r['sourceId'] === l['itemRef']) : undefined;
+      const kept = !!item && (item['itemType'] !== 'inventory_part' || (STOCK_DOC_TYPES.has(t['type'] as string) && !l['lineRole']));
       return {
         account: sets.get(`a:${a}`)!, name: name ? sets.get(`c:${name}`)! : [], tag: l['tagRef'] ? sets.get(`t:${l['tagRef']}`)! : [],
         amount: l['amount'] as string, reconciled: l['reconciled'] === true && bank(a),
+        ...(version === 2 ? { item: kept ? [item['sourceId'] as string] : [], qty: kept ? (l['qty'] as string | undefined) ?? null : null } : {}),
       };
     });
-    const canonical = importDigestCanonical({
+    const canonical = (version === 2 ? importDigestCanonicalV2 : importDigestCanonical)({
       sourceId: t['sourceId'] as string, sourceType: t['origType'] as string, date: t['date'] as string,
       number: (t['number'] as string | undefined) ?? null, voided: t['voided'] === true, lines,
     });
@@ -299,11 +308,11 @@ async function stage(batchId: string, p: Pkg, size = 500): Promise<void> {
   }
 }
 
-async function importPackage(p: Pkg): Promise<string> {
+async function importPackage(p: Pkg, options: Row = {}): Promise<string> {
   await db.update(companies).set({ inventoryEnabled: true }).where(eq(companies.id, c.companyId));
   const r = await post('/batches', {
     sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [],
-    options: { packageSha256: crypto.randomBytes(32).toString('hex'), sourceScope: `qbw-${crypto.randomUUID()}` },
+    options: { packageSha256: crypto.randomBytes(32).toString('hex'), sourceScope: `qbw-${crypto.randomUUID()}`, ...options },
   }, null);
   expect(r.status, JSON.stringify(r.json)).toBe(201);
   const batchId = r.json['batch']['id'] as string;
@@ -526,6 +535,74 @@ describe('import tie-out v2 at every control date (U-309)', () => {
     expect(dd.json['total']).toBe(4);
     const v = await verify(batchId);
     expect([v.status, v.json['error']?.code, v.json['error']?.details?.checks]).toEqual([409, 'TIEOUT_NOT_ZERO', [{ check: 'digest', status: 'differs', differenceCount: 4 }]]);
+  }, 120_000);
+
+  it('imports-digest-v2: a version 2 batch ties with items and quantities; a changed item or quantity is named; no marker is version 1', async () => {
+    expect(DESKTOP_CAPABILITIES).toContain('imports-digest-v2');
+    const truth = cleanPackage();
+    const v2 = (p: Pkg): Pkg => ({ ...p, controls: [...p.controls.filter((x) => x['kind'] !== 'digest'), ...digestControls(p, 2)] });
+    const batchId = await importPackage(v2(truth), { digestVersion: 2 });
+    const { t, statuses } = await tieout(batchId);
+    expect(statuses).toEqual(ALL_MATCH);
+    expect(t['digestVersion']).toBe(2);
+    const g = await get(`/batches/${batchId}`);
+    expect(g.json['batch']['options']).toMatchObject({ digestVersion: 2 });
+    // A record whose external id this batch did not stamp (kept from an earlier batch of the scope) keeps its key.
+    await db.execute(sql`UPDATE import_external_ids SET import_batch_id = NULL
+      WHERE tenant_id = ${c.tenantId} AND company_id = ${c.companyId} AND entity_kind = 'account' AND source_id = 'A-EXP'`);
+    expect((await tieout(batchId)).statuses).toEqual(ALL_MATCH);
+    expect((await verify(batchId)).status).toBe(200);
+  }, 120_000);
+
+  it('imports-digest-v2: a version 2 batch staged with version 1 digests differs on every transaction', async () => {
+    const p = cleanPackage();
+    const batchId = await importPackage(p, { digestVersion: 2 });
+    const { t, check, statuses } = await tieout(batchId);
+    expect(t['digestVersion']).toBe(2);
+    expect(statuses).toEqual({ ...ALL_MATCH, digest: 'differs' });
+    expect(check('digest').differenceCount).toBe(p.txns.length);
+    const v = await verify(batchId);
+    expect([v.status, v.json['error']?.code]).toEqual([409, 'TIEOUT_NOT_ZERO']);
+  }, 120_000);
+
+  it('imports-digest-v2: the mapper\'s item or quantity differs from QuickBooks: 409 on verify naming the transaction; v1 would not see it', async () => {
+    const truth = cleanPackage();
+    const sourceDigests = digestControls(truth, 2);
+    const p: Pkg = JSON.parse(JSON.stringify(truth)) as Pkg;
+    const t = (id: string) => p.txns.find((x) => x['sourceId'] === id)!;
+    ((t('BILL1')['lines'] as Row[])[0]!)['qty'] = '6';
+    ((t('INV6')['lines'] as Row[])[1]!)['itemRef'] = undefined;
+    p.controls = [...truth.controls.filter((x) => x['kind'] !== 'digest'), ...sourceDigests];
+    const batchId = await importPackage(p, { digestVersion: 2 });
+    const { check, statuses } = await tieout(batchId);
+    expect(statuses).toEqual({ ...ALL_MATCH, digest: 'differs' });
+    const ids = await extIds();
+    const diffs = check('digest').differences;
+    expect(diffs.map((d) => [d['sourceKeys'], d['entityId'], d['reason']])).toEqual([
+      [['BILL1'], ids.get('BILL1'), 'differs'], [['INV6'], ids.get('INV6'), 'differs'],
+    ]);
+    const canon = Object.fromEntries(diffs.map((d) => [(d['sourceKeys'] as string[])[0], d['booksCanonical'] as string]));
+    expect(canon['BILL1']).toContain('A-INV,,,I-PART,6,50.00,0');
+    expect(canon['INV6']!.startsWith('v2|INV6|Invoice|')).toBe(true);
+    const v = await verify(batchId);
+    expect([v.status, v.json['error']?.code]).toEqual([409, 'TIEOUT_NOT_ZERO']);
+  }, 120_000);
+
+  it('imports-digest-v2: a batch with no digestVersion (as staged before it) compares version 1 exactly as before', async () => {
+    const truth = cleanPackage();
+    const p: Pkg = JSON.parse(JSON.stringify(truth)) as Pkg;
+    ((p.txns.find((x) => x['sourceId'] === 'BILL1')!['lines'] as Row[])[0]!)['qty'] = '6';
+    const batchId = await importPackage(p);
+    const { t, statuses } = await tieout(batchId);
+    expect(t['digestVersion']).toBe(1);
+    // Version 1 has no quantity: the same mapper output ties.
+    expect(statuses).toEqual(ALL_MATCH);
+    const g = await get(`/batches/${batchId}`);
+    expect(g.json['batch']['options']['digestVersion']).toBeUndefined();
+    // The books' canonical string is version 1's, exactly (no v2 prefix, no item or quantity fields).
+    await editControls(batchId, (x) => (x['kind'] === 'digest' && x['key'] === 'BILL1' ? { ...x, sha256: '0'.repeat(64) } : x));
+    const r = await tieout(batchId);
+    expect(r.check('digest').differences.map((d) => d['booksCanonical'])).toEqual(['v1|BILL1|Bill|2022-05-01|V-1|P|A-AP,V1,,-50.00,0;A-INV,,,50.00,0']);
   }, 120_000);
 
   it('a wrong per-agency sales tax control names the agency; a wrong reconciled control names the account', async () => {
