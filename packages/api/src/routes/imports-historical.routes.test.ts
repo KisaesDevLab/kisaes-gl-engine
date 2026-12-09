@@ -1547,6 +1547,134 @@ describe('U-276 review fixes', () => {
   });
 });
 
+describe('list rows reuse the records an earlier import of the scope mapped (U-317, import-external-ids-v2)', () => {
+  // The source renamed a customer, an account, an item and a class between the two packages.
+  const renamed = (): Row[] => baseLists().map((r) => {
+    switch (r['sourceId']) {
+      case 'C1': return { ...r, displayName: 'Hist Acme Corp' };
+      case 'A-EXP': return { ...r, name: 'Hist Operating Expense', fullName: 'Hist Operating Expense' };
+      case 'I-NI': return { ...r, name: 'Hist Office Supplies' };
+      case 'T-EAST': return { ...r, name: 'Eastern' };
+      default: return r;
+    }
+  });
+  const secondTxns = (): Row[] => [
+    txn('X-INV1', 'invoice', 'Invoice', '2024-01-10', { contactRef: 'C1', number: '2001', lines: [ln('A-AR', '50.00'), ln('A-SALES', '-50.00')] }),
+    txn('X-JE1', 'journal_entry', 'GeneralJournal', '2024-01-11', { lines: [ln('A-EXP', '5.00', { tagRef: 'T-EAST' }), ln('A-CHK', '-5.00')] }),
+  ];
+  const listsOnly = (): Pkg => ({ lists: baseLists(), txns: [], links: [], controls: [] });
+  const count = async (table: string, where: ReturnType<typeof sql>) =>
+    Number((await db.execute(sql`SELECT count(*)::int AS n FROM ${sql.raw(table)} WHERE tenant_id = ${c.tenantId} AND ${where}`)).rows[0]!['n']);
+
+  it('is advertised', () => {
+    expect(DESKTOP_CAPABILITIES).toContain('import-external-ids-v2');
+  });
+
+  it('a lists-only first batch, then a second batch of the scope with renamed records: reused, no duplicates', async () => {
+    const scope = `qbw-${crypto.randomUUID()}`;
+    const first = await importPackage(listsOnly(), { inventory: true, scope });
+    expect([first.row.status, first.row.error], JSON.stringify(first.row.error)).toEqual(['committed', null]);
+    expect(summaryOf(first.row)['lists']?.['matchedByExternalId']).toBeUndefined();
+    const before = await extIds(first.batchId);
+
+    const second = await importPackage({ lists: renamed(), txns: secondTxns(), links: [], controls: [] }, { inventory: true, scope });
+    expect([second.row.status, second.row.error], JSON.stringify(second.row.error)).toEqual(['committed', null]);
+    const after = await extIds(second.batchId);
+    for (const k of ['C1', 'A-EXP', 'I-NI', 'T-EAST', 'Class', 'J1']) expect(after.get(k), k).toBe(before.get(k));
+    expect(await count('contacts', sql`display_name IN ('Hist Acme', 'Hist Acme Corp')`)).toBe(1);
+    expect(await count('accounts', sql`name IN ('Hist Expense', 'Hist Operating Expense')`)).toBe(1);
+    expect(await count('items', sql`name IN ('Hist Supplies', 'Hist Office Supplies')`)).toBe(1);
+    expect(await count('tags', sql`name IN ('East', 'Eastern')`)).toBe(1);
+    // The reused records keep their own names (an import never renames).
+    expect(await count('contacts', sql`id = ${before.get('C1')}::uuid AND display_name = 'Hist Acme'`)).toBe(1);
+    // The history posted against them.
+    const inv = await db.select({ contactId: transactions.contactId }).from(transactions)
+      .where(and(eq(transactions.tenantId, c.tenantId), eq(transactions.sourceId, 'X-INV1')));
+    expect(inv).toEqual([{ contactId: before.get('C1') }]);
+
+    const lists = summaryOf(second.row)['lists']!;
+    // Every account, contact (jobs fold), item, tag and tag group the first batch mapped (system-role accounts and
+    // items without an account excepted).
+    expect(lists).toMatchObject({ contactsMatchedByExternalId: 5, itemsMatchedByExternalId: 4, tagsMatchedByExternalId: 1, tagGroupsMatchedByExternalId: 1 });
+    expect(lists['accountsMatchedByExternalId']).toBe(12);
+    expect(lists['matchedByExternalId']).toBe(5 + 4 + 1 + 1 + 12);
+    expect(lists['contactsCreated'] ?? 0).toBe(0);
+    expect(lists['itemsCreated'] ?? 0).toBe(0);
+  });
+
+  it('a record deleted since falls back to name matching and the key is pointed at the new record', async () => {
+    const scope = `qbw-${crypto.randomUUID()}`;
+    const first = await importPackage(listsOnly(), { inventory: true, scope });
+    const before = await extIds(first.batchId);
+    await db.execute(sql`DELETE FROM contacts WHERE id = ${before.get('C2')}::uuid`);
+    const second = await importPackage({ lists: baseLists(), txns: secondTxns(), links: [], controls: [] }, { inventory: true, scope });
+    expect([second.row.status, second.row.error], JSON.stringify(second.row.error)).toEqual(['committed', null]);
+    const after = await extIds(second.batchId);
+    expect(after.get('C2')).not.toBe(before.get('C2'));
+    expect(after.get('C1')).toBe(before.get('C1'));
+    expect(await count('contacts', sql`display_name = 'Hist Birch'`)).toBe(1);
+    expect(summaryOf(second.row)['lists']).toMatchObject({ contactsMatchedByExternalId: 4, contactsCreated: 1 });
+    expect(summaryOf(second.row)['externalIds']).toMatchObject({ replaced: 1 });
+  });
+
+  it('another scope never reuses them: the renamed customer is a new contact', async () => {
+    await importPackage(listsOnly(), { inventory: true });
+    const second = await importPackage({ lists: renamed(), txns: secondTxns(), links: [], controls: [] }, { inventory: true });
+    expect([second.row.status, second.row.error], JSON.stringify(second.row.error)).toEqual(['committed', null]);
+    expect(await count('contacts', sql`display_name IN ('Hist Acme', 'Hist Acme Corp')`)).toBe(2);
+    expect(summaryOf(second.row)['lists']?.['matchedByExternalId']).toBeUndefined();
+  });
+
+  // A new source record with the old name of a renamed one never takes the mapped record, whichever row comes first.
+  for (const order of ['new record first', 'renamed record first'] as const) {
+    it(`a new source record named as a mapped one was is a record of its own (${order})`, async () => {
+      const scope = `qbw-${crypto.randomUUID()}`;
+      const first = await importPackage(listsOnly(), { inventory: true, scope });
+      const before = await extIds(first.batchId);
+      const fresh: Row[] = [
+        { kind: 'contact', sourceType: 'Customer', sourceId: 'C9', contactType: 'customer', displayName: 'Hist Acme', taxAgency: false, active: true },
+        acc('A-EXP9', 'Hist Expense', 'expense'),
+        { kind: 'tag', sourceType: 'Class', sourceId: 'T-EAST9', name: 'East', groupRef: 'Class', active: true },
+      ];
+      const lists = renamed();
+      // Contacts after the terms row, accounts before the tag group: keep each fresh row next to its renamed one.
+      const at = (sourceId: string) => lists.findIndex((r) => r['sourceId'] === sourceId);
+      for (const [row, mate] of [[fresh[0]!, 'C1'], [fresh[1]!, 'A-EXP'], [fresh[2]!, 'T-EAST']] as const) {
+        lists.splice(at(mate) + (order === 'new record first' ? 0 : 1), 0, row);
+      }
+      const second = await importPackage({ lists, txns: secondTxns(), links: [], controls: [] }, { inventory: true, scope });
+      expect([second.row.status, second.row.error], JSON.stringify(second.row.error)).toEqual(['committed', null]);
+      const after = await extIds(second.batchId);
+      for (const k of ['C1', 'A-EXP', 'T-EAST']) expect(after.get(k), k).toBe(before.get(k));
+      for (const [k, mate] of [['C9', 'C1'], ['A-EXP9', 'A-EXP'], ['T-EAST9', 'T-EAST']] as const) {
+        expect(after.get(k), k).toBeDefined();
+        expect(after.get(k), k).not.toBe(after.get(mate));
+      }
+      expect(await count('contacts', sql`display_name = 'Hist Acme'`)).toBe(2);
+    });
+  }
+
+  it('a new source item with a mapped item\'s name is refused (item names are unique), naming the row', async () => {
+    const scope = `qbw-${crypto.randomUUID()}`;
+    await importPackage(listsOnly(), { inventory: true, scope });
+    const lists = [...renamed(), { kind: 'item', sourceType: 'Item', sourceId: 'I-NI9', name: 'Hist Supplies', itemType: 'non_inventory',
+      qbType: 'ItemNonInventory', expenseAccountRef: 'A-EXP', active: true }];
+    const second = await importPackage({ lists, txns: secondTxns(), links: [], controls: [] }, { inventory: true, scope });
+    expect(second.row.status).toBe('failed');
+    expect(second.row.error).toMatchObject({ code: 'IMPORT_LIST_ROW_INVALID', details: expect.objectContaining({ part: 'lists', sourceId: 'I-NI9', field: 'name' }) });
+  });
+
+  it('an accountMap "create" for a mapped key still fails the commit with IMPORT_EXTERNAL_ID_CONFLICT (as before); nothing posts', async () => {
+    const scope = `qbw-${crypto.randomUUID()}`;
+    await importPackage(listsOnly(), { inventory: true, scope });
+    const second = await importPackage({ lists: renamed(), txns: secondTxns(), links: [], controls: [] },
+      { inventory: true, scope, options: { accountMap: { 'A-EXP': 'create' } } });
+    expect(second.row.status).toBe('failed');
+    expect(second.row.error).toMatchObject({ code: 'IMPORT_EXTERNAL_ID_CONFLICT' });
+    expect(await count('transactions', sql`source_id = 'X-INV1'`)).toBe(0);
+  });
+});
+
 describe.runIf(process.env['IMPORT_PERF'] === '1')('historical posting performance (U-276, IMPORT_PERF=1)', () => {
   it('10,000 transactions in one commit', async () => {
     const N = 10_000;

@@ -2502,4 +2502,19 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * dated from one).
    */
   'imports-cleared-v2',
+   * U-317 (ClientLedger P35.1b E4; no migration). A later import of the same source scope reuses the list records an
+   * earlier one mapped: at the commit of a qbd_sdk batch, an account (not a system-role row, not one the batch's
+   * accountMap names), contact, item, tag or tag group row whose (sourceType, sourceId) is in import_external_ids for
+   * the batch's source system and scope, mapped to a live record of that kind of this company (or shared), lands on that
+   * record before any number or name match: a record renamed in the source or in the books stays one record, and keeps
+   * its own name. A mapping whose record is gone falls back to the name match as before (the key then names the new
+   * record: externalIds.replaced). A number or name match never takes a record mapped to a key of the scope (a new
+   * source record with a mapped record's old name becomes a record of its own; an item, whose name is unique, is 422
+   * IMPORT_LIST_ROW_INVALID {field name}). An accountMap entry (an account or "create") on a key mapped to another
+   * live account still fails the commit with 409 IMPORT_EXTERNAL_ID_CONFLICT, as before. Counted in result historical.lists: matchedByExternalId (all) and
+   * accountsMatchedByExternalId, contactsMatchedByExternalId, itemsMatchedByExternalId, tagsMatchedByExternalId,
+   * tagGroupsMatchedByExternalId (a reused account or contact also counts in accountsMatched or contactsMatched).
+   * Read the map beforehand with GET /imports/external-ids?sourceSystem=&sourceScope= (import-external-ids-v1).
+   */
+  'import-external-ids-v2',
 ];
