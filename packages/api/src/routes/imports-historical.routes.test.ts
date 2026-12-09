@@ -1692,6 +1692,28 @@ describe('list rows reuse the records an earlier import of the scope mapped (U-3
   });
 });
 
+describe('planner statistics during the commit (import-commit-perf)', () => {
+  /** Manual ANALYZE runs per table (autovacuum's are counted apart, in autoanalyze_count). */
+  async function analyzeCounts(): Promise<Record<string, number>> {
+    await db.execute(sql`SELECT pg_stat_clear_snapshot()`);
+    const r = await db.execute(sql`SELECT relname, analyze_count::int AS n FROM pg_stat_user_tables
+      WHERE relname IN ('transactions', 'journal_lines', 'payment_applications', 'bill_payment_applications')`);
+    return Object.fromEntries((r.rows as Array<{ relname: string; n: number }>).map((x) => [x.relname, x.n]));
+  }
+
+  it('the posting and link tables are analyzed inside the commit (its rows are invisible to autovacuum until it ends)', async () => {
+    const before = await analyzeCounts();
+    const { row } = await importPackage(fullPackage(), { inventory: true });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    let after = await analyzeCounts();
+    for (let i = 0; i < 20 && Object.keys(before).some((t) => !((after[t] ?? 0) > (before[t] ?? 0))); i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      after = await analyzeCounts();
+    }
+    for (const t of Object.keys(before)) expect([t, (after[t] ?? 0) > (before[t] ?? 0)]).toEqual([t, true]);
+  });
+});
+
 describe.runIf(process.env['IMPORT_PERF'] === '1')('historical posting performance (U-276, IMPORT_PERF=1)', () => {
   it('10,000 transactions in one commit', async () => {
     const N = 10_000;
