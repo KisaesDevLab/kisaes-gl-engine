@@ -2502,6 +2502,7 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * dated from one).
    */
   'imports-cleared-v2',
+  /**
    * U-317 (ClientLedger P35.1b E4; no migration). A later import of the same source scope reuses the list records an
    * earlier one mapped: at the commit of a qbd_sdk batch, an account (not a system-role row, not one the batch's
    * accountMap names), contact, item, tag or tag group row whose (sourceType, sourceId) is in import_external_ids for
