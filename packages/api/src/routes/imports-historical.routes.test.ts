@@ -1060,6 +1060,26 @@ describe('opening reconciliation from reconciled lines (U-277, imports-cleared-v
     expect(await recons()).toEqual([]);
   });
 
+  it('a statement date on an account that is not a bank or card, or has no reconciled lines, is ignored', async () => {
+    const controls = [...goodControls(),
+      // Before the expense account's reconciled line, and before anything: never checked, nothing dated from them.
+      { kind: 'reconciled', asOf: '2024-02-15', key: 'A-EXP', amount: '5.00', statementDate: '2020-01-01' },
+      { kind: 'reconciled', asOf: '2024-02-16', key: 'A-SAV', amount: '0.00', statementDate: '2020-01-01' }];
+    const { row } = await importPackage(recPackage(controls), { inventory: true });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    expect((await recons()).map((r) => r['d'])).toEqual(['2024-02-01', '2024-02-01']);
+    const sessionResult = Object.values((row.result as { sessions: Record<string, { historical: unknown }> }).sessions)[0]!;
+    expect(sessionResult.historical).toMatchObject({ reconciled: { accounts: 2, statementDates: 0 } });
+  });
+
+  it('a later control without a statement date keeps the date an earlier one gave', async () => {
+    const controls = withDate('2024-02-14');
+    controls.push({ kind: 'reconciled', asOf: '2024-02-10', key: 'A-BNK', amount: '45.00' });
+    const { row } = await importPackage(recPackage(controls), { inventory: true });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    expect((await recons()).map((r) => r['d'])).toEqual(['2024-02-14', '2024-02-01']);
+  });
+
   it('a statement date on another kind of control fails the commit', async () => {
     const controls = [...goodControls(), { kind: 'txn_count', asOf: '2024-02-16', key: 'all', count: 7, statementDate: '2024-02-16' }];
     const { row } = await importPackage(recPackage(controls), { inventory: true });
