@@ -59,7 +59,7 @@ import {
   vendorCreditApplications, depositLines, salesTaxAgencies, salesTaxItems, salesTaxGroupMembers, salesTaxCodes,
   salesTaxPaymentLines, inventoryMovements, reconciliations, reconciliationLines,
 } from '../../db/schema/index.js';
-import { BANK_DETAIL_TYPES } from '../bank-account-types.js';
+import { BANK_DETAIL_TYPES, isBankDetailType } from '../bank-account-types.js';
 import { pgArray } from './import-undo.service.js';
 import { AppError } from '../../utils/errors.js';
 import { isRetryable } from '../../utils/deadlock.js';
@@ -83,10 +83,14 @@ export { HISTORICAL_SOURCE };
 const SALES_TYPES = new Set(['invoice', 'credit_memo', 'cash_sale']);
 const AR_TYPES = new Set(['invoice', 'credit_memo', 'customer_payment']);
 const AP_TYPES = new Set(['bill', 'vendor_credit', 'bill_payment']);
-/** Documents whose readers take the first line as the head (A/R, or the account it was deposited to). */
-const HEAD_TYPES = new Set(['invoice', 'credit_memo', 'cash_sale', 'deposit']);
+/**
+ * Documents with a head line: the readers of the first four take the first line as the head (A/R, or the account it
+ * was deposited to); an expense's head is the bank or credit card line it was paid from, last as the native check and
+ * expense writers put it (imports-historical-expense-v1).
+ */
+const HEAD_TYPES = new Set(['invoice', 'credit_memo', 'cash_sale', 'deposit', 'expense']);
 /** Typed documents whose posted total the staged header.total is checked against at posting (payments: after their links). */
-const TOTAL_AT_POST = new Set(['invoice', 'credit_memo', 'cash_sale', 'deposit', 'bill', 'vendor_credit']);
+const TOTAL_AT_POST = new Set(['invoice', 'credit_memo', 'cash_sale', 'deposit', 'bill', 'vendor_credit', 'expense']);
 const FETCH_CHUNKS = 8;
 const STAMP_EVERY = 1000;
 const LINK_INSERT = 500;
@@ -323,6 +327,8 @@ interface PostedTxn {
 interface BuiltLine {
   value: Record<string, unknown>; amt: Decimal; role: 'ar' | 'ap' | 'stp' | 'pc' | undefined; contactId: string | null;
   accountType: string | undefined; bank: boolean; inventory: boolean;
+  /** The account an expense can be paid from: a bank register (any bank detail type) or a credit card. */
+  payFrom?: 'bank' | 'card';
 }
 
 export interface HistoricalInput {
@@ -718,9 +724,12 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   const roleOf = new Map<string, 'ar' | 'ap' | 'stp' | 'pc'>();
   const typeOf = new Map<string, string>();
   const bankish = new Set<string>();
+  const payFromOf = new Map<string, 'bank' | 'card'>();
   for (const a of acctRows) {
     typeOf.set(a.id, a.type);
     if (a.detailType === 'bank') bankish.add(a.id);
+    if (a.type === 'asset' && isBankDetailType(a.detailType)) payFromOf.set(a.id, 'bank');
+    else if (a.type === 'liability' && a.detailType === 'credit_card') payFromOf.set(a.id, 'card');
     if (a.tag === 'accounts_receivable') roleOf.set(a.id, 'ar');
     else if (a.tag === 'accounts_payable') roleOf.set(a.id, 'ap');
     else if (a.tag === 'sales_tax_payable') roleOf.set(a.id, 'stp');
@@ -783,6 +792,16 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   function headIndex(r: ImportStagedTxnRow, built: BuiltLine[], headerContact: string | null, at: RowAt): number {
     if (r.type === 'invoice' || r.type === 'credit_memo') return built.findIndex((b) => b.role === 'ar' && b.contactId === headerContact);
     if (built.length === 0) return -1;
+    if (r.type === 'expense') {
+      // imports-historical-expense-v1: the one credit (or 0.00) line on a bank or credit card account; never picked by
+      // total, so a check's head is the account the check readers report (the credit line on the bank account).
+      const c = built.map((b, i) => (b.payFrom && !b.amt.isPositive() ? i : -1)).filter((i) => i >= 0);
+      if (c.length !== 1) {
+        throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'A check or card charge needs exactly one bank or credit card line it was paid from.',
+          at, { field: 'lines' });
+      }
+      return c[0]!;
+    }
     const asset = (b: BuiltLine) => !b.amt.lessThan(0) && b.accountType === 'asset' && b.role !== 'ar' && !b.inventory
       && !(r.type === 'deposit' && b.role === 'pc');
     const pick = (f: (b: BuiltLine) => boolean) => built.map((b, i) => (f(b) ? i : -1)).filter((i) => i >= 0);
@@ -805,6 +824,15 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     }
     const header = r.header ?? {};
     if (header.total !== undefined) assertWholeCentAmount(header.total, 'header.total');
+    // imports-historical-expense-v1: check fields only on an expense, a check number only on a check.
+    if ((header.isCheck !== undefined || header.checkNumber !== undefined) && r.type !== 'expense') {
+      throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'Only a check or card charge (expense) takes isCheck and checkNumber.', at,
+        { field: header.isCheck !== undefined ? 'header.isCheck' : 'header.checkNumber' });
+    }
+    const isCheck = r.type === 'expense' && header.isCheck === true;
+    if (header.checkNumber !== undefined && !isCheck) {
+      throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'A check number needs header.isCheck.', at, { field: 'header.checkNumber' });
+    }
     // Zero lines of a document the readers lay out by line (its head may be 0.00) are kept; elsewhere dropped.
     const keepZero = HEAD_TYPES.has(r.type) && !r.voided;
     const built: BuiltLine[] = [];
@@ -836,6 +864,10 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
         }
         contactId = headerContact;
       }
+      if ((role === 'ar' || role === 'ap') && r.type === 'expense') {
+        throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'A check or card charge can not carry an Accounts Receivable or Payable line.', at,
+          { field: `lines.${k}` });
+      }
       if (role === 'ar') {
         if (AP_TYPES.has(r.type) || (AR_TYPES.has(r.type) && contactId !== headerContact)) {
           throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'This document has an Accounts Receivable line it can not carry.', at, { field: `lines.${k}` });
@@ -858,7 +890,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
       const itemId = item && item.id && (item.itemType !== 'inventory_part' || (INVENTORY_DOCUMENT_TYPES.has(r.type) && !l.lineRole)) ? item.id : null;
       if (amt.isPositive()) debits = debits.plus(amt);
       built.push({
-        amt, role, contactId, accountType: typeOf.get(accountId), bank: bankish.has(accountId), inventory,
+        amt, role, contactId, accountType: typeOf.get(accountId), bank: bankish.has(accountId), inventory, payFrom: payFromOf.get(accountId),
         value: {
           accountId, debit: amt.isPositive() ? amt.toFixed() : '0', credit: amt.isNegative() ? amt.negated().toFixed() : '0',
           description: l.description ?? null, contactId, tagId: l.tagRef ? need(tagIds, l.tagRef, at, `lines.${k}.tagRef`) : null,
@@ -888,7 +920,14 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
         head = 0;
       }
     }
-    const ordered = head > 0 ? [built[head]!, ...built.filter((_, i) => i !== head)] : built;
+    if (isCheck && head >= 0 && built[head]!.payFrom !== 'bank') {
+      throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'A check is paid from a bank account, not a credit card.', at, { field: 'header.isCheck' });
+    }
+    // The head goes where the native writers put it: first, but an expense's pay-from line last.
+    const headLast = r.type === 'expense';
+    const ordered = head < 0 ? built
+      : headLast ? [...built.filter((_, i) => i !== head), built[head]!]
+        : head > 0 ? [built[head]!, ...built.filter((_, i) => i !== head)] : built;
     const lines = ordered.map((b) => b.value);
 
     const salesTaxId = header.salesTaxRef ? need(taxItems, header.salesTaxRef, at, 'header.salesTaxRef').id : null;
@@ -938,14 +977,16 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     }
     const arHeader = headerContact ? (ar.get(headerContact) ?? D(0)) : D(0);
     const apHeader = headerContact ? (ap.get(headerContact) ?? D(0)) : D(0);
-    const headAmt = head >= 0 ? ordered[0]!.amt : D(0);
+    const headAmt = head >= 0 ? built[head]!.amt : D(0);
     // Header totals as the native writers set them (review S1): an invoice's is its A/R, a credit memo's its A/R
     // credit, a sales receipt's or deposit's what went into the deposit-to account (net of discounts, cash back).
     const total = r.voided ? D(0)
       : r.type === 'invoice' ? arHeader : r.type === 'credit_memo' ? arHeader.negated()
         : r.type === 'cash_sale' || r.type === 'deposit' ? headAmt
           : r.type === 'bill' ? apHeader : r.type === 'vendor_credit' ? apHeader.negated()
-            : debits;
+            // A check's or card charge's amount: what left the bank or card account (its lines net to it).
+            : r.type === 'expense' ? headAmt.negated()
+              : debits;
     if (typed && total.lessThan(0)) {
       throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'This document\'s Accounts Receivable or Payable amount has the wrong sign for its type.', at);
     }
@@ -974,6 +1015,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
       ...(sales ? { subtotal: total.minus(taxAmount).toFixed(4), taxAmount: taxAmount.toFixed(4) } : {}),
       ...(r.type === 'invoice' ? { invoiceStatus: 'sent' } : {}),
       ...(r.type === 'bill' || r.type === 'vendor_credit' ? { billStatus: 'unpaid' } : {}),
+      ...(isCheck ? { paymentMethod: 'check' } : {}),
       source: HISTORICAL_SOURCE, sourceId: r.sourceId,
       lines, ...(taxRows.length > 0 ? { taxRows } : {}),
     } as never, userId, companyId, tx, { historical: true, deferBalances });
@@ -981,6 +1023,15 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     if (header.poNumber) extra.poNumber = header.poNumber;
     if (r.voided) extra.voidReason = 'Voided in the source books';
     if (taxIdAfter) extra.salesTaxId = taxIdAfter;
+    if (isCheck) {
+      // As Write Checks stores a check (check.service createCheck), without its numbering: the number is QuickBooks'
+      // and is never checked for duplicates (the source allows them) nor advances the check counter.
+      extra.isCheck = true;
+      if (header.checkNumber !== undefined) {
+        extra.checkNumber = header.checkNumber;
+        extra.printStatus = 'hand_written';
+      }
+    }
     if (Object.keys(extra).length > 0) {
       await tx.update(transactions).set(extra).where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, txn.id)));
     }

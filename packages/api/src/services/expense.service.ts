@@ -7,10 +7,13 @@ import { db, type Tx } from '../db/index.js';
 import { transactionWithRetry } from '../db/transaction.js';
 import * as ledger from './ledger.service.js';
 import { assertLineContacts } from './line-contacts.service.js';
-import { assertPrintedFaceKeptOnExpenseEdit } from './check.service.js';
 import { exactAmount } from '../utils/money.js';
 import { itemLineDetails } from '../utils/line-amount.js';
 import { assertItemsInScope } from './bill.service.js';
+import { assertPrintedFaceKeptOnExpenseEdit, historicalExpenseLine } from './check.service.js';
+import * as historicalEdit from './imports/historical-edit.js';
+import { journalLines, transactions } from '../db/schema/index.js';
+import { and, asc, eq } from 'drizzle-orm';
 
 export function buildExpensePayload(input: CreateExpenseInput) {
   const expenseLines = input.lines && input.lines.length > 0
@@ -70,9 +73,20 @@ export async function createExpense(
 }
 
 export async function updateExpense(tenantId: string, txnId: string, input: CreateExpenseInput, userId?: string, companyId?: string) {
-  const payload = buildExpensePayload(input);
+  // An imported check or card charge (imports-historical-expense-v1) is sent back as stored, which the native line
+  // rules may refuse (a negative line, a source amount that is not quantity x cost): its lines are compared, never built.
+  let payload: ReturnType<typeof buildExpensePayload> | undefined;
+  let buildError: unknown;
+  try { payload = buildExpensePayload(input); } catch (e) { buildError = e; }
   // Retried once on a deadlock (U-197; reconciliation header locks, U-193).
   return transactionWithRetry(async (tx) => {
+    const [existing] = await tx.select().from(transactions)
+      .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, txnId))).for('update').limit(1);
+    if (existing && historicalEdit.isHistorical(existing) && existing.status === 'posted'
+      && !(companyId && existing.companyId && existing.companyId !== companyId)) {
+      return historicalExpenseEdit(tx, tenantId, existing, input, userId);
+    }
+    if (buildError !== undefined || !payload) throw buildError;
     // A printed check keeps its printed face here (U-80): 409 CHECK_PRINTED,
     // edit it with PUT /checks/:id, which asks reprint or keep the number.
     await assertPrintedFaceKeptOnExpenseEdit(tx, tenantId, txnId, {
@@ -83,4 +97,39 @@ export async function updateExpense(tenantId: string, txnId: string, input: Crea
     await assertItemsInScope(tx, tenantId, companyId, payload.lines.map((l) => l.itemId ?? null));
     return ledger.updateTransaction(tenantId, txnId, payload, userId, companyId, tx);
   });
+}
+
+/**
+ * The edit of a check or card charge a history import posted, as an expense (imports-historical-expense-v1): the
+ * request must send it back as stored (date, payee contact when sent, pay-from account, and every line but the
+ * pay-from line, in order: expenseAccountId, amount, item, quantity, cost, description as sent, name, unit; the
+ * single-line form is one line with no description; historical-edit.ts). Then memo, txnNumber (when sent) and line
+ * tags are written; its lines and amount stay as imported. Any other edit, or another type sent as an expense, is 409
+ * IMPORT_HISTORICAL_LOCKED {changed}.
+ */
+async function historicalExpenseEdit(tx: Tx, tenantId: string, existing: typeof transactions.$inferSelect, input: CreateExpenseInput, userId?: string) {
+  historicalEdit.checkStamp(existing);
+  const sent = input.lines && input.lines.length > 0
+    ? input.lines.map((l) => historicalExpenseLine({ ...l, accountId: l.expenseAccountId }))
+    : [{ accountId: input.expenseAccountId ?? null, amount: input.amount ?? null }];
+  const lineEdit = await historicalEdit.formLines(tx, tenantId, existing.id, 'expense', sent);
+  const payFrom = await historicalEdit.storedPayFrom(tx, tenantId, existing.id);
+  await historicalEdit.assertHeaderOnly(tx, tenantId, existing.id, [
+    ...historicalEdit.headerChanges([
+      ['txnType', existing.txnType === 'expense' ? undefined : 'expense', existing.txnType, 'exact'],
+      ['txnDate', input.txnDate, existing.txnDate],
+      ['contactId', input.contactId, existing.contactId],
+      ['payFromAccountId', input.payFromAccountId, payFrom, 'exact'],
+    ]),
+    ...lineEdit.changes,
+  ]);
+  await historicalEdit.applyHeaderEdit(tx, tenantId, existing, {
+    memo: input.memo || null,
+    ...(input.txnNumber !== undefined ? { txnNumber: input.txnNumber.trim() || null } : {}),
+  }, userId, { lineTags: lineEdit.lineTags });
+  const [txn] = await tx.select().from(transactions)
+    .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, existing.id))).limit(1);
+  const lines = await tx.select().from(journalLines)
+    .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, existing.id))).orderBy(asc(journalLines.lineOrder));
+  return { ...txn!, lines };
 }

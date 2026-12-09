@@ -55,6 +55,14 @@ export const HISTORICAL_EDIT_NOTE = 'imports-historical-edit-v1: a transaction a
   + 'applications stay as imported. Any other edit is 409 IMPORT_HISTORICAL_LOCKED {transactionId, changed[]} (409 '
   + 'INVENTORY_FROZEN_BEFORE {date} for one with inventory parts inside the freeze date); void and delete are unchanged.';
 
+/** The PUT /checks/:id and PUT /transactions/:id (expense) note of an imported check or card charge (imports-historical-expense-v1). */
+export const HISTORICAL_EXPENSE_EDIT_NOTE = 'imports-historical-expense-v1: a check or card charge a history import posted (txnType expense, '
+  + 'source import_historical) takes a header-only edit: the body sends it back as stored (same date, contact when sent, amount on '
+  + 'PUT /checks/:id, bank or pay-from account, and every line but the pay-from line, in order; the native line rules are not applied '
+  + 'to the lines sent back) and only memo, txnNumber (expense), payeeNameOnCheck, payeeAddress, printedMemo, checkNumber (checks: '
+  + 'a changed number is checked for duplicates as on any edit) and tags are written. Any other edit, or printLater true, is 409 '
+  + 'IMPORT_HISTORICAL_LOCKED {transactionId, changed[]}.';
+
 /** The GET route note (describe()) of every record that reports where it came from. */
 export const SOURCE_NOTE = 'source (imports-historical-edit-v1): where the transaction came from, null when entered; '
   + 'import_historical = a history import, which takes header-only edits (409 IMPORT_HISTORICAL_LOCKED otherwise).';

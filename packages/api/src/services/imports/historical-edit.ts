@@ -45,8 +45,11 @@ type Dec = InstanceType<typeof Decimal>;
 type TxnRow = typeof transactions.$inferSelect;
 type TxnSet = Partial<typeof transactions.$inferInsert>;
 
-/** Which reader's form lines a document has, and which side its amounts are on. */
-export type FormKind = 'invoice' | 'credit_memo' | 'cash_sale' | 'bill' | 'vendor_credit' | 'deposit' | 'journal_entry';
+/**
+ * Which reader's form lines a document has, and which side its amounts are on. expense (imports-historical-expense-v1):
+ * an imported check or card charge, whose pay-from line the import posted last (storedPayFrom).
+ */
+export type FormKind = 'invoice' | 'credit_memo' | 'cash_sale' | 'bill' | 'vendor_credit' | 'deposit' | 'expense' | 'journal_entry';
 
 /** A stored form line, its amount in the form's orientation (an invoice line's credit, a bill line's debit; a journal line debit - credit). */
 export interface StoredFormLine {
@@ -84,10 +87,10 @@ export interface SentLine {
 
 const SALES_KINDS = new Set<FormKind>(['invoice', 'credit_memo', 'cash_sale']);
 /** Debit - credit is the form amount for these; the rest read credit - debit. */
-const DEBIT_KINDS = new Set<FormKind>(['credit_memo', 'bill', 'journal_entry']);
+const DEBIT_KINDS = new Set<FormKind>(['credit_memo', 'bill', 'expense', 'journal_entry']);
 
-/** The stored form lines of a document, in line order, as its reader shows them. */
-export async function storedFormLines(tx: Tx, tenantId: string, txnId: string, kind: FormKind): Promise<StoredFormLine[]> {
+/** A transaction's journal lines but void reversals and derived lines (cost of goods, costing corrections), in line order. */
+async function postedRows(tx: Tx, tenantId: string, txnId: string): Promise<Array<Record<string, unknown>>> {
   const res = await tx.execute(sql`
     SELECT jl.id::text AS id, jl.account_id, a.system_tag, jl.debit::text AS debit, jl.credit::text AS credit, jl.item_id,
       jl.quantity::text AS quantity, jl.unit_price::text AS unit_price, jl.description, jl.tag_id, jl.tax_code_id,
@@ -96,9 +99,23 @@ export async function storedFormLines(tx: Tx, tenantId: string, txnId: string, k
     FROM journal_lines jl JOIN accounts a ON a.id = jl.account_id AND a.tenant_id = jl.tenant_id
     WHERE jl.tenant_id = ${tenantId} AND jl.transaction_id = ${txnId} AND jl.is_void_reversal = false
     ORDER BY jl.line_order, jl.id`);
-  let rows = res.rows as Array<Record<string, unknown>>;
   // Derived lines (cost of goods and its inventory pair, costing corrections) are never form lines.
-  rows = rows.filter((r) => r['line_role'] == null);
+  return (res.rows as Array<Record<string, unknown>>).filter((r) => r['line_role'] == null);
+}
+
+/**
+ * The account an imported check or card charge was paid from (imports-historical-expense-v1): its pay-from line, which
+ * the import posts last (as the native writers do). null when it has no lines.
+ */
+export async function storedPayFrom(tx: Tx, tenantId: string, txnId: string): Promise<string | null> {
+  const rows = await postedRows(tx, tenantId, txnId);
+  const last = rows[rows.length - 1];
+  return last ? String(last['account_id']) : null;
+}
+
+/** The stored form lines of a document, in line order, as its reader shows them. */
+export async function storedFormLines(tx: Tx, tenantId: string, txnId: string, kind: FormKind): Promise<StoredFormLine[]> {
+  let rows = await postedRows(tx, tenantId, txnId);
   if (kind === 'invoice') {
     // As the invoice editors read it: every line but Accounts Receivable and Sales Tax Payable.
     rows = rows.filter((r) => r['system_tag'] !== 'accounts_receivable' && r['system_tag'] !== 'sales_tax_payable');
@@ -107,6 +124,9 @@ export async function storedFormLines(tx: Tx, tenantId: string, txnId: string, k
     rows = rows.slice(1).filter((r) => r['system_tag'] !== 'sales_tax_payable');
   } else if (kind === 'deposit') {
     rows = rows.slice(1);
+  } else if (kind === 'expense') {
+    // An imported check or card charge: every line but its pay-from line, posted last.
+    rows = rows.slice(0, -1);
   } else if (kind === 'bill' || kind === 'vendor_credit') {
     rows = rows.filter((r) => r['system_tag'] !== 'accounts_payable');
   }

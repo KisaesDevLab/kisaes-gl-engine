@@ -27,6 +27,7 @@ import { assertItemsInScope } from './bill.service.js';
 import { splitDerived } from './inventory-costing.service.js';
 import { BANK_DETAIL_TYPES } from './bank-account-types.js';
 import { COMPANY_ROW_LOCK_SQL } from './company-row-lock.js';
+import * as historicalEdit from './imports/historical-edit.js';
 
 // Check numbers are tracked PER BANK ACCOUNT in
 // check_settings.nextCheckNumbers keyed by the bank GL account id. This SQL
@@ -334,6 +335,85 @@ export async function createCheck(
   return { ...txn, checkNumber, printStatus, payeeNameOnCheck: input.payeeNameOnCheck };
 }
 
+/** Whether the transaction was posted by a history import (read without a lock; the edit re-reads it under one). */
+async function isHistoricalTxn(tx: Tx, tenantId: string, txnId: string): Promise<boolean> {
+  const [row] = await tx.select({ source: transactions.source }).from(transactions)
+    .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, txnId))).limit(1);
+  return historicalEdit.isHistorical(row);
+}
+
+/** Header tags replaced by `tagIds`; with TAGS_SPLIT_LEVEL_V2 the tags of the check's lines stay in the set. */
+async function replaceHeaderTags(
+  tx: Tx, tenantId: string, existing: typeof transactions.$inferSelect, tagIds: readonly string[],
+  lines: ReadonlyArray<{ tagId: string | null; isVoidReversal?: boolean | null }>,
+) {
+  const keep = new Set<string>(tagIds);
+  if (env.TAGS_SPLIT_LEVEL_V2) {
+    for (const tagId of deriveHeaderTags(lines.filter((l) => !l.isVoidReversal))) keep.add(tagId);
+  }
+  await tx.delete(transactionTags)
+    .where(and(eq(transactionTags.tenantId, tenantId), eq(transactionTags.transactionId, existing.id)));
+  if (keep.size > 0) {
+    await tx.insert(transactionTags).values([...keep].map((tagId) => ({
+      transactionId: existing.id, tagId, tenantId, companyId: existing.companyId ?? null,
+    })));
+  }
+}
+
+/** A check or expense line as historical-edit.ts compares it (imports-historical-expense-v1). */
+export function historicalExpenseLine(l: {
+  accountId: string; amount: string; description?: string; tagId?: string | null; contactId?: string | null; isBillable?: boolean;
+  itemId?: string | null; quantity?: string | null; unitPrice?: string | null; unitId?: string | null;
+}): historicalEdit.SentLine {
+  return {
+    accountId: l.accountId, amount: l.amount, description: l.description, tagId: l.tagId, contactId: l.contactId, itemId: l.itemId,
+    quantity: l.quantity, unitPrice: l.unitPrice, unitId: l.unitId, extras: { isBillable: l.isBillable },
+  };
+}
+
+/**
+ * The edit of a check a history import posted (imports-historical-expense-v1): the request must send it back as
+ * stored (date, payee contact when sent, amount, bank account, and every line but the bank line; historical-edit.ts)
+ * and not send printLater true. Then memo, the name, address and memo printed on the check, the check number (a new
+ * number is checked for duplicates on the bank account and advances the counter, as on a native edit; the imported
+ * number unchanged is never re-checked) and tags are written; its lines, amount and number of lines stay as imported.
+ * Else 409 IMPORT_HISTORICAL_LOCKED {changed}.
+ */
+async function historicalCheckEdit(
+  tx: Tx, tenantId: string, existing: typeof transactions.$inferSelect, input: UpdateCheckInput, userId?: string, companyId?: string,
+) {
+  const lineEdit = await historicalEdit.formLines(tx, tenantId, existing.id, 'expense', input.lines.map(historicalExpenseLine));
+  const payFrom = await historicalEdit.storedPayFrom(tx, tenantId, existing.id);
+  await historicalEdit.assertHeaderOnly(tx, tenantId, existing.id, [
+    ...historicalEdit.headerChanges([
+      ['txnDate', input.txnDate, existing.txnDate],
+      ['contactId', input.contactId, existing.contactId],
+      ['amount', input.amount, existing.total, 'dec'],
+      ['bankAccountId', input.bankAccountId, payFrom, 'exact'],
+      ['printLater', input.printLater === true ? true : undefined, false, 'exact'],
+    ]),
+    ...lineEdit.changes,
+  ]);
+  const numberChanged = input.checkNumber !== undefined && input.checkNumber !== existing.checkNumber;
+  if (numberChanged) {
+    await advanceCounterPast(tx, tenantId, input.bankAccountId, input.checkNumber!, companyId);
+    await assertCheckNumberFree(tx, tenantId, input.bankAccountId, input.checkNumber!, existing.id);
+  }
+  await historicalEdit.applyHeaderEdit(tx, tenantId, existing, {
+    memo: input.memo || null,
+    payeeNameOnCheck: input.payeeNameOnCheck,
+    payeeAddress: input.payeeAddress || null,
+    printedMemo: input.printedMemo || null,
+    ...(numberChanged ? { checkNumber: input.checkNumber!, printStatus: 'hand_written' } : {}),
+  }, userId, { lineTags: lineEdit.lineTags });
+  const { lines, inventoryLines } = splitDerived(await tx.select().from(journalLinesTable)
+    .where(and(eq(journalLinesTable.tenantId, tenantId), eq(journalLinesTable.transactionId, existing.id))));
+  if (input.tagIds !== undefined) await replaceHeaderTags(tx, tenantId, existing, input.tagIds, lines);
+  const [txn] = await tx.select().from(transactions)
+    .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, existing.id))).limit(1);
+  return { ...txn!, lines, inventoryLines, checkNumber: txn!.checkNumber, printStatus: txn!.printStatus ?? '', payeeNameOnCheck: input.payeeNameOnCheck };
+}
+
 /** The printed face of a check: what a PRINTED check carries on paper. */
 const PRINTED_FACE_FIELDS = [
   'amount', 'contactId', 'payeeNameOnCheck', 'payeeAddress', 'printedMemo', 'bankAccountId', 'txnDate', 'checkNumber',
@@ -458,10 +538,15 @@ export async function assertPrintedFaceKeptOnExpenseEdit(
 export async function updateCheck(
   tenantId: string, checkId: string, input: UpdateCheckInput, userId?: string, companyId?: string,
 ) {
-  const journalLines = buildCheckLines(input);
+  // An imported check (imports-historical-expense-v1) is sent back as stored, which the native line rules may refuse
+  // (a negative line, a source amount that is not quantity x cost): its lines are compared, never built.
+  let journalLines: ReturnType<typeof buildCheckLines> | undefined;
+  let buildError: unknown;
+  try { journalLines = buildCheckLines(input); } catch (e) { buildError = e; }
 
   // Retried once on a deadlock (U-197; reconciliation header locks, U-193).
   return await transactionWithRetry(async (tx) => {
+    if (buildError !== undefined && !(await isHistoricalTxn(tx, tenantId, checkId))) throw buildError;
     // Lock order (U-117 S4): the check counter's companies row BEFORE the
     // check row, as printChecks does. Every numbering branch below locks the
     // counter; taking it after the check row deadlocked against a print run
@@ -477,6 +562,10 @@ export async function updateCheck(
     if (existing.txnType !== 'expense') {
       throw AppError.badRequest('A check that pays bills is changed from its bill payment.', 'CHECK_NOT_EDITABLE');
     }
+    if (historicalEdit.isHistorical(existing) && existing.status === 'posted') {
+      return historicalCheckEdit(tx, tenantId, existing, input, userId, companyId);
+    }
+    if (buildError !== undefined || !journalLines) throw buildError;
 
     // A printed check's face may only change with an explicit answer to
     // "reprint it, or keep its number?" — refused before anything moves.
@@ -599,19 +688,7 @@ export async function updateCheck(
     // Header tags: sent → the set is replaced (with TAGS_SPLIT_LEVEL_V2 the
     // line-derived tags the ledger just wrote stay in it); absent → as the
     // ledger edit left it.
-    if (input.tagIds !== undefined) {
-      const keep = new Set<string>(input.tagIds);
-      if (env.TAGS_SPLIT_LEVEL_V2) {
-        for (const tagId of deriveHeaderTags(lines.filter((l) => !l.isVoidReversal))) keep.add(tagId);
-      }
-      await tx.delete(transactionTags)
-        .where(and(eq(transactionTags.tenantId, tenantId), eq(transactionTags.transactionId, checkId)));
-      if (keep.size > 0) {
-        await tx.insert(transactionTags).values([...keep].map((tagId) => ({
-          transactionId: checkId, tagId, tenantId, companyId: existing.companyId ?? null,
-        })));
-      }
-    }
+    if (input.tagIds !== undefined) await replaceHeaderTags(tx, tenantId, existing, input.tagIds, lines);
 
     // The ledger row above carries the before-image lines; this one the
     // check fields and, for a printed check, the reprint / keep-number choice.

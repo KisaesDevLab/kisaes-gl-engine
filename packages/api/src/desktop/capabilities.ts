@@ -2421,4 +2421,21 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * payment, bill, vendor credit, /transactions/:id) reports source (import_historical, else null).
    */
   'imports-historical-edit-v1',
+  /**
+   * U-320 (part; ClientLedger P35.1b E1): checks and card charges import as typed documents. A staged txns row may be
+   * type expense: its head is its one credit (or 0.00) line on a bank account (asset, a bank detail type) or a credit
+   * card (liability, detail credit_card), posted last as the native check and expense writers put it; its total is
+   * what left that account (-head; header.total, when staged, must equal it: 422 IMPORT_HEADER_TOTAL_MISMATCH). Its
+   * other lines post exactly as staged (a negative line too) and an inventory part keeps its item, quantity and rate
+   * (no stock moves; the valuation is the opening stock). header.isCheck: a check (is_check, paymentMethod check);
+   * header.checkNumber (an integer, with isCheck only): its number, print status hand_written, never checked for
+   * duplicates and the check counter not advanced. 422 IMPORT_TYPED_DOC_MISMATCH naming the row for: no or several
+   * pay-from lines, an Accounts Receivable or Payable line, isCheck paid from a credit card, isCheck or checkNumber on
+   * another type, checkNumber without isCheck. Edits: PUT /checks/:id (an imported check) and PUT /transactions/:id
+   * txnType expense take the header-only edit of imports-historical-edit-v1 (form lines = every line but the pay-from
+   * line; the native line rules are not applied to the lines sent back): memo, txnNumber (expense), payeeNameOnCheck,
+   * payeeAddress, printedMemo, checkNumber (a changed number is checked for duplicates and advances the counter, as on
+   * any edit) and tags are written; anything else, or printLater true, is 409 IMPORT_HISTORICAL_LOCKED {changed}.
+   */
+  'imports-historical-expense-v1',
 ];

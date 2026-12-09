@@ -27,6 +27,7 @@ import { db } from '../db/index.js';
 import { accounts, companies } from '../db/schema/index.js';
 import { inventoryWarningsContext } from '../services/inventory-warnings-context.js';
 import { INVENTORY_ROUTE_NOTE } from '../services/inventory-costing.service.js';
+import { HISTORICAL_EXPENSE_EDIT_NOTE } from '../services/imports/historical-lock.js';
 
 export const checksRouter = Router();
 checksRouter.use(authenticate);
@@ -415,7 +416,8 @@ checksRouter.put('/:id', idempotent({
   replay: async (req) => ({ check: await readCheck(req, req.params['id']!) }),
 }), closingPasswordLimiter, lockContextMiddleware, expectStamp('transactions'), validate(updateCheckSchema, { edit: true }), describe({
   summary: 'Edit a check: lines, amount, payee, date, number and print status (check-edit-v1)',
-  description: INVENTORY_ROUTE_NOTE + ' The reply\'s check has inventoryLines; its lines never carry derived costing lines.',
+  description: INVENTORY_ROUTE_NOTE + ' The reply\'s check has inventoryLines; its lines never carry derived costing lines. '
+    + HISTORICAL_EXPENSE_EDIT_NOTE,
   body: updateCheckBodyDoc,
   params: z.object({ id: z.string().uuid() }),
 }), async (req, res) => {

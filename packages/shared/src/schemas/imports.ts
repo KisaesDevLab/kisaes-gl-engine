@@ -317,9 +317,13 @@ export const importStagedListRowSchema = z.discriminatedUnion('kind', [
   }).strict(),
 ]);
 
-/** The transaction types the commit posts as typed documents; everything else is a `journal_entry` labelled with origType. */
+/**
+ * The transaction types the commit posts as typed documents; everything else is a `journal_entry` labelled with origType.
+ * expense (imports-historical-expense-v1): a check (header.isCheck) or a card charge, paid from its one bank or credit
+ * card line.
+ */
 export const importStagedTxnTypeSchema = z.enum([
-  'invoice', 'credit_memo', 'cash_sale', 'customer_payment', 'deposit', 'bill', 'vendor_credit', 'bill_payment', 'journal_entry',
+  'invoice', 'credit_memo', 'cash_sale', 'customer_payment', 'deposit', 'bill', 'vendor_credit', 'bill_payment', 'expense', 'journal_entry',
 ]);
 
 /**
@@ -348,6 +352,10 @@ export const importStagedTxnRowSchema = z.object({
      * sales receipt or deposit when more than one line could be it.
      */
     total: stagedAmountPos.optional(),
+    /** expense only (imports-historical-expense-v1): a check written from a bank account (paid by check). */
+    isCheck: z.boolean().optional(),
+    /** expense with isCheck only: the check number (QuickBooks RefNumber when it is a number). Never checked for duplicates. */
+    checkNumber: z.number().int().min(1).max(2147483647).optional(),
   }).strict().optional(),
   lines: z.array(z.object({
     accountRef: stagedId,
