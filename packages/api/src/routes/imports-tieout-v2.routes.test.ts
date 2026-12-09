@@ -762,7 +762,9 @@ describe('history cutoff (imports-cutoff-v1)', () => {
     const { t, check, statuses } = await tieout(batchId);
     expect([t['firstDate'], t['cutoffDate']]).toEqual(['2023-12-31', CUT]);
     expect(t['controlDates']).toEqual([{ asOf: '2023-12-31', fiscalYearEnd: true }, { asOf: LC, fiscalYearEnd: false }]);
-    expect(statuses).toEqual({ ...ALL_MATCH, inventory: 'match' });
+    // cash_pl (information): the carried documents post at their own dates against Opening Balance Equity.
+    expect(statuses).toEqual({ ...ALL_MATCH, inventory: 'match', cash_pl: 'not_comparable' });
+    expect(check('cash_pl').dates.map((d) => d.status)).toEqual(['not_comparable', 'not_comparable']);
     expect([t.allZero, t.differenceCount, t.missingCount]).toEqual([true, 0, 0]);
     for (const name of ['trial_balance', 'ar_aging', 'ap_aging']) expect(check(name).dates.map((d) => d.asOf), name).toEqual(CUT_DATES);
     const ids = await extIds();
@@ -785,6 +787,56 @@ describe('history cutoff (imports-cutoff-v1)', () => {
     expect([t['firstDate'], t['cutoffDate']]).toEqual(['2022-11-10', null]);
     expect(check('trial_balance').dates.map((d) => [d.asOf, d.status])).toEqual([['2022-12-31', 'not_supplied'], ['2023-12-31', 'match'], [LC, 'match']]);
     expect(t.allZero).toBe(false);
+  }, 120_000);
+
+  it('open_doc controls dated cutoff - 1 are compared there; cutoff - 1 stays a control date when the fiscal year start month changes', async () => {
+    const p = cutoffPackage();
+    const opening = [
+      { kind: 'open_doc', asOf: '2023-12-31', key: 'INV-OLD', amount: '300.00' },
+      { kind: 'open_doc', asOf: '2023-12-31', key: 'CM-OLD', amount: '-40.00' },
+      { kind: 'open_doc', asOf: '2023-12-31', key: 'PAY-OLD', amount: '-25.00' },
+      { kind: 'open_doc', asOf: '2023-12-31', key: 'BILL-OLD', amount: '200.00' },
+      { kind: 'open_doc', asOf: '2023-12-31', key: 'VC-OLD', amount: '-30.00' },
+    ];
+    p.controls = [...p.controls, ...opening];
+    const batchId = await importCutoff(p, CUT);
+    let { t, check, statuses } = await tieout(batchId);
+    expect(check('open_doc').dates.map((d) => [d.asOf, d.status])).toEqual([['2023-12-31', 'match'], [LC, 'match']]);
+    expect(statuses['open_doc']).toBe('match');
+    // The company's fiscal year now starts in July: cutoff - 1 is no longer a year-end, but stays a control date.
+    await db.update(companies).set({ fiscalYearStartMonth: 7 }).where(eq(companies.id, c.companyId));
+    ({ t, check } = await tieout(batchId));
+    expect((t['controlDates'] as Array<{ asOf: string }>).map((d) => d.asOf)).toContain('2023-12-31');
+    expect(check('trial_balance').dates.map((d) => d.asOf)).toContain('2023-12-31');
+    await db.update(companies).set({ fiscalYearStartMonth: 1 }).where(eq(companies.id, c.companyId));
+
+    // A carried document whose open balance at cutoff - 1 is wrong is named there (a new, empty company).
+    c = await h.company();
+    const q = cutoffPackage();
+    q.controls = [...q.controls, ...opening.map((x) => (x.key === 'INV-OLD' ? { ...x, amount: '299.99' } : x))];
+    const b2 = await importCutoff(q, CUT);
+    const r2 = await tieout(b2);
+    const ids = await extIds();
+    expect(r2.check('open_doc').dates.map((d) => [d.asOf, d.status])).toEqual([['2023-12-31', 'differs'], [LC, 'match']]);
+    expect(r2.check('open_doc').differences).toEqual([expect.objectContaining({
+      asOf: '2023-12-31', sourceKeys: ['INV-OLD'], entityId: ids.get('INV-OLD'), sourceExact: '299.99', booksExact: '300.00', diffExact: '0.01',
+    })]);
+  }, 180_000);
+
+  it('a trial balance figure 0.01 off at cutoff - 1 names the account; verify refuses', async () => {
+    const p = cutoffPackage();
+    p.controls = p.controls.map((x) => (x['kind'] === 'trial_balance' && x['asOf'] === '2023-12-31' && x['key'] === 'A-RE'
+      ? { ...x, amount: D(x['amount']).plus('0.01').toFixed(2) } : x));
+    const batchId = await importCutoff(p, CUT);
+    const { check, statuses } = await tieout(batchId);
+    expect(statuses['trial_balance']).toBe('differs');
+    expect(check('trial_balance').dates.map((d) => [d.asOf, d.status])).toEqual([['2023-12-31', 'differs'], [LC, 'match']]);
+    const ids = await extIds();
+    expect(check('trial_balance').differences).toEqual([expect.objectContaining({
+      check: 'trial_balance', asOf: '2023-12-31', sourceKeys: ['A-RE'], entityKind: 'account', entityId: ids.get('A-RE'), reason: 'differs', diffExact: '-0.01',
+    })]);
+    const v = await verify(batchId);
+    expect([v.status, v.json['error']?.code]).toEqual([409, 'TIEOUT_NOT_ZERO']);
   }, 120_000);
 
   it('the cutoff is a fiscal year start of a qbd_sdk batch, on or before the day after the last date', async () => {

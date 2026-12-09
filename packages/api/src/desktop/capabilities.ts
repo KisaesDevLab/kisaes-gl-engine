@@ -2446,6 +2446,7 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * anything else, or printLater true, is 409 IMPORT_HISTORICAL_LOCKED {changed}.
    */
   'imports-historical-expense-v1',
+  /**
    * ClientLedger P35.1b E0 (Q-360, Q-P351i): a QuickBooks Desktop SDK import with a history cutoff. POST
    * /imports/batches (kind qbd_sdk) takes options.cutoffDate (YYYY-MM-DD), a fiscal year start: day 1 of the batch's
    * fiscalYearStartMonth, else the company's fiscal year start month (else 422 IMPORT_CUTOFF_NOT_FY_START {field,
@@ -2454,7 +2455,9 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * opening journal entries dated cutoff - 1, the documents open at cutoff - 1 under their own ids and dates (earlier
    * than the cutoff), in-window payments linked to them, reconciled opening bank lines. The tie-out (v2) then counts its
    * control dates from cutoff - 1 (firstDate = cutoff - 1, cutoffDate reported): every fiscal year-end from cutoff - 1
-   * up to before the last date, then the last date; no control date before cutoff - 1 is compared or required.
+   * up to before the last date, then the last date, and cutoff - 1 always; no control date before cutoff - 1 is
+   * compared or required. open_doc is compared at cutoff - 1 too when the package supplies rows dated then; cash_pl
+   * (information) is not_comparable on every date of such a batch.
    */
   'imports-cutoff-v1',
 ];
