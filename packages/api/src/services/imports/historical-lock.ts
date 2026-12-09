@@ -60,7 +60,9 @@ export const HISTORICAL_EXPENSE_EDIT_NOTE = 'imports-historical-expense-v1: a ch
   + 'source import_historical) takes a header-only edit: the body sends it back as stored (same date, contact when sent, amount on '
   + 'PUT /checks/:id, bank or pay-from account, and every line but the pay-from line, in order; the native line rules are not applied '
   + 'to the lines sent back) and only memo, txnNumber (expense), payeeNameOnCheck, payeeAddress, printedMemo, checkNumber (checks: '
-  + 'a changed number is checked for duplicates as on any edit) and tags are written. Any other edit, or printLater true, is 409 '
+  + 'a changed number is checked for duplicates as on any edit; txnNumber follows it when it held the old number) and tags are '
+  + 'written (header tagIds of another company or tenant: 400 VALIDATION_ERROR, nothing written). With no line but its pay-from '
+  + 'line, PUT /transactions/:id sends no lines, expenseAccountId or amount. Any other edit, or printLater true, is 409 '
   + 'IMPORT_HISTORICAL_LOCKED {transactionId, changed[]}.';
 
 /** The GET route note (describe()) of every record that reports where it came from. */

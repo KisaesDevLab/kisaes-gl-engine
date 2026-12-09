@@ -240,7 +240,7 @@ describe('pay-from lines that can not be told, check counters, a pay-from line a
       txn('X1', 'expense', 'Check', '2024-02-01', { lines: [ln('A-EXP', '10.00'), ln('A-EQ', '-10.00')] }),
       txn('X2', 'expense', 'Check', '2024-02-01', { header: { isCheck: true, checkNumber: 5000 },
         lines: [ln('A-EXP', '10.00'), ln('A-CHK', '-4.00'), ln('A-CC', '-6.00')] }),
-      txn('X3', 'expense', 'Check', '2024-02-02', { number: '60', header: { isCheck: true, checkNumber: 60, payFromRef: 'A-CHK' }, lines: chkThenCard }),
+      txn('X3', 'expense', 'Check', '2024-02-02', { number: '3060', header: { isCheck: true, checkNumber: 3060, payFromRef: 'A-CHK' }, lines: chkThenCard }),
       txn('X4', 'expense', 'Check', '2024-02-02', { header: { isCheck: true }, lines: chkThenCard }),
     ] });
     expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
@@ -259,12 +259,12 @@ describe('pay-from lines that can not be told, check counters, a pay-from line a
       expect((await linesOf(t!.id)).map((l) => [l['account_id'], l['debit'], l['credit']]), sid).toEqual(lines);
     }
     const [x3] = await db.select().from(transactions).where(eq(transactions.id, ids.get('X3')!));
-    expect(x3).toMatchObject({ txnType: 'expense', isCheck: true, checkNumber: 60, total: '10.0000' });
+    expect(x3).toMatchObject({ txnType: 'expense', isCheck: true, checkNumber: 3060, total: '10.0000' });
     expect((await linesOf(x3!.id)).map((l) => [l['account_id'], l['debit'], l['credit']])).toEqual([
       [ids.get('A-EXP'), '10.0000', '0.0000'], [ids.get('A-CC'), '0.0000', '0.0000'], [ids.get('A-CHK'), '0.0000', '10.0000'],
     ]);
-    // Only the typed check moves the counter (X2's number went with its check fields).
-    expect(await peekNextCheckNumber(db, c.tenantId, ids.get('A-CHK')!, c.companyId)).toBe(61);
+    // Only the typed check moves the counter (X2's 5000 went with its check fields).
+    expect(await peekNextCheckNumber(db, c.tenantId, ids.get('A-CHK')!, c.companyId)).toBe(3061);
     const gaps = await db.execute(sql`
       SELECT a.id FROM accounts a WHERE a.tenant_id = ${c.tenantId} AND a.balance <> COALESCE((SELECT SUM(jl.debit - jl.credit) FROM journal_lines jl
         JOIN transactions t ON t.id = jl.transaction_id WHERE jl.account_id = a.id AND t.status = 'posted'), 0)`);
@@ -450,16 +450,28 @@ describe('imported checks and card charges take header-only edits (imports-histo
     expect(r.status, JSON.stringify(r.json)).toBe(404);
   });
 
-  it('an imported check with part lines voids and deletes as a document inside the freeze date does; no stock moves', async () => {
+  it('an imported check with part lines voids and deletes (each mirrors its lines and moves no stock); balances stay equal to the lines', async () => {
     const chk = ids.get('CHK1')!;
-    const before = await linesOf(chk);
-    const voided = await call('POST', `/transactions/${chk}/void`, { reason: 'Entered twice' });
-    const deleted = await call('DELETE', `/transactions/${chk}`);
-    const [t] = await db.select({ status: transactions.status }).from(transactions).where(eq(transactions.id, chk));
-    const moves = await db.select({ id: inventoryMovements.id }).from(inventoryMovements)
+    const moves = async () => db.select({ id: inventoryMovements.id }).from(inventoryMovements)
       .where(and(eq(inventoryMovements.tenantId, c.tenantId), eq(inventoryMovements.transactionId, chk)));
-    expect({ voided: [voided.status, voided.json['error']?.['code']], deleted: [deleted.status, deleted.json['error']?.['code']], status: t!.status, moves })
-      .toEqual({ voided: [409, 'INVENTORY_FROZEN_BEFORE'], deleted: [409, 'INVENTORY_FROZEN_BEFORE'], status: 'posted', moves: [] });
-    expect(await linesOf(chk)).toEqual(before);
+    const gaps = async () => (await db.execute(sql`
+      SELECT a.id FROM accounts a WHERE a.tenant_id = ${c.tenantId} AND a.balance <> COALESCE((SELECT SUM(jl.debit - jl.credit) FROM journal_lines jl
+        JOIN transactions t ON t.id = jl.transaction_id WHERE jl.account_id = a.id AND t.status IN ('posted', 'void')), 0)`)).rows;
+    const voided = await call('POST', `/transactions/${chk}/void`, { reason: 'Entered twice' });
+    expect(voided.status, JSON.stringify(voided.json)).toBe(200);
+    const [v] = await db.select({ status: transactions.status }).from(transactions).where(eq(transactions.id, chk));
+    expect(v!.status).toBe('void');
+    // Each account nets to zero on the voided check (its lines and their reversal), the part line included.
+    const net = await db.execute(sql`SELECT account_id::text, SUM(debit - credit)::text AS net FROM journal_lines
+      WHERE tenant_id = ${c.tenantId} AND transaction_id = ${chk} GROUP BY account_id HAVING SUM(debit - credit) <> 0`);
+    expect(net.rows).toEqual([]);
+    expect(await moves()).toEqual([]);
+    expect(await gaps()).toEqual([]);
+    const deleted = await call('DELETE', `/transactions/${chk}`);
+    expect(deleted.status, JSON.stringify(deleted.json)).toBe(200);
+    const [d] = await db.select({ status: transactions.status }).from(transactions).where(eq(transactions.id, chk));
+    expect(d!.status).toBe('deleted');
+    expect(await moves()).toEqual([]);
+    expect(await gaps()).toEqual([]);
   });
 });

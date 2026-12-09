@@ -1055,7 +1055,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
         extra.checkNumber = header.checkNumber;
         extra.printStatus = 'hand_written';
         if (head >= 0) {
-          const bankId = built[head]!.value.accountId;
+          const bankId = String(built[head]!.value['accountId']);
           checkHighs.set(bankId, Math.max(checkHighs.get(bankId) ?? 0, header.checkNumber));
         }
       }
