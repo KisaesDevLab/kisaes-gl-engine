@@ -362,5 +362,253 @@
       "canonical": "v1|E3|GeneralJournal|2024-03-01||P|A-EQ,,,-1.0051,0;A-EXP,,,1.005,0;A-EXP2,,,0.0001,0",
       "sha256": "4c93730f01d486d3aa502a0e35362a709f167939615c820692a510ee28130c5f"
     }
+  ],
+  "_commentV2": "U-315 (imports-digest-v2): casesV2 pin importDigestCanonicalV2: \"v2|\" txnId \"|\" txnType \"|\" date \"|\" number \"|\" (V|P) \"|\" lines, each line \"account,name,class,item,qty,amount,reconciled\" (item: the posted item's key set; qty: the posted quantity, trim_scale, \"\" when none). cases (version 1) are unchanged.",
+  "casesV2": [
+    {
+      "name": "v2: a check with an inventory part (item key set, quantity), a refund line with no item, a reconciled bank line",
+      "txn": {
+        "sourceId": "9A1-1071509876",
+        "sourceType": "Check",
+        "date": "2024-02-01",
+        "number": "2001",
+        "voided": false,
+        "lines": [
+          {
+            "account": [
+              "80000040-1071509876"
+            ],
+            "name": [],
+            "tag": [],
+            "item": [],
+            "qty": null,
+            "amount": "-15.00",
+            "reconciled": true
+          },
+          {
+            "account": [
+              "80000041-1071509876"
+            ],
+            "name": [],
+            "tag": [],
+            "item": [
+              "80000050-1071509876"
+            ],
+            "qty": "2.0000",
+            "amount": "20.0000",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "80000042-1071509876"
+            ],
+            "name": [
+              "80000005-1071509876"
+            ],
+            "tag": [],
+            "item": [],
+            "qty": null,
+            "amount": "-5",
+            "reconciled": false
+          }
+        ]
+      },
+      "canonical": "v2|9A1-1071509876|Check|2024-02-01|2001|P|80000040-1071509876,,,,,-15.00,1;80000041-1071509876,,,80000050-1071509876,2,20.00,0;80000042-1071509876,80000005-1071509876,,,,-5.00,0",
+      "sha256": "2de09e0d169109f18aa126bfab7aab70344e60f743026f1b0e7109f440522dc9"
+    },
+    {
+      "name": "v2: two source items that became one engine item, a fractional negative quantity as posted",
+      "txn": {
+        "sourceId": "9A2-1071509876",
+        "sourceType": "CreditMemo",
+        "date": "2024-03-01",
+        "number": "CM-2",
+        "voided": false,
+        "lines": [
+          {
+            "account": [
+              "80000001-1071509876"
+            ],
+            "name": [
+              "80000005-1071509876"
+            ],
+            "tag": [],
+            "item": [],
+            "qty": null,
+            "amount": "-53.00",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "80000010-1071509876"
+            ],
+            "name": [],
+            "tag": [],
+            "item": [
+              "80000021-1071509876",
+              "80000020-1071509876"
+            ],
+            "qty": "-1.5000",
+            "amount": "50.00",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "80000030-1071509876"
+            ],
+            "name": [],
+            "tag": [],
+            "item": [],
+            "qty": null,
+            "amount": "3.00",
+            "reconciled": false
+          }
+        ]
+      },
+      "canonical": "v2|9A2-1071509876|CreditMemo|2024-03-01|CM-2|P|80000001-1071509876,80000005-1071509876,,,,-53.00,0;80000010-1071509876,,,80000020-1071509876+80000021-1071509876,-1.5,50.00,0;80000030-1071509876,,,,,3.00,0",
+      "sha256": "82ead6bbd2db00678fed52e81ce8d779b7044c2303d76abae3cc5f5bf3e3c562"
+    },
+    {
+      "name": "v2 rule: an inventory part the engine does not keep (a journal entry, a cost of goods line) has no item and no quantity",
+      "txn": {
+        "sourceId": "9A3-1071509876",
+        "sourceType": "GeneralJournal",
+        "date": "2024-04-01",
+        "number": null,
+        "voided": false,
+        "lines": [
+          {
+            "account": [
+              "80000060-1071509876"
+            ],
+            "name": [],
+            "tag": [],
+            "item": [],
+            "qty": null,
+            "amount": "10.00",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "80000061-1071509876"
+            ],
+            "name": [],
+            "tag": [],
+            "item": [],
+            "qty": null,
+            "amount": "-10.00",
+            "reconciled": false
+          }
+        ]
+      },
+      "canonical": "v2|9A3-1071509876|GeneralJournal|2024-04-01||P|80000060-1071509876,,,,,10.00,0;80000061-1071509876,,,,,-10.00,0",
+      "sha256": "c0428352c058221a1db2c36e6b6baf45db5f2fe01b21f7f08fc5698a8d3927c1"
+    },
+    {
+      "name": "v2 rule: a zero quantity is \"0\", a whole quantity has no point",
+      "txn": {
+        "sourceId": "9A4-1071509876",
+        "sourceType": "Invoice",
+        "date": "2024-05-01",
+        "number": "1010",
+        "voided": false,
+        "lines": [
+          {
+            "account": [
+              "80000001-1071509876"
+            ],
+            "name": [
+              "80000005-1071509876"
+            ],
+            "tag": [],
+            "item": [],
+            "qty": null,
+            "amount": "25.00",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "80000010-1071509876"
+            ],
+            "name": [],
+            "tag": [],
+            "item": [
+              "80000022-1071509876"
+            ],
+            "qty": "0.0000",
+            "amount": "-25.00",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "80000010-1071509876"
+            ],
+            "name": [],
+            "tag": [],
+            "item": [
+              "80000023-1071509876"
+            ],
+            "qty": "3",
+            "amount": "0.00",
+            "reconciled": false
+          }
+        ]
+      },
+      "canonical": "v2|9A4-1071509876|Invoice|2024-05-01|1010|P|80000001-1071509876,80000005-1071509876,,,,25.00,0;80000010-1071509876,,,80000022-1071509876,0,-25.00,0",
+      "sha256": "5e789d0a810ceff27b53ee4d6d98de6346d8434d650b0e9c3917317aa62fd5ed"
+    },
+    {
+      "name": "v2: a void has no lines",
+      "txn": {
+        "sourceId": "9A5-1071509876",
+        "sourceType": "Check",
+        "date": "2024-06-01",
+        "number": "2002",
+        "voided": true,
+        "lines": []
+      },
+      "canonical": "v2|9A5-1071509876|Check|2024-06-01|2002|V|",
+      "sha256": "de35ed427aea0150867ca3efbf7f9d4e35984f523a2821154a00458e8ebc0846"
+    },
+    {
+      "name": "v2: separators in an item id are escaped",
+      "txn": {
+        "sourceId": "9A6-1071509876",
+        "sourceType": "Bill",
+        "date": "2024-06-15",
+        "number": "V,1",
+        "voided": false,
+        "lines": [
+          {
+            "account": [
+              "80000002-1071509876"
+            ],
+            "name": [
+              "80000007-1071509876"
+            ],
+            "tag": [],
+            "item": [],
+            "qty": null,
+            "amount": "-12.34",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "80000041-1071509876"
+            ],
+            "name": [],
+            "tag": [],
+            "item": [
+              "X,1+2%|;"
+            ],
+            "qty": "12.0000",
+            "amount": "12.34",
+            "reconciled": false
+          }
+        ]
+      },
+      "canonical": "v2|9A6-1071509876|Bill|2024-06-15|V%2C1|P|80000002-1071509876,80000007-1071509876,,,,-12.34,0;80000041-1071509876,,,X%2C1%2B2%25%7C%3B,12,12.34,0",
+      "sha256": "74bda4950797ab2a2ec306650795711fad003bcb40b4f906b14b700e428c4d2f"
+    }
   ]
 }

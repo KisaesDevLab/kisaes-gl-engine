@@ -11,12 +11,13 @@ import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
-  importDigestCanonical, importDigestAmount, importDigestKeySet, compareUtf8, type ImportDigestTxn,
+  importDigestCanonical, importDigestCanonicalV2, importDigestAmount, importDigestQty, importDigestKeySet, compareUtf8, type ImportDigestTxn,
 } from '@kis-books/shared';
 import { controlDates, fiscalYearEnd } from './import-tieout-v2.service.js';
 
 const golden = JSON.parse(readFileSync(fileURLToPath(new URL('../../../../shared/fixtures/import-digest-golden.json', import.meta.url)), 'utf8')) as {
   cases: Array<{ name: string; txn: ImportDigestTxn; canonical: string; sha256: string }>;
+  casesV2: Array<{ name: string; txn: ImportDigestTxn; canonical: string; sha256: string }>;
 };
 
 describe('import digest canonical form (U-309)', () => {
@@ -29,6 +30,25 @@ describe('import digest canonical form (U-309)', () => {
       expect(canonical, c.name).toBe(c.canonical);
       expect(crypto.createHash('sha256').update(canonical, 'utf8').digest('hex'), c.name).toBe(c.sha256);
     }
+  });
+
+  it('version 2 (U-315): matches every casesV2 vector; version 1 of the same lines ignores item and quantity', () => {
+    expect(golden.casesV2.length).toBeGreaterThanOrEqual(6);
+    for (const c of golden.casesV2) {
+      const canonical = importDigestCanonicalV2(c.txn);
+      expect(canonical, c.name).toBe(c.canonical);
+      expect(crypto.createHash('sha256').update(canonical, 'utf8').digest('hex'), c.name).toBe(c.sha256);
+      // Version 1 of the same transaction is version 1's form: its own prefix, no item or quantity fields.
+      const v1 = importDigestCanonical(c.txn);
+      expect(v1.startsWith('v1|'), c.name).toBe(true);
+      if (!c.txn.voided) expect(v1, c.name).not.toBe(`v1${canonical.slice(2)}`);
+    }
+  });
+
+  it('version 2 quantities are trim_scale: no trailing zeros, sign as posted, "" for none', () => {
+    expect(['2.0000', '-0.5000', '0.0000', '-0', '0012.3400', '7', '.25'].map(importDigestQty)).toEqual(['2', '-0.5', '0', '0', '12.34', '7', '0.25']);
+    expect([null, undefined].map(importDigestQty)).toEqual(['', '']);
+    expect(() => importDigestQty('1e3')).toThrow();
   });
 
   it('formats amounts exactly: two places for cents, never rounded, zero is no line', () => {

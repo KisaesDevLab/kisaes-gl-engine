@@ -214,6 +214,8 @@ export interface TieoutV2 {
   firstDate: string | null;
   /** imports-cutoff-v1: the batch's history cutoff, null without one. */
   cutoffDate: string | null;
+  /** U-315: the digest version the digest check compared (the batch's digestVersion; 1 when it has none). */
+  digestVersion: 1 | 2;
   computedAt: string;
   books: 'company' | 'batch';
   fiscalYearStartMonth: number;
@@ -261,6 +263,11 @@ const fmt = (d: Dec): string => d.toFixed(Math.max(2, d.decimalPlaces()));
 const fmtQ = (d: Dec): string => d.toFixed(Math.max(0, d.decimalPlaces()));
 const byUtf8 = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 const SQL_ESC = (x: SQL) => sql`replace(replace(replace(replace(replace(${x}, '%', '%25'), '|', '%7C'), ';', '%3B'), ',', '%2C'), '+', '%2B')`;
+
+/** U-315: the digest version a batch compares (options.digestVersion; absent, as on every batch before it: 1). */
+export function batchDigestVersion(b: { options: unknown }): 1 | 2 {
+  return ((b.options as { digestVersion?: number } | null) ?? {}).digestVersion === 2 ? 2 : 1;
+}
 
 // ── Dates ─────────────────────────────────────────────────────────
 
@@ -482,10 +489,10 @@ interface DigestRow { id: string | null; sourceId: string; date: string | null; 
  */
 export async function digestComparison(
   s: Scope, batchId: string, sessionId: string, historyInventoryId: string | null, inventoryAccountIds: string[], limit: number | null,
-  withIds = false,
+  withIds = false, version: 1 | 2 = 1,
 ): Promise<{ books: number; staged: number; mismatches: number; rows: DigestRow[]; ids: string[] }> {
   const esc = (x: SQL) => SQL_ESC(x);
-  const r = await X().execute(sql`
+  const r = await X().execute(version === 2 ? digestV2Sql(s, batchId, sessionId, historyInventoryId, inventoryAccountIds, limit, withIds) : sql`
     WITH ext AS (
       SELECT entity_kind, entity_id, source_id, source_type FROM import_external_ids
       WHERE tenant_id = ${s.tenantId} AND company_id = ${s.companyId} AND source_system = ${s.sourceSystem} AND source_scope = ${s.sourceScope}
@@ -561,6 +568,89 @@ export async function digestComparison(
       dup: x['dup'] === true, canonical: (x['canonical'] as string | null) ?? null,
     })),
   };
+}
+
+/**
+ * U-315 (imports-digest-v2): the digest comparison of a batch whose digestVersion is 2. As version 1's statement, with
+ * each line's item key set and posted quantity (trim_scale, "" when none) between its class and its amount, and the
+ * "v2|" prefix. Every key set (account, contact, tag, item, the inventory group) comes from this batch's external id
+ * rows only, so a later batch that maps more source ids to the same record never changes this batch's digests.
+ */
+function digestV2Sql(
+  s: Scope, batchId: string, sessionId: string, historyInventoryId: string | null, inventoryAccountIds: string[], limit: number | null,
+  withIds: boolean,
+): SQL {
+  const esc = (x: SQL) => SQL_ESC(x);
+  return sql`
+    WITH ext AS (
+      SELECT entity_kind, entity_id, source_id, source_type, import_batch_id FROM import_external_ids
+      WHERE tenant_id = ${s.tenantId} AND company_id = ${s.companyId} AND source_system = ${s.sourceSystem} AND source_scope = ${s.sourceScope}
+    ),
+    mine AS (SELECT * FROM ext WHERE import_batch_id = ${batchId}::uuid),
+    ks AS (
+      SELECT entity_kind, entity_id, string_agg(${esc(sql`source_id`)}, '+' ORDER BY source_id COLLATE "C") AS k
+      FROM (SELECT DISTINCT entity_kind, entity_id, source_id FROM mine WHERE entity_kind IN ('account', 'contact', 'tag', 'item')) e
+      GROUP BY entity_kind, entity_id
+    ),
+    inv AS (
+      SELECT string_agg(${esc(sql`source_id`)}, '+' ORDER BY source_id COLLATE "C") AS k
+      FROM (SELECT DISTINCT source_id FROM mine WHERE entity_kind = 'account' AND entity_id = ANY(${pgUuids(inventoryAccountIds)}::uuid[])) e
+    ),
+    akey AS (
+      SELECT entity_id, k FROM ks WHERE entity_kind = 'account'
+      UNION ALL SELECT ${historyInventoryId}::uuid, (SELECT k FROM inv) WHERE ${historyInventoryId}::uuid IS NOT NULL
+    ),
+    tx AS (
+      SELECT t.id, t.txn_date, t.txn_number, t.status, e.source_id, e.source_type
+      FROM transactions t JOIN ext e ON e.entity_kind = 'transaction' AND e.entity_id = t.id
+      WHERE t.tenant_id = ${s.tenantId} AND t.company_id = ${s.companyId} AND t.import_batch_id = ${batchId}::uuid
+    ),
+    rec AS (
+      SELECT DISTINCT rl.journal_line_id FROM reconciliation_lines rl
+      JOIN reconciliations r ON r.id = rl.reconciliation_id
+      WHERE r.tenant_id = ${s.tenantId} AND r.company_id = ${s.companyId} AND r.status = 'complete' AND rl.is_cleared = true
+    ),
+    ln AS (
+      SELECT jl.transaction_id,
+        COALESCE(ak.k, '') || ',' || COALESCE(ck.k, '') || ',' || COALESCE(tk.k, '') || ',' || COALESCE(ik.k, '') || ',' ||
+        COALESCE(trim_scale(jl.quantity)::text, '') || ',' ||
+        (CASE WHEN (jl.debit - jl.credit) = round(jl.debit - jl.credit, 2) THEN round(jl.debit - jl.credit, 2)::text
+              ELSE trim_scale(jl.debit - jl.credit)::text END) || ',' ||
+        (CASE WHEN rec.journal_line_id IS NULL THEN '0' ELSE '1' END) AS line
+      FROM journal_lines jl
+      JOIN tx ON tx.id = jl.transaction_id
+      LEFT JOIN akey ak ON ak.entity_id = jl.account_id
+      LEFT JOIN ks ck ON ck.entity_kind = 'contact' AND ck.entity_id = jl.contact_id
+      LEFT JOIN ks tk ON tk.entity_kind = 'tag' AND tk.entity_id = jl.tag_id
+      LEFT JOIN ks ik ON ik.entity_kind = 'item' AND ik.entity_id = jl.item_id
+      LEFT JOIN rec ON rec.journal_line_id = jl.id
+      WHERE jl.tenant_id = ${s.tenantId} AND jl.is_void_reversal = false AND jl.debit - jl.credit <> 0
+    ),
+    agg AS (SELECT transaction_id, string_agg(line, ';' ORDER BY line COLLATE "C") AS lines FROM ln GROUP BY transaction_id),
+    books AS (
+      SELECT tx.id, tx.source_id, tx.txn_date,
+        'v2|' || ${esc(sql`tx.source_id`)} || '|' || ${esc(sql`tx.source_type`)} || '|' || to_char(tx.txn_date, 'YYYY-MM-DD') || '|'
+          || ${esc(sql`COALESCE(tx.txn_number, '')`)} || '|' || (CASE WHEN tx.status = 'void' THEN 'V' ELSE 'P' END) || '|'
+          || (CASE WHEN tx.status = 'void' THEN '' ELSE COALESCE(agg.lines, '') END) AS canonical
+      FROM tx LEFT JOIN agg ON agg.transaction_id = tx.id
+    ),
+    bd AS (SELECT id, source_id, txn_date, canonical, encode(sha256(convert_to(canonical, 'UTF8')), 'hex') AS sha FROM books),
+    staged AS (
+      SELECT e->>'key' AS key, min(lower(e->>'sha256')) AS sha, count(*)::int AS n, count(DISTINCT lower(e->>'sha256'))::int AS shas
+      FROM import_rows r CROSS JOIN LATERAL jsonb_array_elements(r.data->'rows') e
+      WHERE r.session_id = ${sessionId}::uuid AND r.data->>'type' = 'controls' AND e->>'kind' = 'digest'
+      GROUP BY e->>'key'
+    ),
+    cmp AS (
+      SELECT bd.id::text AS id, COALESCE(bd.source_id, st.key) AS source_id, to_char(bd.txn_date, 'YYYY-MM-DD') AS date,
+        bd.sha AS books_sha, st.sha AS source_sha, COALESCE(st.shas > 1, false) AS dup, bd.canonical
+      FROM bd FULL JOIN staged st ON st.key = bd.source_id
+      WHERE bd.id IS NULL OR st.key IS NULL OR st.shas > 1 OR st.sha IS DISTINCT FROM bd.sha
+    )
+    SELECT (SELECT count(*)::int FROM bd) AS books, (SELECT count(*)::int FROM staged) AS staged, (SELECT count(*)::int FROM cmp) AS mismatches,
+      ${withIds ? sql`COALESCE((SELECT json_agg(id ORDER BY id) FROM cmp WHERE id IS NOT NULL), '[]'::json)` : sql`'[]'::json`} AS ids,
+      COALESCE((SELECT json_agg(x) FROM (SELECT * FROM cmp ORDER BY date NULLS LAST, source_id COLLATE "C"
+        ${limit === null ? sql`` : sql`LIMIT ${limit}`}) x), '[]'::json) AS rows`;
 }
 
 /**
@@ -942,7 +1032,8 @@ async function computeIn(b: BatchRow, sessions: SessionRow[]): Promise<TieoutV2>
   lap('reconciled');
   // ── Digest per transaction ──
   {
-    const dg = await digestComparison(scope, batchId, ctx.pkg.id, ctx.historyInventoryId, ctx.inventoryAccountIds, TIEOUT_V2_LIST_LIMIT, true);
+    const dg = await digestComparison(scope, batchId, ctx.pkg.id, ctx.historyInventoryId, ctx.inventoryAccountIds, TIEOUT_V2_LIST_LIMIT, true,
+      batchDigestVersion(b));
     drill.digest = dg.ids;
     const cb = new CheckBuilder('digest');
     if (dg.staged === 0 && dg.books > 0) {
@@ -1082,6 +1173,7 @@ function finish(
   const missingCount = required.reduce((s, c) => s + c.dates.filter((d) => d.status === 'not_supplied').length, 0);
   return {
     version: 2, batchId: b.id, asOf, firstDate, cutoffDate: ((b.options as { cutoffDate?: string } | null) ?? {}).cutoffDate ?? null,
+    digestVersion: batchDigestVersion(b),
     computedAt: new Date().toISOString(), books: b.companyWasEmpty === true ? 'company' : 'batch',
     fiscalYearStartMonth: fyMonth, controlDates: dates, checks, info, differenceCount, missingCount,
     allZero: required.every((c) => c.status === 'match'), verifiedAt: null,

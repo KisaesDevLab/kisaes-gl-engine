@@ -132,6 +132,12 @@ export const importBatchOptionsSchema = z.object({
    */
   cutoffDate: isoDate.refine((d) => !Number.isNaN(Date.parse(`${d}T00:00:00Z`))
     && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d, 'Not a calendar date').optional(),
+  /**
+   * U-315 (imports-digest-v2): kind qbd_sdk only. The digest version of the package's digest controls: 1 (the
+   * default; absent is 1, as on every batch staged before it) or 2 (each line also carries its item and quantity,
+   * importDigestCanonicalV2). Stored on the batch; the tie-out compares that version.
+   */
+  digestVersion: z.union([z.literal(1), z.literal(2)]).optional(),
 }).strict();
 
 export const importBatchCreateSchema = z.object({
@@ -163,6 +169,9 @@ export const importBatchCreateSchema = z.object({
     }
     if (v.options?.cutoffDate !== undefined) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options', 'cutoffDate'], message: 'Only for kind qbd_sdk.' });
+    }
+    if (v.options?.digestVersion !== undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options', 'digestVersion'], message: 'Only for kind qbd_sdk.' });
     }
   }
 });
