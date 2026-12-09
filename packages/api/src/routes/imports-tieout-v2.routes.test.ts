@@ -960,6 +960,7 @@ describe('staged contact details leave the package (U-318, imports-staged-pii-v1
     return (r.rows as Array<{ row: Row }>).map((x) => x.row);
   };
   const createDraft = async (p: Pkg): Promise<string> => {
+    await db.update(companies).set({ inventoryEnabled: true }).where(eq(companies.id, c.companyId));
     const r = await post('/batches', {
       sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [],
       options: { packageSha256: crypto.randomBytes(32).toString('hex'), sourceScope: `qbw-${crypto.randomUUID()}` },
@@ -1023,7 +1024,7 @@ describe('staged contact details leave the package (U-318, imports-staged-pii-v1
     const rows = await db.execute(sql`SELECT count(*)::int AS n FROM import_sessions WHERE batch_id IN (${old}::uuid, ${failed}::uuid)`);
     expect(rows.rows[0]!['n']).toBe(0);
     expect(await stagedContacts(old)).toEqual([]);
-    const audit = await db.execute(sql`SELECT entity_id::text AS id, after_data->>'reason' AS reason FROM audit_log
+    const audit = await db.execute(sql`SELECT entity_id::text AS id, (after_data #>> '{}')::jsonb->>'reason' AS reason FROM audit_log
       WHERE tenant_id = ${c.tenantId} AND entity_type = 'import_batch' AND action = 'delete' ORDER BY entity_id`);
     expect(audit.rows).toEqual([old, failed].sort().map((id) => ({ id, reason: 'expired' })));
     // A second sweep finds nothing.
