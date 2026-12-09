@@ -67,7 +67,7 @@ import { auditLog } from '../../middleware/audit.js';
 import { postTransaction, assertWholeCentAmount, applyAccountDeltas } from '../ledger.service.js';
 import { findSystemAccountId } from '../system-accounts.service.js';
 import { INVENTORY_DOCUMENT_TYPES } from '../inventory-costing.service.js';
-import { recordExternalIds, type ExternalIdEntry, type RecordResult } from './import-external-ids.service.js';
+import { liveListExternalIds, recordExternalIds, type ExternalEntityKind, type ExternalIdEntry, type RecordResult } from './import-external-ids.service.js';
 import { historyAccount, inventoryAssetAccountIds, type CommitSessionContext } from './imports.service.js';
 import { HISTORICAL_SOURCE } from './historical-lock.js';
 
@@ -110,6 +110,9 @@ function rowDetails(at: RowAt): Record<string, unknown> {
 function rowError(status: number, code: string, message: string, at: RowAt, extra: Record<string, unknown> = {}): AppError {
   return new AppError(status, message, code, { ...extra, ...rowDetails(at) });
 }
+
+/** U-317: two rows of a package land on one record an earlier import of the scope mapped. */
+const CLAIMED_TWICE = 'Another row of this package already landed on the record an earlier import brought in for this one.';
 
 /** Re-throws an error from posting a row with the row's position added. */
 function atRow(e: unknown, at: RowAt): never {
@@ -451,6 +454,20 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   };
   const claimedItems = new Set<string>();
   const claimedTags = new Set<string>();
+  // U-317 (import-external-ids-v2): the records an earlier import of this source scope mapped the list rows to. A
+  // row whose key maps to a live record of the same kind (and of this company, or shared) reuses it before any
+  // number or name match (a record renamed since stays one record); a gone record falls back to name matching. A
+  // number or name match never takes a record mapped to a key of the scope: it belongs to that source record (a new
+  // source record with a mapped record's old name is a record of its own).
+  const earlier = await liveListExternalIds(tx, { tenantId, companyId, sourceSystem: input.sourceSystem, sourceScope: input.sourceScope });
+  const reserved = new Set([...earlier.values()].map((m) => m.entityId));
+  const unreserved = <T extends { id: string }>(x: T | undefined): T | undefined => (x && !reserved.has(x.id) ? x : undefined);
+  const knownContactIds = new Map(knownContacts.map((x) => [x.id, x]));
+  const reuse = (r: { sourceType: string; sourceId: string }, kind: ExternalEntityKind): string | undefined => {
+    const m = earlier.get(`${r.sourceType}\u0000${r.sourceId}`);
+    return m && m.entityKind === kind ? m.entityId : undefined;
+  };
+  const reused = (kind: string) => { bump(`${kind}MatchedByExternalId`); bump('matchedByExternalId'); };
   // Records the batch creates inactive are made active (so history and the item checks can use them) and turned
   // inactive at the end of the commit. A record the company already had keeps its own state.
   const inactive = { accounts: [] as string[], contacts: [] as string[], items: [] as string[], tags: [] as string[], taxItems: [] as string[], taxCodes: [] as string[] };
@@ -509,10 +526,27 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
             // reuses numbers for other accounts), else by type and name. A name match already claimed is passed
             // over (same-named sub-accounts of different parents stay two accounts). Never one this batch created.
             const lname = r.name.trim().toLowerCase();
-            const num = mapped !== 'create' && r.number ? byNumber.get(r.number) : undefined;
-            const byNum = num && num.type === r.accountType && num.name.trim().toLowerCase() === lname ? num : undefined;
-            const byName = mapped !== 'create' && !byNum ? byNameType.get(`${r.accountType}:${lname}`) : undefined;
-            if (byNum) {
+            const prior = mapped !== 'create' ? reuse(r, 'account') : undefined;
+            const byExt = prior && knownById.has(prior) ? knownById.get(prior)! : undefined;
+            // The mapped account must still be of the row's type: an account whose type changed in the source is
+            // refused rather than posted to an account of another type (review #170).
+            if (byExt && byExt.type !== r.accountType) {
+              throw rowError(422, 'IMPORT_LIST_ROW_INVALID', 'An earlier import brought this account in as another type; it can not be reused.', at,
+                { field: 'accountType' });
+            }
+            const num = mapped !== 'create' && !byExt && r.number ? byNumber.get(r.number) : undefined;
+            const byNum = unreserved(num && num.type === r.accountType && num.name.trim().toLowerCase() === lname ? num : undefined);
+            const nameHit = mapped !== 'create' && !byExt && !byNum ? byNameType.get(`${r.accountType}:${lname}`) : undefined;
+            const byName = nameHit && !reserved.has(nameHit) ? nameHit : undefined;
+            if (byExt) {
+              if (claimed.has(byExt.id) && !(byExt.tag && claimed.get(byExt.id) === 'system')) {
+                throw rowError(422, 'IMPORT_ACCOUNT_CLAIMED', CLAIMED_TWICE, at, { field: 'sourceId' });
+              }
+              claimAccount(byExt.id, byExt.tag ? 'system' : 'other', at, 'sourceId');
+              id = byExt.id;
+              bump('accountsMatched');
+              reused('accounts');
+            } else if (byNum) {
               claimAccount(byNum.id, byNum.tag ? 'system' : 'other', at, 'number');
               id = byNum.id;
               bump('accountsMatched');
@@ -538,8 +572,12 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
           break;
         }
         case 'tag_group': {
-          const [found] = await tx.select({ id: tagGroups.id }).from(tagGroups).where(and(eq(tagGroups.tenantId, tenantId),
-            or(eq(tagGroups.companyId, companyId), isNull(tagGroups.companyId)), sql`lower(${tagGroups.name}) = ${r.name.toLowerCase()}`)).limit(1);
+          const prior = reuse(r, 'tag_group');
+          const [byExt] = prior ? await tx.select({ id: tagGroups.id }).from(tagGroups).where(and(eq(tagGroups.tenantId, tenantId),
+            or(eq(tagGroups.companyId, companyId), isNull(tagGroups.companyId)), eq(tagGroups.id, prior))).limit(1) : [];
+          if (byExt) reused('tagGroups');
+          const [found] = byExt ? [byExt] : [unreserved((await tx.select({ id: tagGroups.id }).from(tagGroups).where(and(eq(tagGroups.tenantId, tenantId),
+            or(eq(tagGroups.companyId, companyId), isNull(tagGroups.companyId)), sql`lower(${tagGroups.name}) = ${r.name.toLowerCase()}`)).limit(1))[0])];
           const id = found?.id ?? (await tx.insert(tagGroups).values({ tenantId, companyId, name: r.name, importBatchId: batchId })
             .returning({ id: tagGroups.id }))[0]!.id;
           tagGroupIds.set(r.sourceId, id);
@@ -548,8 +586,16 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
         }
         case 'tag': {
           const groupId = need(tagGroupIds, r.groupRef, at, 'groupRef');
-          const [found] = await tx.select({ id: tags.id }).from(tags).where(and(eq(tags.tenantId, tenantId), eq(tags.groupId, groupId),
-            sql`lower(${tags.name}) = ${r.name.toLowerCase()}`)).limit(1);
+          const prior = reuse(r, 'tag');
+          const [byExt] = prior ? await tx.select({ id: tags.id, groupId: tags.groupId }).from(tags).where(and(eq(tags.tenantId, tenantId),
+            or(eq(tags.companyId, companyId), isNull(tags.companyId)), eq(tags.id, prior))).limit(1) : [];
+          if (byExt && byExt.groupId !== groupId) {
+            throw listRowInvalid(at, 'groupRef', 'An earlier import brought this class in under another group; it can not be reused.');
+          }
+          if (byExt && claimedTags.has(byExt.id)) throw listRowInvalid(at, 'sourceId', CLAIMED_TWICE);
+          if (byExt) reused('tags');
+          const [found] = byExt ? [byExt] : [unreserved((await tx.select({ id: tags.id }).from(tags).where(and(eq(tags.tenantId, tenantId), eq(tags.groupId, groupId),
+            sql`lower(${tags.name}) = ${r.name.toLowerCase()}`)).limit(1))[0])];
           // Never a tag this batch created or matched before (review S3).
           if (found && claimedTags.has(found.id)) throw listRowInvalid(at, 'name', 'Two tags of the package have the same name in one group.');
           const id = found?.id ?? (await tx.insert(tags).values({ tenantId, companyId, groupId, name: r.name, importBatchId: batchId })
@@ -571,7 +617,10 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
           break;
         case 'contact': {
           const t = r.termsRef ? need(terms, r.termsRef, at, 'termsRef') : null;
-          const hit = contactByName.get(r.displayName.trim().toLowerCase());
+          const prior = reuse(r, 'contact');
+          const byExt = prior ? knownContactIds.get(prior) : undefined;
+          if (byExt) reused('contacts');
+          const hit = byExt ?? unreserved(contactByName.get(r.displayName.trim().toLowerCase()));
           let id: string;
           if (hit) {
             id = hit.id;
@@ -673,9 +722,18 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
           }
           // parentRef is information only (the engine's items are flat; name is the full name), but must resolve.
           if (r.parentRef) need(itemRefs, r.parentRef, at, 'parentRef');
-          const [found] = await tx.select({ id: items.id, companyId: items.companyId, itemType: items.itemType }).from(items)
+          const prior = reuse(r, 'item');
+          const [byExt] = prior ? await tx.select({ id: items.id, companyId: items.companyId, itemType: items.itemType }).from(items)
+            .where(and(eq(items.tenantId, tenantId), eq(items.id, prior), or(eq(items.companyId, companyId), isNull(items.companyId)))).limit(1) : [];
+          const [found] = byExt ? [byExt] : await tx.select({ id: items.id, companyId: items.companyId, itemType: items.itemType }).from(items)
             .where(and(eq(items.tenantId, tenantId), eq(items.name, r.name))).limit(1);
           if (found && found.companyId && found.companyId !== companyId) throw listRowInvalid(at, 'name', 'Another company has an item with this name.');
+          // Item names are unique in the tenant: a mapped item with this name can not be matched nor named again.
+          if (found && !byExt && reserved.has(found.id)) {
+            throw listRowInvalid(at, 'name', 'An earlier import of this source brought in another item with this name.');
+          }
+          if (byExt && claimedItems.has(byExt.id)) throw listRowInvalid(at, 'sourceId', CLAIMED_TWICE);
+          if (byExt) reused('items');
           if (found) {
             // Never an item this batch created or matched before (review S3).
             if (claimedItems.has(found.id)) throw listRowInvalid(at, 'name', 'Two items of the package have the same full name.');
@@ -1534,7 +1592,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   }, batchId, externalIds);
   const summary = {
     transactions: n, typed: counts['typed'] ?? 0, journalEntries: counts['journalEntries'] ?? 0, voided: counts['voided'] ?? 0,
-    lists: Object.fromEntries(Object.entries(counts).filter(([k]) => /^(accounts|contacts|items|tags|tax|jobs|names|paymentMethods)/.test(k))),
+    lists: Object.fromEntries(Object.entries(counts).filter(([k]) => /^(accounts|contacts|items|tags|tax|jobs|names|paymentMethods|tagGroups|matchedByExternalId)/.test(k))),
     links: {
       ar: counts['arLinks'] ?? 0, ap: counts['apLinks'] ?? 0, vendorCredit: counts['vendor_creditLinks'] ?? 0, deposit: counts['depositLinks'] ?? 0,
       vendorRefund: counts['depositRefundLinks'] ?? 0, zero: counts['linksZero'] ?? 0, depositLineUnmarked: counts['depositLineUnmarked'] ?? 0,
