@@ -2484,7 +2484,8 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * or a bookkeeper agent a template plus the override. Without the right the agent sees exactly what a person
    * without it sees (sensitive-accounts-v1): marked accounts and their lines left out of lists, registers, searches
    * and converted reports, 404 on a hidden account's routes, 403 SENSITIVE_ACCOUNT on a transaction touching one,
-   * 403 SENSITIVE_HIDDEN on unconverted report families. /auth/me reports the same map. People are unchanged.
+   * 403 SENSITIVE_HIDDEN on unconverted report families, and a write touching one (an accepted MCP step included) is
+   * 403 SENSITIVE_ACCOUNT. People are unchanged.
    */
   'agent-sensitive-accounts-v1',
 >>>>>>> ebc2eab5 (fix(permissions): an agent principal holds sensitive_accounts only through an explicit override)
