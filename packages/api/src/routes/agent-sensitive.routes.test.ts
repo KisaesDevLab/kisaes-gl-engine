@@ -19,6 +19,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Express } from 'express';
 import jwt from 'jsonwebtoken';
+import { mcpAutoBind } from './mcp.test-support.js';
 
 const TOKEN = 'agentsens_' + 'a'.repeat(40);
 const HIDDEN_NAME = 'Canary Officer Pay';
@@ -33,8 +34,12 @@ let tenantId = '';
 let companyId = '';
 let ownerJwt = '';
 let bookkeeperJwt = '';
+let restrictedJwt = '';
 let hiddenId = '';
 let hiddenTxn = '';
+let bankId = '';
+let hiddenFile = '';
+let plainFile = '';
 const users: string[] = [];
 const stamp = crypto.randomUUID().slice(0, 8);
 
@@ -49,6 +54,8 @@ async function call(method: string, p: string, body?: unknown, auth: Auth = { jw
   if (auth.key) headers['x-api-key'] = auth.key;
   else if (auth.jwt) headers['authorization'] = `Bearer ${auth.jwt}`;
   if (body !== undefined) headers['content-type'] = 'application/json';
+  // An agent write needs an applying action (mcp-step-ledger-v1); each gets a one-step one.
+  Object.assign(headers, await mcpAutoBind(dbm.db, auth.key, method, p, body === undefined ? undefined : JSON.stringify(body)));
   const r = await fetch(`http://127.0.0.1:${port}${p}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await r.text();
   let json: Record<string, any> = {};
@@ -145,6 +152,34 @@ beforeAll(async () => {
     lines: [{ accountId: hiddenId, debit: HIDDEN_AMOUNT, credit: '0' }, { accountId: bank, debit: '0', credit: HIDDEN_AMOUNT }] as never,
   }, ownerId, companyId);
   hiddenTxn = txn.id;
+  bankId = bank;
+  const supplies = (await accountsService.create(tenantId, { name: 'Plain Supplies', accountType: 'expense' as never, accountNumber: '6001' } as never)).id;
+  // A visible entry, and a file on each entry.
+  const plain = await ledger.postTransaction(tenantId, {
+    txnType: 'journal_entry' as never, txnDate: '2026-03-16', memo: 'plain entry',
+    lines: [{ accountId: supplies, debit: '10.00', credit: '0' }, { accountId: bank, debit: '0', credit: '10.00' }] as never,
+  }, ownerId, companyId);
+  const file = async (name: string, txnId: string) => (await q<{ id: string }>(
+    `INSERT INTO attachments (tenant_id, company_id, file_name, file_path, file_size, mime_type, attachable_type, attachable_id)
+     VALUES ($1, $2, $3, $4, 3, 'application/pdf', 'journal_entry', $5) RETURNING id`,
+    [tenantId, companyId, name, `x/${name}`, txnId]))[0]!.id;
+  hiddenFile = await file('canary-officer-receipt.pdf', hiddenTxn);
+  plainFile = await file('plain-receipt.pdf', plain.id);
+
+  // A restricted person: a Bookkeeper on a template with every right but sensitive_accounts.
+  const { PERMISSION_RESOURCES } = await import('@kis-books/shared');
+  const noSensitive: Record<string, string> = {};
+  for (const r of PERMISSION_RESOURCES as ReadonlyArray<{ key: string; writable: boolean }>) {
+    if (r.key !== 'sensitive_accounts') noSensitive[r.key] = r.writable ? 'full' : 'view';
+  }
+  const [tplR] = await q<{ id: string }>(`INSERT INTO permission_templates (tenant_id, name, permissions) VALUES ($1, $2, $3::jsonb) RETURNING id`,
+    [tenantId, `No sensitive ${stamp}`, JSON.stringify(noSensitive)]);
+  const [rbk] = await q<{ id: string }>(`INSERT INTO users (tenant_id, email, password_hash, display_name, role, is_super_admin)
+    VALUES ($1, $2, 'x', 'Restricted Bookkeeper', 'readonly', false) RETURNING id`, [workspaceId, `agentsens-rbk-${stamp}@example.test`]);
+  users.push(rbk!.id);
+  await q(`INSERT INTO user_tenant_access (user_id, tenant_id, role) VALUES ($1, $2, 'bookkeeper')`, [rbk!.id, tenantId]);
+  await q(`INSERT INTO user_permissions (tenant_id, user_id, template_id, overrides) VALUES ($1, $2, $3, '{}'::jsonb)`, [tenantId, rbk!.id, tplR!.id]);
+  restrictedJwt = jwt.sign({ userId: rbk!.id, tenantId, role: 'bookkeeper', isSuperAdmin: false }, env.JWT_SECRET, { expiresIn: '30m' });
   const mark = await call('PUT', `/api/v1/accounts/${hiddenId}/sensitive`, { isSensitive: true });
   expect(mark.status, mark.text).toBe(200);
   const mcpOn = await call('PUT', '/api/v1/mcp-settings', { enabled: true, read: true, create: true, edit: true, sendPrint: true, review: { create: false, edit: false, deleteVoid: false, sendPrint: false } });
@@ -233,5 +268,106 @@ describe('agent-sensitive-accounts-v1', () => {
     expect(grant.status, grant.text).toBe(200);
     const after = await sees({ key: agent.key });
     expect({ ...after, meRight: undefined }).toEqual({ ...VISIBLE, meRight: undefined });
+  });
+
+  it('a View-only connection stays without the right even with the override', async () => {
+    const agent = await mint('readonly');
+    const grant = await call('PUT', `/api/v1/company/users/${agent.id}/permissions`, { templateId: null, overrides: { sensitive_accounts: 'view' } });
+    expect(grant.status, grant.text).toBe(200);
+    const accounts = await call('GET', '/api/v1/accounts?limit=500', undefined, { key: agent.key });
+    expect(accounts.status, accounts.text).toBe(200);
+    expect(accounts.text).not.toContain(HIDDEN_NAME);
+  });
+
+  it('a connection can neither grant itself the right nor mark accounts', async () => {
+    const agent = await mint('accountant');
+    const self = await call('PUT', `/api/v1/company/users/${agent.id}/permissions`, { templateId: null, overrides: { sensitive_accounts: 'view' } }, { key: agent.key });
+    expect(self.status, self.text).toBe(403);
+    expect((await q('SELECT 1 FROM user_permissions WHERE user_id = $1', [agent.id])).length).toBe(0);
+    const mark = await call('PUT', `/api/v1/accounts/${bankId}/sensitive`, { isSensitive: true }, { key: agent.key });
+    expect(mark.status, mark.text).toBe(403);
+    const unmark = await call('PUT', `/api/v1/accounts/${hiddenId}/sensitive`, { isSensitive: false }, { key: agent.key });
+    expect([403, 404]).toContain(unmark.status);
+    expect((await q<{ is_sensitive: boolean }>('SELECT is_sensitive FROM accounts WHERE id = $1', [hiddenId]))[0]!.is_sensitive).toBe(true);
+  });
+
+  it('a connection without the right: a write on a hidden account is 403 SENSITIVE_ACCOUNT and names nothing', async () => {
+    const agent = await mint('bookkeeper');
+    const before = (await q<{ n: number }>('SELECT count(*)::int AS n FROM transactions WHERE tenant_id = $1', [tenantId]))[0]!.n;
+    const write = await call('POST', '/api/v1/transactions', {
+      txnType: 'journal_entry', txnDate: '2026-04-01', memo: 'agent try',
+      lines: [{ accountId: hiddenId, debit: '5.00', credit: '0' }, { accountId: bankId, debit: '0', credit: '5.00' }],
+    }, { key: agent.key });
+    expect([write.status, code(write)], write.text).toEqual([403, 'SENSITIVE_ACCOUNT']);
+    expect(write.text).not.toContain(HIDDEN_NAME);
+    expect(write.text).not.toContain(hiddenId);
+    expect((await q<{ n: number }>('SELECT count(*)::int AS n FROM transactions WHERE tenant_id = $1', [tenantId]))[0]!.n).toBe(before);
+  });
+
+  it('a connection without the right: change feed and dashboard are refused, a saved custom report hides the account', async () => {
+    const agent = await mint('bookkeeper');
+    for (const p of ['/api/v1/changes', '/api/v1/dashboard/summary', '/api/v1/dashboard/account-balances']) {
+      const r = await call('GET', p, undefined, { key: agent.key });
+      expect(r.status, `${p} ${r.text}`).toBe(403);
+      expect(r.text).not.toContain(HIDDEN_NAME);
+    }
+    // The owner saves a report naming the hidden account; the connection sees it read-only and without the name.
+    const definition = {
+      schemaVersion: 1, kind: 'builder', title: 'Officer pay', dates: { mode: 'range' },
+      columns: { detailFields: ['date', 'account', 'amount'], compare: [], headers: {} },
+      nodes: [{
+        type: 'section', id: 'w', caption: 'w', source: 'gl', measure: 'amount', polarity: 'debit',
+        filters: [{ field: 'account', op: 'in', ids: [hiddenId, bankId] }], groupBy: [{ key: 'account' }],
+        display: 'detail', defaultExpanded: true, showTotal: true, hideZero: false,
+      }],
+    };
+    const saved = await call('POST', '/api/v1/report-builder/definitions', { name: `Officer pay ${stamp}`, definition });
+    expect(saved.status, saved.text).toBe(201);
+    const got = await call('GET', `/api/v1/report-builder/definitions/${saved.json['id']}`, undefined, { key: agent.key });
+    expect(got.status, got.text).toBe(200);
+    expect(got.json).toMatchObject({ canEdit: false, hiddenRefs: true });
+    expect(got.text).not.toContain(HIDDEN_NAME);
+    const list = await call('GET', '/api/v1/report-builder/definitions', undefined, { key: agent.key });
+    expect(list.status, list.text).toBe(200);
+    expect(list.text).not.toContain(HIDDEN_NAME);
+    const { BUILDER_STARTERS } = await import('@kis-books/shared');
+    const pl = BUILDER_STARTERS.find((s) => s.key === 'profit_loss')!.definition;
+    const ran = await call('POST', '/api/v1/report-builder/run', {
+      definition: pl, dates: { from: '2026-01-01', to: '2026-12-31' }, fiscalYearStarts: ['2026-01-01'], expandAll: true,
+    }, { key: agent.key });
+    expect(ran.status, ran.text).toBe(200);
+    expect(ran.text).not.toContain(HIDDEN_NAME);
+    expect(ran.text).not.toContain(HIDDEN_AMOUNT);
+    const ownerRan = await call('POST', '/api/v1/report-builder/run', {
+      definition: pl, dates: { from: '2026-01-01', to: '2026-12-31' }, fiscalYearStarts: ['2026-01-01'], expandAll: true,
+    });
+    expect(ownerRan.text).toContain(HIDDEN_NAME);
+  });
+
+  it('attachments on a transaction touching a hidden account are left out of lists and 404 by id (agents and restricted people)', async () => {
+    const agent = await mint('bookkeeper');
+    for (const auth of [{ key: agent.key }, { jwt: restrictedJwt }] as Auth[]) {
+      const list = await call('GET', '/api/v1/attachments?limit=100', undefined, auth);
+      expect(list.status, list.text).toBe(200);
+      const ids = (list.json['data'] as Array<{ id: string }>).map((a) => a.id);
+      expect(ids).toContain(plainFile);
+      expect(ids).not.toContain(hiddenFile);
+      const lib = await call('GET', '/api/v1/attachments/library?limit=100', undefined, auth);
+      expect(lib.status, lib.text).toBe(200);
+      const libIds = (lib.json['data'] as Array<{ id: string }>).map((a) => a.id);
+      expect(libIds).toContain(plainFile);
+      expect(libIds).not.toContain(hiddenFile);
+      expect(lib.text).not.toContain(HIDDEN_MEMO);
+      expect((await call('GET', `/api/v1/attachments/${hiddenFile}`, undefined, auth)).status).toBe(404);
+      expect((await call('GET', `/api/v1/attachments/${plainFile}`, undefined, auth)).status).toBe(200);
+    }
+    // People with the right (owner, row-less Bookkeeper) see both.
+    for (const auth of [{ jwt: ownerJwt }, { jwt: bookkeeperJwt }] as Auth[]) {
+      const list = await call('GET', '/api/v1/attachments?limit=100', undefined, auth);
+      expect((list.json['data'] as Array<{ id: string }>).map((a) => a.id)).toEqual(expect.arrayContaining([plainFile, hiddenFile]));
+      const lib = await call('GET', '/api/v1/attachments/library?limit=100', undefined, auth);
+      expect((lib.json['data'] as Array<{ id: string }>).map((a) => a.id)).toEqual(expect.arrayContaining([plainFile, hiddenFile]));
+      expect((await call('GET', `/api/v1/attachments/${hiddenFile}`, undefined, auth)).status).toBe(200);
+    }
   });
 });

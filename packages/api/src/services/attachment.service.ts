@@ -17,7 +17,7 @@ import { tenantStorageKey } from './storage/storage-keys.js';
 import { keyBelongsToTenant } from '../utils/contained-path.js';
 import { SystemSettingsKeys } from '../constants/system-settings-keys.js';
 import { isDesktop } from '../desktop/profile.js';
-import { assertTransactionsVisible } from './visibility.js';
+import { assertTransactionsVisible, hiddenAccountIds, notOnHiddenTransaction, transactionsTouchingHidden } from './visibility.js';
 
 /**
  * Whether an upload may start OCR / AI processing on its own (U-89).
@@ -293,6 +293,9 @@ export async function list(tenantId: string, filters?: { attachableType?: string
   if (filters?.attachableId) conditions.push(eq(attachments.attachableId, filters.attachableId));
   const scope = companyScope(filters?.companyId);
   if (scope) conditions.push(scope);
+  // Sensitive accounts (U-33): a file on a transaction touching a hidden account is left out (and out of total).
+  const visible = notOnHiddenTransaction(await hiddenAccountIds(), attachments.attachableId);
+  if (visible) conditions.push(visible);
 
   const [data, total] = await Promise.all([
     db.select().from(attachments).where(and(...conditions))
@@ -316,6 +319,11 @@ export async function getById(tenantId: string, id: string, companyId?: string |
     .where(withScope(and(eq(attachments.tenantId, tenantId), eq(attachments.id, id)), companyId))
     .limit(1);
   if (!attachment) throw AppError.notFound('Attachment not found');
+  // Sensitive accounts (U-33): a file on a transaction touching an account hidden from the viewer is 404, as an
+  // unknown id (download, link, unlink and delete load through here too).
+  if ((await transactionsTouchingHidden(tenantId, [attachment.attachableId])).size > 0) {
+    throw AppError.notFound('Attachment not found');
+  }
   return attachment;
 }
 
