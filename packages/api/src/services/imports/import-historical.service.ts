@@ -114,6 +114,47 @@ function rowError(status: number, code: string, message: string, at: RowAt, extr
 /** U-317: two rows of a package land on one record an earlier import of the scope mapped. */
 const CLAIMED_TWICE = 'Another row of this package already landed on the record an earlier import brought in for this one.';
 
+/**
+ * U-318 (imports-staged-pii-v1): the fields of a staged contact row the package keeps once its commit succeeds. Every
+ * other field (company name, the contact person, email, phone, addresses, the vendor's account number, 1099, notes) is
+ * the contact's own record now, or the company's existing contact's, and leaves the staged package.
+ */
+export const STAGED_CONTACT_KEPT_FIELDS = ['kind', 'sourceType', 'sourceId', 'active', 'contactType', 'displayName', 'taxAgency', 'termsRef'] as const;
+
+/**
+ * U-318: clears the details of the package's staged contact rows (keeps STAGED_CONTACT_KEPT_FIELDS: names and refs, so
+ * the tie-out still names people), in the commit's transaction: a failed commit rolls it back with everything else.
+ * Job and name rows carry no details. Audited (counts only). Returns {contacts, chunks} changed.
+ */
+async function clearStagedContactDetails(
+  tx: Tx, tenantId: string, batchId: string, sessionId: string, userId: string | null | undefined,
+): Promise<{ contacts: number; chunks: number }> {
+  const kept = sql.raw(`ARRAY[${STAGED_CONTACT_KEPT_FIELDS.map((f) => `'${f}'`).join(', ')}]::text[]`);
+  const r = await tx.execute(sql`
+    WITH target AS (
+      SELECT r.session_id, r.row_no,
+        (SELECT count(*)::int FROM jsonb_array_elements(r.data->'rows') e
+          WHERE e->>'kind' = 'contact' AND EXISTS (SELECT 1 FROM jsonb_object_keys(e) k WHERE k <> ALL(${kept}))) AS n,
+        (SELECT jsonb_agg(CASE WHEN x.e->>'kind' = 'contact'
+            THEN (SELECT jsonb_object_agg(f.key, f.value) FROM jsonb_each(x.e) f WHERE f.key = ANY(${kept}))
+            ELSE x.e END ORDER BY x.ord)
+          FROM jsonb_array_elements(r.data->'rows') WITH ORDINALITY AS x(e, ord)) AS rows
+      FROM import_rows r
+      WHERE r.session_id = ${sessionId}::uuid AND r.data->>'type' = 'lists'
+    ), changed AS (
+      UPDATE import_rows r SET data = jsonb_set(r.data, '{rows}', t.rows)
+      FROM target t WHERE r.session_id = t.session_id AND r.row_no = t.row_no AND t.n > 0
+      RETURNING t.n
+    )
+    SELECT COALESCE(sum(n), 0)::int AS contacts, count(*)::int AS chunks FROM changed`);
+  const row = (r.rows as Array<{ contacts: number; chunks: number }>)[0] ?? { contacts: 0, chunks: 0 };
+  if (row.contacts > 0) {
+    await auditLog(tenantId, 'update', 'import_batch', batchId, null,
+      { stagedDetailsCleared: { contacts: row.contacts, chunks: row.chunks }, sessionId }, userId ?? undefined, tx);
+  }
+  return { contacts: row.contacts, chunks: row.chunks };
+}
+
 /** Re-throws an error from posting a row with the row's position added. */
 function atRow(e: unknown, at: RowAt): never {
   // P35.1 review E-M2: a deadlock or lock wait past lock_timeout is not the row's fault: it goes up as it is, and the
@@ -1604,6 +1645,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     inventoryFrozenThrough: frozenThrough,
     reconciled: { ...recon, clearedNotReconciled: counts['clearedNotReconciled'] ?? 0 },
     externalIds: recorded,
+    stagedDetailsCleared: await clearStagedContactDetails(tx, tenantId, batchId, input.sessionId, userId),
   };
   await auditLog(tenantId, 'create', 'import_historical', batchId, null, { ...summary, companyId }, userId, tx);
   return { created: n, skipped: 0, historical: summary } as unknown as ImportCommitResult;
