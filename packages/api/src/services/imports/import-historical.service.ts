@@ -111,6 +111,9 @@ function rowError(status: number, code: string, message: string, at: RowAt, extr
   return new AppError(status, message, code, { ...extra, ...rowDetails(at) });
 }
 
+/** U-317: two rows of a package land on one record an earlier import of the scope mapped. */
+const CLAIMED_TWICE = 'Another row of this package already landed on the record an earlier import brought in for this one.';
+
 /** Re-throws an error from posting a row with the row's position added. */
 function atRow(e: unknown, at: RowAt): never {
   // P35.1 review E-M2: a deadlock or lock wait past lock_timeout is not the row's fault: it goes up as it is, and the
@@ -525,11 +528,20 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
             const lname = r.name.trim().toLowerCase();
             const prior = mapped !== 'create' ? reuse(r, 'account') : undefined;
             const byExt = prior && knownById.has(prior) ? knownById.get(prior)! : undefined;
+            // The mapped account must still be of the row's type: an account whose type changed in the source is
+            // refused rather than posted to an account of another type (review #170).
+            if (byExt && byExt.type !== r.accountType) {
+              throw rowError(422, 'IMPORT_LIST_ROW_INVALID', 'An earlier import brought this account in as another type; it can not be reused.', at,
+                { field: 'accountType' });
+            }
             const num = mapped !== 'create' && !byExt && r.number ? byNumber.get(r.number) : undefined;
             const byNum = unreserved(num && num.type === r.accountType && num.name.trim().toLowerCase() === lname ? num : undefined);
             const nameHit = mapped !== 'create' && !byExt && !byNum ? byNameType.get(`${r.accountType}:${lname}`) : undefined;
             const byName = nameHit && !reserved.has(nameHit) ? nameHit : undefined;
             if (byExt) {
+              if (claimed.has(byExt.id) && !(byExt.tag && claimed.get(byExt.id) === 'system')) {
+                throw rowError(422, 'IMPORT_ACCOUNT_CLAIMED', CLAIMED_TWICE, at, { field: 'sourceId' });
+              }
               claimAccount(byExt.id, byExt.tag ? 'system' : 'other', at, 'sourceId');
               id = byExt.id;
               bump('accountsMatched');
@@ -575,9 +587,13 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
         case 'tag': {
           const groupId = need(tagGroupIds, r.groupRef, at, 'groupRef');
           const prior = reuse(r, 'tag');
-          const [byExt] = prior ? await tx.select({ id: tags.id }).from(tags).where(and(eq(tags.tenantId, tenantId),
+          const [byExt] = prior ? await tx.select({ id: tags.id, groupId: tags.groupId }).from(tags).where(and(eq(tags.tenantId, tenantId),
             or(eq(tags.companyId, companyId), isNull(tags.companyId)), eq(tags.id, prior))).limit(1) : [];
-          if (byExt && !claimedTags.has(byExt.id)) reused('tags');
+          if (byExt && byExt.groupId !== groupId) {
+            throw listRowInvalid(at, 'groupRef', 'An earlier import brought this class in under another group; it can not be reused.');
+          }
+          if (byExt && claimedTags.has(byExt.id)) throw listRowInvalid(at, 'sourceId', CLAIMED_TWICE);
+          if (byExt) reused('tags');
           const [found] = byExt ? [byExt] : [unreserved((await tx.select({ id: tags.id }).from(tags).where(and(eq(tags.tenantId, tenantId), eq(tags.groupId, groupId),
             sql`lower(${tags.name}) = ${r.name.toLowerCase()}`)).limit(1))[0])];
           // Never a tag this batch created or matched before (review S3).
@@ -716,7 +732,8 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
           if (found && !byExt && reserved.has(found.id)) {
             throw listRowInvalid(at, 'name', 'An earlier import of this source brought in another item with this name.');
           }
-          if (byExt && !claimedItems.has(byExt.id)) reused('items');
+          if (byExt && claimedItems.has(byExt.id)) throw listRowInvalid(at, 'sourceId', CLAIMED_TWICE);
+          if (byExt) reused('items');
           if (found) {
             // Never an item this batch created or matched before (review S3).
             if (claimedItems.has(found.id)) throw listRowInvalid(at, 'name', 'Two items of the package have the same full name.');

@@ -1664,6 +1664,23 @@ describe('list rows reuse the records an earlier import of the scope mapped (U-3
     expect(second.row.error).toMatchObject({ code: 'IMPORT_LIST_ROW_INVALID', details: expect.objectContaining({ part: 'lists', sourceId: 'I-NI9', field: 'name' }) });
   });
 
+  it('a mapped account whose type changed in the source, or a class moved to another group, is refused naming the row', async () => {
+    const scope = `qbw-${crypto.randomUUID()}`;
+    await importPackage(listsOnly(), { inventory: true, scope });
+    const typed = renamed().map((r) => (r['sourceId'] === 'A-EXP' ? { ...r, accountType: 'cogs' } : r));
+    const a = await importPackage({ lists: typed, txns: [], links: [], controls: [] }, { inventory: true, scope });
+    expect(a.row.status).toBe('failed');
+    expect(a.row.error).toMatchObject({ code: 'IMPORT_LIST_ROW_INVALID', details: expect.objectContaining({ part: 'lists', sourceId: 'A-EXP', field: 'accountType' }) });
+    const moved = [...renamed(), { kind: 'tag_group', sourceType: 'ClassGroup', sourceId: 'Dept', name: 'Dept', active: true }]
+      .map((r) => (r['sourceId'] === 'T-EAST' ? { ...r, groupRef: 'Dept' } : r));
+    // The new group goes before the class that names it.
+    const at = moved.findIndex((r) => r['sourceId'] === 'T-EAST');
+    moved.splice(at, 0, moved.pop()!);
+    const b = await importPackage({ lists: moved, txns: [], links: [], controls: [] }, { inventory: true, scope });
+    expect(b.row.status).toBe('failed');
+    expect(b.row.error).toMatchObject({ code: 'IMPORT_LIST_ROW_INVALID', details: expect.objectContaining({ part: 'lists', sourceId: 'T-EAST', field: 'groupRef' }) });
+  });
+
   it('an accountMap "create" for a mapped key still fails the commit with IMPORT_EXTERNAL_ID_CONFLICT (as before); nothing posts', async () => {
     const scope = `qbw-${crypto.randomUUID()}`;
     await importPackage(listsOnly(), { inventory: true, scope });
