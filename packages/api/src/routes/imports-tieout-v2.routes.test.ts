@@ -547,7 +547,22 @@ describe('import tie-out v2 at every control date (U-309)', () => {
     expect(t['digestVersion']).toBe(2);
     const g = await get(`/batches/${batchId}`);
     expect(g.json['batch']['options']).toMatchObject({ digestVersion: 2 });
+    // A record whose external id this batch did not stamp (kept from an earlier batch of the scope) keeps its key.
+    await db.execute(sql`UPDATE import_external_ids SET import_batch_id = NULL
+      WHERE tenant_id = ${c.tenantId} AND company_id = ${c.companyId} AND entity_kind = 'account' AND source_id = 'A-EXP'`);
+    expect((await tieout(batchId)).statuses).toEqual(ALL_MATCH);
     expect((await verify(batchId)).status).toBe(200);
+  }, 120_000);
+
+  it('imports-digest-v2: a version 2 batch staged with version 1 digests differs on every transaction', async () => {
+    const p = cleanPackage();
+    const batchId = await importPackage(p, { digestVersion: 2 });
+    const { t, check, statuses } = await tieout(batchId);
+    expect(t['digestVersion']).toBe(2);
+    expect(statuses).toEqual({ ...ALL_MATCH, digest: 'differs' });
+    expect(check('digest').differenceCount).toBe(p.txns.length);
+    const v = await verify(batchId);
+    expect([v.status, v.json['error']?.code]).toEqual([409, 'TIEOUT_NOT_ZERO']);
   }, 120_000);
 
   it('imports-digest-v2: the mapper\'s item or quantity differs from QuickBooks: 409 on verify naming the transaction; v1 would not see it', async () => {
@@ -584,6 +599,10 @@ describe('import tie-out v2 at every control date (U-309)', () => {
     expect(statuses).toEqual(ALL_MATCH);
     const g = await get(`/batches/${batchId}`);
     expect(g.json['batch']['options']['digestVersion']).toBeUndefined();
+    // The books' canonical string is version 1's, exactly (no v2 prefix, no item or quantity fields).
+    await editControls(batchId, (x) => (x['kind'] === 'digest' && x['key'] === 'BILL1' ? { ...x, sha256: '0'.repeat(64) } : x));
+    const r = await tieout(batchId);
+    expect(r.check('digest').differences.map((d) => d['booksCanonical'])).toEqual(['v1|BILL1|Bill|2022-05-01|V-1|P|A-AP,V1,,-50.00,0;A-INV,,,50.00,0']);
   }, 120_000);
 
   it('a wrong per-agency sales tax control names the agency; a wrong reconciled control names the account', async () => {

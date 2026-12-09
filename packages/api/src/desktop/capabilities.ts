@@ -2467,8 +2467,9 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * packages/shared/fixtures/import-digest-golden.json): "v2|" and each line "account,name,class,item,qty,amount,
    * reconciled", item = the key set of the item posted on the line ("" when none), qty = the posted quantity, trim_scale
    * ("" when none). The tie-out's digest check compares the batch's version (TieoutV2.digestVersion); version 2's key
-   * sets come from this batch's external id rows only. A batch with no digestVersion (every one staged before it)
-   * compares version 1 exactly as before.
+   * sets come from this batch's external id rows (a record it has none for, its keys kept from an earlier batch of the
+   * scope, takes the scope's rows). A batch with no digestVersion (every one staged before it) compares version 1
+   * exactly as before.
    */
   'imports-digest-v2',
 ];

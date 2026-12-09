@@ -586,7 +586,14 @@ function digestV2Sql(
       SELECT entity_kind, entity_id, source_id, source_type, import_batch_id FROM import_external_ids
       WHERE tenant_id = ${s.tenantId} AND company_id = ${s.companyId} AND source_system = ${s.sourceSystem} AND source_scope = ${s.sourceScope}
     ),
-    mine AS (SELECT * FROM ext WHERE import_batch_id = ${batchId}::uuid),
+    -- This batch's rows; a record it has none for (its keys were kept from an earlier batch of the scope by
+    -- recordExternalIds, not re-stamped) takes the scope's rows for it.
+    mine AS (
+      SELECT * FROM ext WHERE import_batch_id = ${batchId}::uuid
+      UNION ALL
+      SELECT e.* FROM ext e WHERE e.import_batch_id IS DISTINCT FROM ${batchId}::uuid AND NOT EXISTS (
+        SELECT 1 FROM ext m WHERE m.import_batch_id = ${batchId}::uuid AND m.entity_kind = e.entity_kind AND m.entity_id = e.entity_id)
+    ),
     ks AS (
       SELECT entity_kind, entity_id, string_agg(${esc(sql`source_id`)}, '+' ORDER BY source_id COLLATE "C") AS k
       FROM (SELECT DISTINCT entity_kind, entity_id, source_id FROM mine WHERE entity_kind IN ('account', 'contact', 'tag', 'item')) e
