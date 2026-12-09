@@ -91,7 +91,8 @@ async function sees(auth: Auth): Promise<Record<string, boolean | number>> {
     search: search.text.includes(HIDDEN_MEMO),
     transaction: one.status,
     profitLoss: pl.text.includes(HIDDEN_NAME) || pl.text.includes(HIDDEN_AMOUNT),
-    generalLedger: gl.text.includes(HIDDEN_NAME) || gl.text.includes(HIDDEN_AMOUNT),
+    // The visible bank line of the same entry carries the same amount, so the ledger is checked by name and id.
+    generalLedger: gl.text.includes(HIDDEN_NAME) || gl.text.includes(hiddenId),
     meRight: me.status === 200 ? (me.json['permissions']?.sensitive_accounts === 'view') : me.status,
   };
 }
@@ -217,7 +218,7 @@ describe('agent-sensitive-accounts-v1', () => {
     // Taking the override away hides it again on the next request.
     const revoke = await call('PUT', `/api/v1/company/users/${agent.id}/permissions`, { templateId: null, overrides: { sensitive_accounts: 'none' } });
     expect(revoke.status, revoke.text).toBe(200);
-    expect((await sees({ key: agent.key })).accountList).toBe(false);
+    expect((await sees({ key: agent.key }))['accountList']).toBe(false);
   });
 
   it('a Bookkeeper connection on a template that lists the right still needs the override', async () => {
@@ -227,7 +228,7 @@ describe('agent-sensitive-accounts-v1', () => {
     const [tpl] = await q<{ id: string }>(`INSERT INTO permission_templates (tenant_id, name, permissions) VALUES ($1, $2, $3::jsonb) RETURNING id`,
       [tenantId, `Everything ${stamp}`, JSON.stringify(map)]);
     const agent = await mint('bookkeeper', tpl!.id);
-    expect((await sees({ key: agent.key })).accountList).toBe(false);
+    expect((await sees({ key: agent.key }))['accountList']).toBe(false);
     const grant = await call('PUT', `/api/v1/company/users/${agent.id}/permissions`, { templateId: tpl!.id, overrides: { sensitive_accounts: 'view' } });
     expect(grant.status, grant.text).toBe(200);
     const after = await sees({ key: agent.key });
