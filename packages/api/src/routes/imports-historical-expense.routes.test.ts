@@ -261,19 +261,27 @@ describe('imported checks and card charges take header-only edits (imports-histo
     expect(await linesOf(chk)).toEqual(before);
     expect(await balances()).toEqual(bal);
 
-    const body = await checkBody(chk);
+    // A check with an inventory part inside the freeze date answers as every such document does.
+    const frozen = await call('PUT', `/checks/${chk}`, await checkBody(chk, { amount: '16.00' }));
+    expect([frozen.status, frozen.json['error']?.['code']]).toEqual([409, 'INVENTORY_FROZEN_BEFORE']);
+    expect(await linesOf(chk)).toEqual(before);
+
+    const chk2 = ids.get('CHK2')!;
+    const before2 = await linesOf(chk2);
+    const body = await checkBody(chk2);
     for (const [name, b, changed] of [
-      ['amount', { ...body, amount: '16.00', lines: [{ ...body['lines'][0], amount: '21.00' }, body['lines'][1]] }, 'amount'],
-      ['line amount', { ...body, lines: [{ ...body['lines'][0], amount: '19.00' }, { ...body['lines'][1], amount: '-4.00' }] }, 'lines.0.amount'],
+      ['amount', { ...body, amount: '8.00', lines: [{ ...body['lines'][0], amount: '8.00' }] }, 'amount'],
+      ['line account', { ...body, lines: [{ ...body['lines'][0], accountId: ids.get('A-REF') }] }, 'lines.0.accountId'],
+      ['a line added', { ...body, amount: '7.00', lines: [{ ...body['lines'][0], amount: '6.00' }, { accountId: ids.get('A-REF'), amount: '1.00' }] }, 'lines'],
       ['bank account', { ...body, bankAccountId: ids.get('A-EXP') }, 'bankAccountId'],
       ['date', { ...body, txnDate: '2024-02-05' }, 'txnDate'],
       ['print later', { ...body, printLater: true }, 'printLater'],
     ] as Array<[string, Body, string]>) {
-      const x = await call('PUT', `/checks/${chk}`, b);
+      const x = await call('PUT', `/checks/${chk2}`, b);
       expect([x.status, x.json['error']?.['code']], name).toEqual([409, 'IMPORT_HISTORICAL_LOCKED']);
       expect(x.json['error']['details']['changed'], name).toContain(changed);
     }
-    expect(await linesOf(chk)).toEqual(before);
+    expect(await linesOf(chk2)).toEqual(before2);
   });
 
   it('PUT /checks/:id: the imported duplicate number is kept; a new number is checked for duplicates', async () => {

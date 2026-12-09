@@ -795,7 +795,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     if (r.type === 'expense') {
       // imports-historical-expense-v1: the one credit (or 0.00) line on a bank or credit card account; never picked by
       // total, so a check's head is the account the check readers report (the credit line on the bank account).
-      const c = built.map((b, i) => (b.payFrom && !b.amt.isPositive() ? i : -1)).filter((i) => i >= 0);
+      const c = built.map((b, i) => (b.payFrom && !b.amt.greaterThan(0) ? i : -1)).filter((i) => i >= 0);
       if (c.length !== 1) {
         throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'A check or card charge needs exactly one bank or credit card line it was paid from.',
           at, { field: 'lines' });
