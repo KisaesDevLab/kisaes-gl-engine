@@ -331,6 +331,9 @@ async function start() {
       .then(async (m) => {
         const n = await m.recoverInterruptedBatches();
         if (n > 0) console.log('[imports] ' + n + ' interrupted import batch(es) settled');
+        // U-318: staged packages left uncommitted for 30 days go (their contact details with them).
+        const purged = await m.purgeStaleDrafts();
+        if (purged > 0) console.log('[imports] ' + purged + ' unfinished staged import(s) older than ' + m.STALE_DRAFT_DAYS + ' days deleted');
       })
       .catch((err) => { console.error('Import batch recovery failed:', errorSummaryForLog(err)); });
     // Bank feed rows an older engine left 'categorizing' (U-173) go back

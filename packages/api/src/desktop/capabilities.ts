@@ -2521,4 +2521,18 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * Read the map beforehand with GET /imports/external-ids?sourceSystem=&sourceScope= (import-external-ids-v1).
    */
   'import-external-ids-v2',
+  /**
+   * U-318 (ClientLedger P35.1b E5; no migration). Personal data in staged packages. When the commit of a qbd_sdk batch
+   * succeeds, in its transaction, every staged `contact` list row keeps only kind, sourceType, sourceId, active,
+   * contactType, displayName, taxAgency and termsRef: company name, the contact person, email, phone, addresses, the
+   * vendor's account number, 1099 and notes leave the package (the contact records keep their own). Job and name rows
+   * carry no details and stay as staged, so the tie-out and its drill-down still name people. Result
+   * historical.stagedDetailsCleared {contacts, chunks}; one audit row (import_batch update, counts only). A failed
+   * commit clears nothing. A cleared chunk keeps its staged sha256 and digest (they no longer match its rows; nothing
+   * reads them after a commit). The engine's start-up recovery sweep (at every engine start, after interrupted batches
+   * are settled; a batch that can not be deleted is logged and left for the next start) also deletes every qbd_sdk batch still draft or failed whose
+   * last change is older than 30 days, with its package session and staged chunks, as DELETE /imports/batches/:id
+   * does (audited per batch: import_batch delete, reason expired, counts only).
+   */
+  'imports-staged-pii-v1',
 ];

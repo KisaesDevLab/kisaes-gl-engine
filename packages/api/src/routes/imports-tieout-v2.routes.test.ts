@@ -938,3 +938,100 @@ describe('history cutoff (imports-cutoff-v1)', () => {
     expect((await batchRow(batchId)).status).toBe('draft');
   });
 });
+
+// ── U-318 (imports-staged-pii-v1): staged contact details after the commit ──
+
+describe('staged contact details leave the package (U-318, imports-staged-pii-v1)', () => {
+  const KEPT = ['kind', 'sourceType', 'sourceId', 'active', 'contactType', 'displayName', 'taxAgency', 'termsRef'];
+  /** The clean package with a customer's and a vendor's details from the source. */
+  const detailed = (): Pkg => {
+    const p = cleanPackage();
+    p.lists = p.lists.map((r) => r['sourceId'] === 'C1'
+      ? { ...r, companyName: 'Tie Acme LLC', firstName: 'Ann', lastName: 'Lee', email: 'ann@example.test', phone: '555-0100',
+        billingLine1: '1 Main St', billingCity: 'Springfield', billingState: 'IL', billingZip: '62701', notes: 'Prefers email' }
+      : r['sourceId'] === 'V1' ? { ...r, vendorAccountNumber: 'ACCT-9', is1099Eligible: true } : r);
+    return p;
+  };
+  const stagedContacts = async (batchId: string) => {
+    const r = await db.execute(sql`SELECT e AS row FROM import_rows ir JOIN import_sessions s ON s.id = ir.session_id
+      CROSS JOIN LATERAL jsonb_array_elements(ir.data->'rows') e
+      WHERE s.batch_id = ${batchId}::uuid AND ir.data->>'type' = 'lists' AND e->>'kind' IN ('contact', 'job', 'name')
+      ORDER BY e->>'sourceId'`);
+    return (r.rows as Array<{ row: Row }>).map((x) => x.row);
+  };
+  const createDraft = async (p: Pkg): Promise<string> => {
+    await db.update(companies).set({ inventoryEnabled: true }).where(eq(companies.id, c.companyId));
+    const r = await post('/batches', {
+      sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [],
+      options: { packageSha256: crypto.randomBytes(32).toString('hex'), sourceScope: `qbw-${crypto.randomUUID()}` },
+    }, null);
+    expect(r.status, JSON.stringify(r.json)).toBe(201);
+    const batchId = r.json['batch']['id'] as string;
+    await stage(batchId, p);
+    return batchId;
+  };
+
+  it('a successful commit clears them in its transaction: names and refs stay, the contacts keep their details, the tie-out still names people', async () => {
+    const batchId = await importPackage(detailed());
+    const rows = await stagedContacts(batchId);
+    for (const r of rows.filter((x) => x['kind'] === 'contact')) expect(Object.keys(r).filter((k) => !KEPT.includes(k)), String(r['sourceId'])).toEqual([]);
+    expect(rows.find((r) => r['sourceId'] === 'C1')).toEqual({
+      kind: 'contact', sourceType: 'Customer', sourceId: 'C1', contactType: 'customer', displayName: 'Tie Acme', taxAgency: false, active: true,
+    });
+    // Jobs and names carry no details: as staged.
+    expect(rows.find((r) => r['sourceId'] === 'J1')).toEqual({ kind: 'job', sourceType: 'Customer', sourceId: 'J1', customerRef: 'C1', name: 'Tie Acme:Kitchen', active: true });
+    // The contact the commit created has them.
+    const ids = await extIds();
+    const acme = await db.execute(sql`SELECT email, phone, billing_line1, notes FROM contacts WHERE id = ${ids.get('C1')}::uuid`);
+    expect(acme.rows).toEqual([{ email: 'ann@example.test', phone: '555-0100', billing_line1: '1 Main St', notes: 'Prefers email' }]);
+    // The result and one audit row say how many (counts only).
+    const result = (await batchRow(batchId)).result as { sessions: Record<string, { historical: Record<string, unknown> }> };
+    expect(Object.values(result.sessions)[0]!.historical['stagedDetailsCleared']).toEqual({ contacts: 2, chunks: 1 });
+    const audit = await db.execute(sql`SELECT after_data AS a FROM audit_log WHERE tenant_id = ${c.tenantId} AND entity_type = 'import_batch'
+      AND entity_id = ${batchId}::uuid AND action = 'update'`);
+    expect(audit.rows.length).toBe(1);
+    expect(JSON.stringify(audit.rows[0])).not.toContain('ann@example.test');
+    // The tie-out reads the package as before, and its drill-down names the customers.
+    const { statuses } = await tieout(batchId);
+    expect(statuses).toEqual(ALL_MATCH);
+    expect((await verify(batchId)).status).toBe(200);
+    const dd = await get(`/batches/${batchId}/transactions`);
+    expect(dd.json['transactions'].map((x: { contactName: string | null }) => x.contactName)).toEqual(expect.arrayContaining(['Tie Acme', 'Tie Vendor']));
+  }, 120_000);
+
+  it('a failed commit clears nothing', async () => {
+    const p = detailed();
+    p.controls = p.controls.map((r) => (r['kind'] === 'reconciled' ? { ...r, amount: '1.23' } : r));
+    const batchId = await createDraft(p);
+    const cm = await post(`/batches/${batchId}/commit`, { backupRef: 'before-history.clb' });
+    expect(cm.status, JSON.stringify(cm.json)).toBe(202);
+    await batchService.__batchJobs.last;
+    expect((await batchRow(batchId)).status).toBe('failed');
+    expect((await stagedContacts(batchId)).find((r) => r['sourceId'] === 'C1')).toMatchObject({ email: 'ann@example.test', notes: 'Prefers email' });
+  }, 120_000);
+
+  it('the recovery sweep deletes staged packages left uncommitted for 30 days, with an audit row; newer and committed ones stay', async () => {
+    const old = await createDraft(detailed());
+    const failed = await createDraft(detailed());
+    const recent = await createDraft(detailed());
+    const committed = await importPackage(detailed());
+    await db.execute(sql`UPDATE import_batches SET status = 'failed' WHERE id = ${failed}::uuid`);
+    await db.execute(sql`UPDATE import_batches SET updated_at = now() - interval '31 days' WHERE id IN (${old}::uuid, ${failed}::uuid, ${committed}::uuid)`);
+    await db.execute(sql`UPDATE import_batches SET updated_at = now() - interval '29 days' WHERE id = ${recent}::uuid`);
+    expect(await batchService.purgeStaleDrafts()).toBe(2);
+    const left = await db.execute(sql`SELECT id::text AS id FROM import_batches WHERE tenant_id = ${c.tenantId} ORDER BY id`);
+    expect((left.rows as Array<{ id: string }>).map((x) => x.id).sort()).toEqual([recent, committed].sort());
+    const rows = await db.execute(sql`SELECT count(*)::int AS n FROM import_sessions WHERE batch_id IN (${old}::uuid, ${failed}::uuid)`);
+    expect(rows.rows[0]!['n']).toBe(0);
+    expect(await stagedContacts(old)).toEqual([]);
+    const audit = await db.execute(sql`SELECT entity_id::text AS id, (after_data #>> '{}')::jsonb->>'reason' AS reason FROM audit_log
+      WHERE tenant_id = ${c.tenantId} AND entity_type = 'import_batch' AND action = 'delete' ORDER BY entity_id`);
+    expect(audit.rows).toEqual([old, failed].sort().map((id) => ({ id, reason: 'expired' })));
+    // A second sweep finds nothing.
+    expect(await batchService.purgeStaleDrafts()).toBe(0);
+  }, 120_000);
+
+  it('is advertised', () => {
+    expect(DESKTOP_CAPABILITIES).toContain('imports-staged-pii-v1');
+  });
+});

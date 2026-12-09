@@ -41,6 +41,7 @@ import { runWithoutIdempotency } from '../idempotency-context.js';
 import { runWithLockContext, clearLockContextSecrets } from '../lock-context.js';
 import { checkLockDate, type LockDateContext, type LockOverride } from '../ledger.service.js';
 import { auditLog, auditLogMany } from '../../middleware/audit.js';
+import { errorSummaryForLog } from '../../utils/log-safe.js';
 import {
   loadCreatedSets, findUndoBlockers, deleteBatchRows, beforeImages, takeCommitStamps, type CommitStamps, type UndoBlocker, type DeadLinks,
 } from './import-undo.service.js';
@@ -913,21 +914,74 @@ export async function deleteBatch(tenantId: string, companyId: string, userId: s
       throw AppError.conflict(`This import is ${b.status}; only a draft or failed import can be deleted.`, 'IMPORT_BATCH_NOT_DRAFT',
         { batchId: id, status: b.status });
     }
-    const sessions = await tx.select({ id: importSessions.id, rowCount: importSessions.rowCount }).from(importSessions)
-      .where(and(eq(importSessions.batchId, id), eq(importSessions.tenantId, tenantId))).for('update');
-    const ids = sessions.map((s) => s.id);
-    let chunks = 0;
-    if (ids.length > 0) {
-      chunks = (await tx.delete(importRows).where(inArray(importRows.sessionId, ids)).returning({ n: importRows.rowNo })).length;
-      await tx.delete(importSessions).where(inArray(importSessions.id, ids));
-    }
-    await tx.delete(importBatches).where(and(eq(importBatches.id, id), eq(importBatches.tenantId, tenantId)));
+    const { chunks, rows } = await removeStagedBatch(tx, tenantId, id);
     await auditLog(tenantId, 'delete', 'import_batch', id, { kind: b.kind, status: b.status }, {
-      deleted: true, chunks, rows: sessions.reduce((s, x) => s + x.rowCount, 0), companyId,
+      deleted: true, chunks, rows, companyId,
     }, userId, tx);
     progressByBatch.delete(id);
     return { batchId: id, deleted: true as const };
   });
+}
+
+/** A draft or failed qbd_sdk batch with its package session and staged chunks, under the caller's batch row lock. */
+async function removeStagedBatch(tx: Tx, tenantId: string, id: string): Promise<{ chunks: number; rows: number }> {
+  const sessions = await tx.select({ id: importSessions.id, rowCount: importSessions.rowCount }).from(importSessions)
+    .where(and(eq(importSessions.batchId, id), eq(importSessions.tenantId, tenantId))).for('update');
+  const ids = sessions.map((s) => s.id);
+  let chunks = 0;
+  if (ids.length > 0) {
+    chunks = (await tx.delete(importRows).where(inArray(importRows.sessionId, ids)).returning({ n: importRows.rowNo })).length;
+    await tx.delete(importSessions).where(inArray(importSessions.id, ids));
+  }
+  await tx.delete(importBatches).where(and(eq(importBatches.id, id), eq(importBatches.tenantId, tenantId)));
+  return { chunks, rows: sessions.reduce((s, x) => s + x.rowCount, 0) };
+}
+
+/** U-318: a staged package left uncommitted this long (no chunk, commit or change since) is deleted. */
+export const STALE_DRAFT_DAYS = 30;
+
+/**
+ * U-318 (imports-staged-pii-v1): the recovery sweep's purge of staged packages nobody finished. Every qbd_sdk batch
+ * still draft or failed whose last change is older than `days` goes with its package session and staged chunks (as
+ * DELETE /imports/batches/:id: nothing was posted by it). A batch locked right now is left for the next sweep.
+ * Audited per batch (kind, status, counts; never row content). Returns how many went.
+ */
+export async function purgeStaleDrafts(days = STALE_DRAFT_DAYS): Promise<number> {
+  const stale = await db.select({ id: importBatches.id, tenantId: importBatches.tenantId, companyId: importBatches.companyId })
+    .from(importBatches).where(and(
+      eq(importBatches.kind, 'qbd_sdk'), inArray(importBatches.status, ['draft', 'failed']),
+      sql`${importBatches.updatedAt} < now() - make_interval(days => ${days})`,
+    ));
+  let purged = 0;
+  let failed = 0;
+  for (const s of stale) {
+    // One batch's failure (a lock, a lost connection) never stops the sweep: it is retried at the next start.
+    let done = false;
+    try {
+      done = await db.transaction(async (tx) => {
+      const [b] = await tx.select({ status: importBatches.status }).from(importBatches).where(and(
+        eq(importBatches.id, s.id), eq(importBatches.tenantId, s.tenantId), eq(importBatches.kind, 'qbd_sdk'),
+        inArray(importBatches.status, ['draft', 'failed']),
+        sql`${importBatches.updatedAt} < now() - make_interval(days => ${days})`,
+      )).for('update', { skipLocked: true });
+      if (!b) return false;
+      const { chunks, rows } = await removeStagedBatch(tx, s.tenantId, s.id);
+      await auditLog(s.tenantId, 'delete', 'import_batch', s.id, { kind: 'qbd_sdk', status: b.status }, {
+        deleted: true, reason: 'expired', days, chunks, rows, companyId: s.companyId,
+      }, undefined, tx);
+      return true;
+      });
+    } catch (e) {
+      failed++;
+      console.error('[imports] an unfinished staged import could not be deleted; it is retried at the next start:', errorSummaryForLog(e));
+    }
+    if (done) {
+      progressByBatch.delete(s.id);
+      purged++;
+    }
+  }
+  if (failed > 0) console.error(`[imports] stale staged imports: ${purged} deleted, ${failed} left for the next start`);
+  return purged;
 }
 
 // ── Company state for a preflight (U-274) ─────────────────────────
