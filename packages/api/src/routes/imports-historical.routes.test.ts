@@ -1006,6 +1006,66 @@ describe('opening reconciliation from reconciled lines (U-277, imports-cleared-v
       JOIN journal_lines jl ON jl.id = rl.journal_line_id WHERE jl.tenant_id = ${c.tenantId}`);
     expect(cleared.rows).toEqual([{ o: 0, a: ids.get('A-BNK'), dr: '50.0000' }]);
   });
+
+  // ── U-316 (imports-cleared-v2): the source's last statement date ──
+  const withDate = (date: string | undefined, card?: string): Row[] => goodControls().map((x, i) =>
+    i === 1 && date !== undefined ? { ...x, statementDate: date } : i === 2 && card !== undefined ? { ...x, statementDate: card } : x);
+
+  it('imports-cleared-v2 is advertised', () => {
+    expect(DESKTOP_CAPABILITIES).toContain('imports-cleared-v2');
+  });
+
+  it('the opening reconciliation is dated the statement date; the next one begins from it after that date', async () => {
+    // Bank: the latest reconciled line is 2024-02-01, its statement 2024-02-14 (the last date is 2024-02-16).
+    const { batchId, row } = await importPackage(recPackage(withDate('2024-02-14')), { inventory: true });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    const ids = await extIds(batchId);
+    const id = (s: string) => ids.get(s)!;
+    // Amounts unchanged; the card without a statement date keeps its latest reconciled line.
+    expect(await recons()).toEqual([
+      { a: id('A-BNK'), co: c.companyId, d: '2024-02-14', e: '45.0000', b: '0.0000', cb: '45.0000', diff: '0.0000', status: 'complete', n: 3 },
+      { a: id('A-CC'), co: c.companyId, d: '2024-02-01', e: '-15.0000', b: '0.0000', cb: '-15.0000', diff: '0.0000', status: 'complete', n: 2 },
+    ]);
+    const sessionResult = Object.values((row.result as { sessions: Record<string, { historical: unknown }> }).sessions)[0]!;
+    expect(sessionResult.historical).toMatchObject({ reconciled: { accounts: 2, lines: 5, statementDates: 1 } });
+
+    const reconciliation = await import('../services/reconciliation.service.js');
+    const next = await reconciliation.start(c.tenantId, id('A-BNK'), '2024-03-31', '30.00', { companyId: c.companyId, userId: c.userId });
+    expect(next.beginningBalance).toBe('45.0000');
+    const prior = await db.execute(sql`SELECT statement_date::text AS d FROM reconciliations
+      WHERE tenant_id = ${c.tenantId} AND account_id = ${id('A-BNK')}::uuid AND status = 'complete' ORDER BY statement_date DESC LIMIT 1`);
+    expect(prior.rows).toEqual([{ d: '2024-02-14' }]);
+  });
+
+  it('a statement date equal to the latest reconciled line or the last date is taken', async () => {
+    const { row } = await importPackage(recPackage(withDate('2024-02-01', '2024-02-16')), { inventory: true });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    expect((await recons()).map((r) => r['d'])).toEqual(['2024-02-01', '2024-02-16']);
+  });
+
+  it('a statement date before the latest reconciled line fails the commit naming its row; nothing posts', async () => {
+    const { row } = await importPackage(recPackage(withDate('2024-01-31')), { inventory: true });
+    expect(row.status).toBe('failed');
+    expect(row.error).toMatchObject({ code: 'IMPORT_RECONCILED_DATE', rowNumber: 2,
+      details: expect.objectContaining({ part: 'controls', field: 'statementDate', statementDate: '2024-01-31', latestLineDate: '2024-02-01' }) });
+    expect(await recons()).toEqual([]);
+    expect(await db.select({ id: transactions.id }).from(transactions).where(eq(transactions.companyId, c.companyId))).toEqual([]);
+  });
+
+  it('a statement date after the last date fails the commit naming its row', async () => {
+    const { row } = await importPackage(recPackage(withDate(undefined, '2024-02-17')), { inventory: true });
+    expect(row.status).toBe('failed');
+    expect(row.error).toMatchObject({ code: 'IMPORT_RECONCILED_DATE', rowNumber: 3,
+      details: expect.objectContaining({ part: 'controls', field: 'statementDate', lastDate: '2024-02-16' }) });
+    expect(await recons()).toEqual([]);
+  });
+
+  it('a statement date on another kind of control fails the commit', async () => {
+    const controls = [...goodControls(), { kind: 'txn_count', asOf: '2024-02-16', key: 'all', count: 7, statementDate: '2024-02-16' }];
+    const { row } = await importPackage(recPackage(controls), { inventory: true });
+    expect(row.status).toBe('failed');
+    expect(row.error).toMatchObject({ code: 'IMPORT_RECONCILED_DATE', rowNumber: 4, details: expect.objectContaining({ part: 'controls', field: 'statementDate' }) });
+  });
 });
 
 describe('U-276 review fixes', () => {

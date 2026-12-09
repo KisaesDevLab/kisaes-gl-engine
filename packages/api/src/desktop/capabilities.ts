@@ -2487,4 +2487,16 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * 403 SENSITIVE_ACCOUNT. People are unchanged.
    */
   'agent-sensitive-accounts-v1',
+  /**
+   * U-316 (ClientLedger P35.1b E3; no migration). The opening reconciliation of a staged package (imports-cleared-v1)
+   * takes the source's last bank statement date: a `reconciled` controls row may carry statementDate (YYYY-MM-DD; the
+   * latest asOf per key counts, accounts merged into one take the latest). The account's opening reconciliation is dated
+   * it (else, as before, the latest reconciled line); its amounts are unchanged (beginning 0, ending = the sum of the
+   * reconciled lines), so the next reconciliation begins from that balance after that date. A statementDate before the
+   * latest reconciled line of the account or after the package's last date, or on another kind of control, fails the
+   * commit with 422 IMPORT_RECONCILED_DATE {rowNumber, part controls, field statementDate, statementDate?,
+   * latestLineDate?, lastDate?} and nothing posts. Result historical.reconciled gains statementDates (the accounts
+   * dated from one).
+   */
+  'imports-cleared-v2',
 ];
