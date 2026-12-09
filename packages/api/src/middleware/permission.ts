@@ -33,6 +33,8 @@ export function resolvePermissionsForRequest(req: Request): Promise<EffectivePer
       req.userRole,
       req.userType,
       !!req.isSuperAdmin,
+      // agent-sensitive-accounts-v1: an AI connection's elevated rights come only from an override.
+      req.principalKind === 'agent',
     );
     perRequestCache.set(req, cached);
   }

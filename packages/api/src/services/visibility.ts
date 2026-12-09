@@ -131,6 +131,17 @@ export function visibleAccount(hidden: readonly string[], column: AnyColumn): SQ
   return notInArray(column, [...hidden]);
 }
 
+/**
+ * Condition for rows filed on a record (`attachableId`): leaves out those whose
+ * record is a transaction with a line on a hidden account. Undefined (no
+ * condition) when nothing is hidden. Attachments (P37 security review).
+ */
+export function notOnHiddenTransaction(hidden: readonly string[], recordIdColumn: AnyColumn): SQL | undefined {
+  if (hidden.length === 0) return undefined;
+  return sql`NOT EXISTS (SELECT 1 FROM journal_lines jl_hidden
+    WHERE jl_hidden.transaction_id = ${recordIdColumn} AND jl_hidden.account_id = ANY(${uuidArray(hidden)}))`;
+}
+
 /** `hiddenNotice` for a response: true when the viewer has any hidden account, else null. */
 export function hiddenNotice(hidden: readonly string[]): true | null {
   return hidden.length > 0 ? true : null;

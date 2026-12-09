@@ -2472,4 +2472,19 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * exactly as before.
    */
   'imports-digest-v2',
+  /**
+   * ClientLedger P37 security M4 (no migration, no route or response change). An agent principal (an AI / MCP
+   * connection, users.user_type 'agent', authenticated by its API key) never holds `sensitive_accounts` (or any other
+   * elevated right) from its role or a permission template: not as a bookkeeper with no permission row, not as an
+   * accountant (or a legacy owner agent, checked as one). Only an explicit override on its user_permissions row
+   * (PUT /company/users/{agentId}/permissions {overrides: {sensitive_accounts: 'view'}}) grants it, and only when its
+   * role would hold the right otherwise (a View-only agent never does). Note: a row with no template moves a
+   * bookkeeper onto the template path (every right it does not list is none); give an accountant agent the override,
+   * or a bookkeeper agent a template plus the override. Without the right the agent sees exactly what a person
+   * without it sees (sensitive-accounts-v1): marked accounts and their lines left out of lists, registers, searches
+   * and converted reports, 404 on a hidden account's routes, 403 SENSITIVE_ACCOUNT on a transaction touching one,
+   * 403 SENSITIVE_HIDDEN on unconverted report families, and a write touching one (an accepted MCP step included) is
+   * 403 SENSITIVE_ACCOUNT. People are unchanged.
+   */
+  'agent-sensitive-accounts-v1',
 ];
