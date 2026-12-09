@@ -11,8 +11,8 @@
  * Migration policy note: a non-additive migration (marker
  * `-- migration-policy: non-additive-exception` or an `allow-non-additive_`
  * file name) newer than the E5 baseline must add its DROPPED_TABLES /
- * DROPPED_COLUMNS / TYPE_CHANGES / BACKFILL / RELAXED_COLUMNS / WIDENED_CHECKS entry; archive-reader.test.ts checks
- * this against the migrations journal.
+ * DROPPED_COLUMNS / TYPE_CHANGES (plan.ts, with changedIn) / BACKFILL / RELAXED_COLUMNS / WIDENED_CHECKS /
+ * DROPPED_INDEXES entry; archive-reader.test.ts checks this against the migrations journal.
  *
  * Import-time data steps (U-283, P32 review M7): an upgrade step that writes
  * company data on import (a backfill like SALES_TAX_BACKFILL_SCHEMA_VERSION's,
@@ -97,6 +97,19 @@ export const WIDENED_CHECKS: Record<string, { widenedIn: number }> = {
   'users.users_user_type_check': { widenedIn: 293 },
   // U-274 (0297): import_batches.kind adds 'qbd_sdk'.
   'import_batches.import_batches_kind_chk': { widenedIn: 298 },
+};
+
+/**
+ * `table.index` dropped by migration `droppedIn` (schema version after it)
+ * and not rebuilt under the same name. An index holds no data of its own,
+ * so nothing is done on import; the entry records the non-additive step
+ * for the policy.
+ * 0262 (U-163): idx_bfi_provider_txn (tenant_id, provider_transaction_id,
+ * unique) gave way to uq_bfi_connection_provider_txn and
+ * idx_bfi_tenant_provider_txn.
+ */
+export const DROPPED_INDEXES: Record<string, { droppedIn: number }> = {
+  'bank_feed_items.idx_bfi_provider_txn': { droppedIn: 263 },
 };
 
 export interface TableCompat {
