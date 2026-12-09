@@ -2528,7 +2528,9 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * vendor's account number, 1099 and notes leave the package (the contact records keep their own). Job and name rows
    * carry no details and stay as staged, so the tie-out and its drill-down still name people. Result
    * historical.stagedDetailsCleared {contacts, chunks}; one audit row (import_batch update, counts only). A failed
-   * commit clears nothing. The engine's start-up recovery also deletes every qbd_sdk batch still draft or failed whose
+   * commit clears nothing. A cleared chunk keeps its staged sha256 and digest (they no longer match its rows; nothing
+   * reads them after a commit). The engine's start-up recovery sweep (at every engine start, after interrupted batches
+   * are settled; a batch that can not be deleted is logged and left for the next start) also deletes every qbd_sdk batch still draft or failed whose
    * last change is older than 30 days, with its package session and staged chunks, as DELETE /imports/batches/:id
    * does (audited per batch: import_batch delete, reason expired, counts only).
    */

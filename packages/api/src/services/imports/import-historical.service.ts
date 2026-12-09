@@ -125,6 +125,9 @@ export const STAGED_CONTACT_KEPT_FIELDS = ['kind', 'sourceType', 'sourceId', 'ac
  * U-318: clears the details of the package's staged contact rows (keeps STAGED_CONTACT_KEPT_FIELDS: names and refs, so
  * the tie-out still names people), in the commit's transaction: a failed commit rolls it back with everything else.
  * Job and name rows carry no details. Audited (counts only). Returns {contacts, chunks} changed.
+ * Note: a cleared chunk's stored sha256 and digest (import_rows.data) still describe the chunk as staged, so they no
+ * longer match its rows. Nothing checks them after a commit: a committed batch takes no chunks (the duplicate-chunk
+ * check is the only reader) and a qbd_sdk batch is never undone.
  */
 async function clearStagedContactDetails(
   tx: Tx, tenantId: string, batchId: string, sessionId: string, userId: string | null | undefined,

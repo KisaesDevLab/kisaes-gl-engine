@@ -41,6 +41,7 @@ import { runWithoutIdempotency } from '../idempotency-context.js';
 import { runWithLockContext, clearLockContextSecrets } from '../lock-context.js';
 import { checkLockDate, type LockDateContext, type LockOverride } from '../ledger.service.js';
 import { auditLog, auditLogMany } from '../../middleware/audit.js';
+import { errorSummaryForLog } from '../../utils/log-safe.js';
 import {
   loadCreatedSets, findUndoBlockers, deleteBatchRows, beforeImages, takeCommitStamps, type CommitStamps, type UndoBlocker, type DeadLinks,
 } from './import-undo.service.js';
@@ -952,8 +953,12 @@ export async function purgeStaleDrafts(days = STALE_DRAFT_DAYS): Promise<number>
       sql`${importBatches.updatedAt} < now() - make_interval(days => ${days})`,
     ));
   let purged = 0;
+  let failed = 0;
   for (const s of stale) {
-    const done = await db.transaction(async (tx) => {
+    // One batch's failure (a lock, a lost connection) never stops the sweep: it is retried at the next start.
+    let done = false;
+    try {
+      done = await db.transaction(async (tx) => {
       const [b] = await tx.select({ status: importBatches.status }).from(importBatches).where(and(
         eq(importBatches.id, s.id), eq(importBatches.tenantId, s.tenantId), eq(importBatches.kind, 'qbd_sdk'),
         inArray(importBatches.status, ['draft', 'failed']),
@@ -965,12 +970,17 @@ export async function purgeStaleDrafts(days = STALE_DRAFT_DAYS): Promise<number>
         deleted: true, reason: 'expired', days, chunks, rows, companyId: s.companyId,
       }, undefined, tx);
       return true;
-    });
+      });
+    } catch (e) {
+      failed++;
+      console.error('[imports] an unfinished staged import could not be deleted; it is retried at the next start:', errorSummaryForLog(e));
+    }
     if (done) {
       progressByBatch.delete(s.id);
       purged++;
     }
   }
+  if (failed > 0) console.error(`[imports] stale staged imports: ${purged} deleted, ${failed} left for the next start`);
   return purged;
 }
 
