@@ -97,6 +97,23 @@ const LINK_INSERT = 500;
 /** How many source ids the result lists per account-number outcome. */
 const NUMBER_NOTES_MAX = 100;
 
+/**
+ * Planner statistics during the commit. The whole package posts in ONE database transaction, so autovacuum never
+ * analyzes the rows it adds: on a new company the planner keeps estimating 1 row for transactions, journal lines
+ * and links, and picks nested loops that rescan the tenant per row. The settlement updates then grow with N^2..N^3
+ * (2,000 transactions: over 3 minutes). An ANALYZE in this transaction counts its own rows (PostgreSQL samples the
+ * rows the current transaction inserted as live), so it runs on the tables the posting fills when the posted count
+ * passes 1,000, 2,000, 4,000, ... (log N times) and once before the settlement. It changes no data, only plans; a
+ * database role that does not own a table gets a warning and the old plans (never an error).
+ */
+const ANALYZE_FIRST_AT = 1000;
+const POSTING_TABLES = ['transactions', 'journal_lines', 'transaction_tax_lines', 'transaction_tags'] as const;
+const LINK_TABLES = ['payment_applications', 'bill_payment_applications', 'vendor_credit_applications', 'deposit_lines'] as const;
+
+async function refreshPlannerStats(tx: Tx, tables: readonly string[]): Promise<void> {
+  await tx.execute(sql.raw(`ANALYZE ${tables.join(', ')}`));
+}
+
 const D = (v: string | number | Decimal | null | undefined): Decimal => new Decimal(v === null || v === undefined || v === '' ? '0' : v);
 
 /** Where a staged row sits: its part, 0-based index in the part (all chunks, by seq), chunk seq and index in the chunk. */
@@ -869,6 +886,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     return need(contactIds, ref, at, field);
   };
   let n = 0;
+  let analyzeAt = ANALYZE_FIRST_AT;
   for await (const { row: r, at } of stagedRows<ImportStagedTxnRow>(tx, input.sessionId, 'txns')) {
     at.sourceId = r.sourceId;
     n++;
@@ -882,6 +900,10 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     externalIds.push({ sourceType: r.origType, sourceId: r.sourceId, entityKind: 'transaction', entityId: entry.id });
     toStamp.push(entry.id);
     if (toStamp.length >= STAMP_EVERY) await stamp();
+    if (n === analyzeAt) {
+      await refreshPlannerStats(tx, POSTING_TABLES);
+      analyzeAt *= 2;
+    }
     if (n % 200 === 0) ctx.progress('transactions', n, facts.txns);
   }
   await stamp();
@@ -1366,6 +1388,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   // Open balances and status of the typed documents, from the links (exact). An invoice paid in full is paid on
   // the date of its last application (its own date when nothing applied: a 0.00 invoice).
   ctx.progress('balances', 0, 1);
+  await refreshPlannerStats(tx, [...POSTING_TABLES, ...LINK_TABLES]);
   await tx.execute(sql`
     UPDATE transactions t SET amount_paid = s.settled, balance_due = t.total - s.settled,
       invoice_status = CASE WHEN t.total - s.settled <= 0 THEN 'paid' WHEN s.settled > 0 THEN 'partial' ELSE 'sent' END,
