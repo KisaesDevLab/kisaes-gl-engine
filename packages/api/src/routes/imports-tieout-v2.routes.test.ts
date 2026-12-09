@@ -666,3 +666,142 @@ describe.runIf(process.env['TIEOUT_PERF'] === '1')('tie-out v2 performance (U-30
       + `verify (tie-out + purge) ${((t4 - t3) / 1000).toFixed(1)} s\n first ${JSON.stringify(first)}\n second ${JSON.stringify(second)}`);
   }, 3_600_000);
 });
+
+// ── imports-cutoff-v1 (ClientLedger P35.1b E0) ────────────────────
+
+/**
+ * A package cut at the 2024 fiscal year start (C = 2024-01-01, C - 1 = 2023-12-31): opening journal entries on C - 1
+ * (a synthetic source id each, digest staged; Sales Tax Payable with its adjustment row; the bank as one reconciled
+ * line plus its uncleared items), the documents open at C - 1 under their own ids and dates (an invoice from 2022, a
+ * credit memo, an unapplied payment, a bill and a vendor credit; each its remaining balance against Opening Balance
+ * Equity), and the in-window history linked to them. QuickBooks' figures are given only from C - 1.
+ */
+const CUT = '2024-01-01';
+const CUT_DATES = ['2023-12-31', L];
+
+function cutoffPackage(): Pkg {
+  const lists2 = [...lists(), acc('A-OBE', 'Opening Balance Equity', 'equity', { qbType: 'Equity' })];
+  const txns: Row[] = [
+    // Carried documents: A/R or A/P = the remaining balance at C - 1, the offset on Opening Balance Equity.
+    txn('INV-OLD', 'invoice', 'Invoice', '2022-11-10', { contactRef: 'C1', number: '900', lines: [ln('A-AR', '300.00'), ln('A-OBE', '-300.00')] }),
+    txn('CM-OLD', 'credit_memo', 'CreditMemo', '2023-12-01', { contactRef: 'C1', number: 'CM-9', lines: [ln('A-AR', '-40.00'), ln('A-OBE', '40.00')] }),
+    txn('PAY-OLD', 'customer_payment', 'ReceivePayment', '2023-12-15', { contactRef: 'C2', lines: [ln('A-OBE', '25.00'), ln('A-AR', '-25.00')] }),
+    txn('BILL-OLD', 'bill', 'Bill', '2023-12-05', { contactRef: 'V1', number: 'V-9', lines: [ln('A-OBE', '200.00'), ln('A-AP', '-200.00')] }),
+    txn('VC-OLD', 'vendor_credit', 'VendorCredit', '2023-12-10', { contactRef: 'V1', lines: [ln('A-AP', '30.00'), ln('A-OBE', '-30.00')] }),
+    // Opening entries on C - 1: the bank (one reconciled line, two uncleared), then the rest of the trial balance.
+    txn('CL-OPEN-A-CHK', 'journal_entry', 'OpeningBalance', '2023-12-31', {
+      lines: [ln('A-CHK', '4800.00', { reconciled: true }), ln('A-CHK', '150.00'), ln('A-CHK', '50.00'), ln('A-OBE', '-5000.00')],
+    }),
+    txn('CL-OPEN-TB', 'journal_entry', 'OpeningBalance', '2023-12-31', {
+      lines: [ln('A-OBE', '5065.00'), ln('A-SALES', '-1000.00'), ln('A-EXP', '400.00'), ln('A-STP', '-9.00'), ln('A-EQ', '-1000.00'), ln('A-RE', '-3456.00')],
+      tax: [{ kind: 'adjustment', taxItemRef: 'TR1', agencyRef: 'AG1', amount: '9.00' }],
+    }),
+    // In the window: a payment of the carried invoice, its deposit, a sale, the old sales tax paid, the carried bill paid with the credit.
+    txn('PAY-NEW', 'customer_payment', 'ReceivePayment', '2024-02-01', { contactRef: 'C1', lines: [ln('A-UF', '300.00'), ln('A-AR', '-300.00')] }),
+    txn('DEP-NEW', 'deposit', 'Deposit', '2024-02-02', { lines: [ln('A-CHK', '300.00'), ln('A-UF', '-300.00')] }),
+    txn('INV-NEW', 'invoice', 'Invoice', '2024-03-01', {
+      contactRef: 'C2', number: '1001', lines: [ln('A-AR', '106.00'), ln('A-SALES', '-100.00'), ln('A-STP', '-6.00')],
+      tax: [{ kind: 'sale', taxItemRef: 'TR1', amount: '6.00', base: '100.00' }],
+    }),
+    txn('STP-NEW', 'journal_entry', 'SalesTaxPaymentCheck', '2024-03-10', {
+      contactRef: 'AG1', lines: [ln('A-STP', '9.00'), ln('A-CHK', '-9.00')], tax: [{ kind: 'paid', taxItemRef: 'TR1', agencyRef: 'AG1', amount: '9.00' }],
+    }),
+    txn('BP-NEW', 'bill_payment', 'BillPaymentCheck', '2024-03-15', { contactRef: 'V1', number: '5001', lines: [ln('A-AP', '170.00'), ln('A-CHK', '-170.00')] }),
+  ];
+  const links: Row[] = [
+    { kind: 'ar', fromRef: 'PAY-NEW', toRef: 'INV-OLD', amount: '300.00', date: '2024-02-01' },
+    { kind: 'deposit', fromRef: 'PAY-NEW', toRef: 'DEP-NEW', amount: '300.00', date: '2024-02-02' },
+    { kind: 'ap', fromRef: 'BP-NEW', toRef: 'BILL-OLD', amount: '170.00', date: '2024-03-15' },
+    { kind: 'vendor_credit', fromRef: 'VC-OLD', toRef: 'BILL-OLD', inRef: 'BP-NEW', amount: '30.00', date: '2024-03-15' },
+  ];
+  const p: Pkg = { lists: lists2, txns, links, controls: [] };
+  p.controls = [
+    ...CUT_DATES.flatMap((d) => [...tbControls(p, d), ...agingControls(p, d), ...txnCountControls(p, d)]),
+    { kind: 'open_doc', asOf: L, key: 'CM-OLD', amount: '-40.00' },
+    { kind: 'open_doc', asOf: L, key: 'INV-NEW', amount: '106.00' },
+    // Collected 6 in the window, the 9 carried in paid.
+    { kind: 'sales_tax_liability', asOf: L, key: 'TR1', parentKey: 'AG1', amount: '6.00' },
+    ...reconciledControls(p),
+    ...digestControls(p),
+  ];
+  return p;
+}
+
+async function createCutoffBatch(options: Row): Promise<{ status: number; json: Record<string, any> }> { // eslint-disable-line @typescript-eslint/no-explicit-any
+  return post('/batches', {
+    sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [],
+    options: { packageSha256: crypto.randomBytes(32).toString('hex'), sourceScope: `qbw-${crypto.randomUUID()}`, ...options },
+  }, null);
+}
+
+async function importCutoff(p: Pkg, cutoffDate: string | null): Promise<string> {
+  const r = await createCutoffBatch(cutoffDate ? { cutoffDate } : {});
+  expect(r.status, JSON.stringify(r.json)).toBe(201);
+  const batchId = r.json['batch']['id'] as string;
+  await stage(batchId, p);
+  const cm = await post(`/batches/${batchId}/commit`, { backupRef: 'before-history.clb' });
+  expect(cm.status, JSON.stringify(cm.json)).toBe(202);
+  await batchService.__batchJobs.last;
+  const row = await batchRow(batchId);
+  expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+  return batchId;
+}
+
+describe('history cutoff (imports-cutoff-v1)', () => {
+  it('is advertised', () => {
+    expect(DESKTOP_CAPABILITIES).toContain('imports-cutoff-v1');
+  });
+
+  it('a cutoff package: carried documents, opening entries and in-window links tie at every date from cutoff - 1, and verify', async () => {
+    const p = cutoffPackage();
+    const batchId = await importCutoff(p, CUT);
+    const { t, check, statuses } = await tieout(batchId);
+    expect([t['firstDate'], t['cutoffDate']]).toEqual(['2023-12-31', CUT]);
+    expect(t['controlDates']).toEqual([{ asOf: '2023-12-31', fiscalYearEnd: true }, { asOf: L, fiscalYearEnd: false }]);
+    expect(statuses).toEqual({ ...ALL_MATCH, inventory: 'match' });
+    expect([t.allZero, t.differenceCount, t.missingCount]).toEqual([true, 0, 0]);
+    for (const name of ['trial_balance', 'ar_aging', 'ap_aging']) expect(check(name).dates.map((d) => d.asOf), name).toEqual(CUT_DATES);
+    const ids = await extIds();
+    // Opening Balance Equity at C - 1 is QuickBooks' (the carried offsets and the bank offset net out in the opening entry).
+    const obe = check('trial_balance').dates[0];
+    expect(obe).toMatchObject({ asOf: '2023-12-31', status: 'match' });
+    const obeBooks = await db.execute(sql`SELECT COALESCE(SUM(jl.debit - jl.credit), 0)::text AS n FROM journal_lines jl
+      JOIN transactions t ON t.id = jl.transaction_id WHERE jl.account_id = ${ids.get('A-OBE')}::uuid AND t.status = 'posted' AND t.txn_date <= '2023-12-31'`);
+    expect((obeBooks.rows[0] as { n: string }).n).toBe('0.0000');
+    // The carried invoice is settled by the in-window payment; the carried bill by the payment and the credit.
+    const open = await db.execute(sql`SELECT t.id::text AS id, t.balance_due::text AS due FROM transactions t WHERE t.id IN (${ids.get('INV-OLD')}::uuid, ${ids.get('BILL-OLD')}::uuid) ORDER BY t.txn_date`);
+    expect((open.rows as Array<{ due: string }>).map((x) => x.due)).toEqual(['0.0000', '0.0000']);
+    expect((t['info'] as Record<string, unknown>)['openingReconciliations']).toEqual({ accounts: 1, lines: 1, otherAccountLines: 0 });
+    expect((await verify(batchId)).status).toBe(200);
+  }, 120_000);
+
+  it('without the cutoff the same package is missing QuickBooks\' figures at the carried invoice\'s year-end', async () => {
+    const batchId = await importCutoff(cutoffPackage(), null);
+    const { t, check } = await tieout(batchId);
+    expect([t['firstDate'], t['cutoffDate']]).toEqual(['2022-11-10', null]);
+    expect(check('trial_balance').dates.map((d) => [d.asOf, d.status])).toEqual([['2022-12-31', 'not_supplied'], ['2023-12-31', 'match'], [L, 'match']]);
+    expect(t.allZero).toBe(false);
+  }, 120_000);
+
+  it('the cutoff is a fiscal year start of a qbd_sdk batch, on or before the day after the last date', async () => {
+    const r = await createCutoffBatch({ cutoffDate: '2024-02-01' });
+    expect([r.status, r.json['error']?.['code']]).toEqual([422, 'IMPORT_CUTOFF_NOT_FY_START']);
+    expect(r.json['error']['details']).toMatchObject({ cutoffDate: '2024-02-01', fiscalYearStartMonth: 1 });
+    // The batch's own fiscal year start month decides.
+    const ok = await createCutoffBatch({ cutoffDate: '2024-07-01', fiscalYearStartMonth: 7 });
+    expect(ok.status, JSON.stringify(ok.json)).toBe(201);
+    const bad = await createCutoffBatch({ cutoffDate: '2024-07-15', fiscalYearStartMonth: 7 });
+    expect(bad.json['error']?.['code']).toBe('IMPORT_CUTOFF_NOT_FY_START');
+    const notDate = await createCutoffBatch({ cutoffDate: '2024-02-30' });
+    expect(notDate.status).toBe(400);
+    // A cutoff after the package's last date + 1: refused at commit, the batch stays a draft.
+    const late = await createCutoffBatch({ cutoffDate: '2025-01-01' });
+    expect(late.status, JSON.stringify(late.json)).toBe(201);
+    const batchId = late.json['batch']['id'] as string;
+    await stage(batchId, cutoffPackage());
+    const cm = await post(`/batches/${batchId}/commit`, { backupRef: 'before-history.clb' });
+    expect([cm.status, cm.json['error']?.['code']]).toEqual([422, 'IMPORT_CUTOFF_AFTER_LAST']);
+    expect(cm.json['error']['details']).toMatchObject({ cutoffDate: '2025-01-01', lastDate: L });
+    expect((await batchRow(batchId)).status).toBe('draft');
+  });
+});

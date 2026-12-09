@@ -15,7 +15,9 @@
  *
  * Control dates: every fiscal year-end from the one containing the package's
  * first date up to before its last date (L), then L (the fiscal year start
- * month of the company). Checks, per date where they apply:
+ * month of the company). A batch with a cutoffDate (imports-cutoff-v1) starts
+ * at cutoff - 1 instead: the documents it carries are dated earlier, its
+ * opening entries on cutoff - 1. Checks, per date where they apply:
  *
  *   required (verify refuses unless every one is `match`):
  *   - whole_company: the company had no transactions at commit.
@@ -206,7 +208,10 @@ export interface TieoutV2 {
   batchId: string;
   /** L, the package's last date. */
   asOf: string;
+  /** The first date the control dates count from: cutoff - 1 with a cutoff, else the package's first date. */
   firstDate: string | null;
+  /** imports-cutoff-v1: the batch's history cutoff, null without one. */
+  cutoffDate: string | null;
   computedAt: string;
   books: 'company' | 'batch';
   fiscalYearStartMonth: number;
@@ -639,7 +644,8 @@ async function computeIn(b: BatchRow, sessions: SessionRow[]): Promise<TieoutV2>
   const { tenantId, companyId, id: batchId } = b;
   const fyMonth = await getFiscalYearStart(tenantId, companyId);
   const lastDate = ctx?.lastDate ?? null;
-  const firstDate = ctx?.pkg.dateFrom ?? null;
+  const cutoff = ((b.options as { cutoffDate?: string } | null) ?? {}).cutoffDate ?? null;
+  const firstDate = cutoff ? addDays(cutoff, -1) : (ctx?.pkg.dateFrom ?? null);
   const checks: TieoutV2Check[] = [];
   const whole = new CheckBuilder('whole_company');
   const L = lastDate ?? '0001-01-01';
@@ -1047,7 +1053,8 @@ function finish(
   const differenceCount = required.reduce((s, c) => s + c.differenceCount, 0);
   const missingCount = required.reduce((s, c) => s + c.dates.filter((d) => d.status === 'not_supplied').length, 0);
   return {
-    version: 2, batchId: b.id, asOf, firstDate, computedAt: new Date().toISOString(), books: b.companyWasEmpty === true ? 'company' : 'batch',
+    version: 2, batchId: b.id, asOf, firstDate, cutoffDate: ((b.options as { cutoffDate?: string } | null) ?? {}).cutoffDate ?? null,
+    computedAt: new Date().toISOString(), books: b.companyWasEmpty === true ? 'company' : 'batch',
     fiscalYearStartMonth: fyMonth, controlDates: dates, checks, info, differenceCount, missingCount,
     allZero: required.every((c) => c.status === 'match'), verifiedAt: null,
   };
