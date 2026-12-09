@@ -358,7 +358,7 @@ export const importStagedTxnRowSchema = z.object({
     checkNumber: z.number().int().min(1).max(2147483647).optional(),
     /**
      * expense only: the account it was paid from (QuickBooks AccountRef), picking its line when more than one bank or
-     * credit card line could be it. Without it (or when it names none of them, or more than one line is on it) such an
+     * credit card line could be it. Without it the only such line with an amount is taken; when none can be told the
      * expense posts as a journal entry labelled with origType, its lines as given.
      */
     payFromRef: stagedId.optional(),

@@ -817,8 +817,8 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
 
   /**
    * imports-historical-expense-v1: the staged line an expense was paid from, a credit (or 0.00) line on a bank or credit
-   * card account: the one on header.payFromRef's account when that is staged, else the only such line; -1 when it can
-   * not be told (none, or more than one). Never picked by total, so a check's head is the account the check readers
+   * card account: the one on header.payFromRef's account when that is staged, else the only such line, else the only
+   * one of them with an amount; -1 when it can not be told. Never picked by total, so a check's head is the account the check readers
    * report (the credit line on the bank account).
    */
   function payFromLine(r: ImportStagedTxnRow, at: RowAt): number {
@@ -827,7 +827,10 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
       const id = acct.get(l.accountRef);
       return id !== undefined && payFromOf.has(id) && !D(l.amount).greaterThan(0) && (pref === undefined || id === pref) ? i : -1;
     }).filter((i) => i >= 0);
-    return c.length === 1 ? c[0]! : -1;
+    if (c.length === 1) return c[0]!;
+    // More than one: the only one with an amount (a 0.00 line on another bank or card account is not what paid it).
+    const paid = c.filter((i) => !D(r.lines[i]!.amount).isZero());
+    return paid.length === 1 ? paid[0]! : -1;
   }
 
   async function postOne(r: ImportStagedTxnRow, at: RowAt, note?: string): Promise<PostedTxn> {
@@ -837,8 +840,10 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     // A check or card charge whose pay-from line can not be told (no bank or credit card credit line, or more than one
     // and no header.payFromRef naming one) posts as a journal entry with its lines as given, labelled, so it still ties out.
     if (r.type === 'expense' && !r.voided && payFromLine(r, at) < 0) {
-      const { isCheck: _isCheck, checkNumber: _checkNumber, payFromRef: _payFromRef, ...rest } = r.header ?? {};
-      return postOne({ ...r, type: 'journal_entry', header: rest }, at,
+      const { isCheck: _isCheck, checkNumber, payFromRef: _payFromRef, ...rest } = r.header ?? {};
+      // The check number stays its reference when the source gave no other.
+      const number = r.number ?? (checkNumber !== undefined ? String(checkNumber) : undefined);
+      return postOne({ ...r, type: 'journal_entry', header: rest, ...(number !== undefined ? { number } : {}) }, at,
         'posted as a journal entry: the bank or credit card account it was paid from can not be told from its lines');
     }
     const typed = r.type !== 'journal_entry';
@@ -1054,8 +1059,11 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
       if (header.checkNumber !== undefined) {
         extra.checkNumber = header.checkNumber;
         extra.printStatus = 'hand_written';
-        if (head >= 0) {
-          const bankId = String(built[head]!.value['accountId']);
+        // A void check's number counts too: its bank account is its (0.00) pay-from line. A number at the int4 limit
+        // can not be passed (the counter would overflow): it leaves the counter as it is.
+        const k = head >= 0 ? -1 : payFromLine(r, at);
+        const bankId = head >= 0 ? String(built[head]!.value['accountId']) : k >= 0 ? acct.get(r.lines[k]!.accountRef) : undefined;
+        if (bankId !== undefined && payFromOf.get(bankId) === 'bank' && header.checkNumber < 2147483647) {
           checkHighs.set(bankId, Math.max(checkHighs.get(bankId) ?? 0, header.checkNumber));
         }
       }

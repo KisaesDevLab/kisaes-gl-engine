@@ -416,6 +416,9 @@ describe('import tie-out v2 at every control date (U-309)', () => {
       // A duplicate check number (QuickBooks allows it) and a card charge.
       txn('CHK10', 'expense', 'Check', '2024-03-06', { number: '2001', header: { isCheck: true, checkNumber: 2001 }, lines: [ln('A-EXP', '7.00'), ln('A-CHK', '-7.00')] }),
       txn('CC9', 'expense', 'CreditCardCharge', '2024-03-07', { contactRef: 'V1', lines: [ln('A-EXP', '12.34', { contactRef: 'C1' }), ln('A-CC', '-12.34')] }),
+      // Paid from two accounts, so its pay-from line can not be told: it posts as a journal entry and still ties.
+      txn('CHKJ', 'expense', 'Check', '2024-03-08', { number: '3001', header: { isCheck: true, checkNumber: 3001 },
+        lines: [ln('A-EXP', '9.00'), ln('A-CHK', '-4.00'), ln('A-CC', '-5.00')] }),
     ];
     p.controls = controlsOf(p).map((x) => (x['kind'] === 'inventory_valuation' ? { ...x, quantity: '4', amount: '40.00' } : x));
     const batchId = await importPackage(p);
@@ -427,6 +430,8 @@ describe('import tie-out v2 at every control date (U-309)', () => {
     const r = await db.execute(sql`SELECT t.txn_type, t.is_check, t.check_number, jl.item_id::text AS item_id, jl.quantity::text AS quantity
       FROM transactions t JOIN journal_lines jl ON jl.transaction_id = t.id AND jl.item_id IS NOT NULL WHERE t.id = ${ids.get('CHK9')}::uuid`);
     expect(r.rows).toEqual([{ txn_type: 'expense', is_check: true, check_number: 2001, item_id: ids.get('I-PART'), quantity: '2.0000' }]);
+    const j = await db.execute(sql`SELECT txn_type, txn_number, is_check FROM transactions WHERE id = ${ids.get('CHKJ')}::uuid`);
+    expect(j.rows).toEqual([{ txn_type: 'journal_entry', txn_number: '3001', is_check: false }]);
     expect((await verify(batchId)).status).toBe(200);
   }, 120_000);
 

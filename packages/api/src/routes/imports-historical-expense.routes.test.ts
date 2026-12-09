@@ -217,23 +217,29 @@ describe('checks and card charges import as typed expenses (imports-historical-e
     }
   });
 
-  it('a void check and a 0.00 check post with their check fields', async () => {
+  it('a void check and a 0.00 check post with their check fields; the void one moves the counter too', async () => {
     const { row } = await importPackage({ lists: lists(), links: [], controls: [], txns: [
-      txn('V1C', 'expense', 'Check', '2024-02-01', { voided: true, number: '9', header: { isCheck: true, checkNumber: 9 }, lines: [ln('A-EXP', '0'), ln('A-CHK', '0')] }),
-      txn('Z1C', 'expense', 'Check', '2024-02-02', { number: '10', header: { isCheck: true, checkNumber: 10 }, lines: [ln('A-EXP', '0.00'), ln('A-CHK', '0.00')] }),
+      txn('V1C', 'expense', 'Check', '2024-02-01', { voided: true, number: '4009', header: { isCheck: true, checkNumber: 4009 }, lines: [ln('A-EXP', '0'), ln('A-CHK', '0')] }),
+      txn('Z1C', 'expense', 'Check', '2024-02-02', { number: '4008', header: { isCheck: true, checkNumber: 4008 }, lines: [ln('A-EXP', '0.00'), ln('A-CHK', '0.00')] }),
+      // The int4 limit: the counter can not pass it, so this number leaves the counter as it is.
+      txn('MAXC', 'expense', 'Check', '2024-02-02', { number: '2147483647', header: { isCheck: true, checkNumber: 2147483647 },
+        lines: [ln('A-EXP', '0.00'), ln('A-CHK', '0.00')] }),
     ] });
     expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
     const ids = await extIds();
     const [v] = await db.select().from(transactions).where(eq(transactions.id, ids.get('V1C')!));
-    expect(v).toMatchObject({ status: 'void', isCheck: true, checkNumber: 9, total: '0.0000' });
+    expect(v).toMatchObject({ status: 'void', isCheck: true, checkNumber: 4009, total: '0.0000' });
     const [z] = await db.select().from(transactions).where(eq(transactions.id, ids.get('Z1C')!));
-    expect(z).toMatchObject({ status: 'posted', isCheck: true, checkNumber: 10, total: '0.0000' });
+    expect(z).toMatchObject({ status: 'posted', isCheck: true, checkNumber: 4008, total: '0.0000' });
     expect((await linesOf(z!.id)).map((l) => l['account_id'])).toEqual([ids.get('A-EXP'), ids.get('A-CHK')]);
+    const [mx] = await db.select().from(transactions).where(eq(transactions.id, ids.get('MAXC')!));
+    expect(mx).toMatchObject({ status: 'posted', checkNumber: 2147483647 });
+    expect(await peekNextCheckNumber(db, c.tenantId, ids.get('A-CHK')!, c.companyId)).toBe(4010);
   });
 });
 
 describe('pay-from lines that can not be told, check counters, a pay-from line alone', () => {
-  it('header.payFromRef picks the pay-from line; without one that can be told the row posts as a labelled journal entry that ties out', async () => {
+  it('header.payFromRef picks the pay-from line, else the only one with an amount; else the row posts as a labelled journal entry that ties out', async () => {
     const chkThenCard = [ln('A-EXP', '10.00'), ln('A-CHK', '-10.00'), ln('A-CC', '0.00')];
     const { row } = await importPackage({ lists: lists(), links: [], controls: [], txns: [
       txn('E0', 'journal_entry', 'GeneralJournal', '2024-01-02', { lines: [ln('A-CHK', '1000.00'), ln('A-EQ', '-1000.00')] }),
@@ -248,10 +254,10 @@ describe('pay-from lines that can not be told, check counters, a pay-from line a
     for (const [sid, lines] of [
       ['X1', [[ids.get('A-EXP'), '10.0000', '0.0000'], [ids.get('A-EQ'), '0.0000', '10.0000']]],
       ['X2', [[ids.get('A-EXP'), '10.0000', '0.0000'], [ids.get('A-CHK'), '0.0000', '4.0000'], [ids.get('A-CC'), '0.0000', '6.0000']]],
-      // A journal entry drops its 0.00 lines, as every journal entry the import posts.
-      ['X4', [[ids.get('A-EXP'), '10.0000', '0.0000'], [ids.get('A-CHK'), '0.0000', '10.0000']]],
     ] as Array<[string, string[][]]>) {
       const [t] = await db.select().from(transactions).where(eq(transactions.id, ids.get(sid)!));
+      // X2 had no number: its check number stays its reference.
+      expect(t!.txnNumber, sid).toBe(sid === 'X2' ? '5000' : null);
       expect(t, sid).toMatchObject({
         txnType: 'journal_entry', status: 'posted', isCheck: false, checkNumber: null, source: 'import_historical',
         internalNotes: 'Imported Check (posted as a journal entry: the bank or credit card account it was paid from can not be told from its lines).',
@@ -263,6 +269,10 @@ describe('pay-from lines that can not be told, check counters, a pay-from line a
     expect((await linesOf(x3!.id)).map((l) => [l['account_id'], l['debit'], l['credit']])).toEqual([
       [ids.get('A-EXP'), '10.0000', '0.0000'], [ids.get('A-CC'), '0.0000', '0.0000'], [ids.get('A-CHK'), '0.0000', '10.0000'],
     ]);
+    // X4: the same lines without payFromRef; the 0.00 card line is not what paid it, so the bank line is its head.
+    const [x4] = await db.select().from(transactions).where(eq(transactions.id, ids.get('X4')!));
+    expect(x4).toMatchObject({ txnType: 'expense', isCheck: true, checkNumber: null, total: '10.0000' });
+    expect((await linesOf(x4!.id)).map((l) => l['account_id'])).toEqual([ids.get('A-EXP'), ids.get('A-CC'), ids.get('A-CHK')]);
     // Only the typed check moves the counter (X2's 5000 went with its check fields).
     expect(await peekNextCheckNumber(db, c.tenantId, ids.get('A-CHK')!, c.companyId)).toBe(3061);
     const gaps = await db.execute(sql`
