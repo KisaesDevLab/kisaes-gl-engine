@@ -742,7 +742,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   let systemAr: string | null = null;
   const posted = new Map<string, PostedTxn>();
   // U-277: every posted line the source reconciled: (transaction, line order), its account, amount and date.
-  const reconciledLines: Array<{ transactionId: string; lineOrder: number; accountId: string; amount: Decimal; date: string }> = [];
+  const reconciledLines: Array<{ transactionId: string; lineOrder: number; accountId: string; sourceAccount: string; amount: Decimal; date: string }> = [];
   /** Payments whose staged header.total is checked once their links set their cash total. */
   const paymentTotals = new Map<string, { total: Decimal; at: RowAt }>();
   /** The highest imported check number per bank account: the check counter moves past it at the end (never back). */
@@ -871,7 +871,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     let pc = D(0);
     let stpLines = 0;
     let debits = D(0);
-    const ownReconciled: Array<{ line: BuiltLine; accountId: string; amount: Decimal }> = [];
+    const ownReconciled: Array<{ line: BuiltLine; accountId: string; sourceAccount: string; amount: Decimal }> = [];
     for (const [k, l] of r.lines.entries()) {
       const amt = D(l.amount);
       if (amt.isZero() && !keepZero) continue;
@@ -932,7 +932,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
       });
       // U-277: a reconciled line becomes part of its account's opening reconciliation (its posted line order is its
       // place once the head line goes first, below); cleared but not reconciled arrives uncleared and is counted.
-      if (l.reconciled === true) ownReconciled.push({ line: built[built.length - 1]!, accountId, amount: amt });
+      if (l.reconciled === true) ownReconciled.push({ line: built[built.length - 1]!, accountId, sourceAccount: l.accountRef, amount: amt });
       else if (l.cleared === true) bump('clearedNotReconciled');
     }
     // The head line first, as the native writers put it (the document readers take line 1 as the head).
@@ -1076,7 +1076,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     }
     bump(r.voided ? 'voided' : typed ? 'typed' : 'journalEntries');
     for (const x of ownReconciled) {
-      reconciledLines.push({ lineOrder: ordered.indexOf(x.line), accountId: x.accountId, amount: x.amount, transactionId: txn.id, date: r.date });
+      reconciledLines.push({ lineOrder: ordered.indexOf(x.line), accountId: x.accountId, sourceAccount: x.sourceAccount, amount: x.amount, transactionId: txn.id, date: r.date });
     }
     return { id: txn.id, type: r.type, date: r.date, voided: r.voided, contactId: headerContact, total, ar, ap, pc };
   }
@@ -1339,15 +1339,27 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
 
   // ── 4. Opening stock at the last date (slice A, Q-P351v) ─────────
   const valuation: Array<{ itemId: string; quantity: string; value: string; at: RowAt }> = [];
-  const reconciledControls = new Map<string, { asOf: string; amount: Decimal; at: RowAt }>();
+  const reconciledControls = new Map<string, { asOf: string; amount: Decimal; statementDate?: string; dateAt?: RowAt | undefined; at: RowAt }>();
   let valuationRows = 0;
   for await (const { row: c, at } of stagedRows<ImportStagedControlRow>(tx, input.sessionId, 'controls')) {
     bump('controls');
+    if (c.statementDate !== undefined && c.kind !== 'reconciled') {
+      at.sourceId = c.key;
+      throw rowError(422, 'IMPORT_RECONCILED_DATE', 'Only a reconciled control takes a statement date.', at, { field: 'statementDate' });
+    }
     if (c.kind === 'reconciled') {
-      // U-277: the latest reconciled balance per account (checked against the reconciled lines below).
+      // U-277: the latest reconciled balance per account (checked against the reconciled lines below), with its
+      // statement date when the source has one (U-316).
       at.sourceId = c.key;
       const prev = reconciledControls.get(c.key);
-      if (!prev || c.asOf >= prev.asOf) reconciledControls.set(c.key, { asOf: c.asOf, amount: D(c.amount), at: { ...at } });
+      if (!prev || c.asOf >= prev.asOf) {
+        // A later control without a statement date keeps the date an earlier one gave (review minor).
+        const statementDate = c.statementDate ?? prev?.statementDate;
+        const dateAt = c.statementDate !== undefined ? { ...at } : prev?.dateAt;
+        reconciledControls.set(c.key, { asOf: c.asOf, amount: D(c.amount), ...(statementDate ? { statementDate, dateAt } : {}), at: { ...at } });
+      } else if (c.statementDate !== undefined && prev.statementDate === undefined) {
+        reconciledControls.set(c.key, { ...prev, statementDate: c.statementDate, dateAt: { ...at } });
+      }
       continue;
     }
     if (c.kind !== 'inventory_valuation' || !input.lastDate || c.asOf !== input.lastDate) continue;
@@ -1400,24 +1412,28 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     toStamp.push(...stocked);
     await stamp();
   }
-  // ── 5. Opening reconciliations (U-277, imports-cleared-v1) ───────
-  // Per bank or credit card account with reconciled lines: ONE completed reconciliation dated the latest reconciled
-  // line, beginning 0, ending = the sum of those lines (debit − credit: the GL orientation the reconciliation service
+  // ── 5. Opening reconciliations (U-277, imports-cleared-v1; U-316, imports-cleared-v2) ───────
+  // Per bank or credit card account with reconciled lines: ONE completed reconciliation dated the source's last
+  // statement date (the latest statementDate of its controls, each on or after its own source account's latest reconciled
+  // line and on or before the last date,
+  // else 422 IMPORT_RECONCILED_DATE), else the latest reconciled line; beginning 0, ending = the sum of those lines (debit − credit: the GL orientation the reconciliation service
   // keeps), with those lines cleared. The next reconciliation begins from it, and the register shows them reconciled.
   // The account's `reconciled` control must equal the sum (422 IMPORT_RECONCILED_MISMATCH, nothing posts).
-  const recon = { accounts: 0, lines: 0, otherAccountLines: 0 };
+  const recon = { accounts: 0, lines: 0, otherAccountLines: 0, statementDates: 0 };
   {
     const byAccount = new Map<string, typeof reconciledLines>();
     for (const x of reconciledLines) {
       const list = byAccount.get(x.accountId);
       if (list) list.push(x); else byAccount.set(x.accountId, [x]);
     }
-    const controlsByAccount = new Map<string, { amount: Decimal; at: RowAt }>();
+    const controlsByAccount = new Map<string, { amount: Decimal; at: RowAt; dates: Array<{ sourceId: string; date: string; at: RowAt }> }>();
     for (const [sourceId, ctl] of reconciledControls) {
       const accountId = acct.get(sourceId);
       if (!accountId) throw rowError(422, 'IMPORT_REF_MISSING', 'A reconciled control names an account the package does not have.', ctl.at, { field: 'key' });
       const e = controlsByAccount.get(accountId);
-      controlsByAccount.set(accountId, { amount: (e?.amount ?? D(0)).plus(ctl.amount), at: e?.at ?? ctl.at });
+      // Accounts merged into one keep each source account's statement date, checked against that account's own lines.
+      const dates = [...(e?.dates ?? []), ...(ctl.statementDate !== undefined ? [{ sourceId, date: ctl.statementDate, at: ctl.dateAt ?? ctl.at }] : [])];
+      controlsByAccount.set(accountId, { amount: (e?.amount ?? D(0)).plus(ctl.amount), at: e?.at ?? ctl.at, dates });
     }
     const ids = [...new Set([...byAccount.keys(), ...controlsByAccount.keys()])].sort();
     const kinds = ids.length === 0 ? [] : await tx.select({ id: accounts.id, type: accounts.accountType, detail: accounts.detailType }).from(accounts)
@@ -1441,7 +1457,22 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
           { part: 'controls', field: 'key', ...(sourceId ? { sourceId } : {}) });
       }
       if (lines.length === 0) continue;
-      const statementDate = lines.reduce((m, x) => (x.date > m ? x.date : m), lines[0]!.date);
+      const latestOf = (xs: typeof lines) => xs.reduce<string | null>((m, x) => (m === null || x.date > m ? x.date : m), null);
+      const latestLineDate = latestOf(lines)!;
+      // The reconciliation is dated the latest of the statement dates given and the account's reconciled lines. Each
+      // date is checked against the reconciled lines of its own source account (accounts merged into one).
+      let statementDate = latestLineDate;
+      for (const d of ctl?.dates ?? []) {
+        const own = latestOf(lines.filter((x) => x.sourceAccount === d.sourceId));
+        if ((own !== null && d.date < own) || (input.lastDate && d.date > input.lastDate)) {
+          throw rowError(422, 'IMPORT_RECONCILED_DATE', own !== null && d.date < own
+            ? 'The last statement date is before a line the source reconciled.'
+            : 'The last statement date is after the last date of the imported books.', d.at,
+          { field: 'statementDate', statementDate: d.date, latestLineDate: own, lastDate: input.lastDate ?? null });
+        }
+        if (d.date > statementDate) statementDate = d.date;
+      }
+      if ((ctl?.dates.length ?? 0) > 0) recon.statementDates++;
       const lineIds: string[] = [];
       for (let i = 0; i < lines.length; i += LINK_INSERT) {
         const part = lines.slice(i, i + LINK_INSERT);

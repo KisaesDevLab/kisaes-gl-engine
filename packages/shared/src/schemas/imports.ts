@@ -440,6 +440,10 @@ export const importStagedLinkRowSchema = z.object({
  * package's last date (key = the item's sourceId, quantity, amount = value) are also the opening stock U-276 posts.
  * reconciled rows (U-277): key = a bank or credit card account's sourceId, amount = the sum of its reconciled lines in
  * the package's sign (debit − credit, so a credit card's is usually negative); the latest asOf per key counts.
+ * U-316 (imports-cleared-v2): a reconciled row may carry statementDate, the source's last bank statement date: the
+ * opening reconciliation is dated it (else the latest reconciled line, as before). It must be on or after the latest
+ * reconciled line of the account and on or before the package's last date (422 IMPORT_RECONCILED_DATE); only a
+ * reconciled row takes it.
  */
 export const importStagedControlRowSchema = z.object({
   kind: z.enum(['trial_balance', 'ar_aging', 'ap_aging', 'inventory_valuation', 'txn_count', 'sales_tax_liability', 'open_doc',
@@ -453,6 +457,8 @@ export const importStagedControlRowSchema = z.object({
   count: z.number().int().min(0).optional(),
   /** digest rows: the lowercase hex SHA-256. */
   sha256: sha256Hex.optional(),
+  /** reconciled rows (U-316, imports-cleared-v2): the source's last bank statement date for the account. */
+  statementDate: stagedDate.optional(),
 }).strict();
 
 export type ImportStagedListRow = z.infer<typeof importStagedListRowSchema>;

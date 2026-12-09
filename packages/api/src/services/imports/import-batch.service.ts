@@ -1291,7 +1291,7 @@ export const STORED_ERROR_DETAIL_KEYS: ReadonlySet<string> = new Set([
   'unmappedAccountKeys', 'unmappedCount', 'accounts', 'keys', 'refs', 'refCount', 'rows', 'rowCount', 'files', 'blockers', 'blockerCount',
   'conversionDate', 'historyFrom', 'lastDate', 'closingDate', 'date', 'asOf', 'from', 'to', 'min', 'max', 'count', 'committedAt',
   'accountId', 'itemId', 'contactId', 'transactionId', 'txnId', 'lineId', 'txnType', 'sourceScope', 'sourceSystem', 'sourceType',
-  'entityKind', 'entityId', 'existingSessionId', 'existingTransactionId', 'reconciliationId', 'statementDate', 'saleDate', 'lockDate',
+  'entityKind', 'entityId', 'existingSessionId', 'existingTransactionId', 'reconciliationId', 'statementDate', 'latestLineDate', 'saleDate', 'lockDate',
   'canOverride', 'closingPasswordRequired', 'operation', 'cap', 'maxRows', 'maxBytes', 'bytes', 'today', 'retryable',
   // U-265: the valuation's item mapping list (source item names, as unmappedAccountKeys): the desktop maps from it.
   'items', 'itemCount',
