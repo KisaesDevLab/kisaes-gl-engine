@@ -102,8 +102,8 @@ function lists(): Row[] {
   ];
 }
 
-/** The i-th transaction's date: N spread evenly over 2021-01-01 .. 2024-12-31 (1,461 days), the last on L. */
-const dateOf = (i: number) => new Date(DAY0 + Math.floor((i * 1461) / N) * 86_400_000).toISOString().slice(0, 10);
+/** The i-th transaction's date: N spread evenly over 2021-01-01 .. 2024-12-31 (1,461 days), the first on 2021-01-01 and the last on L. */
+const dateOf = (i: number) => new Date(DAY0 + Math.floor((i * 1460) / (N - 1)) * 86_400_000).toISOString().slice(0, 10);
 
 function generate(): Pkg {
   const txns: Row[] = [];
