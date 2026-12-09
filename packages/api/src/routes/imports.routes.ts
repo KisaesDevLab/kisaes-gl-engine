@@ -621,7 +621,7 @@ const TIEOUT_DOC = 'asOf is the batch\'s conversionDate, else its reference tria
   + 'name accounts or contacts.';
 
 // U-309 (imports-tieout-v2): the tie-out of a qbd_sdk batch (version 2).
-const v2Status = z.enum(['match', 'differs', 'not_supplied']);
+const v2Status = z.enum(['match', 'differs', 'not_supplied', 'not_comparable']);
 const v2CheckName = z.enum(['whole_company', 'trial_balance', 'ar_aging', 'ap_aging', 'inventory', 'open_doc', 'sales_tax_owed',
   'sales_tax_unassigned', 'reconciled', 'digest', 'outside_entries', 'txn_count', 'cash_pl']);
 const v2DifferenceSchema = z.object({
@@ -635,7 +635,10 @@ const v2DifferenceSchema = z.object({
   booksCanonical: z.string().nullable().optional(),
 });
 const tieoutV2Schema = z.object({
-  version: z.literal(2), batchId: z.string().uuid(), asOf: z.string(), firstDate: z.string().nullable(), computedAt: z.string(),
+  version: z.literal(2), batchId: z.string().uuid(), asOf: z.string(),
+  firstDate: z.string().nullable().describe('the date control dates count from: cutoff - 1 with a cutoff (imports-cutoff-v1), else the first date of the package'),
+  cutoffDate: z.string().nullable().optional().describe('imports-cutoff-v1: the history cutoff of the batch (options.cutoffDate), null without one'),
+  computedAt: z.string(),
   books: z.enum(['company', 'batch']), fiscalYearStartMonth: z.number().int(),
   controlDates: z.array(z.object({ asOf: z.string(), fiscalYearEnd: z.boolean() })),
   checks: z.array(z.object({
@@ -664,7 +667,7 @@ const anyTieoutSchema = z.union([tieoutSchema, tieoutV2Schema]);
 const TIEOUT_V2_DOC = 'U-309 (imports-tieout-v2): a qbd_sdk batch answers version 2 (requireReference does not apply): the '
   + 'package\'s staged controls against the whole company at every control date (each fiscal year-end from the one containing '
   + 'the first date up to before the last date L, then L; controlDates). checks[] per check {check, required, status '
-  + 'match|differs|not_supplied, code (TIEOUT_CONTROL_MISSING when a date is not supplied), dates[{asOf, status, sourceRows, '
+  + 'match|differs|not_supplied|not_comparable (cash_pl of a batch with a cutoffDate, imports-cutoff-v1), code (TIEOUT_CONTROL_MISSING when a date is not supplied), dates[{asOf, status, sourceRows, '
   + 'sourceTotalExact, booksTotalExact, differenceCount}], differenceCount, differences (the first 100, by date then source key), '
   + 'truncated}. Required: whole_company (empty at commit), trial_balance (every date; per account in trial balance '
   + 'presentation: balance sheet cumulative, income and expense fiscal year to date, earlier years in retained earnings; debit '

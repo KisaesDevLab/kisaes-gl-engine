@@ -81,6 +81,40 @@ export interface BatchOptions {
   packageSha256?: string;
   /** U-275: kind qbd_sdk only, required: the source scope of its external ids (the QuickBooks company file). */
   sourceScope?: string;
+  /** imports-cutoff-v1: kind qbd_sdk only: history from this fiscal year start; the tie-out starts at cutoff - 1. */
+  cutoffDate?: string;
+}
+
+/** YYYY-MM-DD plus n days. */
+function addDays(d: string, n: number): string {
+  const t = new Date(`${d}T00:00:00Z`);
+  t.setUTCDate(t.getUTCDate() + n);
+  return t.toISOString().slice(0, 10);
+}
+
+/**
+ * imports-cutoff-v1: a qbd_sdk batch's cutoffDate is a fiscal year start (day 1 of the fiscal year start month: the
+ * batch's fiscalYearStartMonth, else the company's); 422 IMPORT_CUTOFF_NOT_FY_START {cutoffDate, fiscalYearStartMonth}.
+ * With the package's last date, it is not after it less a day (the opening entries are dated cutoff - 1): 422
+ * IMPORT_CUTOFF_AFTER_LAST {cutoffDate, lastDate}.
+ */
+async function assertCutoff(ex: DbOrTx, tenantId: string, companyId: string, options: BatchOptions, lastDate?: string | null): Promise<void> {
+  const cutoff = options.cutoffDate;
+  if (!cutoff) return;
+  let month = options.fiscalYearStartMonth;
+  if (month === undefined) {
+    const [co] = await ex.select({ m: companies.fiscalYearStartMonth }).from(companies)
+      .where(and(eq(companies.tenantId, tenantId), eq(companies.id, companyId)));
+    month = co?.m ?? 1;
+  }
+  if (Number(cutoff.slice(5, 7)) !== month || cutoff.slice(8, 10) !== '01') {
+    throw AppError.unprocessableEntity('The history cutoff must be the first day of a fiscal year.', 'IMPORT_CUTOFF_NOT_FY_START',
+      { field: 'options.cutoffDate', cutoffDate: cutoff, fiscalYearStartMonth: month });
+  }
+  if (lastDate && lastDate < addDays(cutoff, -1)) {
+    throw AppError.unprocessableEntity('The package ends before its history cutoff.', 'IMPORT_CUTOFF_AFTER_LAST',
+      { field: 'options.cutoffDate', cutoffDate: cutoff, lastDate });
+  }
 }
 
 /**
@@ -578,7 +612,7 @@ export async function createBatch(tenantId: string, companyId: string, userId: s
     if (input.sourceSystem !== 'quickbooks_desktop') {
       throw AppError.badRequest('A QuickBooks Desktop SDK import comes from QuickBooks Desktop.', 'IMPORT_SOURCE_MISMATCH');
     }
-  } else if (ids.length === 0 || options.packageSha256 !== undefined || options.sourceScope !== undefined) {
+  } else if (ids.length === 0 || options.packageSha256 !== undefined || options.sourceScope !== undefined || options.cutoffDate !== undefined) {
     throw AppError.badRequest('An import groups one or more uploaded files.', 'IMPORT_BATCH_KIND_MISMATCH');
   }
   return await db.transaction(async (tx) => {
@@ -609,6 +643,7 @@ export async function createBatch(tenantId: string, companyId: string, userId: s
     }
     await assertAccountMap(tx, tenantId, companyId, options.accountMap);
     await assertBatchDates(tx, sessions, options);
+    await assertCutoff(tx, tenantId, companyId, options);
     const [b] = await tx.insert(importBatches).values({
       tenantId, companyId, sourceSystem: input.sourceSystem, kind: input.kind, status: 'draft',
       options: options as never,
@@ -1101,6 +1136,8 @@ async function precheckCommit(tenantId: string, companyId: string, b: BatchRow, 
   await assertBatchScopeFree(db, b);
   if (b.kind === 'qbd_sdk') {
     await assertPackageReady(tenantId, companyId, sessions, manifest, ((b.options as BatchOptions | null) ?? {}).accountMap);
+    await assertCutoff(db, tenantId, companyId, (b.options as BatchOptions | null) ?? {},
+      sessions.find((s) => s.kind === QBD_SDK_PACKAGE_KIND)?.dateTo ?? null);
   }
   await assertInventoryReady(tenantId, companyId, sessions);
   const options = (b.options as BatchOptions | null) ?? {};

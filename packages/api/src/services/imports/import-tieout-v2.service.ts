@@ -15,7 +15,9 @@
  *
  * Control dates: every fiscal year-end from the one containing the package's
  * first date up to before its last date (L), then L (the fiscal year start
- * month of the company). Checks, per date where they apply:
+ * month of the company). A batch with a cutoffDate (imports-cutoff-v1) starts
+ * at cutoff - 1 instead: the documents it carries are dated earlier, its
+ * opening entries on cutoff - 1. Checks, per date where they apply:
  *
  *   required (verify refuses unless every one is `match`):
  *   - whole_company: the company had no transactions at commit.
@@ -32,7 +34,8 @@
  *     compared: slice A keeps no per-item history before L).
  *   - open_doc (L): per document (key = source transaction id), its open
  *     balance in the open-items sign (A/R debit positive, A/P credit
- *     positive); names each document that differs.
+ *     positive); names each document that differs. With a cutoff, also at
+ *     cutoff - 1 when the package supplies open_doc rows dated then.
  *   - sales_tax_owed (L): per agency (the parentKey of the staged per-item
  *     rows, the agency vendor's source id), accrual basis.
  *   - sales_tax_unassigned (L): Sales Tax Payable not owed to an agency:
@@ -49,7 +52,8 @@
  *     dated on or before L (must be none).
  *   information (never gating): txn_count (per source type and date), cash_pl
  *   (cash-basis profit and loss per account for the fiscal year to each date,
- *   income credit − debit, expenses debit − credit), and `info`.
+ *   income credit − debit, expenses debit − credit; not_comparable on a
+ *   batch with a cutoff), and `info`.
  *
  * Status per check and date: match | differs | not_supplied. not_supplied:
  * the package has no row of the check's control kind on that date while the
@@ -131,7 +135,7 @@ export const TIEOUT_V2_CHECKS = [
 export type TieoutV2CheckName = typeof TIEOUT_V2_CHECKS[number];
 const INFORMATIONAL = new Set<TieoutV2CheckName>(['txn_count', 'cash_pl']);
 
-export type TieoutV2Status = 'match' | 'differs' | 'not_supplied';
+export type TieoutV2Status = 'match' | 'differs' | 'not_supplied' | 'not_comparable';
 export type TieoutV2EntityKind = 'account' | 'account_group' | 'contact' | 'agency' | 'item' | 'transaction';
 export type TieoutV2Reason = 'differs' | 'books_only' | 'source_only' | 'unresolved_key' | 'duplicate_control';
 
@@ -206,7 +210,10 @@ export interface TieoutV2 {
   batchId: string;
   /** L, the package's last date. */
   asOf: string;
+  /** The first date the control dates count from: cutoff - 1 with a cutoff, else the package's first date. */
   firstDate: string | null;
+  /** imports-cutoff-v1: the batch's history cutoff, null without one. */
+  cutoffDate: string | null;
   computedAt: string;
   books: 'company' | 'batch';
   fiscalYearStartMonth: number;
@@ -420,7 +427,8 @@ class CheckBuilder {
   build(): TieoutV2Check {
     const required = !INFORMATIONAL.has(this.check);
     const status: TieoutV2Status = this.dates.some((d) => d.status === 'not_supplied') ? 'not_supplied'
-      : this.dates.some((d) => d.status === 'differs') ? 'differs' : 'match';
+      : this.dates.some((d) => d.status === 'differs') ? 'differs'
+        : this.dates.length > 0 && this.dates.every((d) => d.status === 'not_comparable') ? 'not_comparable' : 'match';
     const differenceCount = this.dates.reduce((s, d) => s + d.differenceCount, 0);
     const sorted = this.presorted ? this.diffs : this.diffs.slice().sort((a, b) => a.asOf.localeCompare(b.asOf)
       || byUtf8(a.sourceKeys.join('+'), b.sourceKeys.join('+')) || String(a.entityId).localeCompare(String(b.entityId)));
@@ -595,10 +603,12 @@ export async function tieoutV2Context(b: BatchRow, sessions: SessionRow[]): Prom
 }
 
 /** The engine ids of the documents whose open balance at L differs from the open_doc controls (the drill-down). */
-export async function openDocDifferences(ctx: TieoutV2Context, controls?: Control[]): Promise<{ diffs: TieoutV2Difference[]; rows: number; booksSomething: boolean }> {
-  const { scope, lastDate } = ctx;
-  const ctl = (controls ?? await loadControls(ctx.pkg.id)).filter((c) => c.kind === 'open_doc' && c.asOf === lastDate);
-  const open = await openByTxn(scope.tenantId, scope.companyId, lastDate);
+export async function openDocDifferences(
+  ctx: TieoutV2Context, controls?: Control[], asOf: string = ctx.lastDate,
+): Promise<{ diffs: TieoutV2Difference[]; rows: number; booksSomething: boolean }> {
+  const { scope } = ctx;
+  const ctl = (controls ?? await loadControls(ctx.pkg.id)).filter((c) => c.kind === 'open_doc' && c.asOf === asOf);
+  const open = await openByTxn(scope.tenantId, scope.companyId, asOf);
   const maps = await txnSources(scope, { entityIds: [...open.keys()], sourceIds: ctl.map((c) => c.key) });
   const bySource = new Map(maps.map((m) => [m.sourceId, m.entityId]));
   const byEntity = new Map(maps.map((m) => [m.entityId, m.sourceId]));
@@ -622,7 +632,7 @@ export async function openDocDifferences(ctx: TieoutV2Context, controls?: Contro
     add(books, id, v.amount);
   }
   const cb = new CheckBuilder('open_doc');
-  cb.compare(lastDate, ctl.length, groups, source, books);
+  cb.compare(asOf, ctl.length, groups, source, books);
   return { diffs: cb.diffs, rows: ctl.length, booksSomething };
 }
 
@@ -639,7 +649,8 @@ async function computeIn(b: BatchRow, sessions: SessionRow[]): Promise<TieoutV2>
   const { tenantId, companyId, id: batchId } = b;
   const fyMonth = await getFiscalYearStart(tenantId, companyId);
   const lastDate = ctx?.lastDate ?? null;
-  const firstDate = ctx?.pkg.dateFrom ?? null;
+  const cutoff = ((b.options as { cutoffDate?: string } | null) ?? {}).cutoffDate ?? null;
+  const firstDate = cutoff ? addDays(cutoff, -1) : (ctx?.pkg.dateFrom ?? null);
   const checks: TieoutV2Check[] = [];
   const whole = new CheckBuilder('whole_company');
   const L = lastDate ?? '0001-01-01';
@@ -649,6 +660,13 @@ async function computeIn(b: BatchRow, sessions: SessionRow[]): Promise<TieoutV2>
   });
   checks.push(whole.build());
   const dates = lastDate ? controlDates(firstDate, lastDate, fyMonth) : [];
+  // imports-cutoff-v1: cutoff - 1 (the opening date) is always a control date, also when the company's fiscal year
+  // start month is no longer the one the cutoff was checked against.
+  const opening = cutoff ? addDays(cutoff, -1) : null;
+  if (opening && lastDate && opening < lastDate && !dates.some((d) => d.asOf === opening)) {
+    dates.push({ asOf: opening, fiscalYearEnd: fiscalYearEnd(opening, fyMonth) === opening });
+    dates.sort((a, b) => a.asOf.localeCompare(b.asOf));
+  }
   const info: TieoutV2Info = {
     controlRows: {}, salesTaxPayableWithoutTaxRows: { count: 0, amountExact: '0.00' }, clearedNotReconciled: null, openingReconciliations: null,
     historyInventoryAtLast: null, entriesNotFromImport: 0, keySets: [],
@@ -781,9 +799,19 @@ async function computeIn(b: BatchRow, sessions: SessionRow[]): Promise<TieoutV2>
   lap('inventory');
   // ── Open balance per document at L ──
   {
-    const od = await openDocDifferences(ctx, controls);
-    drill.open_doc = [...new Set(od.diffs.map((d) => d.entityId).filter((x): x is string => !!x))].sort();
     const cb = new CheckBuilder('open_doc');
+    // imports-cutoff-v1: the documents open at cutoff - 1 are compared there too when the package supplies them.
+    if (opening && opening < lastDate && controls.some((c) => c.kind === 'open_doc' && c.asOf === opening)) {
+      const o = await openDocDifferences(ctx, controls, opening);
+      const src = at('open_doc', opening).reduce((s, c) => s.plus(D(c.amount)), ZERO);
+      cb.push({
+        asOf: opening, status: o.diffs.length > 0 ? 'differs' : 'match', sourceRows: o.rows, sourceTotalExact: fmt(src), booksTotalExact: null,
+        differenceCount: o.diffs.length,
+      }, o.diffs.sort((a, b) => byUtf8(a.sourceKeys.join('+'), b.sourceKeys.join('+')) || String(a.entityId).localeCompare(String(b.entityId))));
+      drill.open_doc.push(...o.diffs.map((d) => d.entityId).filter((x): x is string => !!x));
+    }
+    const od = await openDocDifferences(ctx, controls);
+    drill.open_doc = [...new Set([...drill.open_doc, ...od.diffs.map((d) => d.entityId).filter((x): x is string => !!x)])].sort();
     if (od.rows === 0 && od.booksSomething) {
       cb.push({ asOf: lastDate, status: 'not_supplied', sourceRows: 0, sourceTotalExact: null, booksTotalExact: null, differenceCount: 0 });
     } else {
@@ -989,6 +1017,12 @@ async function computeIn(b: BatchRow, sessions: SessionRow[]): Promise<TieoutV2>
     const cb = new CheckBuilder('cash_pl');
     for (const d of dates) {
       const rows = at('cash_pl', d.asOf);
+      // imports-cutoff-v1: the carried documents post at their own (earlier) dates against Opening Balance Equity, so
+      // the books' cash basis is not the source's: not compared.
+      if (cutoff) {
+        cb.push({ asOf: d.asOf, status: 'not_comparable', sourceRows: rows.length, sourceTotalExact: null, booksTotalExact: null, differenceCount: 0 });
+        continue;
+      }
       if (rows.length === 0) {
         cb.push({ asOf: d.asOf, status: 'not_supplied', sourceRows: 0, sourceTotalExact: null, booksTotalExact: null, differenceCount: 0 });
         continue;
@@ -1047,7 +1081,8 @@ function finish(
   const differenceCount = required.reduce((s, c) => s + c.differenceCount, 0);
   const missingCount = required.reduce((s, c) => s + c.dates.filter((d) => d.status === 'not_supplied').length, 0);
   return {
-    version: 2, batchId: b.id, asOf, firstDate, computedAt: new Date().toISOString(), books: b.companyWasEmpty === true ? 'company' : 'batch',
+    version: 2, batchId: b.id, asOf, firstDate, cutoffDate: ((b.options as { cutoffDate?: string } | null) ?? {}).cutoffDate ?? null,
+    computedAt: new Date().toISOString(), books: b.companyWasEmpty === true ? 'company' : 'batch',
     fiscalYearStartMonth: fyMonth, controlDates: dates, checks, info, differenceCount, missingCount,
     allZero: required.every((c) => c.status === 'match'), verifiedAt: null,
   };

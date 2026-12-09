@@ -124,6 +124,14 @@ export const importBatchOptionsSchema = z.object({
    * another package of it (409 IMPORT_ALREADY_COMMITTED with scope), even when re-extracted with another hash.
    */
   sourceScope: z.string().trim().min(1).max(200).optional(),
+  /**
+   * imports-cutoff-v1 (ClientLedger P35.1b): kind qbd_sdk only. The package brings history from this date (a fiscal
+   * year start: day 1 of the company's fiscal year start month, or of fiscalYearStartMonth when the batch sets it;
+   * else 422 IMPORT_CUTOFF_NOT_FY_START), with opening entries and the documents open at cutoff - 1 dated before it.
+   * The tie-out's control dates start at cutoff - 1 (not at the first fiscal year-end of the package's first date).
+   */
+  cutoffDate: isoDate.refine((d) => !Number.isNaN(Date.parse(`${d}T00:00:00Z`))
+    && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d, 'Not a calendar date').optional(),
 }).strict();
 
 export const importBatchCreateSchema = z.object({
@@ -152,6 +160,9 @@ export const importBatchCreateSchema = z.object({
     }
     if (v.options?.sourceScope !== undefined) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options', 'sourceScope'], message: 'Only for kind qbd_sdk.' });
+    }
+    if (v.options?.cutoffDate !== undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options', 'cutoffDate'], message: 'Only for kind qbd_sdk.' });
     }
   }
 });
