@@ -46,8 +46,12 @@ export interface ResolvePermissionsInput {
   hasPermissionRow?: boolean;
   // The assigned template's permission map (bookkeeper only).
   templateMap?: PermissionMap | null;
-  // Per-user overrides layered on top of the template (bookkeeper only).
+  // Per-user overrides layered on top of the template (bookkeeper only;
+  // for an agent principal also read for `elevated` resources, any role).
   overrides?: PermissionMap | null;
+  // An agent principal (an AI / MCP connection, users.user_type 'agent'):
+  // agent-sensitive-accounts-v1. Absent or false for every person.
+  isAgent?: boolean;
 }
 
 // Role defaults. `elevated` resources (U-33 sensitive accounts) are granted
@@ -80,6 +84,24 @@ function fillAll(level: AccessLevel, withElevated: boolean): EffectivePermission
 // row they fall through to their role defaults, which preserves both the
 // legacy bookkeeper full-access behavior and a client owner's full ledger.
 export function resolveEffectivePermissions(input: ResolvePermissionsInput): EffectivePermissions {
+  const out = resolveForPrincipal(input);
+  if (input.isAgent) {
+    // agent-sensitive-accounts-v1 (ClientLedger P37 M4): an agent principal
+    // never holds an `elevated` resource (sensitive accounts) by default — not
+    // from its role (bookkeeper with no row, accountant, legacy owner), not
+    // from a template. Only an explicit per-user override grants it, and never
+    // above what the principal would resolve to anyway.
+    for (const r of PERMISSION_RESOURCES as readonly ResourceDef[]) {
+      if (!r.elevated) continue;
+      const key = r.key as ResourceKey;
+      const granted = input.overrides?.[key];
+      out[key] = granted && granted !== 'none' && out[key] !== 'none' ? cap(granted, r.writable) : 'none';
+    }
+  }
+  return out;
+}
+
+function resolveForPrincipal(input: ResolvePermissionsInput): EffectivePermissions {
   const { role, userType, isSuperAdmin, hasPermissionRow, templateMap, overrides } = input;
 
   if (isSuperAdmin) return fillAll('full', true);

@@ -2422,6 +2422,7 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    */
   'imports-historical-edit-v1',
   /**
+<<<<<<< HEAD
    * U-320 (part; ClientLedger P35.1b E1): checks and card charges import as typed documents. A staged txns row may be
    * type expense: its head is its credit (or 0.00) line on a bank account (asset, a bank detail type) or a credit card
    * (liability, detail credit_card): the one on header.payFromRef's account when staged, else the only such line,
@@ -2472,4 +2473,19 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * exactly as before.
    */
   'imports-digest-v2',
+=======
+   * ClientLedger P37 security M4 (no migration, no route or response change). An agent principal (an AI / MCP
+   * connection, users.user_type 'agent', authenticated by its API key) never holds `sensitive_accounts` (or any other
+   * elevated right) from its role or a permission template: not as a bookkeeper with no permission row, not as an
+   * accountant (or a legacy owner agent, checked as one). Only an explicit override on its user_permissions row
+   * (PUT /company/users/{agentId}/permissions {overrides: {sensitive_accounts: 'view'}}) grants it, and only when its
+   * role would hold the right otherwise (a View-only agent never does). Note: a row with no template moves a
+   * bookkeeper onto the template path (every right it does not list is none); give an accountant agent the override,
+   * or a bookkeeper agent a template plus the override. Without the right the agent sees exactly what a person
+   * without it sees (sensitive-accounts-v1): marked accounts and their lines left out of lists, registers, searches
+   * and converted reports, 404 on a hidden account's routes, 403 SENSITIVE_ACCOUNT on a transaction touching one,
+   * 403 SENSITIVE_HIDDEN on unconverted report families. /auth/me reports the same map. People are unchanged.
+   */
+  'agent-sensitive-accounts-v1',
+>>>>>>> ebc2eab5 (fix(permissions): an agent principal holds sensitive_accounts only through an explicit override)
 ];
