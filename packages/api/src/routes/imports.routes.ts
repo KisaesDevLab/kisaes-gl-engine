@@ -639,7 +639,7 @@ const tieoutV2Schema = z.object({
   firstDate: z.string().nullable().describe('the date control dates count from: cutoff - 1 with a cutoff (imports-cutoff-v1), else the first date of the package'),
   cutoffDate: z.string().nullable().optional().describe('imports-cutoff-v1: the history cutoff of the batch (options.cutoffDate), null without one'),
   digestVersion: z.union([z.literal(1), z.literal(2)]).optional()
-    .describe('imports-digest-v2: the digest version the digest check compared (the batch options.digestVersion, else 1); absent on a tie-out stored before it'),
+    .describe('imports-digest-v2: the digest version the digest check compared (options.digestVersion of the batch, else 1); absent on a tie-out stored before it'),
   computedAt: z.string(),
   books: z.enum(['company', 'batch']), fiscalYearStartMonth: z.number().int(),
   controlDates: z.array(z.object({ asOf: z.string(), fiscalYearEnd: z.boolean() })),
