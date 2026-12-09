@@ -404,6 +404,37 @@ describe('import tie-out v2 at every control date (U-309)', () => {
     expect((await verify(batchId)).status).toBe(200);
   }, 120_000);
 
+  it('imports-historical-expense-v1: typed checks and card charges keep their parts and tie to the cent; verify accepts', async () => {
+    const p = cleanPackage();
+    p.lists = [...p.lists, acc('A-CC', 'Tie Visa', 'liability', { qbType: 'CreditCard' })];
+    p.txns = [...p.txns,
+      // A check that buys 2 parts, takes a 5.00 refund line, and was reconciled (its bank line joins the opening reconciliation).
+      txn('CHK9', 'expense', 'Check', '2024-03-05', {
+        contactRef: 'V1', number: '2001', header: { isCheck: true, checkNumber: 2001, total: '15.00' },
+        lines: [ln('A-CHK', '-15.00', { reconciled: true }), ln('A-INV', '20.00', { itemRef: 'I-PART', qty: '2', rate: '10', tagRef: 'T-WEST' }), ln('A-EXP', '-5.00')],
+      }),
+      // A duplicate check number (QuickBooks allows it) and a card charge.
+      txn('CHK10', 'expense', 'Check', '2024-03-06', { number: '2001', header: { isCheck: true, checkNumber: 2001 }, lines: [ln('A-EXP', '7.00'), ln('A-CHK', '-7.00')] }),
+      txn('CC9', 'expense', 'CreditCardCharge', '2024-03-07', { contactRef: 'V1', lines: [ln('A-EXP', '12.34', { contactRef: 'C1' }), ln('A-CC', '-12.34')] }),
+      // Paid from two accounts, so its pay-from line can not be told: it posts as a journal entry and still ties.
+      txn('CHKJ', 'expense', 'Check', '2024-03-08', { number: '3001', header: { isCheck: true, checkNumber: 3001 },
+        lines: [ln('A-EXP', '9.00'), ln('A-CHK', '-4.00'), ln('A-CC', '-5.00')] }),
+    ];
+    p.controls = controlsOf(p).map((x) => (x['kind'] === 'inventory_valuation' ? { ...x, quantity: '4', amount: '40.00' } : x));
+    const batchId = await importPackage(p);
+    const { t, statuses } = await tieout(batchId);
+    expect(statuses).toEqual(ALL_MATCH);
+    expect([t.allZero, t.differenceCount, t.missingCount]).toEqual([true, 0, 0]);
+    expect((t['info'] as Record<string, unknown>)['openingReconciliations']).toEqual({ accounts: 1, lines: 4, otherAccountLines: 0 });
+    const ids = await extIds();
+    const r = await db.execute(sql`SELECT t.txn_type, t.is_check, t.check_number, jl.item_id::text AS item_id, jl.quantity::text AS quantity
+      FROM transactions t JOIN journal_lines jl ON jl.transaction_id = t.id AND jl.item_id IS NOT NULL WHERE t.id = ${ids.get('CHK9')}::uuid`);
+    expect(r.rows).toEqual([{ txn_type: 'expense', is_check: true, check_number: 2001, item_id: ids.get('I-PART'), quantity: '2.0000' }]);
+    const j = await db.execute(sql`SELECT txn_type, txn_number, is_check FROM transactions WHERE id = ${ids.get('CHKJ')}::uuid`);
+    expect(j.rows).toEqual([{ txn_type: 'journal_entry', txn_number: '3001', is_check: false }]);
+    expect((await verify(batchId)).status).toBe(200);
+  }, 120_000);
+
   it('a wrong trial balance control at the early year-end only differs there, naming the account; verify refuses', async () => {
     const p = cleanPackage();
     p.controls = p.controls.map((x) => (x['kind'] === 'trial_balance' && x['asOf'] === '2022-12-31' && x['key'] === 'A-EQ'

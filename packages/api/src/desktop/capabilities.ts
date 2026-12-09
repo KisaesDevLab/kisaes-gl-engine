@@ -2421,4 +2421,29 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * payment, bill, vendor credit, /transactions/:id) reports source (import_historical, else null).
    */
   'imports-historical-edit-v1',
+  /**
+   * U-320 (part; ClientLedger P35.1b E1): checks and card charges import as typed documents. A staged txns row may be
+   * type expense: its head is its credit (or 0.00) line on a bank account (asset, a bank detail type) or a credit card
+   * (liability, detail credit_card): the one on header.payFromRef's account when staged, else the only such line,
+   * else the only one of them with an amount;
+   * posted last as the native check and expense writers put it; its total is what left that account (-head;
+   * header.total, when staged, must equal it: 422 IMPORT_HEADER_TOTAL_MISMATCH). An expense whose pay-from line can
+   * not be told posts as a journal entry labelled with origType, its lines as given, without check fields (its number,
+   * else its check number, is its reference). Its other lines post exactly as staged (a negative line too) and an
+   * inventory part keeps its item, quantity and rate (no stock moves; the valuation is the opening stock).
+   * header.isCheck: a check (is_check, paymentMethod check); header.checkNumber (an integer, with isCheck only): its
+   * number, print status hand_written, never checked for duplicates; each bank account's check counter moves to
+   * GREATEST(current, highest imported number + 1) at the end of the commit (a void check's number too, its bank
+   * account read from its 0.00 pay-from line; a number at the int4 limit leaves the counter as it is). 422 IMPORT_TYPED_DOC_MISMATCH naming the
+   * row for: an Accounts Receivable or Payable line, isCheck paid from a credit card, isCheck, checkNumber or
+   * payFromRef on another type, checkNumber without isCheck (payFromRef not staged: 422 IMPORT_REF_MISSING). Edits:
+   * PUT /checks/:id (an imported check) and PUT /transactions/:id txnType expense take the header-only edit of
+   * imports-historical-edit-v1 (form lines = every line but the pay-from line, none when that was its only line; the
+   * native line rules are not applied to the lines sent back): memo, txnNumber (expense), payeeNameOnCheck,
+   * payeeAddress, printedMemo, checkNumber (a changed number is checked for duplicates and advances the counter, as on
+   * any edit; txnNumber follows it when it held the old number) and tags are written (header tagIds must be this
+   * company's or shared, else 400 VALIDATION_ERROR before anything is written; the change is in the audit row);
+   * anything else, or printLater true, is 409 IMPORT_HISTORICAL_LOCKED {changed}.
+   */
+  'imports-historical-expense-v1',
 ];
