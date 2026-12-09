@@ -7,7 +7,8 @@ import os from 'os';
 import path from 'path';
 import { resetProcessEnv } from './test-env.js';
 
-// Every test file shares one worker (singleFork). If an earlier file replaced
+// Test files may share one worker (Vitest 3 singleFork did; Vitest 4 forks a
+// fresh worker per file while `isolate` is on, which keeps this a no-op there). If an earlier file replaced
 // process.env with a plain object, Node no longer sees TZ assignments, and a
 // later file that sets its zone at the top (line-amount.test.ts) silently
 // runs in the runner's zone. Keep the native env object and copy any
