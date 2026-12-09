@@ -41,7 +41,11 @@ async function postWebhook(): Promise<number> {
 }
 
 describe('stripe webhook dispatch — expected vs unexpected error mapping', () => {
-  beforeEach(() => handleWebhookEvent.mockReset());
+  // Block body: a function returned from beforeEach is run as a teardown, and
+  // mockReset() returns the mock, which Vitest 4 would then call (rejecting).
+  beforeEach(() => {
+    handleWebhookEvent.mockReset();
+  });
   afterEach(() => vi.restoreAllMocks());
 
   it('acks 200 on success', async () => {
