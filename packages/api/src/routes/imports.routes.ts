@@ -636,8 +636,8 @@ const v2DifferenceSchema = z.object({
 });
 const tieoutV2Schema = z.object({
   version: z.literal(2), batchId: z.string().uuid(), asOf: z.string(),
-  firstDate: z.string().nullable().describe('the date control dates count from: cutoff - 1 with a cutoff (imports-cutoff-v1), else the package's first date'),
-  cutoffDate: z.string().nullable().optional().describe('imports-cutoff-v1: the batch's history cutoff (options.cutoffDate), null without one'),
+  firstDate: z.string().nullable().describe('the date control dates count from: cutoff - 1 with a cutoff (imports-cutoff-v1), else the first date of the package'),
+  cutoffDate: z.string().nullable().optional().describe('imports-cutoff-v1: the history cutoff of the batch (options.cutoffDate), null without one'),
   computedAt: z.string(),
   books: z.enum(['company', 'batch']), fiscalYearStartMonth: z.number().int(),
   controlDates: z.array(z.object({ asOf: z.string(), fiscalYearEnd: z.boolean() })),

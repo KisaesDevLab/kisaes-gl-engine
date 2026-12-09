@@ -677,7 +677,9 @@ describe.runIf(process.env['TIEOUT_PERF'] === '1')('tie-out v2 performance (U-30
  * Equity), and the in-window history linked to them. QuickBooks' figures are given only from C - 1.
  */
 const CUT = '2024-01-01';
-const CUT_DATES = ['2023-12-31', L];
+/** The package's last date (its last in-window transaction). */
+const LC = '2024-03-15';
+const CUT_DATES = ['2023-12-31', LC];
 
 function cutoffPackage(): Pkg {
   const lists2 = [...lists(), acc('A-OBE', 'Opening Balance Equity', 'equity', { qbType: 'Equity' })];
@@ -717,10 +719,10 @@ function cutoffPackage(): Pkg {
   const p: Pkg = { lists: lists2, txns, links, controls: [] };
   p.controls = [
     ...CUT_DATES.flatMap((d) => [...tbControls(p, d), ...agingControls(p, d), ...txnCountControls(p, d)]),
-    { kind: 'open_doc', asOf: L, key: 'CM-OLD', amount: '-40.00' },
-    { kind: 'open_doc', asOf: L, key: 'INV-NEW', amount: '106.00' },
+    { kind: 'open_doc', asOf: LC, key: 'CM-OLD', amount: '-40.00' },
+    { kind: 'open_doc', asOf: LC, key: 'INV-NEW', amount: '106.00' },
     // Collected 6 in the window, the 9 carried in paid.
-    { kind: 'sales_tax_liability', asOf: L, key: 'TR1', parentKey: 'AG1', amount: '6.00' },
+    { kind: 'sales_tax_liability', asOf: LC, key: 'TR1', parentKey: 'AG1', amount: '6.00' },
     ...reconciledControls(p),
     ...digestControls(p),
   ];
@@ -728,6 +730,8 @@ function cutoffPackage(): Pkg {
 }
 
 async function createCutoffBatch(options: Row): Promise<{ status: number; json: Record<string, any> }> { // eslint-disable-line @typescript-eslint/no-explicit-any
+  // The lists carry an inventory part (no stock in this package): inventory on, as for the other packages here.
+  await db.update(companies).set({ inventoryEnabled: true }).where(eq(companies.id, c.companyId));
   return post('/batches', {
     sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [],
     options: { packageSha256: crypto.randomBytes(32).toString('hex'), sourceScope: `qbw-${crypto.randomUUID()}`, ...options },
@@ -757,7 +761,7 @@ describe('history cutoff (imports-cutoff-v1)', () => {
     const batchId = await importCutoff(p, CUT);
     const { t, check, statuses } = await tieout(batchId);
     expect([t['firstDate'], t['cutoffDate']]).toEqual(['2023-12-31', CUT]);
-    expect(t['controlDates']).toEqual([{ asOf: '2023-12-31', fiscalYearEnd: true }, { asOf: L, fiscalYearEnd: false }]);
+    expect(t['controlDates']).toEqual([{ asOf: '2023-12-31', fiscalYearEnd: true }, { asOf: LC, fiscalYearEnd: false }]);
     expect(statuses).toEqual({ ...ALL_MATCH, inventory: 'match' });
     expect([t.allZero, t.differenceCount, t.missingCount]).toEqual([true, 0, 0]);
     for (const name of ['trial_balance', 'ar_aging', 'ap_aging']) expect(check(name).dates.map((d) => d.asOf), name).toEqual(CUT_DATES);
@@ -779,7 +783,7 @@ describe('history cutoff (imports-cutoff-v1)', () => {
     const batchId = await importCutoff(cutoffPackage(), null);
     const { t, check } = await tieout(batchId);
     expect([t['firstDate'], t['cutoffDate']]).toEqual(['2022-11-10', null]);
-    expect(check('trial_balance').dates.map((d) => [d.asOf, d.status])).toEqual([['2022-12-31', 'not_supplied'], ['2023-12-31', 'match'], [L, 'match']]);
+    expect(check('trial_balance').dates.map((d) => [d.asOf, d.status])).toEqual([['2022-12-31', 'not_supplied'], ['2023-12-31', 'match'], [LC, 'match']]);
     expect(t.allZero).toBe(false);
   }, 120_000);
 
@@ -801,7 +805,7 @@ describe('history cutoff (imports-cutoff-v1)', () => {
     await stage(batchId, cutoffPackage());
     const cm = await post(`/batches/${batchId}/commit`, { backupRef: 'before-history.clb' });
     expect([cm.status, cm.json['error']?.['code']]).toEqual([422, 'IMPORT_CUTOFF_AFTER_LAST']);
-    expect(cm.json['error']['details']).toMatchObject({ cutoffDate: '2025-01-01', lastDate: L });
+    expect(cm.json['error']['details']).toMatchObject({ cutoffDate: '2025-01-01', lastDate: LC });
     expect((await batchRow(batchId)).status).toBe('draft');
   });
 });

@@ -41110,6 +41110,10 @@
                                 "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
                                 "type": "string"
                               },
+                              "cutoffDate": {
+                                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                                "type": "string"
+                              },
                               "fiscalYearStartMonth": {
                                 "maximum": 12,
                                 "minimum": 1,
@@ -41457,6 +41461,10 @@
                         "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
                         "type": "string"
                       },
+                      "cutoffDate": {
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                        "type": "string"
+                      },
                       "fiscalYearStartMonth": {
                         "maximum": 12,
                         "minimum": 1,
@@ -41757,6 +41765,10 @@
                               "type": "object"
                             },
                             "conversionDate": {
+                              "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                              "type": "string"
+                            },
+                            "cutoffDate": {
                               "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
                               "type": "string"
                             },
@@ -42351,6 +42363,10 @@
                               "type": "object"
                             },
                             "conversionDate": {
+                              "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                              "type": "string"
+                            },
+                            "cutoffDate": {
                               "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
                               "type": "string"
                             },
@@ -45129,10 +45145,18 @@
                           },
                           "type": "array"
                         },
+                        "cutoffDate": {
+                          "description": "imports-cutoff-v1: the history cutoff of the batch (options.cutoffDate), null without one",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
                         "differenceCount": {
                           "type": "integer"
                         },
                         "firstDate": {
+                          "description": "the date control dates count from: cutoff - 1 with a cutoff (imports-cutoff-v1), else the first date of the package",
                           "type": [
                             "string",
                             "null"
@@ -45954,6 +45978,10 @@
                               "type": "object"
                             },
                             "conversionDate": {
+                              "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                              "type": "string"
+                            },
+                            "cutoffDate": {
                               "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
                               "type": "string"
                             },
@@ -47080,10 +47108,18 @@
                               },
                               "type": "array"
                             },
+                            "cutoffDate": {
+                              "description": "imports-cutoff-v1: the history cutoff of the batch (options.cutoffDate), null without one",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
                             "differenceCount": {
                               "type": "integer"
                             },
                             "firstDate": {
+                              "description": "the date control dates count from: cutoff - 1 with a cutoff (imports-cutoff-v1), else the first date of the package",
                               "type": [
                                 "string",
                                 "null"
