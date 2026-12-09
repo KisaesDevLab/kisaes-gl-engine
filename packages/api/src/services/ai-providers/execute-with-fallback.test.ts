@@ -14,6 +14,7 @@
 // retryWithBackoff's don't-retry-4xx rule keeps the test fast (no backoff).
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { MockInstance } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   anthropic: vi.fn<(model: string, params?: unknown) => Promise<unknown>>(),
@@ -99,7 +100,7 @@ async function settle(p: Promise<unknown>): Promise<AggregateError> {
 }
 
 describe('executeWithFallback', () => {
-  let warnSpy: ReturnType<typeof vi.spyOn>;
+  let warnSpy: MockInstance<typeof console.warn>;
 
   beforeEach(() => {
     mocks.anthropic.mockReset();

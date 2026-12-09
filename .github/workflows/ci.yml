@@ -47,7 +47,7 @@ jobs:
         run: npm run openapi:check
 
   test:
-    # The api suite is ~560 DB-backed files run serially (singleFork, shared
+    # The api suite is ~560 DB-backed files run serially (maxWorkers 1, shared
     # DB), ~26 min on one runner. Split it across shards; each shard has its
     # own postgres + redis service so the single-DB assumption still holds.
     name: test (${{ matrix.shard }}/4)
