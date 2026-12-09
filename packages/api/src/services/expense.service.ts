@@ -8,6 +8,7 @@ import { transactionWithRetry } from '../db/transaction.js';
 import * as ledger from './ledger.service.js';
 import { assertLineContacts } from './line-contacts.service.js';
 import { exactAmount } from '../utils/money.js';
+import { AppError } from '../utils/errors.js';
 import { itemLineDetails } from '../utils/line-amount.js';
 import { assertItemsInScope } from './bill.service.js';
 import { assertPrintedFaceKeptOnExpenseEdit, historicalExpenseLine } from './check.service.js';
@@ -82,8 +83,11 @@ export async function updateExpense(tenantId: string, txnId: string, input: Crea
   return transactionWithRetry(async (tx) => {
     const [existing] = await tx.select().from(transactions)
       .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, txnId))).for('update').limit(1);
-    if (existing && historicalEdit.isHistorical(existing) && existing.status === 'posted'
-      && !(companyId && existing.companyId && existing.companyId !== companyId)) {
+    // Not found before the line rules (another company's row is never told apart from a missing one).
+    if (!existing || existing.status === 'deleted' || ledger.inOtherCompany(existing, companyId)) {
+      throw AppError.notFound('Transaction not found');
+    }
+    if (historicalEdit.isHistorical(existing) && existing.status === 'posted') {
       return historicalExpenseEdit(tx, tenantId, existing, input, userId);
     }
     if (buildError !== undefined || !payload) throw buildError;
@@ -103,15 +107,18 @@ export async function updateExpense(tenantId: string, txnId: string, input: Crea
  * The edit of a check or card charge a history import posted, as an expense (imports-historical-expense-v1): the
  * request must send it back as stored (date, payee contact when sent, pay-from account, and every line but the
  * pay-from line, in order: expenseAccountId, amount, item, quantity, cost, description as sent, name, unit; the
- * single-line form is one line with no description; historical-edit.ts). Then memo, txnNumber (when sent) and line
+ * single-line form is one line with no description; no lines and no expenseAccountId or amount when its only line was
+ * the pay-from line; historical-edit.ts). Then memo, txnNumber (when sent) and line
  * tags are written; its lines and amount stay as imported. Any other edit, or another type sent as an expense, is 409
  * IMPORT_HISTORICAL_LOCKED {changed}.
  */
 async function historicalExpenseEdit(tx: Tx, tenantId: string, existing: typeof transactions.$inferSelect, input: CreateExpenseInput, userId?: string) {
   historicalEdit.checkStamp(existing);
+  // Lines sent, else the single-line form; neither (an import whose only line was its pay-from line): no lines.
   const sent = input.lines && input.lines.length > 0
     ? input.lines.map((l) => historicalExpenseLine({ ...l, accountId: l.expenseAccountId }))
-    : [{ accountId: input.expenseAccountId ?? null, amount: input.amount ?? null }];
+    : input.expenseAccountId === undefined && input.amount === undefined ? []
+      : [{ accountId: input.expenseAccountId ?? null, amount: input.amount ?? null }];
   const lineEdit = await historicalEdit.formLines(tx, tenantId, existing.id, 'expense', sent);
   const payFrom = await historicalEdit.storedPayFrom(tx, tenantId, existing.id);
   await historicalEdit.assertHeaderOnly(tx, tenantId, existing.id, [

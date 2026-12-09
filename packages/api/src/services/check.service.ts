@@ -249,7 +249,12 @@ export async function assertCheckRefsInScope(
 ) {
   await assertLineContacts(tenantId, input.lines, tx, companyId);
   await assertItemsInScope(tx, tenantId, companyId, input.lines.map((l) => l.itemId ?? null));
-  const tagIds = [...new Set(input.tagIds ?? [])];
+  await assertHeaderTagsInScope(tx, tenantId, companyId, input.tagIds);
+}
+
+/** 400 VALIDATION_ERROR unless every header tag is this tenant's and in the company scope (a shared tag is). */
+async function assertHeaderTagsInScope(tx: DbOrTx, tenantId: string, companyId: string | undefined, tagIdsIn: readonly string[] | undefined) {
+  const tagIds = [...new Set(tagIdsIn ?? [])];
   if (tagIds.length === 0) return;
   const rows = await tx.select({ id: tags.id, companyId: tags.companyId }).from(tags)
     .where(and(eq(tags.tenantId, tenantId), inArray(tags.id, tagIds)));
@@ -376,12 +381,16 @@ export function historicalExpenseLine(l: {
  * stored (date, payee contact when sent, amount, bank account, and every line but the bank line; historical-edit.ts)
  * and not send printLater true. Then memo, the name, address and memo printed on the check, the check number (a new
  * number is checked for duplicates on the bank account and advances the counter, as on a native edit; the imported
- * number unchanged is never re-checked) and tags are written; its lines, amount and number of lines stay as imported.
+ * number unchanged is never re-checked; txnNumber follows it when it held the check number) and tags are written (header
+ * tags first checked to be this company's, 400 VALIDATION_ERROR; the tag set before and after is in the audit row);
+ * its lines, amount and number of lines stay as imported.
  * Else 409 IMPORT_HISTORICAL_LOCKED {changed}.
  */
 async function historicalCheckEdit(
   tx: Tx, tenantId: string, existing: typeof transactions.$inferSelect, input: UpdateCheckInput, userId?: string, companyId?: string,
 ) {
+  // Header tags are scope-checked before anything is written (transaction_tags has no key on the tag).
+  await assertHeaderTagsInScope(tx, tenantId, companyId ?? existing.companyId ?? undefined, input.tagIds);
   const lineEdit = await historicalEdit.formLines(tx, tenantId, existing.id, 'expense', input.lines.map(historicalExpenseLine));
   const payFrom = await historicalEdit.storedPayFrom(tx, tenantId, existing.id);
   await historicalEdit.assertHeaderOnly(tx, tenantId, existing.id, [
@@ -405,10 +414,24 @@ async function historicalCheckEdit(
     payeeAddress: input.payeeAddress || null,
     printedMemo: input.printedMemo || null,
     ...(numberChanged ? { checkNumber: input.checkNumber!, printStatus: 'hand_written' } : {}),
-  }, userId, { lineTags: lineEdit.lineTags });
+    // The reference number follows the check number when it was the check number (or empty); another reference
+    // the source gave (not the check number) stays as the source's.
+    ...(numberChanged && (existing.txnNumber === null || existing.txnNumber === String(existing.checkNumber ?? ''))
+      ? { txnNumber: String(input.checkNumber) } : {}),
+  }, userId, {
+    lineTags: lineEdit.lineTags,
+    ...(input.tagIds !== undefined ? { headerTags: async () => {
+      const tagSet = async () => (await tx.select({ tagId: transactionTags.tagId }).from(transactionTags)
+        .where(and(eq(transactionTags.tenantId, tenantId), eq(transactionTags.transactionId, existing.id)))).map((r) => r.tagId).sort();
+      const before = await tagSet();
+      const current = await tx.select({ tagId: journalLinesTable.tagId, isVoidReversal: journalLinesTable.isVoidReversal }).from(journalLinesTable)
+        .where(and(eq(journalLinesTable.tenantId, tenantId), eq(journalLinesTable.transactionId, existing.id)));
+      await replaceHeaderTags(tx, tenantId, existing, input.tagIds!, current);
+      return { before, after: await tagSet() };
+    } } : {}),
+  });
   const { lines, inventoryLines } = splitDerived(await tx.select().from(journalLinesTable)
     .where(and(eq(journalLinesTable.tenantId, tenantId), eq(journalLinesTable.transactionId, existing.id))));
-  if (input.tagIds !== undefined) await replaceHeaderTags(tx, tenantId, existing, input.tagIds, lines);
   const [txn] = await tx.select().from(transactions)
     .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, existing.id))).limit(1);
   return { ...txn!, lines, inventoryLines, checkNumber: txn!.checkNumber, printStatus: txn!.printStatus ?? '', payeeNameOnCheck: input.payeeNameOnCheck };

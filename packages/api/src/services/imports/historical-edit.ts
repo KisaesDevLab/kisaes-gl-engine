@@ -272,7 +272,11 @@ export async function assertHeaderOnly(tx: Tx, tenantId: string, txnId: string, 
  */
 export async function applyHeaderEdit(
   tx: Tx, tenantId: string, existing: TxnRow, set: TxnSet, userId?: string,
-  opts: { lineTags?: ReadonlyArray<{ lineId: string; tagId: string | null }> } = {},
+  opts: {
+    lineTags?: ReadonlyArray<{ lineId: string; tagId: string | null }>;
+    /** Writes the header tags (after the line tags) and gives the set before and after, for the audit row. */
+    headerTags?: () => Promise<{ before: string[]; after: string[] }>;
+  } = {},
 ): Promise<void> {
   await claimIdempotency(tx);
   await recordIdempotentEntity(tx, 'transaction', existing.id);
@@ -290,9 +294,11 @@ export async function applyHeaderEdit(
   const lineTags = opts.lineTags ?? [];
   await assertTagsHere(tx, tenantId, lineTags.map((t) => t.tagId));
   if (lineTags.length > 0) await writeLineTags(tx, tenantId, existing, lineTags);
+  const headerTags = opts.headerTags ? await opts.headerTags() : undefined;
   const before = Object.fromEntries(Object.keys(changed).map((k) => [k, (existing as Record<string, unknown>)[k] ?? null]));
-  await auditLog(tenantId, 'update', 'transaction', existing.id, before,
-    { ...changed, ...(lineTags.length > 0 ? { lineTags } : {}), via: 'historical_header_edit' }, userId, tx);
+  await auditLog(tenantId, 'update', 'transaction', existing.id, { ...before, ...(headerTags ? { tagIds: headerTags.before } : {}) },
+    { ...changed, ...(lineTags.length > 0 ? { lineTags } : {}), ...(headerTags ? { tagIds: headerTags.after } : {}), via: 'historical_header_edit' },
+    userId, tx);
 }
 
 /** 400 when a tag sent is not this tenant's (as a full edit). */

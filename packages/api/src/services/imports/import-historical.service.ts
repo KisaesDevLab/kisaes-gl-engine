@@ -745,6 +745,8 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   const reconciledLines: Array<{ transactionId: string; lineOrder: number; accountId: string; amount: Decimal; date: string }> = [];
   /** Payments whose staged header.total is checked once their links set their cash total. */
   const paymentTotals = new Map<string, { total: Decimal; at: RowAt }>();
+  /** The highest imported check number per bank account: the check counter moves past it at the end (never back). */
+  const checkHighs = new Map<string, number>();
   const toStamp: string[] = [];
   const stamp = async () => {
     if (toStamp.length === 0) return;
@@ -793,14 +795,11 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     if (r.type === 'invoice' || r.type === 'credit_memo') return built.findIndex((b) => b.role === 'ar' && b.contactId === headerContact);
     if (built.length === 0) return -1;
     if (r.type === 'expense') {
-      // imports-historical-expense-v1: the one credit (or 0.00) line on a bank or credit card account; never picked by
-      // total, so a check's head is the account the check readers report (the credit line on the bank account).
-      const c = built.map((b, i) => (b.payFrom && !b.amt.greaterThan(0) ? i : -1)).filter((i) => i >= 0);
-      if (c.length !== 1) {
-        throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'A check or card charge needs exactly one bank or credit card line it was paid from.',
-          at, { field: 'lines' });
-      }
-      return c[0]!;
+      // Its zero lines are kept, so its built lines are its staged lines (postOne posted it as a journal entry when
+      // payFromLine found none).
+      const k = payFromLine(r, at);
+      if (k < 0) throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'A check or card charge needs the line it was paid from.', at, { field: 'lines' });
+      return k;
     }
     const asset = (b: BuiltLine) => !b.amt.lessThan(0) && b.accountType === 'asset' && b.role !== 'ar' && !b.inventory
       && !(r.type === 'deposit' && b.role === 'pc');
@@ -816,7 +815,32 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     return c[0]!;
   }
 
-  async function postOne(r: ImportStagedTxnRow, at: RowAt): Promise<PostedTxn> {
+  /**
+   * imports-historical-expense-v1: the staged line an expense was paid from, a credit (or 0.00) line on a bank or credit
+   * card account: the one on header.payFromRef's account when that is staged, else the only such line; -1 when it can
+   * not be told (none, or more than one). Never picked by total, so a check's head is the account the check readers
+   * report (the credit line on the bank account).
+   */
+  function payFromLine(r: ImportStagedTxnRow, at: RowAt): number {
+    const pref = r.header?.payFromRef !== undefined ? need(acct, r.header.payFromRef, at, 'header.payFromRef') : undefined;
+    const c = r.lines.map((l, i) => {
+      const id = acct.get(l.accountRef);
+      return id !== undefined && payFromOf.has(id) && !D(l.amount).greaterThan(0) && (pref === undefined || id === pref) ? i : -1;
+    }).filter((i) => i >= 0);
+    return c.length === 1 ? c[0]! : -1;
+  }
+
+  async function postOne(r: ImportStagedTxnRow, at: RowAt, note?: string): Promise<PostedTxn> {
+    if (r.header?.payFromRef !== undefined && r.type !== 'expense') {
+      throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'Only a check or card charge (expense) takes payFromRef.', at, { field: 'header.payFromRef' });
+    }
+    // A check or card charge whose pay-from line can not be told (no bank or credit card credit line, or more than one
+    // and no header.payFromRef naming one) posts as a journal entry with its lines as given, labelled, so it still ties out.
+    if (r.type === 'expense' && !r.voided && payFromLine(r, at) < 0) {
+      const { isCheck: _isCheck, checkNumber: _checkNumber, payFromRef: _payFromRef, ...rest } = r.header ?? {};
+      return postOne({ ...r, type: 'journal_entry', header: rest }, at,
+        'posted as a journal entry: the bank or credit card account it was paid from can not be told from its lines');
+    }
     const typed = r.type !== 'journal_entry';
     const headerContact = resolveContact(r.contactRef, at, 'contactRef');
     if ((AR_TYPES.has(r.type) || AP_TYPES.has(r.type)) && !headerContact) {
@@ -1008,7 +1032,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     const txn = await postTransaction(tenantId, {
       txnType: r.type, txnDate: r.date, txnNumber: r.number ?? null, dueDate: header.dueDate ?? null,
       status: r.voided ? 'void' : 'posted', contactId: headerContact, memo: r.memo ?? null,
-      internalNotes: typed ? null : `Imported ${r.origType} (posted as a journal entry).`,
+      internalNotes: typed ? null : `Imported ${r.origType} (${note ?? 'posted as a journal entry'}).`,
       paymentTerms: t?.name ?? null, termsDays: t?.dueDays ?? null,
       vendorInvoiceNumber: header.vendorInvoiceNumber ?? null, salesTaxId: taxIdAfter ? null : salesTaxId,
       total: total.toFixed(4), ...(doc ? { balanceDue: total.toFixed(4), amountPaid: '0' } : {}),
@@ -1024,12 +1048,16 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     if (r.voided) extra.voidReason = 'Voided in the source books';
     if (taxIdAfter) extra.salesTaxId = taxIdAfter;
     if (isCheck) {
-      // As Write Checks stores a check (check.service createCheck), without its numbering: the number is QuickBooks'
-      // and is never checked for duplicates (the source allows them) nor advances the check counter.
+      // As Write Checks stores a check (check.service createCheck): the number is QuickBooks' and is never checked for
+      // duplicates (the source allows them); the bank account's check counter moves past the highest at the end.
       extra.isCheck = true;
       if (header.checkNumber !== undefined) {
         extra.checkNumber = header.checkNumber;
         extra.printStatus = 'hand_written';
+        if (head >= 0) {
+          const bankId = built[head]!.value.accountId;
+          checkHighs.set(bankId, Math.max(checkHighs.get(bankId) ?? 0, header.checkNumber));
+        }
       }
     }
     if (Object.keys(extra).length > 0) {
@@ -1440,6 +1468,13 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   if (frozenThrough) {
     await tx.update(companies).set({ inventoryFrozenThrough: frozenThrough, updatedAt: new Date() })
       .where(and(eq(companies.tenantId, tenantId), eq(companies.id, companyId)));
+  }
+
+  // The check counters move past the highest imported number of each bank account (GREATEST: never back), so Write
+  // Checks and Pay Bills hand out the next number after the source's.
+  if (checkHighs.size > 0) {
+    const { advanceCheckCounterPast } = await import('../check.service.js');
+    for (const [bankId, n] of checkHighs) await advanceCheckCounterPast(tx, tenantId, bankId, n, companyId);
   }
 
   // Records the source keeps inactive go inactive now that everything that names them has posted.

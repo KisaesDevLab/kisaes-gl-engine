@@ -18,7 +18,8 @@ import crypto from 'node:crypto';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { Decimal } from 'decimal.js';
 import { db } from '../db/index.js';
-import { companies, inventoryMovements, transactions } from '../db/schema/index.js';
+import { auditLog, companies, inventoryMovements, tags, transactionTags, transactions } from '../db/schema/index.js';
+import { peekNextCheckNumber } from '../services/check.service.js';
 import { importsRouter } from './imports.routes.js';
 import { importStageJson } from '../middleware/import-stage-body.js';
 import { transactionsRouter } from './transactions.routes.js';
@@ -193,8 +194,10 @@ describe('checks and card charges import as typed expenses (imports-historical-e
     const one = (t: Row): Pkg => ({ lists: lists(), txns: [t], links: [], controls: [] });
     const exp = (extra: Row) => txn('X1', 'expense', 'Check', '2024-02-01', extra);
     const cases: Array<[string, Pkg, string, Record<string, unknown>]> = [
-      ['no pay-from line', one(exp({ lines: [ln('A-EXP', '10.00'), ln('A-EQ', '-10.00')] })), 'IMPORT_TYPED_DOC_MISMATCH', { field: 'lines' }],
-      ['two pay-from lines', one(exp({ lines: [ln('A-EXP', '10.00'), ln('A-CHK', '-4.00'), ln('A-CC', '-6.00')] })), 'IMPORT_TYPED_DOC_MISMATCH', { field: 'lines' }],
+      ['payFromRef on a journal entry', one(txn('X1', 'journal_entry', 'Check', '2024-02-01', { header: { payFromRef: 'A-CHK' },
+        lines: [ln('A-EXP', '10.00'), ln('A-CHK', '-10.00')] })), 'IMPORT_TYPED_DOC_MISMATCH', { field: 'header.payFromRef' }],
+      ['payFromRef not staged', one(exp({ header: { payFromRef: 'A-NOPE' }, lines: [ln('A-EXP', '10.00'), ln('A-CHK', '-10.00')] })), 'IMPORT_REF_MISSING',
+        { field: 'header.payFromRef' }],
       ['an Accounts Payable line', one(exp({ contactRef: 'V1', lines: [ln('A-AP', '10.00'), ln('A-CHK', '-10.00')] })), 'IMPORT_TYPED_DOC_MISMATCH', { field: 'lines.0' }],
       ['a check paid from a card', one(exp({ header: { isCheck: true }, lines: [ln('A-EXP', '10.00'), ln('A-CC', '-10.00')] })), 'IMPORT_TYPED_DOC_MISMATCH',
         { field: 'header.isCheck' }],
@@ -226,6 +229,83 @@ describe('checks and card charges import as typed expenses (imports-historical-e
     const [z] = await db.select().from(transactions).where(eq(transactions.id, ids.get('Z1C')!));
     expect(z).toMatchObject({ status: 'posted', isCheck: true, checkNumber: 10, total: '0.0000' });
     expect((await linesOf(z!.id)).map((l) => l['account_id'])).toEqual([ids.get('A-EXP'), ids.get('A-CHK')]);
+  });
+});
+
+describe('pay-from lines that can not be told, check counters, a pay-from line alone', () => {
+  it('header.payFromRef picks the pay-from line; without one that can be told the row posts as a labelled journal entry that ties out', async () => {
+    const chkThenCard = [ln('A-EXP', '10.00'), ln('A-CHK', '-10.00'), ln('A-CC', '0.00')];
+    const { row } = await importPackage({ lists: lists(), links: [], controls: [], txns: [
+      txn('E0', 'journal_entry', 'GeneralJournal', '2024-01-02', { lines: [ln('A-CHK', '1000.00'), ln('A-EQ', '-1000.00')] }),
+      txn('X1', 'expense', 'Check', '2024-02-01', { lines: [ln('A-EXP', '10.00'), ln('A-EQ', '-10.00')] }),
+      txn('X2', 'expense', 'Check', '2024-02-01', { header: { isCheck: true, checkNumber: 5000 },
+        lines: [ln('A-EXP', '10.00'), ln('A-CHK', '-4.00'), ln('A-CC', '-6.00')] }),
+      txn('X3', 'expense', 'Check', '2024-02-02', { number: '60', header: { isCheck: true, checkNumber: 60, payFromRef: 'A-CHK' }, lines: chkThenCard }),
+      txn('X4', 'expense', 'Check', '2024-02-02', { header: { isCheck: true }, lines: chkThenCard }),
+    ] });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    const ids = await extIds();
+    for (const [sid, lines] of [
+      ['X1', [[ids.get('A-EXP'), '10.0000', '0.0000'], [ids.get('A-EQ'), '0.0000', '10.0000']]],
+      ['X2', [[ids.get('A-EXP'), '10.0000', '0.0000'], [ids.get('A-CHK'), '0.0000', '4.0000'], [ids.get('A-CC'), '0.0000', '6.0000']]],
+      // A journal entry drops its 0.00 lines, as every journal entry the import posts.
+      ['X4', [[ids.get('A-EXP'), '10.0000', '0.0000'], [ids.get('A-CHK'), '0.0000', '10.0000']]],
+    ] as Array<[string, string[][]]>) {
+      const [t] = await db.select().from(transactions).where(eq(transactions.id, ids.get(sid)!));
+      expect(t, sid).toMatchObject({
+        txnType: 'journal_entry', status: 'posted', isCheck: false, checkNumber: null, source: 'import_historical',
+        internalNotes: 'Imported Check (posted as a journal entry: the bank or credit card account it was paid from can not be told from its lines).',
+      });
+      expect((await linesOf(t!.id)).map((l) => [l['account_id'], l['debit'], l['credit']]), sid).toEqual(lines);
+    }
+    const [x3] = await db.select().from(transactions).where(eq(transactions.id, ids.get('X3')!));
+    expect(x3).toMatchObject({ txnType: 'expense', isCheck: true, checkNumber: 60, total: '10.0000' });
+    expect((await linesOf(x3!.id)).map((l) => [l['account_id'], l['debit'], l['credit']])).toEqual([
+      [ids.get('A-EXP'), '10.0000', '0.0000'], [ids.get('A-CC'), '0.0000', '0.0000'], [ids.get('A-CHK'), '0.0000', '10.0000'],
+    ]);
+    // Only the typed check moves the counter (X2's number went with its check fields).
+    expect(await peekNextCheckNumber(db, c.tenantId, ids.get('A-CHK')!, c.companyId)).toBe(61);
+    const gaps = await db.execute(sql`
+      SELECT a.id FROM accounts a WHERE a.tenant_id = ${c.tenantId} AND a.balance <> COALESCE((SELECT SUM(jl.debit - jl.credit) FROM journal_lines jl
+        JOIN transactions t ON t.id = jl.transaction_id WHERE jl.account_id = a.id AND t.status = 'posted'), 0)`);
+    expect(gaps.rows).toEqual([]);
+  });
+
+  it('the check counter of each bank account moves past its highest imported number, so Write Checks numbers after it', async () => {
+    const { row } = await importPackage({ lists: lists(), links: [], controls: valuation(), txns: [
+      ...expenses(),
+      txn('CHK3', 'expense', 'Check', '2024-02-03', { number: '7', header: { isCheck: true, checkNumber: 7 }, lines: [ln('A-EXP', '1.00'), ln('A-CHK', '-1.00')] }),
+    ] });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    const ids = await extIds();
+    expect(await peekNextCheckNumber(db, c.tenantId, ids.get('A-CHK')!, c.companyId)).toBe(2002);
+    const w = await call('POST', '/checks', { bankAccountId: ids.get('A-CHK'), payeeNameOnCheck: 'Exp Vendor', txnDate: '2024-03-01', amount: '3.00',
+      lines: [{ accountId: ids.get('A-EXP'), amount: '3.00' }] });
+    expect(w.status, JSON.stringify(w.json)).toBe(201);
+    expect(w.json['check']).toMatchObject({ checkNumber: 2002 });
+  });
+
+  it('a check whose only line is its pay-from line takes a memo edit with no lines; any line sent is 409', async () => {
+    const { row } = await importPackage({ lists: lists(), links: [], controls: [], txns: [
+      txn('Z2', 'expense', 'Check', '2024-02-01', { number: '11', header: { isCheck: true, checkNumber: 11 }, lines: [ln('A-CHK', '0.00')] }),
+    ] });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    const ids = await extIds();
+    const z = ids.get('Z2')!;
+    const before = await linesOf(z);
+    expect(before.map((l) => l['account_id'])).toEqual([ids.get('A-CHK')]);
+    const base = { txnType: 'expense', txnDate: '2024-02-01', payFromAccountId: ids.get('A-CHK'), memo: 'Zero check' };
+    const ok = await call('PUT', `/transactions/${z}`, base);
+    expect(ok.status, JSON.stringify(ok.json)).toBe(200);
+    expect(ok.json['transaction']).toMatchObject({ memo: 'Zero check', total: '0.0000' });
+    expect(await linesOf(z)).toEqual(before);
+    const x = await call('PUT', `/transactions/${z}`, { ...base, lines: [{ expenseAccountId: ids.get('A-EXP'), amount: '0.00' }] });
+    expect([x.status, x.json['error']?.['code']]).toEqual([409, 'IMPORT_HISTORICAL_LOCKED']);
+    expect(x.json['error']['details']['changed']).toContain('lines');
+    const y = await call('PUT', `/checks/${z}`, { bankAccountId: ids.get('A-CHK'), payeeNameOnCheck: 'X', txnDate: '2024-02-01', amount: '0.00',
+      lines: [{ accountId: ids.get('A-EXP'), amount: '0.00' }] });
+    expect([y.status, y.json['error']?.['code']]).toEqual([409, 'IMPORT_HISTORICAL_LOCKED']);
+    expect(await linesOf(z)).toEqual(before);
   });
 });
 
@@ -291,7 +371,7 @@ describe('imported checks and card charges take header-only edits (imports-histo
     expect(same.json['check']).toMatchObject({ checkNumber: 2001, memo: 'Same number' });
     const fresh = await call('PUT', `/checks/${chk2}`, await checkBody(chk2, { checkNumber: 2002 }));
     expect(fresh.status, JSON.stringify(fresh.json)).toBe(200);
-    expect(fresh.json['check']).toMatchObject({ checkNumber: 2002, printStatus: 'hand_written' });
+    expect(fresh.json['check']).toMatchObject({ checkNumber: 2002, printStatus: 'hand_written', txnNumber: '2002' });
     const dup = await call('PUT', `/checks/${chk2}`, await checkBody(chk2, { checkNumber: 2001 }));
     expect(dup.status, JSON.stringify(dup.json)).toBe(409);
     expect(dup.json['error']['code']).not.toBe('IMPORT_HISTORICAL_LOCKED');
@@ -338,5 +418,48 @@ describe('imported checks and card charges take header-only edits (imports-histo
       lines: [{ expenseAccountId: ids.get('A-CHK'), amount: '1000.00' }] });
     expect([je.status, je.json['error']?.['code']]).toEqual([409, 'IMPORT_HISTORICAL_LOCKED']);
     expect(je.json['error']['details']['changed']).toContain('txnType');
+  });
+  it('PUT /checks/:id: a header tag of another tenant or company is 400 and nothing is written; a tag change is in the audit row', async () => {
+    const chk2 = ids.get('CHK2')!;
+    const [foreign] = await db.insert(tags).values({ tenantId: crypto.randomUUID(), name: 'Not ours' }).returning();
+    const other = await h.secondCompany(c);
+    const [otherCo] = await db.insert(tags).values({ tenantId: c.tenantId, companyId: other['X-Company-Id'], name: 'Other books' }).returning();
+    const [shared] = await db.insert(tags).values({ tenantId: c.tenantId, name: 'Shared' }).returning();
+    for (const [name, tag] of [['another tenant', foreign!.id], ['another company', otherCo!.id]] as Array<[string, string]>) {
+      const r = await call('PUT', `/checks/${chk2}`, await checkBody(chk2, { memo: 'tagged', tagIds: [tag] }));
+      expect([r.status, r.json['error']?.['code']], name).toEqual([400, 'VALIDATION_ERROR']);
+      const [t] = await db.select({ memo: transactions.memo }).from(transactions).where(eq(transactions.id, chk2));
+      expect(t!.memo, name).toBeNull();
+      expect(await db.select().from(transactionTags).where(eq(transactionTags.transactionId, chk2)), name).toEqual([]);
+    }
+    const ok = await call('PUT', `/checks/${chk2}`, await checkBody(chk2, { memo: 'tagged', tagIds: [shared!.id] }));
+    expect(ok.status, JSON.stringify(ok.json)).toBe(200);
+    expect((await db.select().from(transactionTags).where(eq(transactionTags.transactionId, chk2))).map((x) => x.tagId)).toEqual([shared!.id]);
+    const audits = await db.select().from(auditLog).where(and(eq(auditLog.tenantId, c.tenantId), eq(auditLog.entityId, chk2), eq(auditLog.action, 'update')));
+    expect(audits.at(-1)).toMatchObject({
+      beforeData: expect.objectContaining({ tagIds: [] }),
+      afterData: expect.objectContaining({ tagIds: [shared!.id], memo: 'tagged', via: 'historical_header_edit' }),
+    });
+  });
+
+  it('PUT /transactions/:id: another company is 404 before the line rules', async () => {
+    const other = await h.secondCompany(c);
+    const r = await h.request('PUT', `/api/v1/transactions/${ids.get('CC1')}`, c.token, {
+      txnType: 'expense', txnDate: '2024-02-02', payFromAccountId: ids.get('A-CC'), lines: [{ expenseAccountId: ids.get('A-EXP'), amount: '-1.00' }],
+    }, { 'Idempotency-Key': key(), ...other });
+    expect(r.status, JSON.stringify(r.json)).toBe(404);
+  });
+
+  it('an imported check with part lines voids and deletes as a document inside the freeze date does; no stock moves', async () => {
+    const chk = ids.get('CHK1')!;
+    const before = await linesOf(chk);
+    const voided = await call('POST', `/transactions/${chk}/void`, { reason: 'Entered twice' });
+    const deleted = await call('DELETE', `/transactions/${chk}`);
+    const [t] = await db.select({ status: transactions.status }).from(transactions).where(eq(transactions.id, chk));
+    const moves = await db.select({ id: inventoryMovements.id }).from(inventoryMovements)
+      .where(and(eq(inventoryMovements.tenantId, c.tenantId), eq(inventoryMovements.transactionId, chk)));
+    expect({ voided: [voided.status, voided.json['error']?.['code']], deleted: [deleted.status, deleted.json['error']?.['code']], status: t!.status, moves })
+      .toEqual({ voided: [409, 'INVENTORY_FROZEN_BEFORE'], deleted: [409, 'INVENTORY_FROZEN_BEFORE'], status: 'posted', moves: [] });
+    expect(await linesOf(chk)).toEqual(before);
   });
 });
