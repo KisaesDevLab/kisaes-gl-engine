@@ -304,6 +304,16 @@ export const CONVERTED: ReadonlyArray<{ method: string; path: string }> = [
   { method: 'GET', path: '/api/v1/reports/customer-statements' },
   // Closing Date Exceptions: rows about a transaction touching a hidden account are left out (and out of total).
   { method: 'GET', path: '/api/v1/reports/closing-date-exceptions' },
+  // Report packs (report-packs-memorized-v1, ClientLedger U-336): the catalog and pack CRUD hold settings, not figures,
+  // and a pack naming a hidden account can't be saved (403 SENSITIVE_ACCOUNT). Runs, their status and PDFs (which draw
+  // figures outside the viewer's scope), templates and letters stay refused.
+  { method: 'GET', path: '/api/v1/reports/catalog' },
+  { method: 'GET', path: '/api/v1/reports/packs' },
+  { method: 'POST', path: '/api/v1/reports/packs' },
+  { method: 'GET', path: '/api/v1/reports/packs/:id' },
+  { method: 'PUT', path: '/api/v1/reports/packs/:id' },
+  { method: 'DELETE', path: '/api/v1/reports/packs/:id' },
+  { method: 'POST', path: '/api/v1/reports/packs/:id/duplicate' },
 ];
 
 function segments(p: string): string[] {

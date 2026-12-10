@@ -7,6 +7,7 @@
 
 import { and, eq, inArray, isNull, asc, desc, notExists, sql } from 'drizzle-orm';
 import {
+  MEMORIZED_REPORT_ID,
   PACK_MAX_COUNT,
   TAX_ESTIMATOR_REPORT_IDS,
   getReportDef,
@@ -16,8 +17,9 @@ import {
   type ReportPackItemOptions,
   renderPackFilename,
 } from '@kis-books/shared';
-import { db } from '../db/index.js';
-import { reportPacks, reportPackItems, reportPackRuns, tenants, companies } from '../db/schema/index.js';
+import { db, type Tx } from '../db/index.js';
+import { reportPacks, reportPackItems, reportPackRuns, reportDefinitions, tenants, companies } from '../db/schema/index.js';
+import { hiddenAccountIds } from './visibility.js';
 import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
 import { enqueueReportPack } from './extraction/queue.js';
@@ -70,7 +72,14 @@ export interface CreatePackInput {
   items: PackItemInput[];
 }
 
-export type UpdatePackInput = CreatePackInput;
+export interface UpdatePackInput extends CreatePackInput {
+  /**
+   * report-packs-memorized-v1: the pack's `updatedAt` as the caller read it.
+   * When sent and the pack changed since, 409 STALE {updatedAt}. Optional
+   * (the stamp is required only in desktop LAN mode, stale-required-v1).
+   */
+  expectedUpdatedAt?: string;
+}
 
 export interface CreateRunInput {
   rangeStart?: string;
@@ -97,19 +106,131 @@ export interface RunPermissions {
 type PackRow = typeof reportPacks.$inferSelect;
 type PackItemRow = typeof reportPackItems.$inferSelect;
 type PackRunRow = typeof reportPackRuns.$inferSelect;
+/**
+ * A pack item as read. `missing` (report-packs-memorized-v1): a memorized-report
+ * item whose saved report was deleted (or never belonged to the pack's company);
+ * false on every other item.
+ */
+export type PackItemView = PackItemRow & { missing: boolean; hiddenRefs?: true };
+type Exec = typeof db | Tx;
 
 /** Validate + normalize incoming pack items (membership, options, cap). */
 function normalizeItems(items: PackItemInput[]): Array<{ reportId: string; options: ReportPackItemOptions }> {
   if (items.length > PACK_MAX_COUNT) {
     throw AppError.badRequest(`A report pack can contain at most ${PACK_MAX_COUNT} reports`, 'PACK_TOO_MANY_ITEMS');
   }
-  return items.map((item) => {
+  return items.map((item, index) => {
     if (!getReportDef(item.reportId)) {
       throw AppError.badRequest(`Unknown report id: ${item.reportId}`, 'PACK_UNKNOWN_REPORT');
     }
-    return { reportId: item.reportId, options: reportPackItemOptionsSchema.parse(item.options ?? {}) };
+    const options = reportPackItemOptionsSchema.parse(item.options ?? {});
+    const memorized = item.reportId === MEMORIZED_REPORT_ID;
+    if (memorized && !options.definitionId) {
+      throw AppError.badRequest('Pick a memorized report for this section.', 'PACK_UNKNOWN_DEFINITION', { index });
+    }
+    if (!memorized && (options.definitionId !== undefined || options.ownPeriod !== undefined)) {
+      throw AppError.badRequest('definitionId and ownPeriod apply only to a memorized-report section', 'VALIDATION_ERROR', { index });
+    }
+    return { reportId: item.reportId, options };
   });
 }
+
+/** The ids among `ids` that are live saved reports of the company. */
+async function liveDefinitionIds(exec: Exec, tenantId: string, companyId: string, ids: readonly string[]): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  const rows = await exec.select({ id: reportDefinitions.id }).from(reportDefinitions).where(and(
+    eq(reportDefinitions.tenantId, tenantId),
+    eq(reportDefinitions.companyId, companyId),
+    isNull(reportDefinitions.deletedAt),
+    inArray(reportDefinitions.id, [...new Set(ids.map((i) => i.toLowerCase()))]),
+  ));
+  return new Set(rows.map((r) => r.id.toLowerCase()));
+}
+
+/**
+ * Checks on what the items name (report-packs-memorized-v1): every
+ * memorized-report section names a live saved report of the pack's company
+ * (else 400 PACK_UNKNOWN_DEFINITION {index}), and no item names an account
+ * hidden from the viewer (403 SENSITIVE_ACCOUNT; the pack routes serve
+ * restricted viewers).
+ */
+async function assertItemRefs(
+  exec: Exec,
+  tenantId: string,
+  companyId: string,
+  items: ReadonlyArray<{ reportId: string; options: ReportPackItemOptions }>,
+): Promise<void> {
+  const wanted = items.flatMap((it, index) => (it.options.definitionId ? [{ index, id: it.options.definitionId }] : []));
+  const live = await liveDefinitionIds(exec, tenantId, companyId, wanted.map((w) => w.id));
+  const bad = wanted.find((w) => !live.has(w.id.toLowerCase()));
+  if (bad) {
+    throw AppError.badRequest('That memorized report no longer exists. Pick another one.', 'PACK_UNKNOWN_DEFINITION', { index: bad.index });
+  }
+  const accountIds = items.map((it) => it.options.accountId).filter((x): x is string => !!x);
+  if (accountIds.length > 0) {
+    const hidden = new Set(await hiddenAccountIds());
+    if (accountIds.some((a) => hidden.has(a.toLowerCase()))) {
+      throw AppError.forbidden('This pack names an account hidden for your role', 'SENSITIVE_ACCOUNT');
+    }
+  }
+}
+
+/** 403 for a change to a pack that names an account hidden from the viewer (U-33, as saved reports: Q-309). */
+function sensitivePack(): AppError {
+  return AppError.forbidden('This pack uses an account hidden for your role, so you can\'t change it.', 'SENSITIVE_DEFINITION');
+}
+
+/** Refuses a change (replace, delete, duplicate) to a pack whose stored items name an account hidden from the viewer. */
+async function assertNoHiddenItemRefs(items: ReadonlyArray<{ optionsJson: unknown }>): Promise<void> {
+  const named = items.map((it) => (it.optionsJson as ReportPackItemOptions | null)?.accountId).filter((x): x is string => !!x);
+  if (named.length === 0) return;
+  const hidden = new Set(await hiddenAccountIds());
+  if (named.some((a) => hidden.has(a.toLowerCase()))) throw sensitivePack();
+}
+
+/** Mark memorized-report items whose saved report is gone (`missing`). */
+async function withMissing(exec: Exec, tenantId: string, companyId: string, items: PackItemRow[]): Promise<PackItemView[]> {
+  const ids = items
+    .filter((it) => it.reportId === MEMORIZED_REPORT_ID)
+    .map((it) => (it.optionsJson as ReportPackItemOptions | null)?.definitionId)
+    .filter((x): x is string => typeof x === 'string');
+  const live = await liveDefinitionIds(exec, tenantId, companyId, ids);
+  // U-33: an account hidden from the viewer is never named in a reply; the item says hiddenRefs instead (and the
+  // pack can't be changed by that viewer, assertNoHiddenItemRefs). Empty outside a request (the generator, jobs).
+  const hidden = new Set(await hiddenAccountIds());
+  return items.map((it) => {
+    const options = (it.optionsJson ?? {}) as ReportPackItemOptions;
+    const hiddenAccount = !!options.accountId && hidden.has(options.accountId.toLowerCase());
+    const view: PackItemView = hiddenAccount
+      ? { ...it, optionsJson: Object.fromEntries(Object.entries(options).filter(([k]) => k !== 'accountId')), missing: false, hiddenRefs: true }
+      : { ...it, missing: false };
+    if (it.reportId !== MEMORIZED_REPORT_ID) return view;
+    const id = options.definitionId;
+    return { ...view, missing: !(typeof id === 'string' && live.has(id.toLowerCase())) };
+  });
+}
+
+/** The pack's stored items, unredacted (internal: copies and checks). */
+async function storedItems(exec: Exec, packId: string): Promise<PackItemRow[]> {
+  return exec.select().from(reportPackItems).where(eq(reportPackItems.packId, packId)).orderBy(asc(reportPackItems.sortOrder));
+}
+
+/** 409 STALE when `expected` is sent and is not the pack's `updatedAt`. */
+function assertNotStale(row: { updatedAt: Date }, expected: string | null | undefined): void {
+  if (expected === undefined || expected === null) return;
+  const wanted = Date.parse(expected);
+  if (Number.isNaN(wanted) || row.updatedAt.getTime() !== wanted) {
+    throw AppError.conflict(
+      'Someone else changed this pack. Reload it to see their changes.',
+      'STALE',
+      { updatedAt: row.updatedAt.toISOString() },
+    );
+  }
+}
+
+// updatedAt moves forward by at least a millisecond on every change, so a
+// stamp read as JSON (millisecond precision) always tells two versions apart.
+const NEXT_UPDATED_AT = sql`date_trunc('milliseconds', greatest(clock_timestamp(), ${reportPacks.updatedAt} + interval '1 millisecond'))`;
 
 /**
  * `includeTaxEstimate: false` (callers outside the Tax Estimator gates, R4-01) leaves out
@@ -151,15 +272,25 @@ async function loadPackOrThrow(tenantId: string, id: string): Promise<PackRow> {
   return pack;
 }
 
+/** The live pack, locked FOR UPDATE in `tx` (404 when missing or deleted). */
+async function lockPackOrThrow(tx: Tx, tenantId: string, id: string): Promise<PackRow> {
+  const [pack] = await tx.select().from(reportPacks)
+    .where(and(eq(reportPacks.id, id), eq(reportPacks.tenantId, tenantId), isNull(reportPacks.deletedAt)))
+    .for('update')
+    .limit(1);
+  if (!pack) throw AppError.notFound('Report pack not found');
+  return pack;
+}
+
 export async function getPack(
   tenantId: string,
   id: string,
-): Promise<PackRow & { items: PackItemRow[] }> {
+): Promise<PackRow & { items: PackItemView[] }> {
   const pack = await loadPackOrThrow(tenantId, id);
   const items = await db.select().from(reportPackItems)
     .where(eq(reportPackItems.packId, id))
     .orderBy(asc(reportPackItems.sortOrder));
-  return { ...pack, items };
+  return { ...pack, items: await withMissing(db, tenantId, pack.companyId, items) };
 }
 
 function packValues(companyId: string, input: CreatePackInput) {
@@ -184,9 +315,9 @@ function packValues(companyId: string, input: CreatePackInput) {
   };
 }
 
-async function insertItems(packId: string, items: Array<{ reportId: string; options: ReportPackItemOptions }>): Promise<void> {
+async function insertItems(packId: string, items: Array<{ reportId: string; options: ReportPackItemOptions }>, exec: Exec = db): Promise<void> {
   if (items.length === 0) return;
-  await db.insert(reportPackItems).values(
+  await exec.insert(reportPackItems).values(
     items.map((it, i) => ({ packId, sortOrder: i, reportId: it.reportId, optionsJson: it.options })),
   );
 }
@@ -196,16 +327,20 @@ export async function createPack(
   companyId: string,
   userId: string,
   input: CreatePackInput,
-): Promise<PackRow & { items: PackItemRow[] }> {
+): Promise<PackRow & { items: PackItemView[] }> {
   const items = normalizeItems(input.items);
-  const [pack] = await db.insert(reportPacks).values({
-    tenantId,
-    createdBy: userId,
-    ...packValues(companyId, input),
-  }).returning();
-  await insertItems(pack!.id, items);
-  await auditLog(tenantId, 'create', 'report_pack', pack!.id, null, pack, userId);
-  return getPack(tenantId, pack!.id);
+  await assertItemRefs(db, tenantId, companyId, items);
+  const pack = await db.transaction(async (tx) => {
+    const [row] = await tx.insert(reportPacks).values({
+      tenantId,
+      createdBy: userId,
+      ...packValues(companyId, input),
+    }).returning();
+    await insertItems(row!.id, items, tx);
+    await auditLog(tenantId, 'create', 'report_pack', row!.id, null, row, userId, tx);
+    return row!;
+  });
+  return getPack(tenantId, pack.id);
 }
 
 export async function updatePack(
@@ -213,34 +348,47 @@ export async function updatePack(
   id: string,
   userId: string,
   input: UpdatePackInput,
-): Promise<PackRow & { items: PackItemRow[] }> {
-  const before = await loadPackOrThrow(tenantId, id);
+): Promise<PackRow & { items: PackItemView[] }> {
   const items = normalizeItems(input.items);
-  const [updated] = await db.update(reportPacks)
-    .set({ ...packValues(before.companyId, input), updatedAt: new Date() })
-    .where(and(eq(reportPacks.id, id), eq(reportPacks.tenantId, tenantId)))
-    .returning();
-  // Replace items (reorder) — delete then re-insert in the new order.
-  await db.delete(reportPackItems).where(eq(reportPackItems.packId, id));
-  await insertItems(id, items);
-  await auditLog(tenantId, 'update', 'report_pack', id, before, updated, userId);
+  // One transaction with the pack row locked: the stale check, the update and
+  // the item replace are one change (report-packs-memorized-v1).
+  await db.transaction(async (tx) => {
+    const before = await lockPackOrThrow(tx, tenantId, id);
+    assertNotStale(before, input.expectedUpdatedAt);
+    await assertNoHiddenItemRefs(await storedItems(tx, id));
+    await assertItemRefs(tx, tenantId, before.companyId, items);
+    const [updated] = await tx.update(reportPacks)
+      .set({ ...packValues(before.companyId, input), updatedAt: NEXT_UPDATED_AT as unknown as Date })
+      .where(and(eq(reportPacks.id, id), eq(reportPacks.tenantId, tenantId)))
+      .returning();
+    // Replace items (reorder) — delete then re-insert in the new order.
+    await tx.delete(reportPackItems).where(eq(reportPackItems.packId, id));
+    await insertItems(id, items, tx);
+    await auditLog(tenantId, 'update', 'report_pack', id, before, updated, userId, tx);
+  });
   return getPack(tenantId, id);
 }
 
-export async function softDeletePack(tenantId: string, id: string, userId: string): Promise<void> {
-  const before = await loadPackOrThrow(tenantId, id);
-  await db.update(reportPacks)
-    .set({ deletedAt: new Date() })
-    .where(and(eq(reportPacks.id, id), eq(reportPacks.tenantId, tenantId)));
-  await auditLog(tenantId, 'delete', 'report_pack', id, before, null, userId);
+/** `expectedUpdatedAt` (optional): 409 STALE when the pack changed since it was read. */
+export async function softDeletePack(tenantId: string, id: string, userId: string, expectedUpdatedAt?: string | null): Promise<void> {
+  await db.transaction(async (tx) => {
+    const before = await lockPackOrThrow(tx, tenantId, id);
+    assertNotStale(before, expectedUpdatedAt);
+    await assertNoHiddenItemRefs(await storedItems(tx, id));
+    await tx.update(reportPacks)
+      .set({ deletedAt: new Date() })
+      .where(and(eq(reportPacks.id, id), eq(reportPacks.tenantId, tenantId)));
+    await auditLog(tenantId, 'delete', 'report_pack', id, before, null, userId, tx);
+  });
 }
 
 export async function duplicatePack(
   tenantId: string,
   id: string,
   userId: string,
-): Promise<PackRow & { items: PackItemRow[] }> {
-  const source = await getPack(tenantId, id);
+): Promise<PackRow & { items: PackItemView[] }> {
+  const source = { ...(await loadPackOrThrow(tenantId, id)), items: await storedItems(db, id) };
+  await assertNoHiddenItemRefs(source.items);
   const [pack] = await db.insert(reportPacks).values({
     tenantId,
     createdBy: userId,

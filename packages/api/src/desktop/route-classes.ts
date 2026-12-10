@@ -118,8 +118,12 @@ export const LAN_HOST_RULES: readonly string[] = [
   'POST /api/v1/mcp-actions/*/interrupt',
   // Public API v2 writes (API-key callers; they send no record stamps).
   'WRITE /api/v2/**',
-  // Report packs: a firm tool the desktop app does not offer.
-  '* /api/v1/reports/packs/**',
+  // Report packs: the desktop makes packs itself (ClientLedger P44), so pack CRUD is a workstation route
+  // (report-packs-memorized-v1); the engine's runs, worker health and templates are firm tools.
+  '* /api/v1/reports/packs/runs/**',
+  '* /api/v1/reports/packs/*/runs',
+  '* /api/v1/reports/packs/*/save-as-template',
+  'GET /api/v1/reports/packs/worker-health',
   '* /api/v1/reports/pack-templates/**',
 ];
 
@@ -329,6 +333,9 @@ export const STALE_RULES: ReadonlyArray<readonly [string, StaleClass]> = [
   ['POST /api/v1/report-builder/definition-groups', C], ['WRITE /api/v1/report-builder/definition-groups/*', V],
   ['POST /api/v1/report-builder/definitions', C], ['POST /api/v1/report-builder/definitions/export', N],
   ['WRITE /api/v1/report-builder/definitions/*', V],
+  // Report packs (report-packs-memorized-v1): PUT and DELETE carry expectedUpdatedAt (409 STALE).
+  ['POST /api/v1/reports/packs', C], ['POST /api/v1/reports/packs/*/duplicate', C],
+  ['PUT /api/v1/reports/packs/*', U], ['DELETE /api/v1/reports/packs/*', U],
   ['POST /api/v1/report-builder/**', N], ['POST /api/v1/reports/**', N],
   // Sales receipts and sales tax.
   ['POST /api/v1/sales-receipts', C], ['POST /api/v1/sales-receipts/preview', N], ['PUT /api/v1/sales-receipts/*', U],

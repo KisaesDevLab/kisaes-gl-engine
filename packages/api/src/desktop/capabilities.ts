@@ -2671,4 +2671,23 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * secret as absent (its chain and auth time are not carried on; the row is still deleted). API keys (agent keys) and MCP OAuth tokens are not sessions: unchanged.
    */
   'session-secret-generation-v1',
+  /**
+   * ClientLedger P44 (U-336; no migration: item options are JSON). Report packs take memorized reports. GET /reports/catalog
+   * lists `memorized-report` (kind document, options.memorized). Its item options: definitionId (a live report_definitions row
+   * of the pack's company; required on that section, else 400 PACK_UNKNOWN_DEFINITION {index}, also for a deleted, unknown or
+   * other-company id) and ownPeriod (keep the report's own dates); either on any other section is 400 VALIDATION_ERROR. GET,
+   * POST, PUT and duplicate replies: every item carries `missing` (true for a memorized-report item whose saved report was
+   * deleted since). PUT /reports/packs/:id takes expectedUpdatedAt and DELETE takes ?expectedUpdatedAt (optional; required in
+   * LAN mode, stale(updatedAt)): 409 STALE {updatedAt} when the pack changed since; PUT's check, update and item replace are one
+   * transaction and updatedAt moves on by at least 1 ms. Pack CRUD and the catalog serve a viewer with hidden accounts (U-33
+   * converted rows; saving an item naming a hidden account is 403 SENSITIVE_ACCOUNT; a stored item naming one is read with
+   * hiddenRefs: true and without options.accountId, and the pack can't be replaced, copied or deleted by that viewer, 403
+   * SENSITIVE_DEFINITION); runs, run PDFs, templates and letters stay refused. LAN: pack CRUD is a workstation route; runs, worker health and templates stay host-only. Templates leave
+   * memorized-report sections out. Tenant archives remap options.definitionId with the report_definitions ids. The engine's
+   * own pack runs draw a memorized builder report without period or compare columns (as the requester) and a standard one of
+   * the curated table set whose saved options are only basis, dates, collapsed or header (pack period and tag, the saved
+   * basis); any other is recorded in errorJson.failures as {reportId, message: "Made in
+   * ClientLedger only", label, skipped: true} whatever onError says.
+   */
+  'report-packs-memorized-v1',
 ];
