@@ -224,18 +224,29 @@ describe('closing-date password: set, change, clear', () => {
   it('only an owner (or super admin) sets the first password; short ones are refused', async () => {
     const short = await call('PUT', '/api/v1/company/closing-password', { newPassword: 'abc' });
     expect(short.status).toBe(400);
-    // The minimum is 8 characters (L1): 7 is refused, also as a first
-    // password given with a closing-date change.
-    const seven = await call('PUT', '/api/v1/company/closing-password', { newPassword: 'abcdefg' });
-    expect(seven.status).toBe(400);
-    expect(seven.json.error.code).toBe('VALIDATION_ERROR');
-    expect((await call('PUT', '/api/v1/company/settings', { lockDate: '2026-03-31', closingPassword: 'abcdefg' })).status).toBe(400);
+    // The minimum is 12 characters (closing-password-min-12): 11 is refused,
+    // also as a first password given with a closing-date change.
+    const eleven = await call('PUT', '/api/v1/company/closing-password', { newPassword: 'abcdefghijk' });
+    expect(eleven.status).toBe(400);
+    expect(eleven.json.error.code).toBe('VALIDATION_ERROR');
+    expect(eleven.json.error.message).toContain('at least 12 characters');
+    expect((await call('PUT', '/api/v1/company/settings', { lockDate: '2026-03-31', closingPassword: 'abcdefghijk' })).status).toBe(400);
     const accountant = await seedUser('accountant');
     const r = await call('PUT', '/api/v1/company/closing-password', { newPassword: PASSWORD }, accountant.token);
     expect(r.status).toBe(403);
     expect(['CLOSING_PASSWORD_OWNER_REQUIRED', 'PERMISSION_DENIED']).toContain(r.json.error.code);
     expect((await call('GET', '/api/v1/company/closing-password')).json.closingPasswordSet).toBe(false);
-    expect((await call('PUT', '/api/v1/company/closing-password', { newPassword: 'abcdefgh' })).json).toEqual({ closingPasswordSet: true });
+    expect((await call('PUT', '/api/v1/company/closing-password', { newPassword: 'abcdefghijkl' })).json).toEqual({ closingPasswordSet: true });
+  });
+
+  it('a password set before the 12-character minimum still unlocks; changing it needs 12', async () => {
+    const old = 'oldpass8';
+    await db.update(companies).set({ closingPasswordHash: await bcrypt.hash(old, 4) }).where(eq(companies.id, companyId));
+    const ok = await call('PUT', '/api/v1/company/settings', { lockDate: '2026-03-31', closingPassword: old });
+    expect(ok.status).toBe(200);
+    const short = await call('PUT', '/api/v1/company/closing-password', { currentPassword: old, newPassword: 'newpass-11c' });
+    expect(short.status).toBe(400);
+    expect((await call('PUT', '/api/v1/company/closing-password', { currentPassword: old, newPassword: 'newpass-12ch' })).status).toBe(200);
   });
 
   it('the service refuses a first password from a non-owner', async () => {
@@ -454,12 +465,12 @@ describe('owner reset of a forgotten closing-date password (Q-239)', () => {
   it('the owner replaces it with their sign-in password; the old one stops working', async () => {
     await giveOwnerSignInPassword();
     await setPassword();
-    const r = await call('POST', '/api/v1/company/closing-password/reset', { accountPassword: SIGN_IN, newPassword: 'fresh-pass' });
+    const r = await call('POST', '/api/v1/company/closing-password/reset', { accountPassword: SIGN_IN, newPassword: 'fresh-pass-12345' });
     expect(r.status).toBe(200);
     expect(r.json).toEqual({ closingPasswordSet: true });
 
     expect((await call('POST', '/api/v1/transactions', deposit('2026-05-01', '5.00', { closingPassword: PASSWORD }))).status).toBe(403);
-    expect((await call('POST', '/api/v1/transactions', deposit('2026-05-01', '5.00', { closingPassword: 'fresh-pass' }))).status).toBe(201);
+    expect((await call('POST', '/api/v1/transactions', deposit('2026-05-01', '5.00', { closingPassword: 'fresh-pass-12345' }))).status).toBe(201);
 
     const rows = await db.select().from(auditLog)
       .where(and(eq(auditLog.tenantId, tenantId), eq(auditLog.entityType, 'closing_password_reset')));
@@ -469,7 +480,7 @@ describe('owner reset of a forgotten closing-date password (Q-239)', () => {
     expect(after).toMatchObject({ closingDateProtected: true, method: 'account_password' });
     const [company] = await db.select({ hash: companies.closingPasswordHash }).from(companies).where(eq(companies.id, companyId));
     const audits = await auditText();
-    for (const secret of [SIGN_IN, 'fresh-pass', PASSWORD, company!.hash!]) expect(audits).not.toContain(secret);
+    for (const secret of [SIGN_IN, 'fresh-pass-12345', PASSWORD, company!.hash!]) expect(audits).not.toContain(secret);
   });
 
   it('newPassword null clears it', async () => {
