@@ -167,14 +167,13 @@ export async function getFiscalYearStart(tenantId: string, companyId: string | n
 //      Cr revenue 450 + Cr tax 50 in December. The amount is the cash
 //      plus the early-payment discount (c + D), never the write-off
 //      (Q-SPF3); the A/R reduction of rule 2 uses c + D + W. The costing
-//      walk's derived lines (COGS and inventory relief, Q-PR4a) scale by
-//      the settled amount c + D + W instead.
-//   3c/3d. Inventory on settlement (Q-PR4a, amends Q-SPF5): a credit memo
-//      applied to an invoice recognises the invoice's and the memo's
-//      derived lines on the application date, scaled by the applied
-//      amount; a $0 invoice or credit memo recognises them in full at its
-//      own date. So COGS and the stock relieved follow every settlement
-//      (cash, write-off, applied credit, $0) in proportion.
+//      walk's derived lines (COGS and inventory relief) are not scaled.
+//   3d. Inventory on the sale's date (U-335, cash-basis-cogs-on-sale-v1,
+//      owner 2026-12-10 "Match QuickBooks"; replaces Q-PR4a's rules 3c and
+//      3d): an invoice's or credit memo's derived lines in full at its own
+//      date, paid or not, as QuickBooks Desktop's cash basis keeps COGS.
+//      Revenue and tax still follow the payments. (A bill's or vendor
+//      credit's lines, derived ones included, still follow its payments.)
 //
 // AR applications come from payment_applications plus the legacy
 // single-invoice link (transactions.applied_to_invoice_id, used by
@@ -189,7 +188,7 @@ export async function getFiscalYearStart(tenantId: string, companyId: string | n
 
 // The costing walk's derived line roles (inventory-costing.service.ts
 // DERIVED_LINE_ROLES): COGS and the stock it takes off, recognised on cash
-// basis as the invoice or credit memo is settled by any means (Q-PR4a).
+// basis on the sale's (or credit memo's) own date (U-335).
 const CASH_DERIVED_ROLES = sql.raw(`'cogs', 'inventory_relief', 'cost_correction', 'cost_residual'`);
 
 /**
@@ -408,21 +407,6 @@ export function cashBasisLinesWith(
       WINDOW w AS (PARTITION BY rl.source_transaction_id ORDER BY dep.txn_date, dep.created_at, rl.id
                    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
     ),
-    cb_cm_run AS (
-      SELECT pa.id AS pa_id,
-        SUM(pa.amount::numeric) OVER wi AS inv_k, SUM(pa.amount::numeric) OVER wi - pa.amount::numeric AS inv_prev,
-        SUM(pa.amount::numeric) OVER wm AS cm_k, SUM(pa.amount::numeric) OVER wm - pa.amount::numeric AS cm_prev
-      FROM payment_applications pa
-      JOIN transactions cm ON cm.id = pa.payment_id AND cm.tenant_id = ${tenantId}
-        AND cm.txn_type = 'credit_memo' AND cm.status = 'posted' AND cm.basis <> 'accrual'
-      JOIN transactions inv ON inv.id = pa.invoice_id AND inv.tenant_id = ${tenantId} AND inv.status = 'posted'
-      WHERE pa.tenant_id = ${tenantId} AND pa.voided_at IS NULL
-        AND COALESCE(pa.applied_date, cm.txn_date) <= ${endDate}
-      WINDOW wi AS (PARTITION BY pa.invoice_id ORDER BY COALESCE(pa.applied_date, cm.txn_date), pa.created_at, pa.id
-                    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
-             wm AS (PARTITION BY pa.payment_id ORDER BY COALESCE(pa.applied_date, cm.txn_date), pa.created_at, pa.id
-                    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
-    ),
     cb_ap_run AS (
       SELECT app.id AS app_id,
         SUM(app.amount::numeric + app.discount_amount::numeric) OVER w AS p_k,
@@ -579,7 +563,9 @@ export function cashBasisLinesWith(
       WHERE pay.tenant_id = ${tenantId} AND pay.txn_type = 'customer_refund' AND pay.status = 'posted'
         AND pay.basis <> 'accrual'
         AND ${dateCondPay} AND ${companyPay} AND ${adjustingCond(adjusting, 'pay.is_adjusting')}
-        AND ma.detail_type IS DISTINCT FROM 'accounts_receivable'`)}
+        AND ma.detail_type IS DISTINCT FROM 'accounts_receivable'
+        -- U-335: the memo's costing lines stay on its own date (rule 3d).
+        AND (ml.line_role IS NULL OR ml.line_role NOT IN (${CASH_DERIVED_ROLES}))`)}
 
       UNION ALL
 
@@ -632,10 +618,11 @@ export function cashBasisLinesWith(
 
       -- Rule 3 (AR): scaled invoice distributions at the payment date (a
       -- credit applied later: at its date), by cash + discount (Q-SPF3).
-      -- Inventory (Q-PR4a, PR-4 S3): the derived costing lines (COGS and
-      -- the stock they take off) follow the settled amount, cash + discount
-      -- + write-off, so goods already gone never stay on the cash balance
-      -- sheet. Each derived pair balances on its own.
+      -- U-335 (cash-basis-cogs-on-sale-v1, owner 2026-12-10 "Match
+      -- QuickBooks"): the derived costing lines (COGS and the stock they take
+      -- off) are not spread; they stay on the sale's own date (rule 3d), as
+      -- QuickBooks Desktop's cash basis keeps them. Before: they followed the
+      -- settled amount (Q-PR4a, PR-4 S3).
       ${centAllocated(sql`
       SELECT il.account_id, il.tag_id,
         pay.id AS transaction_id, COALESCE(app.rec_date, pay.txn_date) AS txn_date, pay.txn_type, ${docNumberSql('pay')} AS txn_number, pay.memo,
@@ -645,8 +632,7 @@ export function cashBasisLinesWith(
         COALESCE(il.line_role IN (${CASH_DERIVED_ROLES}), false) AS grp,
         COALESCE(ia.system_tag = 'sales_tax_payable', false) AS is_tax,
         il.debit::numeric - il.credit::numeric AS net, il.debit::numeric >= il.credit::numeric AS side_debit,
-        CASE WHEN il.line_role IN (${CASH_DERIVED_ROLES}) THEN app.set_k ELSE app.cash_k END AS p_k,
-        CASE WHEN il.line_role IN (${CASH_DERIVED_ROLES}) THEN app.set_prev ELSE app.cash_prev END AS p_prev,
+        app.cash_k AS p_k, app.cash_prev AS p_prev,
         CASE WHEN inv.txn_type = 'journal_entry' THEN jb.ar ELSE inv.total::numeric END AS doc_total
       FROM cb_ar_run app
       JOIN transactions pay ON pay.id = app.payment_id AND pay.tenant_id = ${tenantId}
@@ -658,43 +644,17 @@ export function cashBasisLinesWith(
         AND il.is_void_reversal = false
       JOIN accounts ia ON ia.id = il.account_id AND ia.tenant_id = ${tenantId}
       WHERE ia.detail_type IS DISTINCT FROM 'accounts_receivable'
+        AND (il.line_role IS NULL OR il.line_role NOT IN (${CASH_DERIVED_ROLES}))
         AND NULLIF(CASE WHEN inv.txn_type = 'journal_entry' THEN jb.ar ELSE inv.total::numeric END, 0) IS NOT NULL`)}
 
       UNION ALL
 
-      -- Rule 3c (inventory on settlement, Q-PR4a, PR-4 S3): a credit memo
-      -- applied to an invoice settles both. On the application's date (the
-      -- memo's date when applied at save) the invoice's derived costing lines
-      -- scaled by applied / invoice total, and the memo's (the returned
-      -- units back in stock) scaled by applied / memo total. Income and tax
-      -- of either document stay off cash (no cash moved).
-      ${centAllocated(sql`
-      SELECT dl.account_id, dl.tag_id,
-        cm.id AS transaction_id, COALESCE(pa.applied_date, cm.txn_date) AS txn_date, cm.txn_type, ${docNumberSql('cm')} AS txn_number, cm.memo,
-        cm.contact_id AS txn_contact_id, dl.contact_id AS line_contact_id,
-        dl.description, dl.item_id, dl.line_order,
-        dl.id AS src_line_id, 'cm:' || pa.id::text || ':' || doc.id::text AS alloc_key,
-        true AS grp, false AS is_tax,
-        dl.debit::numeric - dl.credit::numeric AS net, dl.debit::numeric >= dl.credit::numeric AS side_debit,
-        CASE WHEN doc.id = inv.id THEN run.inv_k ELSE run.cm_k END AS p_k,
-        CASE WHEN doc.id = inv.id THEN run.inv_prev ELSE run.cm_prev END AS p_prev,
-        doc.total::numeric AS doc_total
-      FROM payment_applications pa
-      JOIN cb_cm_run run ON run.pa_id = pa.id
-      JOIN transactions cm ON cm.id = pa.payment_id AND cm.tenant_id = ${tenantId}
-        AND cm.txn_type = 'credit_memo' AND cm.status = 'posted' AND cm.basis <> 'accrual'
-        AND ${companyId ? sql`cm.company_id = ${companyId}` : sql`TRUE`} AND ${adjustingCond(adjusting, 'cm.is_adjusting')}
-      JOIN transactions inv ON inv.id = pa.invoice_id AND inv.tenant_id = ${tenantId} AND inv.status = 'posted'
-      JOIN transactions doc ON doc.tenant_id = ${tenantId} AND doc.id IN (inv.id, cm.id) AND NULLIF(doc.total::numeric, 0) IS NOT NULL
-      JOIN journal_lines dl ON dl.transaction_id = doc.id AND dl.tenant_id = ${tenantId}
-        AND dl.is_void_reversal = false AND dl.line_role IN (${CASH_DERIVED_ROLES})
-      WHERE pa.tenant_id = ${tenantId} AND pa.voided_at IS NULL
-        AND COALESCE(pa.applied_date, cm.txn_date) >= ${startDate ?? '0001-01-01'} AND COALESCE(pa.applied_date, cm.txn_date) <= ${endDate}`)}
-
-      UNION ALL
-
-      -- Rule 3d (Q-PR4a): a $0 invoice or credit memo is settled when it is
-      -- posted: its derived costing lines in full at its own date.
+      -- Rule 3d (U-335, cash-basis-cogs-on-sale-v1): an invoice's or credit
+      -- memo's derived costing lines (COGS and the stock it takes off or puts
+      -- back) in full at its own date, paid or not, as QuickBooks Desktop's
+      -- cash basis keeps them; each pair balances on its own. Revenue still
+      -- follows the payments (rule 3). Before: only a $0 document's, the rest
+      -- followed settlement, credit memo applications included (rule 3c, gone).
       SELECT zl.account_id, zl.tag_id,
         t.id AS transaction_id, t.txn_date, t.txn_type, ${docNumberSql('t')} AS txn_number, t.memo,
         t.contact_id AS txn_contact_id, zl.contact_id AS line_contact_id,
@@ -704,7 +664,7 @@ export function cashBasisLinesWith(
       JOIN journal_lines zl ON zl.transaction_id = t.id AND zl.tenant_id = ${tenantId}
         AND zl.is_void_reversal = false AND zl.line_role IN (${CASH_DERIVED_ROLES})
       WHERE t.tenant_id = ${tenantId} AND t.status = 'posted' AND t.basis <> 'accrual'
-        AND t.txn_type IN ('invoice', 'credit_memo') AND COALESCE(t.total::numeric, 0) = 0
+        AND t.txn_type IN ('invoice', 'credit_memo')
         AND ${dateCondT} AND ${companyT} AND ${adjustingCond(adjusting, 't.is_adjusting')}
 
       UNION ALL
