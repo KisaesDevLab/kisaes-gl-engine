@@ -2544,11 +2544,13 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * with the access rows as before. Never the keys: api_keys stays out, so no connection can act after a restore.
    * A transfer file (transfer: true) leaves all five out (manifest omitted), as it does AI chat history: the
    * accountant's company starts with AI connections off. Import (restore): an agent user (user_type 'agent') is
-   * never matched by email; it is created under its connection's new id (an address taken here becomes a new
-   * agent-<uuid>@agents.invalid), so a restore beside the company it came from gets connections of its own. In the
+   * never matched by email, and no existing agent is ever matched (a person row with an agent's address is
+   * ARCHIVE_CORRUPT); it is created under its connection's new id with a new agent-<uuid>@agents.invalid address, so a restore beside the company it came from gets connections of its own. In the
    * import transaction, after verification: accepted | applying -> interrupted (audit reason restore), a removal
-   * still pending finishes, every connection gets needsConfirm true (audit mcp_connection update reason restore),
-   * waiting / claimed / interrupted proposals get their step and payload SHA-256 computed again over their new ids,
+   * still pending finishes (revoking cleared), undoing -> undo_partial, every connection gets needsConfirm true (audit
+   * mcp_connection update reason restore), each waiting / claimed / interrupted proposal is rebuilt from its remapped
+   * steps with the propose validator (steps, classes, refIds, accountIds, payload SHA-256); one that does not rebuild
+   * to its stored payload is rejected (reason restore_mismatch; it stays interrupted when part of it is in the books),
    * and mcp_settings.generation rises. The desktop sees it as before: GET /mcp-connections rows needsConfirm true;
    * the agent gate answers 403 MCP_OFF {reason: unconfirmed}; an Admin confirms with POST /mcp-connections/{id}/confirm
    * (a new key, returned once). POST /mcp-actions/after-restore stays and is harmless after such an import. An
