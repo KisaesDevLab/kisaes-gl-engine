@@ -492,8 +492,10 @@ export function cashBasisLinesWith(
         AND t.basis <> 'accrual'  -- basis: exclude accrual-only entries from cash-basis reports
         AND ${dateCondT} AND ${companyT} AND ${adjustingCond(adjusting, 't.is_adjusting')}
         AND t.txn_type NOT IN ('invoice', 'bill', 'credit_memo', 'vendor_credit', 'bad_debt_recovery')
-        -- U-334: a journal entry settled by applications is spread over them (rule 3), not passed through.
-        AND NOT (t.txn_type = 'journal_entry' AND EXISTS (SELECT 1 FROM cb_je_settled s WHERE s.id = t.id))
+        -- U-334: a journal entry settled by applications is spread over them (rule 3), not passed through;
+        -- U-335: except its costing lines (an imported sale's COGS pair), which stay on its date as a sale's do.
+        AND NOT (t.txn_type = 'journal_entry' AND EXISTS (SELECT 1 FROM cb_je_settled s WHERE s.id = t.id)
+                 AND (jl.line_role IS NULL OR jl.line_role NOT IN (${CASH_DERIVED_ROLES})))
     ),
     cb_lines AS MATERIALIZED (
       -- U-155: MATERIALIZED, so the virtual ledger is built once per query.
