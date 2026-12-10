@@ -2537,6 +2537,14 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    */
   'imports-inventory-history-v1',
   /**
+   * U-333 (ClientLedger P35.1c E4; no migration): the cash-basis check can gate verify. POST /imports/batches (kind
+   * qbd_sdk only; else 400) takes options.cashBasisCheck true: the tie-out's cash_pl check (cash-basis profit and loss
+   * per account, fiscal year to each control date) is then required: a date with no cash_pl rows is not_supplied
+   * (TIEOUT_CONTROL_MISSING) and a difference is TIEOUT_NOT_ZERO on verify (409), as for the other required checks.
+   * With cutoffDate it stays not_comparable and information only. Without the option nothing changes (information).
+   */
+  'imports-cash-check-v1',
+  /**
    * ClientLedger P37 security M4 (no migration, no route or response change). An agent principal (an AI / MCP
    * connection, users.user_type 'agent', authenticated by its API key) never holds `sensitive_accounts` (or any other
    * elevated right) from its role or a permission template: not as a bookkeeper with no permission row, not as an

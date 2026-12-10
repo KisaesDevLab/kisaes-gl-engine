@@ -53,7 +53,8 @@
  *   information (never gating): txn_count (per source type and date), cash_pl
  *   (cash-basis profit and loss per account for the fiscal year to each date,
  *   income credit − debit, expenses debit − credit; not_comparable on a
- *   batch with a cutoff), and `info`.
+ *   batch with a cutoff; required on a batch with options.cashBasisCheck and
+ *   no cutoff, U-333), and `info`.
  *
  * Status per check and date: match | differs | not_supplied. not_supplied:
  * the package has no row of the check's control kind on that date while the
@@ -380,7 +381,8 @@ interface Group { entityKind: TieoutV2EntityKind | null; entityId: string | null
 class CheckBuilder {
   readonly dates: TieoutV2Date[] = [];
   readonly diffs: TieoutV2Difference[] = [];
-  constructor(readonly check: TieoutV2CheckName) {}
+  /** required: overrides the check's default (U-333: cash_pl on a batch with options.cashBasisCheck). */
+  constructor(readonly check: TieoutV2CheckName, private readonly requiredOverride?: boolean) {}
 
   /**
    * Compares the source and books sides of one date, keyed by group. supplied: the package has rows of the kind on
@@ -433,7 +435,7 @@ class CheckBuilder {
   }
 
   build(): TieoutV2Check {
-    const required = !INFORMATIONAL.has(this.check);
+    const required = this.requiredOverride ?? !INFORMATIONAL.has(this.check);
     const status: TieoutV2Status = this.dates.some((d) => d.status === 'not_supplied') ? 'not_supplied'
       : this.dates.some((d) => d.status === 'differs') ? 'differs'
         : this.dates.length > 0 && this.dates.every((d) => d.status === 'not_comparable') ? 'not_comparable' : 'match';
@@ -1120,7 +1122,9 @@ async function computeIn(b: BatchRow, sessions: SessionRow[]): Promise<TieoutV2>
     checks.push(cb.build());
   }
   {
-    const cb = new CheckBuilder('cash_pl');
+    // U-333 (imports-cash-check-v1): options.cashBasisCheck makes it required (never with a cutoff: not comparable).
+    const cashRequired = ((b.options as { cashBasisCheck?: boolean } | null) ?? {}).cashBasisCheck === true && !cutoff;
+    const cb = new CheckBuilder('cash_pl', cashRequired ? true : undefined);
     for (const d of dates) {
       const rows = at('cash_pl', d.asOf);
       // imports-cutoff-v1: the carried documents post at their own (earlier) dates against Opening Balance Equity, so
@@ -1129,7 +1133,9 @@ async function computeIn(b: BatchRow, sessions: SessionRow[]): Promise<TieoutV2>
         cb.push({ asOf: d.asOf, status: 'not_comparable', sourceRows: rows.length, sourceTotalExact: null, booksTotalExact: null, differenceCount: 0 });
         continue;
       }
-      if (rows.length === 0) {
+      // Information: a date without rows is not supplied. Required (U-333): as the other required checks, a date where
+      // the books have no cash-basis income or expense either is a match.
+      if (rows.length === 0 && !cashRequired) {
         cb.push({ asOf: d.asOf, status: 'not_supplied', sourceRows: 0, sourceTotalExact: null, booksTotalExact: null, differenceCount: 0 });
         continue;
       }
