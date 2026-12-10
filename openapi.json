@@ -80952,7 +80952,7 @@
         "x-lan": "workstation"
       },
       "post": {
-        "description": "Items: {reportId, options}. A `memorized-report` item names a saved report of the company in options.definitionId (required; a deleted, unknown or other-company id is 400 PACK_UNKNOWN_DEFINITION {index}) and may set options.ownPeriod (keep the report's own dates; default the pack's period). definitionId or ownPeriod on any other item is 400 VALIDATION_ERROR. An item naming an account hidden from the viewer is 403 SENSITIVE_ACCOUNT. The reply is the pack with items[]; every item carries `missing` (true for a memorized-report item whose saved report was deleted; such a section is skipped when the pack is made until it is replaced or removed).",
+        "description": "Items: {reportId, options}. A `memorized-report` item names a saved report of the company in options.definitionId (required; a deleted, unknown or other-company id is 400 PACK_UNKNOWN_DEFINITION {index}) and may set options.ownPeriod (keep the report's own dates; default the pack's period). definitionId or ownPeriod on any other item is 400 VALIDATION_ERROR. An item naming an account hidden from the viewer is 403 SENSITIVE_ACCOUNT; a pack whose stored items name one can't be replaced, copied or deleted by that viewer (403 SENSITIVE_DEFINITION). The reply is the pack with items[]; every item carries `missing` (true for a memorized-report item whose saved report was deleted; such a section is skipped when the pack is made until it is replaced or removed). An item naming an account hidden from the viewer is returned without options.accountId and with hiddenRefs: true.",
         "operationId": "post_api_v1_reports_packs",
         "requestBody": {
           "content": {
@@ -81359,7 +81359,7 @@
         "x-stale": "stale(updatedAt)"
       },
       "get": {
-        "description": "The reply is the pack with items[]; every item carries `missing` (true for a memorized-report item whose saved report was deleted; such a section is skipped when the pack is made until it is replaced or removed).",
+        "description": "The reply is the pack with items[]; every item carries `missing` (true for a memorized-report item whose saved report was deleted; such a section is skipped when the pack is made until it is replaced or removed). An item naming an account hidden from the viewer is returned without options.accountId and with hiddenRefs: true.",
         "operationId": "get_api_v1_reports_packs_by_id",
         "parameters": [
           {
@@ -81391,7 +81391,7 @@
         "x-lan": "workstation"
       },
       "put": {
-        "description": "expectedUpdatedAt (optional; required in desktop LAN mode): when sent and the pack changed since, 409 STALE {updatedAt} and nothing changes. The check, the update and the item replace are one transaction; updatedAt moves on by at least a millisecond. Items: {reportId, options}. A `memorized-report` item names a saved report of the company in options.definitionId (required; a deleted, unknown or other-company id is 400 PACK_UNKNOWN_DEFINITION {index}) and may set options.ownPeriod (keep the report's own dates; default the pack's period). definitionId or ownPeriod on any other item is 400 VALIDATION_ERROR. An item naming an account hidden from the viewer is 403 SENSITIVE_ACCOUNT. The reply is the pack with items[]; every item carries `missing` (true for a memorized-report item whose saved report was deleted; such a section is skipped when the pack is made until it is replaced or removed).",
+        "description": "expectedUpdatedAt (optional; required in desktop LAN mode): when sent and the pack changed since, 409 STALE {updatedAt} and nothing changes. The check, the update and the item replace are one transaction; updatedAt moves on by at least a millisecond. Items: {reportId, options}. A `memorized-report` item names a saved report of the company in options.definitionId (required; a deleted, unknown or other-company id is 400 PACK_UNKNOWN_DEFINITION {index}) and may set options.ownPeriod (keep the report's own dates; default the pack's period). definitionId or ownPeriod on any other item is 400 VALIDATION_ERROR. An item naming an account hidden from the viewer is 403 SENSITIVE_ACCOUNT; a pack whose stored items name one can't be replaced, copied or deleted by that viewer (403 SENSITIVE_DEFINITION). The reply is the pack with items[]; every item carries `missing` (true for a memorized-report item whose saved report was deleted; such a section is skipped when the pack is made until it is replaced or removed). An item naming an account hidden from the viewer is returned without options.accountId and with hiddenRefs: true.",
         "operationId": "put_api_v1_reports_packs_by_id",
         "parameters": [
           {

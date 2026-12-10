@@ -149,7 +149,24 @@ describe('report-packs-memorized-v1', () => {
       name: 'Renamed', items: [{ reportId: 'transaction-report', options: { accountId: h.acct.wages } }],
     });
     expect(owner.status).toBe(200);
-    expect((await h.call('bk', 'DELETE', `${PACKS}/${id}`)).status).toBe(204);
+    // The bookkeeper never sees the hidden account's id, and can't change, copy or delete that pack.
+    const read = await h.call('bk', 'GET', `${PACKS}/${id}`);
+    expect(read.status).toBe(200);
+    expect(read.text).not.toContain(h.acct.wages);
+    expect(read.json.items[0]).toMatchObject({ reportId: 'transaction-report', hiddenRefs: true, optionsJson: {} });
+    expect((await h.call('owner', 'GET', `${PACKS}/${id}`)).json.items[0].optionsJson).toEqual({ accountId: h.acct.wages });
+    for (const [method, path, body] of [
+      ['PUT', `${PACKS}/${id}`, { name: 'Dropped', items: [{ reportId: 'transaction-report', options: {} }] }],
+      ['POST', `${PACKS}/${id}/duplicate`, undefined],
+      ['DELETE', `${PACKS}/${id}`, undefined],
+    ] as const) {
+      const r = await h.call('bk', method, path, body);
+      expect(r.status, `${method} ${path}`).toBe(403);
+      expect(r.json.error.code).toBe('SENSITIVE_DEFINITION');
+      expect(r.text).not.toContain(h.acct.wages);
+    }
+    expect((await h.call('owner', 'GET', `${PACKS}/${id}`)).json.items[0].optionsJson).toEqual({ accountId: h.acct.wages });
+    expect((await h.call('owner', 'DELETE', `${PACKS}/${id}`)).status).toBe(204);
   });
 
   it('templates leave memorized sections out', async () => {

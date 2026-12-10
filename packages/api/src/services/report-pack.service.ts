@@ -111,7 +111,7 @@ type PackRunRow = typeof reportPackRuns.$inferSelect;
  * item whose saved report was deleted (or never belonged to the pack's company);
  * false on every other item.
  */
-export type PackItemView = PackItemRow & { missing: boolean };
+export type PackItemView = PackItemRow & { missing: boolean; hiddenRefs?: true };
 type Exec = typeof db | Tx;
 
 /** Validate + normalize incoming pack items (membership, options, cap). */
@@ -175,6 +175,19 @@ async function assertItemRefs(
   }
 }
 
+/** 403 for a change to a pack that names an account hidden from the viewer (U-33, as saved reports: Q-309). */
+function sensitivePack(): AppError {
+  return AppError.forbidden('This pack uses an account hidden for your role, so you can\'t change it.', 'SENSITIVE_DEFINITION');
+}
+
+/** Refuses a change (replace, delete, duplicate) to a pack whose stored items name an account hidden from the viewer. */
+async function assertNoHiddenItemRefs(items: ReadonlyArray<{ optionsJson: unknown }>): Promise<void> {
+  const named = items.map((it) => (it.optionsJson as ReportPackItemOptions | null)?.accountId).filter((x): x is string => !!x);
+  if (named.length === 0) return;
+  const hidden = new Set(await hiddenAccountIds());
+  if (named.some((a) => hidden.has(a.toLowerCase()))) throw sensitivePack();
+}
+
 /** Mark memorized-report items whose saved report is gone (`missing`). */
 async function withMissing(exec: Exec, tenantId: string, companyId: string, items: PackItemRow[]): Promise<PackItemView[]> {
   const ids = items
@@ -182,11 +195,24 @@ async function withMissing(exec: Exec, tenantId: string, companyId: string, item
     .map((it) => (it.optionsJson as ReportPackItemOptions | null)?.definitionId)
     .filter((x): x is string => typeof x === 'string');
   const live = await liveDefinitionIds(exec, tenantId, companyId, ids);
+  // U-33: an account hidden from the viewer is never named in a reply; the item says hiddenRefs instead (and the
+  // pack can't be changed by that viewer, assertNoHiddenItemRefs). Empty outside a request (the generator, jobs).
+  const hidden = new Set(await hiddenAccountIds());
   return items.map((it) => {
-    if (it.reportId !== MEMORIZED_REPORT_ID) return { ...it, missing: false };
-    const id = (it.optionsJson as ReportPackItemOptions | null)?.definitionId;
-    return { ...it, missing: !(typeof id === 'string' && live.has(id.toLowerCase())) };
+    const options = (it.optionsJson ?? {}) as ReportPackItemOptions;
+    const hiddenAccount = !!options.accountId && hidden.has(options.accountId.toLowerCase());
+    const view: PackItemView = hiddenAccount
+      ? { ...it, optionsJson: Object.fromEntries(Object.entries(options).filter(([k]) => k !== 'accountId')), missing: false, hiddenRefs: true }
+      : { ...it, missing: false };
+    if (it.reportId !== MEMORIZED_REPORT_ID) return view;
+    const id = options.definitionId;
+    return { ...view, missing: !(typeof id === 'string' && live.has(id.toLowerCase())) };
   });
+}
+
+/** The pack's stored items, unredacted (internal: copies and checks). */
+async function storedItems(exec: Exec, packId: string): Promise<PackItemRow[]> {
+  return exec.select().from(reportPackItems).where(eq(reportPackItems.packId, packId)).orderBy(asc(reportPackItems.sortOrder));
 }
 
 /** 409 STALE when `expected` is sent and is not the pack's `updatedAt`. */
@@ -329,6 +355,7 @@ export async function updatePack(
   await db.transaction(async (tx) => {
     const before = await lockPackOrThrow(tx, tenantId, id);
     assertNotStale(before, input.expectedUpdatedAt);
+    await assertNoHiddenItemRefs(await storedItems(tx, id));
     await assertItemRefs(tx, tenantId, before.companyId, items);
     const [updated] = await tx.update(reportPacks)
       .set({ ...packValues(before.companyId, input), updatedAt: NEXT_UPDATED_AT as unknown as Date })
@@ -347,6 +374,7 @@ export async function softDeletePack(tenantId: string, id: string, userId: strin
   await db.transaction(async (tx) => {
     const before = await lockPackOrThrow(tx, tenantId, id);
     assertNotStale(before, expectedUpdatedAt);
+    await assertNoHiddenItemRefs(await storedItems(tx, id));
     await tx.update(reportPacks)
       .set({ deletedAt: new Date() })
       .where(and(eq(reportPacks.id, id), eq(reportPacks.tenantId, tenantId)));
@@ -359,7 +387,8 @@ export async function duplicatePack(
   id: string,
   userId: string,
 ): Promise<PackRow & { items: PackItemView[] }> {
-  const source = await getPack(tenantId, id);
+  const source = { ...(await loadPackOrThrow(tenantId, id)), items: await storedItems(db, id) };
+  await assertNoHiddenItemRefs(source.items);
   const [pack] = await db.insert(reportPacks).values({
     tenantId,
     createdBy: userId,

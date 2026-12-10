@@ -10,9 +10,10 @@
 // This renderer (MyBooks Online, generic and limited) draws:
 //   - builder reports without period or compare columns, with the pack's
 //     period (or as-of date), through the Report Builder run; and
-//   - standard reports whose key names one of the curated table reports below,
-//     with the pack's period, basis and tag, through the same table path as a
-//     plain pack section.
+//   - standard reports whose key names one of the curated table reports below
+//     and whose saved options are only basis, dates, collapsed or header, with
+//     the pack's period (and the saved basis), through the same table path as
+//     a plain pack section.
 // Any other memorized report (its own period, period or compare columns, a
 // standard report outside the set) is recorded as a skipped section with
 // "Made in ClientLedger only" (PackSectionSkipped), whatever the pack's
@@ -49,9 +50,27 @@ export const ONLINE_STANDARD_REPORT_IDS: readonly string[] = [
   'ar-aging-summary', 'ap-aging-summary', 'expense-by-category', 'transaction-list',
 ];
 
+/**
+ * Saved options of a standard report this renderer can honour: `basis` is
+ * applied; `dates` is replaced by the pack's period (ownPeriod is
+ * ClientLedger only); `collapsed` and `header` only change the screen. Any
+ * other option with a value (filters, columns, extras, tag split, budget …)
+ * changes the figures, so such a report is ClientLedger only rather than
+ * drawn without it.
+ */
+const STANDARD_OPTIONS_HONOURED = new Set(['basis', 'dates', 'collapsed', 'header']);
+
+/** null, false, '', [], {}, 'total' (a single-column report), or an object of such. */
+function neutral(v: unknown): boolean {
+  if (v === null || v === undefined || v === false || v === '' || v === 'total') return true;
+  if (Array.isArray(v)) return v.length === 0;
+  if (typeof v === 'object') return Object.values(v as Record<string, unknown>).every(neutral);
+  return false;
+}
+
 export type MemorizedPlan =
   | { action: 'missing' }
-  | { action: 'standard'; reportId: string }
+  | { action: 'standard'; reportId: string; basis?: 'accrual' | 'cash' }
   | { action: 'builder'; mode: 'range' | 'asOf' }
   | { action: 'client-only' };
 
@@ -73,7 +92,11 @@ export function planMemorizedSection(def: MemorizedDefinition | null, options: R
   if (def.kind === 'standard') {
     const key = typeof json['reportKey'] === 'string' ? json['reportKey'] : '';
     const slug = key.replace(/_/g, '-');
-    return ONLINE_STANDARD_REPORT_IDS.includes(slug) ? { action: 'standard', reportId: slug } : { action: 'client-only' };
+    if (!ONLINE_STANDARD_REPORT_IDS.includes(slug)) return { action: 'client-only' };
+    const saved = (json['options'] ?? {}) as Record<string, unknown>;
+    if (Object.entries(saved).some(([k, v]) => !STANDARD_OPTIONS_HONOURED.has(k) && !neutral(v))) return { action: 'client-only' };
+    const basis = saved['basis'] === 'cash' || saved['basis'] === 'accrual' ? saved['basis'] : undefined;
+    return basis ? { action: 'standard', reportId: slug, basis } : { action: 'standard', reportId: slug };
   }
   if (def.kind === 'builder') {
     const columns = (json['columns'] ?? {}) as { periods?: unknown; compare?: unknown[] };
@@ -101,15 +124,22 @@ export function fiscalYearStartsFor(from: string, to: string, fyMonth: number): 
 const SKIP_ROW_KINDS = new Set(['more', 'page_break']);
 const BOLD_ROW_KINDS = new Set(['header', 'subtotal', 'total', 'formula']);
 
-/** A Report Builder run as an HTML table: captions indented by level, cells as the engine's exact strings. */
+/** The columns a summary run fills: detail-field columns are null on every row unless detail rows are shown. */
+export function filledColumns(result: Pick<RunResult, 'columns' | 'rows'>): number[] {
+  const rows = result.rows.filter((r) => !SKIP_ROW_KINDS.has(r.kind));
+  return result.columns.map((_, i) => i).filter((i) => rows.some((r) => r.cells[i] !== null && r.cells[i] !== undefined && r.cells[i] !== ''));
+}
+
+/** A Report Builder run as an HTML table: captions indented by level, cells as the engine's exact strings; empty columns left out. */
 export function builderTableHtml(result: Pick<RunResult, 'columns' | 'rows' | 'meta'>): string {
-  const head = `<tr><th></th>${result.columns.map((c) => `<th style="text-align:right">${escapeHtml(c.caption)}</th>`).join('')}</tr>`;
+  const shown = filledColumns(result);
+  const head = `<tr><th></th>${shown.map((i) => `<th style="text-align:right">${escapeHtml(result.columns[i]!.caption)}</th>`).join('')}</tr>`;
   const body = result.rows
     .filter((r) => !SKIP_ROW_KINDS.has(r.kind))
     .map((r) => {
       const weight = BOLD_ROW_KINDS.has(r.kind) ? 'font-weight:600;' : '';
       const caption = r.kind === 'denied' ? `<em>${escapeHtml(r.caption)}</em>` : escapeHtml(r.caption);
-      const cells = result.columns.map((_, i) => `<td style="text-align:right;font-variant-numeric:tabular-nums">${escapeHtml(r.cells[i] ?? '')}</td>`).join('');
+      const cells = shown.map((i) => `<td style="text-align:right;font-variant-numeric:tabular-nums">${escapeHtml(r.cells[i] ?? '')}</td>`).join('');
       return `<tr style="${weight}"><td style="padding-left:${8 + r.level * 14}px">${caption}</td>${cells}</tr>`;
     })
     .join('');
@@ -163,7 +193,7 @@ export async function renderMemorizedReportSection(input: MemorizedSectionInput)
     const renderer = REPORT_PACK_RENDERERS[plan.reportId]!;
     const params = resolveReportDates(reportDef, { start: input.rangeStart, end: input.rangeEnd }, input.asOfDate);
     const data = await renderer(input.tenantId, input.companyId, params, {
-      basis: input.options.basis ?? input.defaultBasis,
+      basis: input.options.basis ?? plan.basis ?? input.defaultBasis,
       tagId: input.options.tagId ?? input.defaultTagId,
       groupBy: null,
       showPct: false,
@@ -206,5 +236,5 @@ export async function renderMemorizedReportSection(input: MemorizedSectionInput)
   const html = buildReportPackSectionHtml({
     title: label, companyName: input.companyName, dateLabel, tableHtml: builderTableHtml(result), footer: '',
   });
-  return { bytes: await input.renderHtml(html, result.columns.length > 6), label };
+  return { bytes: await input.renderHtml(html, filledColumns(result).length > 6), label };
 }

@@ -142,9 +142,11 @@ const packUpdateSchema = packBodySchema.extend({
 const PACK_ITEM_DOC = 'Items: {reportId, options}. A `memorized-report` item names a saved report of the company in '
   + 'options.definitionId (required; a deleted, unknown or other-company id is 400 PACK_UNKNOWN_DEFINITION {index}) and may set '
   + 'options.ownPeriod (keep the report\'s own dates; default the pack\'s period). definitionId or ownPeriod on any other item '
-  + 'is 400 VALIDATION_ERROR. An item naming an account hidden from the viewer is 403 SENSITIVE_ACCOUNT. ';
+  + 'is 400 VALIDATION_ERROR. An item naming an account hidden from the viewer is 403 SENSITIVE_ACCOUNT; a pack whose stored items '
+  + 'name one can\'t be replaced, copied or deleted by that viewer (403 SENSITIVE_DEFINITION). ';
 const PACK_REPLY_DOC = 'The reply is the pack with items[]; every item carries `missing` (true for a memorized-report item '
-  + 'whose saved report was deleted; such a section is skipped when the pack is made until it is replaced or removed).';
+  + 'whose saved report was deleted; such a section is skipped when the pack is made until it is replaced or removed). An item '
+  + 'naming an account hidden from the viewer is returned without options.accountId and with hiddenRefs: true.';
 
 const runBodySchema = z.object({
   rangeStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),

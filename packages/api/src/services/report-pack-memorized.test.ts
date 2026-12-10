@@ -59,6 +59,25 @@ describe('planMemorizedSection (pure)', () => {
     expect(planMemorizedSection(std('profit_loss'), { ownPeriod: true })).toEqual({ action: 'client-only' });
   });
 
+  it('standard: drawn only when its saved options are basis, dates, collapsed, header or empty', () => {
+    const withOptions = (options: Record<string, unknown>) => ({ name: 'S', kind: 'standard', definitionJson: { schemaVersion: 1, kind: 'standard', reportKey: 'profit_loss', options } });
+    const plain = {
+      dates: { preset: 'last_month' }, basis: 'cash', columns: 'total', extras: [], filters: { accountIds: [], contactIds: [] },
+      tagSplit: null, budgetId: null, collapsed: [['income']], header: { title: 'For the bank', hideLogo: false },
+    };
+    expect(planMemorizedSection(withOptions(plain), {})).toEqual({ action: 'standard', reportId: 'profit-loss', basis: 'cash' });
+    for (const changed of [
+      { filters: { accountIds: ['7d1c3a52-1f4e-4c8a-9d1b-6a2f0e9b4c11'] } },
+      { filters: { amount: { min: '100.00' } } },
+      { extras: ['ytd'] },
+      { columns: 'month' },
+      { tagSplit: { tagGroupId: '7d1c3a52-1f4e-4c8a-9d1b-6a2f0e9b4c11' } },
+      { budgetId: 'b' },
+    ]) {
+      expect(planMemorizedSection(withOptions({ ...plain, ...changed }), {}), JSON.stringify(changed)).toEqual({ action: 'client-only' });
+    }
+  });
+
   it('builder: drawn without period or compare columns, else ClientLedger only', () => {
     expect(planMemorizedSection(builder(starter('profit_loss') as never), {})).toEqual({ action: 'builder', mode: 'range' });
     expect(planMemorizedSection(builder(starter('balance_sheet') as never), {})).toEqual({ action: 'builder', mode: 'asOf' });
@@ -77,11 +96,11 @@ describe('planMemorizedSection (pure)', () => {
 
   it('builderTableHtml keeps the engine strings exactly and escapes captions', () => {
     const html = builderTableHtml({
-      columns: [{ key: 'a', caption: 'Total', kind: 'amount' }],
+      columns: [{ key: 'memo', caption: 'Memo', kind: 'field' }, { key: 'a', caption: 'Total', kind: 'amount' }],
       rows: [
-        { kind: 'line', nodeId: 'n', level: 1, path: [], caption: 'Rent <office>', cells: ['1234.50'], expandable: false, expanded: false },
-        { kind: 'more', nodeId: 'n', level: 1, path: [], caption: 'more', cells: [null], expandable: false, expanded: false },
-        { kind: 'total', nodeId: 'n', level: 0, path: [], caption: 'Total', cells: ['-0.10'], expandable: false, expanded: false },
+        { kind: 'line', nodeId: 'n', level: 1, path: [], caption: 'Rent <office>', cells: [null, '1234.50'], expandable: false, expanded: false },
+        { kind: 'more', nodeId: 'n', level: 1, path: [], caption: 'more', cells: ['x', null], expandable: false, expanded: false },
+        { kind: 'total', nodeId: 'n', level: 0, path: [], caption: 'Total', cells: [null, '-0.10'], expandable: false, expanded: false },
       ],
       meta: { basis: 'accrual', dates: null, notes: [], truncated: true, hiddenNotice: null, denied: [] },
     });
@@ -90,6 +109,8 @@ describe('planMemorizedSection (pure)', () => {
     expect(html).toContain('Rent &lt;office&gt;');
     expect(html).not.toContain('>more<');
     expect(html).toContain('cut at the row limit');
+    // The detail-field column is null on every shown row: left out.
+    expect(html).not.toContain('Memo');
   });
 });
 
