@@ -100,6 +100,17 @@ export function sessionSecretFingerprint(): string {
 }
 
 /**
+ * False only for a row stamped under another secret; a row from before
+ * migration 0304 (NULL) passes. Compared in constant time.
+ */
+function sessionFromCurrentSecret(secretFp: string | null | undefined): boolean {
+  if (secretFp == null) return true;
+  const a = Buffer.from(secretFp, 'utf8');
+  const b = Buffer.from(sessionSecretFingerprint(), 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+/**
  * Mint a fresh access+refresh pair for an already-authenticated user and
  * persist the refresh-token session, enforcing MAX_SESSIONS_PER_USER.
  *
@@ -722,7 +733,10 @@ export async function switchTenant(
   // chain still ends this one; without a prior session it starts a chain.
   let switchChainId: string = crypto.randomUUID();
   if (priorRefreshToken) {
-    const prior = await db.query.sessions.findFirst({ where: eq(sessions.refreshTokenHash, hashToken(priorRefreshToken)) });
+    const found = await db.query.sessions.findFirst({ where: eq(sessions.refreshTokenHash, hashToken(priorRefreshToken)) });
+    // A prior row from another signing secret counts as absent (its chain and
+    // auth time are not carried on); it is still deleted below.
+    const prior = found && sessionFromCurrentSecret(found.secretFp) ? found : undefined;
     const fromPrior = prior?.authTime ?? prior?.createdAt ?? null;
     if (fromPrior) candidates.push(fromPrior);
     if (prior) {
@@ -853,7 +867,7 @@ async function refreshWithin(exec: DbOrTx, refreshToken: string): Promise<AuthTo
   // (desktop: before a full restore moved the secret on) does not refresh.
   // A row from before migration 0304 has no fingerprint: it refreshes, and
   // the rotated row below records the current one.
-  if (session.secretFp != null && session.secretFp !== sessionSecretFingerprint()) {
+  if (!sessionFromCurrentSecret(session.secretFp)) {
     return AppError.unauthorized('Session was issued under an earlier signing secret', 'SESSION_SECRET_CHANGED');
   }
 

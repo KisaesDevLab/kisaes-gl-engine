@@ -396,12 +396,13 @@ export async function runDesktopPreflight(): Promise<DesktopPreflightResult> {
   }
   try {
     await revokeSessionsOnStart();
-  } catch (err) {
-    // Never serve with the sessions the restore brought back.
+  } catch {
+    // Never serve with the sessions the restore brought back. A fixed
+    // message: the database's own error text stays out of the fatal line.
     return {
       status: 'blocked',
       code: 'SESSIONS_REVOKE_FAILED',
-      details: `cannot end the stored sessions: ${(err as Error).message}`,
+      details: 'cannot end the stored sessions (CL_REVOKE_SESSIONS_ON_START)',
     };
   }
   console.log('[preflight] desktop preflight ok');

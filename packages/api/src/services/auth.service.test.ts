@@ -380,6 +380,20 @@ describe('Auth Service', () => {
       const switched = await authService.switchTenant(reg.user.id, tenantB!.id, reg.tokens.refreshToken);
       expect((await rowFor(switched.refreshToken))?.secretFp).toBe(authService.sessionSecretFingerprint());
     });
+
+    it('a tenant switch treats a prior session from another secret as absent', async () => {
+      const reg = await register();
+      const h = crypto.createHash('sha256').update(reg.tokens.refreshToken).digest('hex');
+      await db.update(sessions).set({ secretFp: 'f'.repeat(64) }).where(eq(sessions.refreshTokenHash, h));
+      const priorChain = (await rowFor(reg.tokens.refreshToken))!.chainId;
+      const [tenantB] = await db.insert(tenants).values({ name: 'Tenant B', slug: 'tenant-b-' + Date.now() }).returning();
+      await db.insert(userTenantAccess).values({ userId: reg.user.id, tenantId: tenantB!.id, role: 'bookkeeper', isActive: true });
+      const switched = await authService.switchTenant(reg.user.id, tenantB!.id, reg.tokens.refreshToken);
+      const row = await rowFor(switched.refreshToken);
+      expect(row?.chainId).not.toBe(priorChain);
+      expect(row?.secretFp).toBe(authService.sessionSecretFingerprint());
+      expect(await rowFor(reg.tokens.refreshToken)).toBeUndefined();
+    });
   });
 
   describe('logout', () => {

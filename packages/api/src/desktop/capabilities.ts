@@ -2572,7 +2572,9 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * mode. That also ends rows a backup from an engine without this capability holds (no fingerprint), which would
    * otherwise refresh until they expire (7 days). Without the option a stale row still shows in GET /desktop/sessions
    * and counts toward MAX_SESSIONS_PER_USER until it is used or expires. With an unchanged
-   * secret (the server) nothing changes. API keys (agent keys) and MCP OAuth tokens are not sessions: unchanged.
+   * secret (the server) nothing changes; a server operator who rotates JWT_SECRET now signs everyone out at their
+   * next refresh (before, only access tokens were refused). Switch-tenant treats a prior refresh token from another
+   * secret as absent (its chain and auth time are not carried on; the row is still deleted). API keys (agent keys) and MCP OAuth tokens are not sessions: unchanged.
    */
   'session-secret-generation-v1',
 ];
