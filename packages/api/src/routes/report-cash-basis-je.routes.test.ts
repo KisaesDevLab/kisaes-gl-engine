@@ -63,7 +63,10 @@ function lists(): Row[] {
     acc('A-FEE', 'JE Fee Income', 'revenue'),
     acc('A-PLAIN', 'JE Plain Income', 'revenue'),
     acc('A-RENT', 'JE Rent', 'expense'),
-    ...['C7', 'C8'].map((id) => ({ kind: 'contact', sourceType: 'Customer', sourceId: id, contactType: 'customer', displayName: `JE ${id}`, taxAgency: false, active: true })),
+    acc('A-SALE', 'JE Sale Income', 'revenue'),
+    acc('A-COGS', 'JE COGS', 'cogs'),
+    acc('A-STOCK', 'JE Stock', 'asset'),
+    ...['C7', 'C8', 'C9'].map((id) => ({ kind: 'contact', sourceType: 'Customer', sourceId: id, contactType: 'customer', displayName: `JE ${id}`, taxAgency: false, active: true })),
     { kind: 'contact', sourceType: 'Vendor', sourceId: 'V1', contactType: 'vendor', displayName: 'JE Landlord', taxAgency: false, active: true },
   ];
 }
@@ -83,6 +86,11 @@ function txns(): Row[] {
     // The A/P mirror: rent owed by a journal entry, paid by a bill payment in the next year.
     txn('JEP', 'journal_entry', 'GeneralJournal', '2024-12-20', { number: 'JP', lines: [ln('A-RENT', '60.00'), ln('A-AP', '-60.00', { contactRef: 'V1' })] }),
     txn('BPP', 'bill_payment', 'BillPaymentCheck', '2025-01-20', { contactRef: 'V1', lines: [ln('A-AP', '60.00'), ln('A-CHK', '-60.00')] }),
+    // U-335: a sale that fell back to a journal entry, with QuickBooks' COGS pair, paid the next year: the income on the
+    // payment, the COGS on the entry's date (as a sale's), once.
+    txn('JES', 'journal_entry', 'GeneralJournal', '2024-12-05', { number: 'JS', lines: [ln('A-AR', '100.00', { contactRef: 'C9' }),
+      ln('A-SALE', '-100.00'), ln('A-COGS', '40.00', { lineRole: 'cogs' }), ln('A-STOCK', '-40.00', { lineRole: 'inventory_relief' })] }),
+    pay('PAYS', 'C9', '2025-02-10', '100.00'),
   ];
 }
 
@@ -90,6 +98,7 @@ const links: Row[] = [
   { kind: 'ar', fromRef: 'PAY7', toRef: 'JE7', amount: '90.00', date: '2025-01-10' },
   { kind: 'ar', fromRef: 'PAY8', toRef: 'JE8', amount: '40.00', date: '2025-02-01' },
   { kind: 'ap', fromRef: 'BPP', toRef: 'JEP', amount: '60.00', date: '2025-01-20' },
+  { kind: 'ar', fromRef: 'PAYS', toRef: 'JES', amount: '100.00', date: '2025-02-10' },
 ];
 
 const post = (p: string, body: unknown, k: string | null = key()) =>
@@ -158,6 +167,8 @@ describe('cash basis counts a settled journal entry once (U-334, cash-basis-je-o
     // A/P mirror: the rent in the year it was paid, once.
     expect(fy24['JE Rent'] ?? '0.00').toBe('0.00');
     expect(fy25['JE Rent']).toBe('60.00');
+    // A settled entry's costing lines stay on its date (U-335), once; its income follows the payment.
+    expect([fy24['JE COGS'], fy25['JE COGS'] ?? '0.00', fy24['JE Sale Income'] ?? '0.00', fy25['JE Sale Income']]).toEqual(['40.00', '0.00', '0.00', '100.00']);
 
     // The virtual ledger balances at every date.
     for (const d of ['2024-12-31', L]) {
@@ -168,13 +179,13 @@ describe('cash basis counts a settled journal entry once (U-334, cash-basis-je-o
 
     // Accrual and the open balances are unchanged.
     expect(await accrual('2024-01-01', '2024-12-31')).toEqual({
-      'JE Fee Income': '30.00', 'JE Other Income': '170.00', 'JE Plain Income': '25.00', 'JE Rent': '-60.00',
+      'JE Fee Income': '30.00', 'JE Other Income': '170.00', 'JE Plain Income': '25.00', 'JE Rent': '-60.00', 'JE Sale Income': '100.00',
     });
     expect(await accrual('2025-01-01', L)).toEqual({});
     const applied = await db.execute(sql`SELECT t.txn_number AS n, SUM(x.amount)::numeric(19,2)::text AS amt FROM (
         SELECT invoice_id AS id, amount FROM payment_applications WHERE tenant_id = ${c.tenantId} AND voided_at IS NULL
         UNION ALL SELECT bill_id, amount FROM bill_payment_applications WHERE tenant_id = ${c.tenantId}) x
       JOIN transactions t ON t.id = x.id GROUP BY t.txn_number ORDER BY t.txn_number`);
-    expect(applied.rows).toEqual([{ n: 'J7', amt: '90.00' }, { n: 'J8', amt: '40.00' }, { n: 'JP', amt: '60.00' }]);
+    expect(applied.rows).toEqual([{ n: 'J7', amt: '90.00' }, { n: 'J8', amt: '40.00' }, { n: 'JP', amt: '60.00' }, { n: 'JS', amt: '100.00' }]);
   }, 120_000);
 });

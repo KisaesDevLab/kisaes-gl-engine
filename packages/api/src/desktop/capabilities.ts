@@ -770,7 +770,8 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * below 0 (previews too), never for the posting's own inflow; parts on a new or edited document while inventory is off are 400
    * INVENTORY_OFF (an edit of only the memo of an older document with parts included); a return linked to a sale sold below 0 comes back
    * at relief + the correction attributed to it (its own returns cure its short units first), never below 0;
-   * cash-basis COGS and inventory relief follow every settlement (payment, write-off, applied credit memo, $0 sale, Q-PR4a);
+   * cash-basis COGS and inventory relief followed every settlement (payment, write-off, applied credit memo, $0 sale, Q-PR4a; since
+   * U-335 cash-basis-cogs-on-sale-v1 they stay on the sale's or credit memo's own date);
    * valuation detail rows carry expenseKind; adjustment lines with opposite-sign quantity and value, and part lines with more than 2
    * decimals, are 400 VALIDATION_ERROR.
    */
