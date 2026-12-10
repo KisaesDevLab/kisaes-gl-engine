@@ -2565,9 +2565,13 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * SESSION_SECRET_CHANGED and the row is spent, as every refused refresh. So once JWT_SECRET changes (the desktop moves
    * it on after a full database restore) neither earlier access tokens nor earlier refresh tokens work, including a
    * refresh token whose row came back with the restore. Sign-in, refresh and switch-tenant stamp the row; rows from
-   * before 0304 (NULL) still refresh once and their rotated row is stamped. Residual: a backup made by an engine
-   * without this capability holds NULL rows, which refresh until they expire (7 days). A stale row still shows in
-   * GET /desktop/sessions and counts toward MAX_SESSIONS_PER_USER until it is used or expires. With an unchanged
+   * before 0304 (NULL) still refresh once and their rotated row is stamped. Desktop start option
+   * CL_REVOKE_SESSIONS_ON_START=1 (set it only on the first engine start after a full database restore): the preflight
+   * deletes every session row in the database (all tenants) before the engine serves requests and logs one line
+   * {event: sessions_revoked, reason, count}; a failure is fatal SESSIONS_REVOKE_FAILED (exit 78); ignored in server
+   * mode. That also ends rows a backup from an engine without this capability holds (no fingerprint), which would
+   * otherwise refresh until they expire (7 days). Without the option a stale row still shows in GET /desktop/sessions
+   * and counts toward MAX_SESSIONS_PER_USER until it is used or expires. With an unchanged
    * secret (the server) nothing changes. API keys (agent keys) and MCP OAuth tokens are not sessions: unchanged.
    */
   'session-secret-generation-v1',
