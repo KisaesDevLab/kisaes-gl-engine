@@ -2535,4 +2535,6 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * does (audited per batch: import_batch delete, reason expired, counts only).
    */
   'imports-staged-pii-v1',
+  /** A new or changed closing-date password needs at least 12 characters; an older shorter one still unlocks a closed period. */
+  'closing-password-min-12',
 ];
