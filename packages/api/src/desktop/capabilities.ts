@@ -2496,6 +2496,19 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    */
   'imports-digest-v2',
   /**
+   * U-331 (ClientLedger P35.1c E2; no migration): digest version 3 and the purchase-line name rule (Q-P351bd). POST
+   * /imports/batches (kind qbd_sdk) takes options.digestVersion 3. Its commit posts with no contact every line that is
+   * not on Accounts Receivable or Payable, of a bill (an item receipt too), vendor credit, expense (check or card
+   * charge) or card credit (a deposit whose header.depositToRef is a credit card account), whose staged contactRef is
+   * the row's own contactRef (the same source id, compared before jobs fold into their customer: a job is kept, and so
+   * is another customer). So a vendor is never repeated as its lines' customer, and a check to a customer loses that
+   * customer on its own lines. Journal entries (fallbacks included) and sales documents are unchanged. Its digest
+   * controls are importDigestCanonicalV3 (version 2's line format with the prefix "v3|", the rule applied; golden
+   * casesV3 in packages/shared/fixtures/import-digest-golden.json) and the tie-out compares them (TieoutV2.digestVersion
+   * 3). Version 1 and 2 batches post and compare exactly as before.
+   */
+  'imports-digest-v3',
+  /**
    * ClientLedger P37 security M4 (no migration, no route or response change). An agent principal (an AI / MCP
    * connection, users.user_type 'agent', authenticated by its API key) never holds `sensitive_accounts` (or any other
    * elevated right) from its role or a permission template: not as a bookkeeper with no permission row, not as an

@@ -69,12 +69,26 @@
  *   "-0.5000" -> "-0.5", "0" -> "0"), with its sign as posted; "" when none.
  *   importDigestQty.
  *
+ * Version 3 (U-331, imports-digest-v3; importDigestCanonicalV3) is version 2's
+ * line format with the prefix "v3|", and one more name rule the engine applies
+ * when it posts a version 3 batch:
+ *
+ * - name, purchase lines: on a bill (an item receipt too), vendor credit,
+ *   check or card charge (expense), or card credit (a deposit into a credit
+ *   card account), a line that is not on Accounts Receivable or Accounts
+ *   Payable and whose own name is the transaction's header name (the same
+ *   source id, compared before any merge: a job of that customer is another
+ *   id and is kept) posts with no name (""). So the vendor is never repeated
+ *   as the line's customer; a check to a customer loses that customer on its
+ *   own lines the same way. Journal entries and sales documents are unchanged.
+ *
  * A batch says which version it compares (digestVersion, absent = 1); the
- * golden file's casesV2 pin version 2.
+ * golden file's casesV2 and casesV3 pin versions 2 and 3.
  */
 
 export const IMPORT_DIGEST_VERSION = 'v1';
 export const IMPORT_DIGEST_VERSION_2 = 'v2';
+export const IMPORT_DIGEST_VERSION_3 = 'v3';
 
 export interface ImportDigestLine {
   /** Key sets: the source ids (unsorted, unescaped; duplicates ignored). */
@@ -165,6 +179,18 @@ export function importDigestQty(qty: string | null | undefined): string {
 
 /** The version 2 canonical string of one transaction (see the module comment). */
 export function importDigestCanonicalV2(t: ImportDigestTxn): string {
+  return linesV2(IMPORT_DIGEST_VERSION_2, t);
+}
+
+/**
+ * The version 3 canonical string of one transaction: version 2's form with the prefix "v3|". Its lines come with the
+ * purchase-line name rule already applied (see the module comment).
+ */
+export function importDigestCanonicalV3(t: ImportDigestTxn): string {
+  return linesV2(IMPORT_DIGEST_VERSION_3, t);
+}
+
+function linesV2(prefix: string, t: ImportDigestTxn): string {
   const lines: string[] = [];
   for (const l of t.lines) {
     const amount = importDigestAmount(l.amount);
@@ -176,7 +202,7 @@ export function importDigestCanonicalV2(t: ImportDigestTxn): string {
   }
   lines.sort(compareUtf8);
   return [
-    IMPORT_DIGEST_VERSION_2, importDigestEscape(t.sourceId), importDigestEscape(t.sourceType), t.date,
+    prefix, importDigestEscape(t.sourceId), importDigestEscape(t.sourceType), t.date,
     importDigestEscape(t.number ?? ''), t.voided ? 'V' : 'P', t.voided ? '' : lines.join(';'),
   ].join('|');
 }

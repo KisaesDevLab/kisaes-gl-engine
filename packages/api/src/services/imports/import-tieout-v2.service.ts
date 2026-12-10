@@ -215,7 +215,7 @@ export interface TieoutV2 {
   /** imports-cutoff-v1: the batch's history cutoff, null without one. */
   cutoffDate: string | null;
   /** U-315: the digest version the digest check compared (the batch's digestVersion; 1 when it has none). */
-  digestVersion: 1 | 2;
+  digestVersion: 1 | 2 | 3;
   computedAt: string;
   books: 'company' | 'batch';
   fiscalYearStartMonth: number;
@@ -264,9 +264,10 @@ const fmtQ = (d: Dec): string => d.toFixed(Math.max(0, d.decimalPlaces()));
 const byUtf8 = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 const SQL_ESC = (x: SQL) => sql`replace(replace(replace(replace(replace(${x}, '%', '%25'), '|', '%7C'), ';', '%3B'), ',', '%2C'), '+', '%2B')`;
 
-/** U-315: the digest version a batch compares (options.digestVersion; absent, as on every batch before it: 1). */
-export function batchDigestVersion(b: { options: unknown }): 1 | 2 {
-  return ((b.options as { digestVersion?: number } | null) ?? {}).digestVersion === 2 ? 2 : 1;
+/** U-315: the digest version a batch compares (options.digestVersion; absent, as on every batch before it: 1). U-331: 3. */
+export function batchDigestVersion(b: { options: unknown }): 1 | 2 | 3 {
+  const v = ((b.options as { digestVersion?: number } | null) ?? {}).digestVersion;
+  return v === 2 || v === 3 ? v : 1;
 }
 
 // ── Dates ─────────────────────────────────────────────────────────
@@ -489,10 +490,10 @@ interface DigestRow { id: string | null; sourceId: string; date: string | null; 
  */
 export async function digestComparison(
   s: Scope, batchId: string, sessionId: string, historyInventoryId: string | null, inventoryAccountIds: string[], limit: number | null,
-  withIds = false, version: 1 | 2 = 1,
+  withIds = false, version: 1 | 2 | 3 = 1,
 ): Promise<{ books: number; staged: number; mismatches: number; rows: DigestRow[]; ids: string[] }> {
   const esc = (x: SQL) => SQL_ESC(x);
-  const r = await X().execute(version === 2 ? digestV2Sql(s, batchId, sessionId, historyInventoryId, inventoryAccountIds, limit, withIds) : sql`
+  const r = await X().execute(version !== 1 ? digestV2Sql(s, batchId, sessionId, historyInventoryId, inventoryAccountIds, limit, withIds, version) : sql`
     WITH ext AS (
       SELECT entity_kind, entity_id, source_id, source_type FROM import_external_ids
       WHERE tenant_id = ${s.tenantId} AND company_id = ${s.companyId} AND source_system = ${s.sourceSystem} AND source_scope = ${s.sourceScope}
@@ -575,11 +576,15 @@ export async function digestComparison(
  * each line's item key set and posted quantity (trim_scale, "" when none) between its class and its amount, and the
  * "v2|" prefix. Every key set (account, contact, tag, item, the inventory group) comes from this batch's external id
  * rows only, so a later batch that maps more source ids to the same record never changes this batch's digests.
+ *
+ * U-331 (imports-digest-v3): version 3 is the same statement with the prefix "v3|". The purchase-line name rule is the
+ * commit's (what posted), so the books side needs no name logic.
  */
 function digestV2Sql(
   s: Scope, batchId: string, sessionId: string, historyInventoryId: string | null, inventoryAccountIds: string[], limit: number | null,
-  withIds: boolean,
+  withIds: boolean, version: 2 | 3 = 2,
 ): SQL {
+  const prefix = sql.raw(version === 3 ? `'v3|'` : `'v2|'`);
   const esc = (x: SQL) => SQL_ESC(x);
   return sql`
     WITH ext AS (
@@ -636,7 +641,7 @@ function digestV2Sql(
     agg AS (SELECT transaction_id, string_agg(line, ';' ORDER BY line COLLATE "C") AS lines FROM ln GROUP BY transaction_id),
     books AS (
       SELECT tx.id, tx.source_id, tx.txn_date,
-        'v2|' || ${esc(sql`tx.source_id`)} || '|' || ${esc(sql`tx.source_type`)} || '|' || to_char(tx.txn_date, 'YYYY-MM-DD') || '|'
+        ${prefix} || ${esc(sql`tx.source_id`)} || '|' || ${esc(sql`tx.source_type`)} || '|' || to_char(tx.txn_date, 'YYYY-MM-DD') || '|'
           || ${esc(sql`COALESCE(tx.txn_number, '')`)} || '|' || (CASE WHEN tx.status = 'void' THEN 'V' ELSE 'P' END) || '|'
           || (CASE WHEN tx.status = 'void' THEN '' ELSE COALESCE(agg.lines, '') END) AS canonical
       FROM tx LEFT JOIN agg ON agg.transaction_id = tx.id

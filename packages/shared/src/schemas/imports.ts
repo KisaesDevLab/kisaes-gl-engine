@@ -135,9 +135,12 @@ export const importBatchOptionsSchema = z.object({
   /**
    * U-315 (imports-digest-v2): kind qbd_sdk only. The digest version of the package's digest controls: 1 (the
    * default; absent is 1, as on every batch staged before it) or 2 (each line also carries its item and quantity,
-   * importDigestCanonicalV2). Stored on the batch; the tie-out compares that version.
+   * importDigestCanonicalV2). Stored on the batch; the tie-out compares that version. U-331 (imports-digest-v3): 3, the
+   * version 2 form with the prefix "v3|", and the commit posts the purchase-line name rule (importDigestCanonicalV3):
+   * a non-A/R, non-A/P line of a bill, vendor credit, expense or card-credit deposit naming the row's own contactRef
+   * posts with no contact.
    */
-  digestVersion: z.union([z.literal(1), z.literal(2)]).optional(),
+  digestVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
 }).strict();
 
 export const importBatchCreateSchema = z.object({

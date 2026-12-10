@@ -84,8 +84,8 @@ export interface BatchOptions {
   sourceScope?: string;
   /** imports-cutoff-v1: kind qbd_sdk only: history from this fiscal year start; the tie-out starts at cutoff - 1. */
   cutoffDate?: string;
-  /** U-315: kind qbd_sdk only: the digest version of its digest controls (absent = 1). */
-  digestVersion?: 1 | 2;
+  /** U-315: kind qbd_sdk only: the digest version of its digest controls (absent = 1). U-331: 3 also posts the purchase-line name rule. */
+  digestVersion?: 1 | 2 | 3;
 }
 
 /** YYYY-MM-DD plus n days. */
@@ -1463,6 +1463,7 @@ export async function runCommitJob(req: CommitRequest): Promise<Record<string, I
         ? await runAsImportJob({ tenantId, companyId, batchId, kind: b.kind }, () => commitHistoricalPackage(sessionCtx, {
           sessionId: s.id, sourceSystem: b.sourceSystem, sourceScope: options.sourceScope ?? '', lastDate: s.dateTo,
           ...(options.accountMap ? { accountMap: options.accountMap } : {}),
+          ...(options.digestVersion === 3 ? { purchaseLineNames: true } : {}),
         }))
         : await commitSessionInBatch(sessionCtx, s);
       results[s.id] = r;

@@ -41117,7 +41117,8 @@
                               "digestVersion": {
                                 "enum": [
                                   1,
-                                  2
+                                  2,
+                                  3
                                 ],
                                 "type": "number"
                               },
@@ -41475,7 +41476,8 @@
                       "digestVersion": {
                         "enum": [
                           1,
-                          2
+                          2,
+                          3
                         ],
                         "type": "number"
                       },
@@ -41789,7 +41791,8 @@
                             "digestVersion": {
                               "enum": [
                                 1,
-                                2
+                                2,
+                                3
                               ],
                               "type": "number"
                             },
@@ -42394,7 +42397,8 @@
                             "digestVersion": {
                               "enum": [
                                 1,
-                                2
+                                2,
+                                3
                               ],
                               "type": "number"
                             },
@@ -45200,10 +45204,11 @@
                           "type": "integer"
                         },
                         "digestVersion": {
-                          "description": "imports-digest-v2: the digest version the digest check compared (options.digestVersion of the batch, else 1); absent on a tie-out stored before it",
+                          "description": "imports-digest-v2 (3: imports-digest-v3): the digest version the digest check compared (options.digestVersion of the batch, else 1); absent on a tie-out stored before it",
                           "enum": [
                             1,
-                            2
+                            2,
+                            3
                           ],
                           "type": "number"
                         },
@@ -46040,7 +46045,8 @@
                             "digestVersion": {
                               "enum": [
                                 1,
-                                2
+                                2,
+                                3
                               ],
                               "type": "number"
                             },
@@ -47180,10 +47186,11 @@
                               "type": "integer"
                             },
                             "digestVersion": {
-                              "description": "imports-digest-v2: the digest version the digest check compared (options.digestVersion of the batch, else 1); absent on a tie-out stored before it",
+                              "description": "imports-digest-v2 (3: imports-digest-v3): the digest version the digest check compared (options.digestVersion of the batch, else 1); absent on a tie-out stored before it",
                               "enum": [
                                 1,
-                                2
+                                2,
+                                3
                               ],
                               "type": "number"
                             },
