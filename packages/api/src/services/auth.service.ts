@@ -90,6 +90,16 @@ function hashToken(token: string): string {
 }
 
 /**
+ * Fingerprint of the current signing secret (session-secret-generation-v1):
+ * an HMAC of a fixed label keyed with JWT_SECRET, so the secret is never
+ * stored. Each session row records it; a refresh under another secret is
+ * refused. Read from env on every call so a changed secret takes effect.
+ */
+export function sessionSecretFingerprint(): string {
+  return crypto.createHmac('sha256', env.JWT_SECRET).update('kis-books:session-secret-generation:v1').digest('hex');
+}
+
+/**
  * Mint a fresh access+refresh pair for an already-authenticated user and
  * persist the refresh-token session, enforcing MAX_SESSIONS_PER_USER.
  *
@@ -149,6 +159,7 @@ async function createSession(
     authTime: context?.authTime ?? new Date(),
     chainId,
     deviceId: currentLanContext()?.device ?? null,
+    secretFp: sessionSecretFingerprint(),
   });
 
   // Running the trim AFTER the insert keeps the new session the most-
@@ -750,6 +761,7 @@ export async function switchTenant(
       authTime: switchAuthTime ?? new Date(),
       chainId: switchChainId,
       deviceId: currentLanContext()?.device ?? null,
+      secretFp: sessionSecretFingerprint(),
     });
     // Desktop: a switch that starts a new chain takes the caller's maintenance
     // hold with it, so the holder keeps the books (P33 review B1).
@@ -835,6 +847,14 @@ async function refreshWithin(exec: DbOrTx, refreshToken: string): Promise<AuthTo
 
   if (new Date() > session.expiresAt) {
     return AppError.unauthorized('Refresh token expired');
+  }
+
+  // session-secret-generation-v1: a session issued under another JWT_SECRET
+  // (desktop: before a full restore moved the secret on) does not refresh.
+  // A row from before migration 0304 has no fingerprint: it refreshes, and
+  // the rotated row below records the current one.
+  if (session.secretFp != null && session.secretFp !== sessionSecretFingerprint()) {
+    return AppError.unauthorized('Session was issued under an earlier signing secret', 'SESSION_SECRET_CHANGED');
   }
 
   // U-293: during maintenance only the holder's chain refreshes (503 MAINTENANCE).

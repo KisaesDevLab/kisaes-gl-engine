@@ -2129,6 +2129,13 @@
       "when": 1796542180000,
       "tag": "0303_tenant_firm_contact_mappings",
       "breakpoints": true
+    },
+    {
+      "idx": 304,
+      "version": "7",
+      "when": 1796542240000,
+      "tag": "0304_session_secret_generation",
+      "breakpoints": true
     }
   ]
 }
