@@ -1,13 +1,10 @@
 name: Import performance
 
 # U-319 (ClientLedger P35.1b E6): the 100,000-transaction staged import (stage,
-# commit, tie-out with digest) against its budgets. Weekly and on demand only,
-# never on pull requests: it runs for up to an hour on one runner.
+# commit, tie-out with digest) against its budgets. On demand only (owner
+# 2026-12-09: no schedule), never on pull requests: it runs for up to an hour.
 
 on:
-  schedule:
-    # Mondays 06:00 UTC.
-    - cron: '0 6 * * 1'
   workflow_dispatch:
     inputs:
       transactions:
