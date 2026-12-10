@@ -25,6 +25,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import type { Tx } from '../../db/index.js';
 import * as dbSchema from '../../db/schema/index.js';
 import { rewalkCompany } from '../inventory-costing.service.js';
+import { afterArchiveImport } from '../mcp-store.service.js';
 import { getWorkspaceTenantId } from '../../desktop/workspace.js';
 import { isDesktop } from '../../desktop/profile.js';
 import { readSchemaInfo } from '../../startup/schema-info.js';
@@ -618,6 +619,12 @@ async function importArchive(options: ImportOptions, progress?: JobProgress): Pr
         await client.query("DELETE FROM document_drafts WHERE tenant_id = $1 AND status <> 'converted'", [newTenantId]);
         await client.query('DELETE FROM vendor_layout_templates WHERE tenant_id = $1', [newTenantId]);
       }
+
+      // AI connections (mcp-backup-v1, Q-SECe), likewise after verification:
+      // every connection needs Confirm again, in-flight changes are
+      // interrupted, and open proposals are hashed over their new ids.
+      // No money moves.
+      await afterArchiveImport(drizzle(client, { schema: dbSchema }) as unknown as Tx, newTenantId, options.callerUserId);
 
       // An archive made before 0252 (U-147) has no sales tax rows: the
       // migration's backfill runs for each of its companies, after

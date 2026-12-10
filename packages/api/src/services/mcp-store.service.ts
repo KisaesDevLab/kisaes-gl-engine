@@ -1279,4 +1279,47 @@ export async function afterRestore(req: Request): Promise<{ interrupted: number;
   });
 }
 
+/**
+ * mcp-backup-v1 (Q-SECe): a company archive import (restore) carries the AI
+ * settings, connections and Activity; this runs in the import transaction,
+ * after verification, for every company of the new tenant. As afterRestore:
+ * accepted | applying -> interrupted, a pending revoke finishes, every
+ * connection needs Confirm again (it has no key here: api_keys never travel)
+ * and generation rises. Also: the import gave every record a new id inside
+ * the steps, payload and before text, so the hashes of the rows a person may
+ * still accept (waiting, claimed, interrupted) are computed again over what
+ * they now hold; what is accepted is still exactly what the steps send.
+ */
+export async function afterArchiveImport(tx: Tx, tenantId: string, userId: string): Promise<{ interrupted: number; connectionsToConfirm: number; rehashed: number }> {
+  const inflight = await tx.execute<{ id: string; status: string; connection_id: string }>(sql`SELECT id, status, connection_id FROM mcp_actions
+    WHERE tenant_id = ${tenantId} AND status IN ('accepted', 'applying') ORDER BY id FOR UPDATE`);
+  for (const row of inflight.rows) {
+    await transition(tx, tenantId, row.id, row.status, 'interrupted', userId, { reason: 'restore' });
+  }
+  const revoking = await tx.execute<{ id: string }>(sql`SELECT id FROM mcp_connections
+    WHERE tenant_id = ${tenantId} AND revoking_at IS NOT NULL ORDER BY id`);
+  for (const c of revoking.rows) await finishPendingRevoke(tx, tenantId, c.id);
+  const open = await tx.execute<{ id: string; steps: StoredStep[]; payload: string }>(sql`SELECT id, steps, payload FROM mcp_actions
+    WHERE tenant_id = ${tenantId} AND status IN ('waiting', 'claimed', 'interrupted') ORDER BY id FOR UPDATE`);
+  for (const row of open.rows) {
+    const steps = row.steps.map((s) => ({
+      ...s,
+      bodySha256: s.contentType === 'json' && s.body != null ? sha256Hex(Buffer.from(s.body, 'utf8'))
+        : s.contentType === 'multipart' && s.fileSha256 ? multipartSha(s.fileFields ?? {}, s.fileSha256, s.fileName ?? '')
+          : s.bodySha256,
+    }));
+    await tx.execute(sql`UPDATE mcp_actions SET steps = ${JSON.stringify(steps)}::jsonb,
+      payload_sha256 = ${sha256Hex(Buffer.from(row.payload, 'utf8'))} WHERE id = ${row.id} AND tenant_id = ${tenantId}`);
+  }
+  const conns = await tx.execute<{ id: string; company_id: string }>(sql`UPDATE mcp_connections SET needs_confirm = true
+    WHERE tenant_id = ${tenantId} AND revoking_at IS NULL RETURNING id, company_id`);
+  for (const c of [...conns.rows].sort((a, b) => a.id.localeCompare(b.id))) {
+    await auditLog(tenantId, 'update', 'mcp_connection', c.id, null, { needsConfirm: true, reason: 'restore' }, userId, tx);
+  }
+  const companies = await tx.execute<{ company_id: string }>(sql`SELECT company_id FROM mcp_settings WHERE tenant_id = ${tenantId}
+    UNION SELECT company_id FROM mcp_connections WHERE tenant_id = ${tenantId} ORDER BY 1`);
+  for (const co of companies.rows) await bumpGeneration(tx, tenantId, co.company_id);
+  return { interrupted: inflight.rows.length, connectionsToConfirm: conns.rows.length, rehashed: open.rows.length };
+}
+
 export { WRITE_CLASSES };
