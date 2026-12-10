@@ -2555,6 +2555,17 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    */
   'cash-basis-je-once-v1',
   /**
+   * U-335 (ClientLedger P35.1c; owner 2026-12-10 "Match QuickBooks"; no migration): on cash basis an invoice's or
+   * credit memo's COGS and inventory lines (line roles cogs, inventory_relief, cost_correction, cost_residual) stay on
+   * the document's own date in full, paid or not, as QuickBooks Desktop's cash basis keeps them; its income and tax
+   * still follow the payments. Replaces Q-PR4a (they followed settlement: payments, write-offs, applied credit memos).
+   * One change in the virtual ledger (cashBasisLinesWith), so every cash-basis report agrees: P&L, balance sheet,
+   * report builder, report lens, Report Packs, portal P&L, the trial balance workpaper and the import tie-out's
+   * cash_pl. The inventory valuation's basisNote says so. Bills and vendor credits are unchanged (their lines follow
+   * their payments); accrual is untouched.
+   */
+  'cash-basis-cogs-on-sale-v1',
+  /**
    * ClientLedger P37 security M4 (no migration, no route or response change). An agent principal (an AI / MCP
    * connection, users.user_type 'agent', authenticated by its API key) never holds `sensitive_accounts` (or any other
    * elevated right) from its role or a permission template: not as a bookkeeper with no permission row, not as an

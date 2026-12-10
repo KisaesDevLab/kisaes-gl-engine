@@ -822,7 +822,7 @@ describe('inventory-costing-v1 returns, cash sales, checks and card charges (U-1
 });
 
 describe('inventory-costing-v1 on cash basis (golden G, U-158)', () => {
-  it('G: rule 3 scales the invoice COGS and relief by payment / total; settlement by credit memo, a $0 sale or a write-off recognises the rest (Q-PR4a)', async () => {
+  it('G: COGS and relief stay on the sale date (U-335); a credit memo, a $0 sale and a write-off as the golden file says', async () => {
     c = await h.company('0.081000');
     const w = await setup();
     const g = gcase('G');
@@ -860,7 +860,7 @@ describe('inventory-costing-v1 on cash basis (golden G, U-158)', () => {
     const accrual = await reports.buildBalanceSheet(c.tenantId, '2026-01-31', 'accrual', c.companyId);
     expect(accrual.assets.find((a) => a.accountId === w.asset)!.balance.toFixed(2)).toBe(want.accrual.glInventory);
     expect((await figures(w))['assetValue']).toBe(want.accrual.valuation);
-    // Q-PR4a (PR-4 S3): settlement by an applied credit memo, a $0 sale and a write-off recognise COGS and relief in proportion.
+    // U-335 (replaces Q-PR4a): a credit memo's and a $0 sale's costing lines on their own dates; a write-off moves no COGS.
     const [badDebts] = await db.insert(accounts).values({ tenantId: c.tenantId, companyId: c.companyId, name: 'Bad debts', accountType: 'expense' }).returning();
     for (const s of g['settlements']['steps'] as Body[]) {
       if (s['event'] === 'credit_memo') {
