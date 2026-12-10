@@ -41082,6 +41082,9 @@
                                 },
                                 "type": "object"
                               },
+                              "cashBasisCheck": {
+                                "type": "boolean"
+                              },
                               "classMap": {
                                 "additionalProperties": {
                                   "additionalProperties": true,
@@ -41444,6 +41447,9 @@
                         },
                         "type": "object"
                       },
+                      "cashBasisCheck": {
+                        "type": "boolean"
+                      },
                       "classMap": {
                         "additionalProperties": {
                           "additionalProperties": true,
@@ -41761,6 +41767,9 @@
                                 "minLength": 1
                               },
                               "type": "object"
+                            },
+                            "cashBasisCheck": {
+                              "type": "boolean"
                             },
                             "classMap": {
                               "additionalProperties": {
@@ -42370,6 +42379,9 @@
                                 "minLength": 1
                               },
                               "type": "object"
+                            },
+                            "cashBasisCheck": {
+                              "type": "boolean"
                             },
                             "classMap": {
                               "additionalProperties": {
@@ -46022,6 +46034,9 @@
                                 "minLength": 1
                               },
                               "type": "object"
+                            },
+                            "cashBasisCheck": {
+                              "type": "boolean"
                             },
                             "classMap": {
                               "additionalProperties": {

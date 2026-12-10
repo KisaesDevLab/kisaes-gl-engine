@@ -148,6 +148,12 @@ export const importBatchOptionsSchema = z.object({
    * GL-only journal entry (no stock movement).
    */
   inventoryHistory: z.boolean().optional(),
+  /**
+   * U-333 (imports-cash-check-v1): kind qbd_sdk only. The tie-out's cash_pl check (cash-basis profit and loss per
+   * account, fiscal year to each control date) becomes required: a difference or a date without cash_pl rows blocks
+   * verify. With cutoffDate it stays not_comparable and informational.
+   */
+  cashBasisCheck: z.boolean().optional(),
 }).strict();
 
 export const importBatchCreateSchema = z.object({
@@ -188,6 +194,9 @@ export const importBatchCreateSchema = z.object({
     }
     if (v.options?.inventoryHistory !== undefined) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options', 'inventoryHistory'], message: 'Only for kind qbd_sdk.' });
+    }
+    if (v.options?.cashBasisCheck !== undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options', 'cashBasisCheck'], message: 'Only for kind qbd_sdk.' });
     }
   }
 });

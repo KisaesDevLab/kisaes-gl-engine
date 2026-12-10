@@ -88,6 +88,8 @@ export interface BatchOptions {
   digestVersion?: 1 | 2 | 3;
   /** U-332: kind qbd_sdk only, no cutoffDate: the package's inventory_movement controls become the stock history. */
   inventoryHistory?: boolean;
+  /** U-333: kind qbd_sdk only: the tie-out's cash_pl check gates verify (not with cutoffDate). */
+  cashBasisCheck?: boolean;
 }
 
 /** YYYY-MM-DD plus n days. */
@@ -618,7 +620,7 @@ export async function createBatch(tenantId: string, companyId: string, userId: s
       throw AppError.badRequest('A QuickBooks Desktop SDK import comes from QuickBooks Desktop.', 'IMPORT_SOURCE_MISMATCH');
     }
   } else if (ids.length === 0 || options.packageSha256 !== undefined || options.sourceScope !== undefined || options.cutoffDate !== undefined
-    || options.digestVersion !== undefined || options.inventoryHistory !== undefined) {
+    || options.digestVersion !== undefined || options.inventoryHistory !== undefined || options.cashBasisCheck !== undefined) {
     throw AppError.badRequest('An import groups one or more uploaded files.', 'IMPORT_BATCH_KIND_MISMATCH');
   }
   return await db.transaction(async (tx) => {
