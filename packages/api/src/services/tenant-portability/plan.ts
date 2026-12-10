@@ -250,11 +250,6 @@ export const EXCLUDED_TENANT_ARCHIVE_TABLES: Record<string, ExcludedTable> = {
   idempotency_keys: { category: 'job-bookkeeping', scope: 'tenant', reason: 'Idempotency-Key replay records (0229, U-18); a restored company starts with none' },
   bank_feed_accept_groups: { category: 'job-bookkeeping', scope: 'tenant', reason: 'bank feed Accept/Undo records (0268, U-169); a restored company starts with none: its accepted rows stay accepted and Undo answers FEED_ITEM_NOT_ACCEPTED for them' },
   integrity_runs: { category: 'job-bookkeeping', scope: 'tenant', reason: 'Verify Data runs (0290, U-12) of this install; a restored company starts with none' },
-  mcp_settings: { category: 'job-bookkeeping', scope: 'tenant', reason: 'AI connection switches (0293, U-300) of this install: a restored or transferred company starts with MCP off' },
-  mcp_connections: { category: 'job-bookkeeping', scope: 'tenant', reason: 'AI connection state (0293, U-300); the agent users and keys are install-local and never restored either' },
-  mcp_actions: { category: 'job-bookkeeping', scope: 'tenant', reason: 'AI connection Activity (0293, U-300); the audit rows of every applied change travel, the proposals do not' },
-  mcp_action_steps: { category: 'job-bookkeeping', scope: 'tenant', reason: 'AI connection step ledger (0293, U-300), children of mcp_actions' },
-  mcp_action_reversals: { category: 'job-bookkeeping', scope: 'tenant', reason: 'AI connection compensation and undo progress (0294, U-302), children of mcp_actions' },
   bank_feed_accept_group_items: { category: 'job-bookkeeping', scope: 'tenant', reason: 'bank feed Undo records (0268, U-169): prior_state holds ids an archive import does not remap, so a restored company starts with none' },
   // derived ──────────────────────────────────────────────────────────
   gl_version_stamps: { category: 'derived', scope: 'tenant', reason: 'rebuilt by the 0144 triggers on insert; archived rows would violate uniq_gl_version_stamps' },
@@ -353,8 +348,9 @@ export const SOFT_REFS: Record<string, SoftRefClass> = {
   'audit_log.user_id': 'identity',
   'audit_log.entity_id': 'polymorphic',
   'audit_log.company_id': 'tenant-ref:companies',
-  // U-297: the agent action a row belongs to; kept as written, like the
-  // text origin 'mcp:<agent user id>' beside it (an audit fact, never joined).
+  // U-297: the agent action a row belongs to (an audit fact, never joined).
+  // Since mcp-backup-v1 the mcp_actions rows travel too, so the id is
+  // substituted with theirs like any mapped token.
   'audit_log.action_id': 'opaque',
   'bank_connection_identities.created_by': 'identity',
   'bank_import_batches.account_id': 'tenant-ref:accounts',
@@ -650,6 +646,24 @@ export const SOFT_REFS: Record<string, SoftRefClass> = {
   'mcp_request_log.api_key_id': 'excluded-ref:api_keys',
   'mcp_request_log.oauth_client_id': 'excluded-ref:oauth_clients',
   'mcp_request_log.company_id': 'tenant-ref:companies',
+  // AI connection settings, connections and Activity (U-300, U-302; travel
+  // since mcp-backup-v1, Q-SECe). mcp_settings.company_id and
+  // mcp_connections.id are primary keys (remapped as pks). A connection id is
+  // its agent user's id; agent users always get a new identity on import
+  // (identity.ts), so the two stay equal.
+  'mcp_settings.updated_by': 'identity',
+  'mcp_connections.company_id': 'tenant-ref:companies',
+  'mcp_actions.company_id': 'tenant-ref:companies',
+  'mcp_actions.connection_id': 'identity',
+  'mcp_actions.account_ids': 'tenant-ref:accounts',
+  // The records a proposal names (its paths and bodies): any table.
+  'mcp_actions.ref_ids': 'polymorphic',
+  'mcp_actions.claimed_by': 'identity',
+  'mcp_actions.accepted_by': 'identity',
+  'mcp_action_steps.entity_ids': 'polymorphic',
+  // The nil uuid for a step that recorded no entity (never remapped).
+  'mcp_action_reversals.entity_id': 'polymorphic',
+  'mcp_action_reversals.reversed_by': 'identity',
   // Price levels (U-40, migration 0243).
   'price_levels.company_id': 'tenant-ref:companies',
   'price_level_items.price_level_id': 'tenant-ref:price_levels',
@@ -976,6 +990,14 @@ export const OMITTABLE_TABLES: Record<string, { option: OmitOption }> = {
   chat_conversations: { option: 'transfer' },
   chat_messages: { option: 'transfer' },
   mcp_request_log: { option: 'transfer' },
+  // AI connection settings, connections and Activity (mcp-backup-v1, Q-SECe):
+  // a backup carries them; a transfer file carries no users, so no agent can
+  // arrive, and the accountant's company starts with AI connections off.
+  mcp_settings: { option: 'transfer' },
+  mcp_connections: { option: 'transfer' },
+  mcp_actions: { option: 'transfer' },
+  mcp_action_steps: { option: 'transfer' },
+  mcp_action_reversals: { option: 'transfer' },
 };
 
 /**

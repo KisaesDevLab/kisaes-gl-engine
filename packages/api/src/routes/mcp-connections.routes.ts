@@ -44,14 +44,14 @@ mcpConnectionsRouter.use(requireTenantCapability('team_management', 'Only the Ad
 const connectionView = z.object({
   id: z.string().uuid().describe('The connection id: the agent user id (audit origin mcp:<id>).'),
   name: z.string(),
-  companyId: z.string().uuid().nullable().describe('agent-allow-list-v1: the one company the connection works in (the X-Company-Id of the Admin who made it); null for one made before, which gets 403 MCP_OFF until made again.'),
+  companyId: z.string().uuid().nullable().describe('agent-allow-list-v1: the one company the connection works in (the X-Company-Id of the Admin who made it); null for one made before, which gets 403 MCP_OFF until made again. mcp-backup-v1: a connection restored from a backup (no key yet) names its company from the connection row.'),
   role: z.string(),
   templateId: z.string().uuid().nullable(),
   isActive: z.boolean(),
   keyPrefix: z.string().nullable(),
   lastUsedAt: z.string().nullable(),
   createdAt: z.string().nullable(),
-  needsConfirm: z.boolean().describe('mcp-store-v1: after a restore (or for a connection made before U-300) it gets 403 MCP_OFF unconfirmed until POST /mcp-connections/{id}/confirm.'),
+  needsConfirm: z.boolean().describe('mcp-store-v1: after a restore (or for a connection made before U-300) it gets 403 MCP_OFF unconfirmed until POST /mcp-connections/{id}/confirm. mcp-backup-v1: a company restored from a backup has every connection needsConfirm true (and no key: isActive false, keyPrefix null) until confirmed.'),
   revoking: z.boolean().describe('mcp-store-v1: removed while a change was applying; its key turns off when that change ends.'),
 });
 

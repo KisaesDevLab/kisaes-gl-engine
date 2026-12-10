@@ -173,7 +173,9 @@ export async function listAgentConnections(tenantId: string): Promise<AgentConne
   }>(sql`
     SELECT u.id, u.display_name AS name, COALESCE(uta.role, u.role) AS role, up.template_id,
       (uta.is_active AND COALESCE(u.is_active, true) AND COALESCE(k.is_active, false)) AS is_active,
-      k.key_prefix, k.last_used_at, u.created_at, k.allowed_companies AS company_id,
+      k.key_prefix, k.last_used_at, u.created_at,
+      -- mcp-backup-v1: a restored connection has no key yet; its state row names the company.
+      COALESCE(k.allowed_companies, mc.company_id::text) AS company_id,
       mc.needs_confirm, (mc.revoking_at IS NOT NULL) AS revoking
     FROM user_tenant_access uta
     JOIN users u ON u.id = uta.user_id AND u.user_type = 'agent'
