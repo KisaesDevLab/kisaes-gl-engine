@@ -433,6 +433,41 @@ export function cashBasisLinesWith(
       WINDOW w AS (PARTITION BY app.bill_id ORDER BY pay.txn_date, app.created_at, app.id
                    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
     ),
+    -- U-334 (cash-basis-je-once): journal entries that payments (or credits) are
+    -- applied to. They are settled like invoices and bills: their lines are
+    -- spread over the applications (rules 3 AR and AP, scaled by the entry's
+    -- A/R or A/P amount), never passed through on their own date; what is not
+    -- applied stays off cash, as an invoice's unpaid remainder does.
+    -- Independent of the report dates, so every period agrees.
+    cb_je_settled AS (
+      SELECT app.invoice_id AS id
+      FROM ar_apps app
+      JOIN transactions pay ON pay.id = app.payment_id AND pay.tenant_id = ${tenantId} AND pay.status = 'posted'
+      JOIN transactions je ON je.id = app.invoice_id AND je.tenant_id = ${tenantId} AND je.txn_type = 'journal_entry'
+      UNION
+      SELECT pa.invoice_id
+      FROM payment_applications pa
+      JOIN transactions cm ON cm.id = pa.payment_id AND cm.tenant_id = ${tenantId} AND cm.txn_type = 'credit_memo' AND cm.status = 'posted'
+      JOIN transactions je ON je.id = pa.invoice_id AND je.tenant_id = ${tenantId} AND je.txn_type = 'journal_entry'
+      WHERE pa.tenant_id = ${tenantId} AND pa.voided_at IS NULL
+      UNION
+      SELECT app.bill_id
+      FROM bill_payment_applications app
+      JOIN transactions pay ON pay.id = app.payment_id AND pay.tenant_id = ${tenantId} AND pay.status = 'posted'
+      JOIN transactions je ON je.id = app.bill_id AND je.tenant_id = ${tenantId} AND je.txn_type = 'journal_entry'
+      WHERE app.tenant_id = ${tenantId}
+    ),
+    -- U-334: a settled journal entry's own A/R (or A/P) amount, the base its
+    -- lines are scaled against (its total also counts any other lines).
+    cb_je_base AS (
+      SELECT jl.transaction_id AS id,
+        SUM(CASE WHEN a.detail_type = 'accounts_receivable' THEN jl.debit::numeric - jl.credit::numeric ELSE 0::numeric END) AS ar,
+        SUM(CASE WHEN a.detail_type = 'accounts_payable' THEN jl.credit::numeric - jl.debit::numeric ELSE 0::numeric END) AS ap
+      FROM journal_lines jl
+      JOIN accounts a ON a.id = jl.account_id AND a.tenant_id = ${tenantId}
+      WHERE jl.tenant_id = ${tenantId} AND jl.is_void_reversal = false AND jl.transaction_id IN (SELECT id FROM cb_je_settled)
+      GROUP BY jl.transaction_id
+    ),
     cb_r2 AS (
       SELECT jl.account_id, a.detail_type, a.system_tag, jl.tag_id,
         t.id AS transaction_id, t.txn_date, t.txn_type, ${docNumberSql('t')} AS txn_number, t.memo,
@@ -473,6 +508,8 @@ export function cashBasisLinesWith(
         AND t.basis <> 'accrual'  -- basis: exclude accrual-only entries from cash-basis reports
         AND ${dateCondT} AND ${companyT} AND ${adjustingCond(adjusting, 't.is_adjusting')}
         AND t.txn_type NOT IN ('invoice', 'bill', 'credit_memo', 'vendor_credit', 'bad_debt_recovery')
+        -- U-334: a journal entry settled by applications is spread over them (rule 3), not passed through.
+        AND NOT (t.txn_type = 'journal_entry' AND EXISTS (SELECT 1 FROM cb_je_settled s WHERE s.id = t.id))
     ),
     cb_lines AS MATERIALIZED (
       -- U-155: MATERIALIZED, so the virtual ledger is built once per query.
@@ -610,16 +647,18 @@ export function cashBasisLinesWith(
         il.debit::numeric - il.credit::numeric AS net, il.debit::numeric >= il.credit::numeric AS side_debit,
         CASE WHEN il.line_role IN (${CASH_DERIVED_ROLES}) THEN app.set_k ELSE app.cash_k END AS p_k,
         CASE WHEN il.line_role IN (${CASH_DERIVED_ROLES}) THEN app.set_prev ELSE app.cash_prev END AS p_prev,
-        inv.total::numeric AS doc_total
+        CASE WHEN inv.txn_type = 'journal_entry' THEN jb.ar ELSE inv.total::numeric END AS doc_total
       FROM cb_ar_run app
       JOIN transactions pay ON pay.id = app.payment_id AND pay.tenant_id = ${tenantId}
         AND pay.status = 'posted' AND ${dateCondApp} AND ${companyPay} AND ${adjustingCond(adjusting, 'pay.is_adjusting')}
-      JOIN transactions inv ON inv.id = app.invoice_id AND inv.tenant_id = ${tenantId}
-        AND inv.status = 'posted' AND NULLIF(inv.total::numeric, 0) IS NOT NULL
+      JOIN transactions inv ON inv.id = app.invoice_id AND inv.tenant_id = ${tenantId} AND inv.status = 'posted'
+      -- U-334: a journal entry is scaled against its A/R amount.
+      LEFT JOIN cb_je_base jb ON jb.id = inv.id AND inv.txn_type = 'journal_entry'
       JOIN journal_lines il ON il.transaction_id = inv.id AND il.tenant_id = ${tenantId}
         AND il.is_void_reversal = false
       JOIN accounts ia ON ia.id = il.account_id AND ia.tenant_id = ${tenantId}
-      WHERE ia.detail_type IS DISTINCT FROM 'accounts_receivable'`)}
+      WHERE ia.detail_type IS DISTINCT FROM 'accounts_receivable'
+        AND NULLIF(CASE WHEN inv.txn_type = 'journal_entry' THEN jb.ar ELSE inv.total::numeric END, 0) IS NOT NULL`)}
 
       UNION ALL
 
@@ -681,18 +720,20 @@ export function cashBasisLinesWith(
         COALESCE(bl.line_role IN (${CASH_DERIVED_ROLES}), false) AS grp,
         COALESCE(ba.system_tag = 'sales_tax_payable', false) AS is_tax,
         bl.debit::numeric - bl.credit::numeric AS net, bl.debit::numeric >= bl.credit::numeric AS side_debit,
-        run.p_k, run.p_prev, bill.total::numeric AS doc_total
+        run.p_k, run.p_prev, CASE WHEN bill.txn_type = 'journal_entry' THEN jb.ap ELSE bill.total::numeric END AS doc_total
       FROM bill_payment_applications app
       JOIN cb_ap_run run ON run.app_id = app.id
       JOIN transactions pay ON pay.id = app.payment_id AND pay.tenant_id = ${tenantId}
         AND pay.status = 'posted' AND ${dateCondPay} AND ${companyPay} AND ${adjustingCond(adjusting, 'pay.is_adjusting')}
-      JOIN transactions bill ON bill.id = app.bill_id AND bill.tenant_id = ${tenantId}
-        AND bill.status = 'posted' AND NULLIF(bill.total::numeric, 0) IS NOT NULL
+      JOIN transactions bill ON bill.id = app.bill_id AND bill.tenant_id = ${tenantId} AND bill.status = 'posted'
+      -- U-334: a journal entry is scaled against its A/P amount.
+      LEFT JOIN cb_je_base jb ON jb.id = bill.id AND bill.txn_type = 'journal_entry'
       JOIN journal_lines bl ON bl.transaction_id = bill.id AND bl.tenant_id = ${tenantId}
         AND bl.is_void_reversal = false
       JOIN accounts ba ON ba.id = bl.account_id AND ba.tenant_id = ${tenantId}
       WHERE app.tenant_id = ${tenantId}
-        AND ba.detail_type IS DISTINCT FROM 'accounts_payable'`)}
+        AND ba.detail_type IS DISTINCT FROM 'accounts_payable'
+        AND NULLIF(CASE WHEN bill.txn_type = 'journal_entry' THEN jb.ap ELSE bill.total::numeric END, 0) IS NOT NULL`)}
     )`;
 }
 
