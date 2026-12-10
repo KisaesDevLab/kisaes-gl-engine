@@ -508,10 +508,32 @@ export async function prepareEdit(tx: Tx, tenantId: string, companyId: string | 
   return held;
 }
 
+/**
+ * U-332 (imports-inventory-history-v1): the opening stock of an import with inventory history is a GL-only journal
+ * entry whose lines name the parts (no movement: the stock is in the history rows). Inside the inventory freeze date
+ * it is kept as the opening stock adjustment was: void and delete are 409 INVENTORY_FROZEN_BEFORE.
+ */
+async function assertOpeningEntryKept(tx: Tx, tenantId: string, txnId: string): Promise<void> {
+  const r = await tx.execute(sql`
+    SELECT c.inventory_frozen_through::text AS frozen
+    FROM transactions t JOIN companies c ON c.id = t.company_id AND c.tenant_id = t.tenant_id
+    WHERE t.tenant_id = ${tenantId} AND t.id = ${txnId} AND t.txn_type = 'journal_entry' AND t.txn_date <= c.inventory_frozen_through
+      AND EXISTS (SELECT 1 FROM journal_lines jl JOIN items i ON i.id = jl.item_id AND i.tenant_id = jl.tenant_id
+        WHERE jl.tenant_id = t.tenant_id AND jl.transaction_id = t.id AND jl.is_void_reversal = false AND i.item_type = 'inventory_part')`);
+  const frozen = (r.rows[0] as { frozen: string } | undefined)?.frozen;
+  if (frozen) {
+    throw AppError.conflict(`Stock history up to ${frozen} came from the imported books and can't change, so this entry can't be removed.`,
+      'INVENTORY_FROZEN_BEFORE', { date: frozen });
+  }
+}
+
 /** Before a void or delete writes anything: the lock over the document's parts; a sale with linked returns is 409 SALE_HAS_RETURNS. */
 export async function prepareExisting(tx: Tx, tenantId: string, companyId: string | null | undefined, txnId: string, txnDate: string): Promise<CostingLock | null> {
   const old = await movementItemIds(tx, tenantId, txnId);
-  if (old.length === 0) return null;
+  if (old.length === 0) {
+    await assertOpeningEntryKept(tx, tenantId, txnId);
+    return null;
+  }
   // PR-4 N3: a document whose movements are all voided already (deleting a void document) moves nothing: no costing
   // lock and no INVENTORY_PERIOD_CLOSED; the ledger's own closing-date check applies.
   const live = await tx.select({ id: inventoryMovements.id }).from(inventoryMovements)

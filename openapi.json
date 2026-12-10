@@ -41131,6 +41131,9 @@
                                 "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
                                 "type": "string"
                               },
+                              "inventoryHistory": {
+                                "type": "boolean"
+                              },
                               "packageSha256": {
                                 "pattern": "^[0-9a-f]{64}$",
                                 "type": "string"
@@ -41490,6 +41493,9 @@
                         "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
                         "type": "string"
                       },
+                      "inventoryHistory": {
+                        "type": "boolean"
+                      },
                       "packageSha256": {
                         "pattern": "^[0-9a-f]{64}$",
                         "type": "string"
@@ -41804,6 +41810,9 @@
                             "historyFrom": {
                               "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
                               "type": "string"
+                            },
+                            "inventoryHistory": {
+                              "type": "boolean"
                             },
                             "packageSha256": {
                               "pattern": "^[0-9a-f]{64}$",
@@ -42410,6 +42419,9 @@
                             "historyFrom": {
                               "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
                               "type": "string"
+                            },
+                            "inventoryHistory": {
+                              "type": "boolean"
                             },
                             "packageSha256": {
                               "pattern": "^[0-9a-f]{64}$",
@@ -44121,7 +44133,8 @@
                                     "open_doc",
                                     "cash_pl",
                                     "reconciled",
-                                    "digest"
+                                    "digest",
+                                    "inventory_movement"
                                   ],
                                   "type": "string"
                                 },
@@ -46058,6 +46071,9 @@
                             "historyFrom": {
                               "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
                               "type": "string"
+                            },
+                            "inventoryHistory": {
+                              "type": "boolean"
                             },
                             "packageSha256": {
                               "pattern": "^[0-9a-f]{64}$",
