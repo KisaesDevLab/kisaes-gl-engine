@@ -90,7 +90,13 @@ const AP_TYPES = new Set(['bill', 'vendor_credit', 'bill_payment']);
  */
 const HEAD_TYPES = new Set(['invoice', 'credit_memo', 'cash_sale', 'deposit', 'expense']);
 /** Typed documents whose posted total the staged header.total is checked against at posting (payments: after their links). */
-const TOTAL_AT_POST = new Set(['invoice', 'credit_memo', 'cash_sale', 'deposit', 'bill', 'vendor_credit', 'expense']);
+const TOTAL_AT_POST = new Set(['invoice', 'credit_memo', 'cash_sale', 'deposit', 'bill', 'vendor_credit', 'expense', 'transfer']);
+/** imports-historical-typed-v2: types that can carry no Accounts Receivable or Payable line. */
+const NO_AR_AP_TYPES: ReadonlyMap<string, string> = new Map([
+  ['expense', 'A check or card charge can not carry an Accounts Receivable or Payable line.'],
+  ['transfer', 'A transfer can not carry an Accounts Receivable or Payable line.'],
+  ['inventory_adjustment', 'An inventory adjustment can not carry an Accounts Receivable or Payable line.'],
+]);
 const FETCH_CHUNKS = 8;
 const STAMP_EVERY = 1000;
 const LINK_INSERT = 500;
@@ -928,9 +934,24 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     const asset = (b: BuiltLine) => !b.amt.lessThan(0) && b.accountType === 'asset' && b.role !== 'ar' && !b.inventory
       && !(r.type === 'deposit' && b.role === 'pc');
     const pick = (f: (b: BuiltLine) => boolean) => built.map((b, i) => (f(b) ? i : -1)).filter((i) => i >= 0);
+    const total = r.header?.total;
+    if (r.type === 'deposit' && r.header?.depositToRef !== undefined) {
+      // imports-historical-typed-v2: the account it went into. A credit card account: a card credit (as Record Card
+      // Credit posts it), its one debit (or 0.00) line on the card is the head. Another account: the lines on it that
+      // could be the head, else none.
+      const to = need(acct, r.header.depositToRef, at, 'header.depositToRef');
+      const card = payFromOf.get(to) === 'card';
+      let d = pick((b) => b.value['accountId'] === to && (card ? !b.amt.lessThan(0) : asset(b)));
+      if (!card && d.length > 1 && total !== undefined) d = d.filter((i) => built[i]!.amt.equals(total));
+      if (d.length !== 1) {
+        throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', card
+          ? 'A card credit needs exactly one debit line on its credit card account.'
+          : 'The deposit has no single line on the account it went into that can be its head.', at, { field: 'header.depositToRef' });
+      }
+      return d[0]!;
+    }
     let c = pick((b) => asset(b) && (b.role === 'pc' || b.bank));
     if (c.length === 0) c = pick(asset);
-    const total = r.header?.total;
     if (c.length > 1 && total !== undefined) c = c.filter((i) => built[i]!.amt.equals(total));
     if (c.length !== 1) {
       throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'The account this was deposited to can not be told from its lines (stage header.total).',
@@ -960,6 +981,13 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   async function postOne(r: ImportStagedTxnRow, at: RowAt, note?: string): Promise<PostedTxn> {
     if (r.header?.payFromRef !== undefined && r.type !== 'expense') {
       throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'Only a check or card charge (expense) takes payFromRef.', at, { field: 'header.payFromRef' });
+    }
+    // imports-historical-typed-v2: an item receipt is a bill; the account a deposit went into, a deposit's.
+    if (r.header?.billReceived !== undefined && r.type !== 'bill') {
+      throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'Only a bill takes billReceived.', at, { field: 'header.billReceived' });
+    }
+    if (r.header?.depositToRef !== undefined && r.type !== 'deposit') {
+      throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'Only a deposit takes depositToRef.', at, { field: 'header.depositToRef' });
     }
     // A check or card charge whose pay-from line can not be told (no bank or credit card credit line, or more than one
     // and no header.payFromRef naming one) posts as a journal entry with its lines as given, labelled, so it still ties out.
@@ -998,7 +1026,10 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     const ownReconciled: Array<{ line: BuiltLine; accountId: string; sourceAccount: string; amount: Decimal }> = [];
     for (const [k, l] of r.lines.entries()) {
       const amt = D(l.amount);
-      if (amt.isZero() && !keepZero) continue;
+      // imports-historical-typed-v2: a part line of an inventory adjustment that changes only the quantity has no
+      // amount; it is kept, with its item and quantity change.
+      const qtyOnly = r.type === 'inventory_adjustment' && !r.voided && l.itemRef !== undefined && l.qty !== undefined && !D(l.qty).isZero();
+      if (amt.isZero() && !keepZero && !qtyOnly) continue;
       if (r.voided) throw rowError(422, 'IMPORT_VOID_HAS_AMOUNTS', 'A void transaction has a line with an amount.', at, { field: `lines.${k}.amount` });
       let accountId = need(acct, l.accountRef, at, `lines.${k}.accountRef`);
       let inventory = false;
@@ -1010,16 +1041,15 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
       }
       const role = roleOf.get(accountId);
       let contactId = resolveContact(l.contactRef, at, `lines.${k}.contactRef`);
+      if ((role === 'ar' || role === 'ap') && NO_AR_AP_TYPES.has(r.type)) {
+        throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', NO_AR_AP_TYPES.get(r.type)!, at, { field: `lines.${k}` });
+      }
       if ((role === 'ar' || role === 'ap') && !contactId) {
         if (!typed || !headerContact) {
           throw rowError(422, 'IMPORT_AR_AP_NAME_REQUIRED', 'A line on Accounts Receivable or Accounts Payable needs its customer or vendor.',
             at, { field: `lines.${k}.contactRef` });
         }
         contactId = headerContact;
-      }
-      if ((role === 'ar' || role === 'ap') && r.type === 'expense') {
-        throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'A check or card charge can not carry an Accounts Receivable or Payable line.', at,
-          { field: `lines.${k}` });
       }
       if (role === 'ar') {
         if (AP_TYPES.has(r.type) || (AR_TYPES.has(r.type) && contactId !== headerContact)) {
@@ -1072,6 +1102,16 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
         });
         head = 0;
       }
+    }
+    if (r.type === 'transfer' && !r.voided) {
+      // imports-historical-typed-v2: two lines, the to-account's debit and the from-account's credit of the same
+      // amount, posted as Transfer writes it (the debit first); total = the debit.
+      const to = built.findIndex((b) => b.amt.isPositive());
+      if (built.length !== 2 || to < 0 || !built[1 - to]!.amt.isNegative() || !built[to]!.amt.equals(built[1 - to]!.amt.negated())) {
+        throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'A transfer has exactly two lines: a debit and a credit of the same amount.', at,
+          { field: 'lines' });
+      }
+      head = to;
     }
     if (isCheck && head >= 0 && built[head]!.payFrom !== 'bank') {
       throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'A check is paid from a bank account, not a credit card.', at, { field: 'header.isCheck' });
@@ -1168,6 +1208,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
       ...(sales ? { subtotal: total.minus(taxAmount).toFixed(4), taxAmount: taxAmount.toFixed(4) } : {}),
       ...(r.type === 'invoice' ? { invoiceStatus: 'sent' } : {}),
       ...(r.type === 'bill' || r.type === 'vendor_credit' ? { billStatus: 'unpaid' } : {}),
+      ...(r.type === 'bill' && header.billReceived === false ? { billReceived: false } : {}),
       ...(isCheck ? { paymentMethod: 'check' } : {}),
       source: HISTORICAL_SOURCE, sourceId: r.sourceId,
       lines, ...(taxRows.length > 0 ? { taxRows } : {}),

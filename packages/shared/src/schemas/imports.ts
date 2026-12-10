@@ -340,10 +340,12 @@ export const importStagedListRowSchema = z.discriminatedUnion('kind', [
 /**
  * The transaction types the commit posts as typed documents; everything else is a `journal_entry` labelled with origType.
  * expense (imports-historical-expense-v1): a check (header.isCheck) or a card charge, paid from its one bank or credit
- * card line.
+ * card line. transfer and inventory_adjustment (imports-historical-typed-v2): a transfer between two accounts and an
+ * inventory adjustment (its part lines keep their item and quantity change).
  */
 export const importStagedTxnTypeSchema = z.enum([
   'invoice', 'credit_memo', 'cash_sale', 'customer_payment', 'deposit', 'bill', 'vendor_credit', 'bill_payment', 'expense', 'journal_entry',
+  'transfer', 'inventory_adjustment',
 ]);
 
 /**
@@ -382,6 +384,18 @@ export const importStagedTxnRowSchema = z.object({
      * expense posts as a journal entry labelled with origType, its lines as given.
      */
     payFromRef: stagedId.optional(),
+    /**
+     * bill only (imports-historical-typed-v2): false = an item receipt (QuickBooks ItemReceipt, goods received and not
+     * yet billed). It posts as a bill not received: in A/P and its open items, refused by Pay Bills until marked
+     * received (a header-only edit). Absent or true: a bill.
+     */
+    billReceived: z.boolean().optional(),
+    /**
+     * deposit only (imports-historical-typed-v2): the account it went into (QuickBooks AccountRef). A credit card
+     * account makes it a card credit (QuickBooks CreditCardCredit, as Record Card Credit posts it): its one debit line
+     * on that account is the head. Another account picks the head among the lines that could be it.
+     */
+    depositToRef: stagedId.optional(),
   }).strict().optional(),
   lines: z.array(z.object({
     accountRef: stagedId,
