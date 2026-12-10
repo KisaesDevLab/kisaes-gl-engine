@@ -135,7 +135,7 @@ const packBodySchema = z.object({
 
 // PUT also takes the stale stamp (report-packs-memorized-v1).
 const packUpdateSchema = packBodySchema.extend({
-  expectedUpdatedAt: z.string().datetime({ offset: true }).nullable().optional()
+  expectedUpdatedAt: z.string().datetime({ offset: true }).optional()
     .describe('the pack\'s updatedAt as read; when sent and the pack changed since, 409 STALE {updatedAt}'),
 });
 

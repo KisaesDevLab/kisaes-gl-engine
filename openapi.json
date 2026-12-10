@@ -81482,16 +81482,9 @@
                     ]
                   },
                   "expectedUpdatedAt": {
-                    "anyOf": [
-                      {
-                        "format": "date-time",
-                        "type": "string"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ],
-                    "description": "the pack's updatedAt as read; when sent and the pack changed since, 409 STALE {updatedAt}"
+                    "description": "the pack's updatedAt as read; when sent and the pack changed since, 409 STALE {updatedAt}",
+                    "format": "date-time",
+                    "type": "string"
                   },
                   "filenameTemplate": {
                     "maxLength": 255,

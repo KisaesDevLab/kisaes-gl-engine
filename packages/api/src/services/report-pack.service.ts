@@ -78,7 +78,7 @@ export interface UpdatePackInput extends CreatePackInput {
    * When sent and the pack changed since, 409 STALE {updatedAt}. Optional
    * (the stamp is required only in desktop LAN mode, stale-required-v1).
    */
-  expectedUpdatedAt?: string | null;
+  expectedUpdatedAt?: string;
 }
 
 export interface CreateRunInput {
