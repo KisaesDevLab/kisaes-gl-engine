@@ -16,6 +16,7 @@ import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { sql } from 'drizzle-orm';
 import {
   getReportDef,
+  MEMORIZED_REPORT_ID,
   resolveReportDates,
   TAX_ESTIMATOR_REPORT_IDS,
   reportPackItemOptionsSchema,
@@ -32,6 +33,7 @@ import { storeRunArtifact } from './report-pack.service.js';
 import { log } from '../utils/logger.js';
 import { appendPdf, htmlToPdfBytes, launchPdfBrowser, stampCaption, stampPageFooter } from './pdf-merge.util.js';
 import { listRowAttachments, renderRowAttachmentPdf } from './tb/row-attachments.service.js';
+import { PackSectionSkipped, renderMemorizedReportSection } from './report-pack-memorized.js';
 
 const TOC_ENTRIES_PER_PAGE = 30;
 
@@ -46,6 +48,10 @@ interface RenderedSection {
 interface SectionFailure {
   reportId: string;
   message: string;
+  /** report-packs-memorized-v1: the section's name (a memorized report's own name). */
+  label?: string;
+  /** report-packs-memorized-v1: skipped by design ("Made in ClientLedger only"), not an error. */
+  skipped?: true;
 }
 
 function coverHtml(packName: string, companyName: string, dateLabel: string): string {
@@ -216,6 +222,32 @@ export async function generateReportPackRun(runId: string, opts: GenerateRunOpti
 
       const def = getReportDef(item.reportId);
       try {
+        // Memorized reports (report-packs-memorized-v1): drawn with the pack's
+        // basis and tag, labelled with the saved report's name; one this
+        // renderer leaves to ClientLedger is skipped whatever onError says.
+        if (def && item.reportId === MEMORIZED_REPORT_ID) {
+          try {
+            const { bytes, label } = await renderMemorizedReportSection({
+              tenantId: run.tenantId,
+              companyId: run.companyId,
+              companyName,
+              rangeStart,
+              rangeEnd,
+              asOfDate,
+              options: reportPackItemOptionsSchema.parse(item.optionsJson ?? {}),
+              defaultBasis: pack.defaultBasis === 'cash' ? 'cash' : 'accrual',
+              defaultTagId: pack.defaultTagId ?? null,
+              requestedBy: run.requestedBy,
+              renderHtml: (html, landscape) => htmlToPdfBytes(pdfBrowser, html, landscape),
+            });
+            const doc = await PDFDocument.load(bytes);
+            sections.push({ reportId: item.reportId, label, bytes, pageCount: doc.getPageCount(), startPage: 0 });
+          } catch (err) {
+            if (!(err instanceof PackSectionSkipped)) throw err;
+            failures.push({ reportId: item.reportId, message: err.message, label: err.label, skipped: true });
+          }
+          continue;
+        }
         // Source-document sections (reconciliations, statements, the
         // Transaction Report) arrive as finished PDF bytes.
         const documentRenderer = REPORT_PACK_DOCUMENT_RENDERERS[item.reportId];

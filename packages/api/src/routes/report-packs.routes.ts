@@ -33,6 +33,7 @@ import { companyContext } from '../middleware/company.js';
 import { requirePermission, resolvePermissionsForRequest } from '../middleware/permission.js';
 import { expensiveOpLimiter } from '../middleware/expensive-op-limiter.js';
 import { validate } from '../middleware/validate.js';
+import { describe } from '../middleware/describe.js';
 import * as packService from '../services/report-pack.service.js';
 import * as templateService from '../services/report-pack-templates.service.js';
 import { listActiveLetters } from '../services/report-letter.service.js';
@@ -132,6 +133,19 @@ const packBodySchema = z.object({
   items: z.array(packItemSchema).max(30),
 });
 
+// PUT also takes the stale stamp (report-packs-memorized-v1).
+const packUpdateSchema = packBodySchema.extend({
+  expectedUpdatedAt: z.string().datetime({ offset: true }).nullable().optional()
+    .describe('the pack\'s updatedAt as read; when sent and the pack changed since, 409 STALE {updatedAt}'),
+});
+
+const PACK_ITEM_DOC = 'Items: {reportId, options}. A `memorized-report` item names a saved report of the company in '
+  + 'options.definitionId (required; a deleted, unknown or other-company id is 400 PACK_UNKNOWN_DEFINITION {index}) and may set '
+  + 'options.ownPeriod (keep the report\'s own dates; default the pack\'s period). definitionId or ownPeriod on any other item '
+  + 'is 400 VALIDATION_ERROR. An item naming an account hidden from the viewer is 403 SENSITIVE_ACCOUNT. ';
+const PACK_REPLY_DOC = 'The reply is the pack with items[]; every item carries `missing` (true for a memorized-report item '
+  + 'whose saved report was deleted; such a section is skipped when the pack is made until it is replaced or removed).';
+
 const runBodySchema = z.object({
   rangeStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   rangeEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -161,7 +175,10 @@ reportPacksRouter.get('/packs', readPerm, async (req, res) => {
   res.json({ packs });
 });
 
-reportPacksRouter.post('/packs', readPerm, validate(packBodySchema), async (req, res) => {
+reportPacksRouter.post('/packs', readPerm, validate(packBodySchema), describe({
+  summary: 'Create a report pack',
+  description: PACK_ITEM_DOC + PACK_REPLY_DOC,
+}), async (req, res) => {
   await assertItemsAllowed(req, req.body.items);
   const pack = await packService.createPack(req.tenantId, req.companyId, req.userId, req.body);
   res.status(201).json(pack);
@@ -175,21 +192,37 @@ reportPacksRouter.get('/packs/worker-health', readPerm, async (_req, res) => {
   res.json(health);
 });
 
-reportPacksRouter.get('/packs/:id', readPerm, async (req, res) => {
+reportPacksRouter.get('/packs/:id', readPerm, describe({
+  summary: 'Read a report pack',
+  description: PACK_REPLY_DOC,
+}), async (req, res) => {
   const pack = await loadGatedPack(req, req.params['id']!);
   res.json(pack);
 });
 
-reportPacksRouter.put('/packs/:id', readPerm, validate(packBodySchema), async (req, res) => {
+reportPacksRouter.put('/packs/:id', readPerm, validate(packUpdateSchema), describe({
+  summary: 'Replace a report pack (settings and items)',
+  description: 'expectedUpdatedAt (optional; required in desktop LAN mode): when sent and the pack changed since, 409 STALE '
+    + '{updatedAt} and nothing changes. The check, the update and the item replace are one transaction; updatedAt moves on by at '
+    + 'least a millisecond. ' + PACK_ITEM_DOC + PACK_REPLY_DOC,
+}), async (req, res) => {
   await loadGatedPack(req, req.params['id']!);
   await assertItemsAllowed(req, req.body.items);
   const pack = await packService.updatePack(req.tenantId, req.params['id']!, req.userId, req.body);
   res.json(pack);
 });
 
-reportPacksRouter.delete('/packs/:id', readPerm, async (req, res) => {
+const deleteQuerySchema = z.object({
+  expectedUpdatedAt: z.string().optional().describe('the pack\'s updatedAt as read; when sent and the pack changed since, 409 STALE {updatedAt}'),
+});
+
+reportPacksRouter.delete('/packs/:id', readPerm, describe({
+  summary: 'Delete a report pack',
+  query: deleteQuerySchema,
+}), async (req, res) => {
   await loadGatedPack(req, req.params['id']!);
-  await packService.softDeletePack(req.tenantId, req.params['id']!, req.userId);
+  const stamp = typeof req.query['expectedUpdatedAt'] === 'string' ? req.query['expectedUpdatedAt'] : undefined;
+  await packService.softDeletePack(req.tenantId, req.params['id']!, req.userId, stamp);
   res.status(204).end();
 });
 
