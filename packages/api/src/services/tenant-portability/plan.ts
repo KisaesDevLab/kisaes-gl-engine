@@ -911,6 +911,8 @@ export const JSON_CONFIG_COLUMNS: Record<string, JsonConfigClass> = {
   // (options.filters.{accountIds,contactIds,tagIds,itemIds},
   // options.tagSplit.tagGroupId, options.columnTagGroupId, options.budgetId).
   'report_definitions.definition_json': 'contains-ids',
+  // Holds tagId, accountId, taxpayerId, fsReportId and (report-packs-memorized-v1) definitionId: a report_definitions
+  // id, remapped with that table's ids like every uuid the id map knows (roundtrip-report-packs-memorized.test.ts).
   'report_pack_items.options_json': 'contains-ids',
   'tenants.report_settings': 'contains-ids',
   'tenants.practice_settings': 'plain',
