@@ -36,7 +36,7 @@ function averageOf(onHand: Dec, value: Dec, lastCost: Dec): string {
 
 /** The cash-basis note of the valuation summary (N3, Q-P24m). */
 export const CASH_BASIS_NOTE = 'This report shows inventory at average cost as of the date (accrual). On cash basis, the balance sheet and '
-  + 'profit and loss add inventory as the bills that bought it are paid, and take it off as cost of goods sold on the date of the sale '
+  + 'profit and loss add inventory on the date of the bill that bought it, paid or not, and take it off as cost of goods sold on the date of the sale '
   + 'that sold it, paid or not (as QuickBooks Desktop does); the sale\'s income follows its payments. So they can differ from this report.';
 
 interface PartInfo {

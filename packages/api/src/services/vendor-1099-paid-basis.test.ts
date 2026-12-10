@@ -341,4 +341,31 @@ describe('1099 Preparation and Summary count the same payments (U-212)', () => {
       }
     }
   });
+  // U-334 / cash-basis-held-lines-v1: a journal entry a bill payment is applied to (an imported history's A/P
+  // entry) is scaled by its own A/P amount, not its total, and only its income and expense lines count, as the
+  // cash-basis ledger spreads it. Labor 800.00, 200.00 paid by the entry's own bank line, 600.00 owed and paid
+  // later: the payment reports the labor it settles, 800.00 (before: 800.00 x 600 / 800 = 600.00).
+  it('a journal entry paid by a bill payment counts by its A/P amount (U-334)', async () => {
+    const jo = await vendor('Jo Journal');
+    const apId = (await db.select({ id: accounts.id, tag: accounts.systemTag }).from(accounts)
+      .where(eq(accounts.tenantId, tenantId))).find((a) => a.tag === 'accounts_payable')!.id;
+    const je = await ledger.postTransaction(tenantId, {
+      txnType: 'journal_entry', txnDate: '2025-11-15', contactId: jo, memo: 'Labor owed',
+      lines: [
+        { accountId: ids['labor']!, debit: '800.00', credit: '0' },
+        { accountId: ids['bank']!, debit: '0', credit: '200.00' },
+        { accountId: apId, debit: '0', credit: '600.00', contactId: jo },
+      ],
+    } as unknown as Parameters<typeof ledger.postTransaction>[1]);
+    const bp = await ledger.postTransaction(tenantId, {
+      txnType: 'bill_payment', txnDate: '2027-02-01', contactId: jo, total: '600.00', memo: 'Pays the entry',
+      lines: [
+        { accountId: apId, debit: '600.00', credit: '0', contactId: jo },
+        { accountId: ids['bank']!, debit: '0', credit: '600.00' },
+      ],
+    } as unknown as Parameters<typeof ledger.postTransaction>[1]);
+    await db.insert(billPaymentApplications).values({ tenantId, paymentId: bp.id, billId: je.id, amount: '600.0000', discountAmount: '0' } as typeof billPaymentApplications.$inferInsert);
+    const exact = (await ytdTotalsByBoxExact(tenantId, 2027)).filter((b) => b.contactId === jo);
+    expect(exact.map((b) => [b.formBox, D(b.total).toFixed(2)])).toEqual([['NEC-1', '800.00']]);
+  });
 });
