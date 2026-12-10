@@ -2447,6 +2447,29 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    */
   'imports-historical-expense-v1',
   /**
+   * U-330 (ClientLedger P35.1c E1; no migration): more typed history forms. A staged txns row may be type transfer: exactly
+   * two non-zero lines, a debit and a credit of the same amount, neither on Accounts Receivable or Payable; posted the
+   * debit (to-account) first, as Transfer writes it; total = the debit (header.total, when staged, must equal it: 422
+   * IMPORT_HEADER_TOTAL_MISMATCH). Type inventory_adjustment: its part lines keep their item and quantity change (a
+   * quantity-only line of 0.00 is kept), asset lines post to "Inventory before conversion" as on every history type,
+   * no stock moves; no Accounts Receivable or Payable line. header.billReceived (bill only): false posts an item receipt
+   * as a bill not received (in A/P and its open items for its total; Pay Bills refuses it with 409 BILL_NOT_RECEIVED
+   * until it is marked received through PUT /bills/:id billReceived true, a header-only edit that meets the closing date
+   * as any). header.depositToRef (deposit only): the account it went into; a credit card account makes it a card credit
+   * (as Record Card Credit posts it): its one debit (or 0.00) line on the card is the head, posted first, total = it;
+   * another account picks its head among that account's lines that could be one (several: the one equal to
+   * header.total). 422 IMPORT_TYPED_DOC_MISMATCH naming the row and field on any other shape (billReceived or
+   * depositToRef on another type, a card credit without exactly one debit line on its card). A statement charge stages
+   * as an invoice (no number when it has none). Edits: PUT /transactions/:id txnType transfer of an imported transfer
+   * takes the header-only edit (date, fromAccountId = its credit line, toAccountId = its debit line and amount = its
+   * total sent back as stored; memo written); PUT /inventory/adjustments/:id of an imported adjustment likewise (date,
+   * adjustmentAccountId and each line's item, quantityChange, valueChange and unit as GET reads them; memo written; no
+   * costing runs); anything else is 409 IMPORT_HISTORICAL_LOCKED {changed} (409 INVENTORY_FROZEN_BEFORE {date} for one with an
+   * inventory part inside the freeze date, as before). GET /inventory/adjustments/:id of an
+   * imported adjustment reports value = its posted value change (it has no stock movement).
+   */
+  'imports-historical-typed-v2',
+  /**
    * ClientLedger P35.1b E0 (Q-360, Q-P351i): a QuickBooks Desktop SDK import with a history cutoff. POST
    * /imports/batches (kind qbd_sdk) takes options.cutoffDate (YYYY-MM-DD), a fiscal year start: day 1 of the batch's
    * fiscalYearStartMonth, else the company's fiscal year start month (else 422 IMPORT_CUTOFF_NOT_FY_START {field,

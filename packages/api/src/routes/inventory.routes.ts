@@ -82,7 +82,10 @@ inventoryRouter.put('/adjustments/:id', closingPasswordLimiter, lockContextMiddl
 }), validate(inventoryAdjustmentSchema), describe({
   summary: 'Edit an inventory adjustment',
   description: `Response {adjustment}. The row is locked; expectedUpdatedAt (updatedAt as last read) that no longer matches is 409 STALE. A void `
-    + `adjustment is 400. ${rules}`,
+    + `adjustment is 400. ${rules} imports-historical-typed-v2: an adjustment a history import posted takes a header-only edit: `
+    + `the body sends it back as GET reads it (date, adjustmentAccountId, and each line's itemId, quantityChange, valueChange and unitId) `
+    + `and only memo is written, with no costing; anything else is 409 IMPORT_HISTORICAL_LOCKED {changed} (409 INVENTORY_FROZEN_BEFORE `
+    + `{date} inside the freeze date).`,
   body: inventoryAdjustmentSchema,
   params: idParams,
 }), async (req, res) => {
