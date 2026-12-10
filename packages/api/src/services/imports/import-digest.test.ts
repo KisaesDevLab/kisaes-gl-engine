@@ -11,13 +11,14 @@ import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
-  importDigestCanonical, importDigestCanonicalV2, importDigestAmount, importDigestQty, importDigestKeySet, compareUtf8, type ImportDigestTxn,
+  importDigestCanonical, importDigestCanonicalV2, importDigestCanonicalV3, importDigestAmount, importDigestQty, importDigestKeySet, compareUtf8, type ImportDigestTxn,
 } from '@kis-books/shared';
 import { controlDates, fiscalYearEnd } from './import-tieout-v2.service.js';
 
 const golden = JSON.parse(readFileSync(fileURLToPath(new URL('../../../../shared/fixtures/import-digest-golden.json', import.meta.url)), 'utf8')) as {
   cases: Array<{ name: string; txn: ImportDigestTxn; canonical: string; sha256: string }>;
   casesV2: Array<{ name: string; txn: ImportDigestTxn; canonical: string; sha256: string }>;
+  casesV3: Array<{ name: string; txn: ImportDigestTxn; canonical: string; sha256: string }>;
 };
 
 describe('import digest canonical form (U-309)', () => {
@@ -42,6 +43,18 @@ describe('import digest canonical form (U-309)', () => {
       const v1 = importDigestCanonical(c.txn);
       expect(v1.startsWith('v1|'), c.name).toBe(true);
       if (!c.txn.voided) expect(v1, c.name).not.toBe(`v1${canonical.slice(2)}`);
+    }
+  });
+
+  it('version 3 (U-331): matches every casesV3 vector; it is version 2 of the same lines with the prefix v3', () => {
+    expect(golden.casesV3.length).toBeGreaterThanOrEqual(4);
+    // The purchase-line name rule: the vendor-named line, a job kept, a customer payee's own line, an item receipt.
+    expect(golden.casesV3.filter((c) => c.name.startsWith('rule: v3 ')).length).toBe(3);
+    for (const c of golden.casesV3) {
+      const canonical = importDigestCanonicalV3(c.txn);
+      expect(canonical, c.name).toBe(c.canonical);
+      expect(crypto.createHash('sha256').update(canonical, 'utf8').digest('hex'), c.name).toBe(c.sha256);
+      expect(canonical, c.name).toBe(`v3${importDigestCanonicalV2(c.txn).slice(2)}`);
     }
   });
 

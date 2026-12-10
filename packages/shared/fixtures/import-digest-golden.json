@@ -610,5 +610,160 @@
       "canonical": "v2|9A6-1071509876|Bill|2024-06-15|V%2C1|P|80000002-1071509876,80000007-1071509876,,,,-12.34,0;80000041-1071509876,,,X%2C1%2B2%25%7C%3B,12,12.34,0",
       "sha256": "74bda4950797ab2a2ec306650795711fad003bcb40b4f906b14b700e428c4d2f"
     }
+  ],
+  "_commentV3": "U-331 (imports-digest-v3): version 3 is version 2's line format with the prefix \"v3|\"; the commit of a version 3 batch posts the purchase-line name rule (packages/shared/src/utils/import-digest.ts). Each txn lists its lines as posted, the rule applied; the \"rule: v3\" cases name what the source had.",
+  "casesV3": [
+    {
+      "name": "v3: a bill whose expense line named its own vendor posts that line with no name; its A/P line keeps the vendor",
+      "txn": {
+        "sourceId": "9B1-1071509876",
+        "sourceType": "Bill",
+        "date": "2024-04-01",
+        "number": "B-200",
+        "voided": false,
+        "lines": [
+          {
+            "account": [
+              "80000061-1071509876"
+            ],
+            "name": [],
+            "tag": [],
+            "item": [],
+            "qty": null,
+            "amount": "120.00",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "80000002-1071509876"
+            ],
+            "name": [
+              "80000007-1071509876"
+            ],
+            "tag": [],
+            "item": [],
+            "qty": null,
+            "amount": "-120.00",
+            "reconciled": false
+          }
+        ]
+      },
+      "canonical": "v3|9B1-1071509876|Bill|2024-04-01|B-200|P|80000002-1071509876,80000007-1071509876,,,,-120.00,0;80000061-1071509876,,,,,120.00,0",
+      "sha256": "7a991230c409b6aafd608fe9db3b8048d79981504f0889f48ae54710e574895e"
+    },
+    {
+      "name": "rule: v3 a job of another customer named on a check line is kept (a different source id)",
+      "txn": {
+        "sourceId": "9B2-1071509876",
+        "sourceType": "Check",
+        "date": "2024-04-02",
+        "number": "3001",
+        "voided": false,
+        "lines": [
+          {
+            "account": [
+              "80000061-1071509876"
+            ],
+            "name": [
+              "80000010-1071509876"
+            ],
+            "tag": [],
+            "item": [],
+            "qty": null,
+            "amount": "45.00",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "80000040-1071509876"
+            ],
+            "name": [],
+            "tag": [],
+            "item": [],
+            "qty": null,
+            "amount": "-45.00",
+            "reconciled": true
+          }
+        ]
+      },
+      "canonical": "v3|9B2-1071509876|Check|2024-04-02|3001|P|80000040-1071509876,,,,,-45.00,1;80000061-1071509876,80000010-1071509876,,,,45.00,0",
+      "sha256": "91815ee542eca4d7343f741e0a16e6cd82b41b1bb00b474ff6b9244589f30a2b"
+    },
+    {
+      "name": "rule: v3 a check paid to a customer: its own line naming that customer posts with no name",
+      "txn": {
+        "sourceId": "9B3-1071509876",
+        "sourceType": "Check",
+        "date": "2024-04-03",
+        "number": "3002",
+        "voided": false,
+        "lines": [
+          {
+            "account": [
+              "80000062-1071509876"
+            ],
+            "name": [],
+            "tag": [],
+            "item": [],
+            "qty": null,
+            "amount": "30.00",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "80000040-1071509876"
+            ],
+            "name": [],
+            "tag": [],
+            "item": [],
+            "qty": null,
+            "amount": "-30.00",
+            "reconciled": false
+          }
+        ]
+      },
+      "canonical": "v3|9B3-1071509876|Check|2024-04-03|3002|P|80000040-1071509876,,,,,-30.00,0;80000062-1071509876,,,,,30.00,0",
+      "sha256": "85606c21ca21830b0257d49c95268e435f6cca2ee120be490331cdc686c7077c"
+    },
+    {
+      "name": "rule: v3 an item receipt (a bill not received) with a part: the part line keeps its item and quantity, not the vendor",
+      "txn": {
+        "sourceId": "9B4-1071509876",
+        "sourceType": "ItemReceipt",
+        "date": "2024-04-04",
+        "number": "IR-9",
+        "voided": false,
+        "lines": [
+          {
+            "account": [
+              "80000041-1071509876"
+            ],
+            "name": [],
+            "tag": [],
+            "item": [
+              "80000050-1071509876"
+            ],
+            "qty": "5.0000",
+            "amount": "50.00",
+            "reconciled": false
+          },
+          {
+            "account": [
+              "80000002-1071509876"
+            ],
+            "name": [
+              "80000007-1071509876"
+            ],
+            "tag": [],
+            "item": [],
+            "qty": null,
+            "amount": "-50.00",
+            "reconciled": false
+          }
+        ]
+      },
+      "canonical": "v3|9B4-1071509876|ItemReceipt|2024-04-04|IR-9|P|80000002-1071509876,80000007-1071509876,,,,-50.00,0;80000041-1071509876,,,80000050-1071509876,5,50.00,0",
+      "sha256": "48c2a0ee17bfa66d6b2d17a40da26202782865b7d755be4a0ffb723ee8bd598c"
+    }
   ]
 }

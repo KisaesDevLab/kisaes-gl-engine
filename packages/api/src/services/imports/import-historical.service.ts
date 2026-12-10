@@ -92,6 +92,8 @@ const HEAD_TYPES = new Set(['invoice', 'credit_memo', 'cash_sale', 'deposit', 'e
 /** Typed documents whose posted total the staged header.total is checked against at posting (payments: after their links). */
 const TOTAL_AT_POST = new Set(['invoice', 'credit_memo', 'cash_sale', 'deposit', 'bill', 'vendor_credit', 'expense', 'transfer']);
 /** imports-historical-typed-v2: types that can carry no Accounts Receivable or Payable line. */
+/** U-331: the purchase types whose lines drop the row's own name (a deposit only when it is a card credit). */
+const PURCHASE_NAME_TYPES = new Set(['bill', 'vendor_credit', 'expense', 'deposit']);
 const NO_AR_AP_TYPES: ReadonlyMap<string, string> = new Map([
   ['expense', 'A check or card charge can not carry an Accounts Receivable or Payable line.'],
   ['transfer', 'A transfer can not carry an Accounts Receivable or Payable line.'],
@@ -409,6 +411,12 @@ export interface HistoricalInput {
   lastDate: string | null;
   /** The batch's options.accountMap, keyed by an account row's sourceId: an account id of the company, or "create". */
   accountMap?: Record<string, string>;
+  /**
+   * U-331 (imports-digest-v3; a batch with options.digestVersion 3): a non-A/R, non-A/P line of a bill, vendor credit,
+   * expense or card-credit deposit whose staged contactRef is the row's own contactRef (the same source id) posts with
+   * no contact, so the vendor (or a check's payee) is not repeated as the line's customer.
+   */
+  purchaseLineNames?: boolean;
 }
 
 /**
@@ -1024,6 +1032,9 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     let stpLines = 0;
     let debits = D(0);
     const ownReconciled: Array<{ line: BuiltLine; accountId: string; sourceAccount: string; amount: Decimal }> = [];
+    // U-331: lines naming the row's own vendor or payee post with no name (a deposit only when it is a card credit).
+    const dropOwnName = input.purchaseLineNames === true && r.contactRef !== undefined && PURCHASE_NAME_TYPES.has(r.type)
+      && (r.type !== 'deposit' || (header.depositToRef !== undefined && payFromOf.get(need(acct, header.depositToRef, at, 'header.depositToRef')) === 'card'));
     for (const [k, l] of r.lines.entries()) {
       const amt = D(l.amount);
       // imports-historical-typed-v2: a part line of an inventory adjustment that changes only the quantity has no
@@ -1041,6 +1052,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
       }
       const role = roleOf.get(accountId);
       let contactId = resolveContact(l.contactRef, at, `lines.${k}.contactRef`);
+      if (dropOwnName && l.contactRef === r.contactRef && role !== 'ar' && role !== 'ap') contactId = null;
       if ((role === 'ar' || role === 'ap') && NO_AR_AP_TYPES.has(r.type)) {
         throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', NO_AR_AP_TYPES.get(r.type)!, at, { field: `lines.${k}` });
       }
