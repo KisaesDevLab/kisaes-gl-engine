@@ -126,14 +126,34 @@ export async function valuationSummary(tenantId: string, asOf: string, companyId
       GROUP BY jl.account_id`);
     for (const row of r.rows as Array<{ account_id: string; b: string }>) gl.set(row.account_id, new Decimal(row.b));
   }
-  const accts: ValuationAccount[] = invAccounts.map((a) => {
+  let accts: ValuationAccount[] = invAccounts.map((a) => {
     const valuation = byAccount.get(a.id) ?? zero;
     const glBalance = gl.get(a.id) ?? zero;
     return { accountId: a.id, name: a.name, valuation: money(valuation), glBalance: money(glBalance), difference: money(glBalance.minus(valuation)) };
   });
 
-  const [company] = await executor.select({ method: companies.accountingMethod }).from(companies)
+  const [company] = await executor.select({ method: companies.accountingMethod, frozen: companies.inventoryFrozenThrough }).from(companies)
     .where(and(eq(companies.tenantId, tenantId), eq(companies.id, co))).limit(1);
+  // U-332 (imports-inventory-history-v1): before the inventory freeze date the imported history's inventory sits on
+  // "Inventory before conversion" (moved to the asset accounts by the opening entry on the freeze date), so the
+  // valuation is compared with the asset accounts and that account together, as one row.
+  // Only a company whose stock ledger has rows before that date (a history batch; an import without it starts on it).
+  const history = company?.frozen && asOf < company.frozen ? (await executor.execute(sql`SELECT 1 FROM inventory_movements
+    WHERE tenant_id = ${tenantId} AND company_id = ${co} AND movement_date < ${company.frozen}::date LIMIT 1`)).rows.length > 0 : false;
+  if (history) {
+    const [hist] = (await executor.execute(sql`SELECT a.id::text AS id, a.name FROM accounts a
+      WHERE a.tenant_id = ${tenantId} AND (a.company_id = ${co} OR a.company_id IS NULL) AND a.account_type = 'asset'
+        AND lower(a.name) = 'inventory before conversion' ORDER BY a.created_at, a.id LIMIT 1`)).rows as Array<{ id: string; name: string }>;
+    if (hist) {
+      const [hb] = (await executor.execute(sql`SELECT COALESCE(SUM(jl.debit - jl.credit), 0)::text AS b
+        FROM journal_lines jl JOIN transactions t ON t.id = jl.transaction_id
+        WHERE jl.tenant_id = ${tenantId} AND t.status = 'posted' AND t.txn_date <= ${asOf}::date
+          AND (t.company_id IS NULL OR t.company_id = ${co}) AND jl.account_id = ${hist.id}::uuid`)).rows as Array<{ b: string }>;
+      const glBalance = [...gl.values()].reduce((sum, v) => sum.plus(v), new Decimal(hb?.b ?? '0'));
+      accts = [{ accountId: hist.id, name: `${hist.name} and the inventory asset accounts`, valuation: money(total), glBalance: money(glBalance),
+        difference: money(glBalance.minus(total)) }];
+    }
+  }
   return {
     title: 'Inventory Valuation Summary', asOf, basis: 'accrual', rows, accounts: accts, totalValue: money(total),
     basisNote: company?.method === 'cash' ? CASH_BASIS_NOTE : null,

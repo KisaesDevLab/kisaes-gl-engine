@@ -350,8 +350,11 @@ async function assertReturns(tx: Tx, tenantId: string, held: CostingLock, txnId:
       eq(inventoryMovements.voided, false))).limit(1) : [];
     // P35.1 review E-S9: a sale from imported books (U-276) sold the item on its lines but moved no stock (its stock
     // is in the opening valuation), so there is no sale cost to return at: a specific 409, not a malformed request.
-    if (sale && !mv && SALE_TYPES.has(sale.txnType) && sale.status === 'posted' && (!sale.companyId || sale.companyId === held.companyId)
-      && sale.importBatchId && await soldOnLines(tx, tenantId, w.saleId, w.itemId)) {
+    // U-332 (imports-inventory-history-v1): a sale whose row came from the source's inventory history (value given,
+    // never costed here) is refused the same way: costing a return from a given history row is not made.
+    const historyRow = !!mv && mv.valueMode === 'given' && mv.kind === 'sale';
+    if (sale && (!mv || historyRow) && SALE_TYPES.has(sale.txnType) && sale.status === 'posted' && (!sale.companyId || sale.companyId === held.companyId)
+      && sale.importBatchId && (historyRow || await soldOnLines(tx, tenantId, w.saleId, w.itemId))) {
       throw AppError.conflict(`Line ${w.lineIndex + 1}: this sale came from the imported books and has no stock cost to return to. `
         + 'Enter the return without linking it to the sale; it comes back at the current average cost.',
       'INVENTORY_RETURN_IMPORTED', { lineIndex: w.lineIndex, transactionId: w.saleId });
