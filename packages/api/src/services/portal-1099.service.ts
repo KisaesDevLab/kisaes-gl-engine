@@ -187,8 +187,10 @@ export async function ytdTotalsByBoxExact(
       -- cash-basis ledger scales it. One with an A/R amount is spread over its
       -- A/R applications there (rule 3e), so its A/P payments report nothing.
       SELECT jl.transaction_id AS id,
-        SUM(CASE WHEN a.detail_type = 'accounts_payable' THEN jl.credit::numeric - jl.debit::numeric ELSE 0::numeric END) AS ap,
-        SUM(CASE WHEN a.detail_type = 'accounts_receivable' THEN jl.debit::numeric - jl.credit::numeric ELSE 0::numeric END) AS ar
+        SUM(CASE WHEN a.system_tag = 'accounts_payable' OR a.detail_type = 'accounts_payable'
+                 THEN jl.credit::numeric - jl.debit::numeric ELSE 0::numeric END) AS ap,
+        SUM(CASE WHEN a.system_tag = 'accounts_receivable' OR a.detail_type = 'accounts_receivable'
+                 THEN jl.debit::numeric - jl.credit::numeric ELSE 0::numeric END) AS ar
       FROM journal_lines jl
       JOIN transactions je ON je.id = jl.transaction_id AND je.tenant_id = ${tenantId} AND je.txn_type = 'journal_entry'
       JOIN accounts a ON a.id = jl.account_id AND a.tenant_id = ${tenantId}

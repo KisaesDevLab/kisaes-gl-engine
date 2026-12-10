@@ -344,7 +344,8 @@ describe('1099 Preparation and Summary count the same payments (U-212)', () => {
   // U-334 / cash-basis-held-lines-v1: a journal entry a bill payment is applied to (an imported history's A/P
   // entry) is scaled by its own A/P amount, not its total, and only its income and expense lines count, as the
   // cash-basis ledger spreads it. Labor 800.00, 200.00 paid by the entry's own bank line, 600.00 owed and paid
-  // later: the payment reports the labor it settles, 800.00 (before: 800.00 x 600 / 800 = 600.00).
+  // later: the payment reports the labor it settles, 800.00 (before: scaled by the entry's total, which this entry
+  // does not set, so it was left out).
   it('a journal entry paid by a bill payment counts by its A/P amount (U-334)', async () => {
     const jo = await vendor('Jo Journal');
     const apId = (await db.select({ id: accounts.id, tag: accounts.systemTag }).from(accounts)
