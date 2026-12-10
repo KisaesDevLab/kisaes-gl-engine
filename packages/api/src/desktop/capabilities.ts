@@ -2545,6 +2545,16 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    */
   'imports-cash-check-v1',
   /**
+   * U-334 (ClientLedger P35.1c; owner 2026-12-10; no migration): on cash basis a journal entry with an A/R or A/P line
+   * that payments (or credit memos) are applied to is counted once: its lines are spread over the applications at the
+   * payments' dates, scaled by its own A/R (or A/P) amount, as an invoice's or bill's are, and not passed through on its
+   * own date; what is not applied stays off cash, as an invoice's unpaid remainder. A journal entry with no
+   * applications passes through on its date as before. Every cash-basis report reads the one virtual ledger
+   * (cashBasisLinesWith: P&L, balance sheet, report builder, report lens, portal P&L, the trial balance workpaper, the
+   * import tie-out's cash_pl). Accrual reports, A/R and A/P aging and open items are unchanged.
+   */
+  'cash-basis-je-once-v1',
+  /**
    * ClientLedger P37 security M4 (no migration, no route or response change). An agent principal (an AI / MCP
    * connection, users.user_type 'agent', authenticated by its API key) never holds `sensitive_accounts` (or any other
    * elevated right) from its role or a permission template: not as a bookkeeper with no permission row, not as an
