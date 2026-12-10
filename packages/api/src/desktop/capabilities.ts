@@ -2509,6 +2509,34 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    */
   'imports-digest-v3',
   /**
+   * U-332 (ClientLedger P35.1c E3; no migration): per-movement inventory history from an import. POST /imports/batches
+   * (kind qbd_sdk) takes options.inventoryHistory true (never with cutoffDate: 400). Its controls may carry
+   * inventory_movement rows: asOf = the movement date (on or before the last date), key = the part's sourceId,
+   * parentKey = the transaction's sourceId, quantity = the signed quantity change, amount = the signed value change
+   * (whole cents); several rows of one (transaction, item) are summed. The commit writes them as stock-ledger rows
+   * (inventory_movements) on their posted transactions: value given, no correction, no residual, kind by the posted
+   * type and the quantity's sign (fallback journal entries: adjust_qty, or adjust_value at quantity 0), running
+   * quantity, value and last cost in the engine's position order (date, the transaction's created_at, its id). An
+   * unknown or void transaction, an item that is not an inventory part of the package, or a date after the last date
+   * is 422 IMPORT_MOVEMENT_UNRESOLVED {part controls, field parentKey | key | asOf}. At every date the package gives
+   * inventory_valuation rows, each part's running quantity and value must equal them (a part left out: 0 and 0.00),
+   * else 422 IMPORT_VALUATION_MISMATCH {asOf}. The opening stock at the last date is then GL only: one journal entry per
+   * 500 parts dated the last date (no source id, so outside the digest), a line per part with a value on its inventory
+   * asset account (the part named, no quantity, no movement) and the offset on "Inventory before conversion": the
+   * ledger is the same as without history at every date; its part lines keep it frozen (edits, void and delete 409
+   * INVENTORY_FROZEN_BEFORE). A history document with movement rows is inside the freeze as any stock document: void and
+   * delete are 409 INVENTORY_FROZEN_BEFORE (a batch without the option is unchanged: its documents have no rows);
+   * header-only edits (U-322) run no costing. The freeze date (U-311), INVENTORY_RETURN_IMPORTED (now also for a sale whose row is a
+   * history row) and costing after the last date (seeded from the last history row) are unchanged. GET
+   * /inventory/reports valuation summary before the freeze date of a company with history rows compares the
+   * valuation with the inventory asset accounts and "Inventory before conversion" together as one accounts row. The
+   * tie-out's inventory check of such a batch compares every control date. Result historical.inventoryHistory
+   * {movements, valuationDates} (null without the option). Note for U-331 (imports-digest-v3): a check or card charge
+   * whose pay-from line can not be told posts as a journal entry, so its lines keep their names (the rule follows the
+   * posted type).
+   */
+  'imports-inventory-history-v1',
+  /**
    * ClientLedger P37 security M4 (no migration, no route or response change). An agent principal (an AI / MCP
    * connection, users.user_type 'agent', authenticated by its API key) never holds `sensitive_accounts` (or any other
    * elevated right) from its role or a permission template: not as a bookkeeper with no permission row, not as an

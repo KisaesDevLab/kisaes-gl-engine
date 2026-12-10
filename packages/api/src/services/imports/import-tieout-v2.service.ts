@@ -871,30 +871,33 @@ async function computeIn(b: BatchRow, sessions: SessionRow[]): Promise<TieoutV2>
   }
 
   lap('aging');
-  // ── Inventory per item at L ──
+  // ── Inventory per item at L (U-332: at every control date for a batch with inventoryHistory) ──
   {
     const cb = new CheckBuilder('inventory');
-    const groups = new Map<string, Group>();
-    const source = new Map<string, Side>();
-    const books = new Map<string, Side>();
     const [co] = (await X().execute(sql`SELECT inventory_enabled FROM companies WHERE tenant_id = ${tenantId} AND id = ${companyId}`)).rows as Array<{ inventory_enabled: boolean | null }>;
-    if (co?.inventory_enabled) {
-      const { valuationSummary } = await import('../inventory-report.service.js');
-      for (const r of (await valuationSummary(tenantId, lastDate, companyId, X())).rows) {
-        if (D(r.onHand).isZero() && D(r.value).isZero()) continue;
-        groups.set(r.itemId, { entityKind: 'item', entityId: r.itemId, group: null, sourceKeys: new Set(ext.sources('item', r.itemId)) });
-        add(books, r.itemId, D(r.value), D(r.onHand));
+    const withHistory = ((b.options as { inventoryHistory?: boolean } | null) ?? {}).inventoryHistory === true;
+    for (const asOf of withHistory ? dates.map((d) => d.asOf) : [lastDate]) {
+      const groups = new Map<string, Group>();
+      const source = new Map<string, Side>();
+      const books = new Map<string, Side>();
+      if (co?.inventory_enabled) {
+        const { valuationSummary } = await import('../inventory-report.service.js');
+        for (const r of (await valuationSummary(tenantId, asOf, companyId, X())).rows) {
+          if (D(r.onHand).isZero() && D(r.value).isZero()) continue;
+          groups.set(r.itemId, { entityKind: 'item', entityId: r.itemId, group: null, sourceKeys: new Set(ext.sources('item', r.itemId)) });
+          add(books, r.itemId, D(r.value), D(r.onHand));
+        }
       }
+      const rows = at('inventory_valuation', asOf);
+      for (const c of rows) {
+        const id = ext.entity('item', c.key);
+        const gk = id ?? `?${c.key}`;
+        if (!groups.has(gk)) groups.set(gk, id ? { entityKind: 'item', entityId: id, group: null, sourceKeys: new Set(ext.sources('item', id)) }
+          : { entityKind: 'item', entityId: null, group: null, sourceKeys: new Set([c.key]), reason: 'unresolved_key' });
+        add(source, gk, D(c.amount), D(c.quantity));
+      }
+      cb.compare(asOf, rows.length, groups, source, books, true);
     }
-    const rows = at('inventory_valuation', lastDate);
-    for (const c of rows) {
-      const id = ext.entity('item', c.key);
-      const gk = id ?? `?${c.key}`;
-      if (!groups.has(gk)) groups.set(gk, id ? { entityKind: 'item', entityId: id, group: null, sourceKeys: new Set(ext.sources('item', id)) }
-        : { entityKind: 'item', entityId: null, group: null, sourceKeys: new Set([c.key]), reason: 'unresolved_key' });
-      add(source, gk, D(c.amount), D(c.quantity));
-    }
-    cb.compare(lastDate, rows.length, groups, source, books, true);
     checks.push(cb.build());
   }
 

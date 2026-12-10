@@ -141,6 +141,13 @@ export const importBatchOptionsSchema = z.object({
    * posts with no contact.
    */
   digestVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
+  /**
+   * U-332 (imports-inventory-history-v1): kind qbd_sdk only, never with cutoffDate. The package's inventory_movement
+   * controls become stock-ledger rows on their posted transactions (the source's own inventory history), checked against
+   * its inventory_valuation controls at every date they are given; the opening stock at the last date is then one
+   * GL-only journal entry (no stock movement).
+   */
+  inventoryHistory: z.boolean().optional(),
 }).strict();
 
 export const importBatchCreateSchema = z.object({
@@ -160,6 +167,9 @@ export const importBatchCreateSchema = z.object({
     if (!v.options?.sourceScope) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options', 'sourceScope'], message: 'Required for kind qbd_sdk.' });
     }
+    if (v.options?.inventoryHistory === true && v.options.cutoffDate !== undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options', 'inventoryHistory'], message: 'Inventory history needs the full history (no cutoffDate).' });
+    }
   } else {
     if (v.sessionIds.length < 1) {
       ctx.addIssue({ code: z.ZodIssueCode.too_small, minimum: 1, inclusive: true, type: 'array', path: ['sessionIds'], message: 'Array must contain at least 1 element(s)' });
@@ -175,6 +185,9 @@ export const importBatchCreateSchema = z.object({
     }
     if (v.options?.digestVersion !== undefined) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options', 'digestVersion'], message: 'Only for kind qbd_sdk.' });
+    }
+    if (v.options?.inventoryHistory !== undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options', 'inventoryHistory'], message: 'Only for kind qbd_sdk.' });
     }
   }
 });
@@ -461,10 +474,14 @@ export const importStagedLinkRowSchema = z.object({
  * opening reconciliation is dated it (else the latest reconciled line, as before). It must be on or after the latest
  * reconciled line of the account and on or before the package's last date (422 IMPORT_RECONCILED_DATE); only a
  * reconciled row takes it.
+ * U-332 (imports-inventory-history-v1): an inventory_movement row is one source movement of one part: asOf = its date,
+ * key = the item's sourceId, parentKey = the transaction's sourceId (required), quantity = the signed quantity change,
+ * amount = the signed change of the inventory value, whole cents. Used only by a batch with options.inventoryHistory
+ * (else ignored); several rows for one (transaction, item) are summed.
  */
 export const importStagedControlRowSchema = z.object({
   kind: z.enum(['trial_balance', 'ar_aging', 'ap_aging', 'inventory_valuation', 'txn_count', 'sales_tax_liability', 'open_doc',
-    'cash_pl', 'reconciled', 'digest']),
+    'cash_pl', 'reconciled', 'digest', 'inventory_movement']),
   asOf: stagedDate,
   key: z.string().min(1).max(200),
   keyName: z.string().max(1000).optional(),

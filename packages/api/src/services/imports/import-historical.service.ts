@@ -67,6 +67,7 @@ import { auditLog } from '../../middleware/audit.js';
 import { postTransaction, assertWholeCentAmount, applyAccountDeltas } from '../ledger.service.js';
 import { findSystemAccountId } from '../system-accounts.service.js';
 import { INVENTORY_DOCUMENT_TYPES } from '../inventory-costing.service.js';
+import type { MovementKind } from '../../utils/inventory-walk.js';
 import { liveListExternalIds, recordExternalIds, type ExternalEntityKind, type ExternalIdEntry, type RecordResult } from './import-external-ids.service.js';
 import { historyAccount, inventoryAssetAccountIds, type CommitSessionContext } from './imports.service.js';
 import { HISTORICAL_SOURCE } from './historical-lock.js';
@@ -417,6 +418,12 @@ export interface HistoricalInput {
    * no contact, so the vendor (or a check's payee) is not repeated as the line's customer.
    */
   purchaseLineNames?: boolean;
+  /**
+   * U-332 (imports-inventory-history-v1; a batch with options.inventoryHistory): the inventory_movement controls become
+   * stock-ledger rows on their posted transactions, checked against the inventory_valuation controls at every date they
+   * are given; the opening stock at the last date is then one GL-only journal entry per chunk of items (no movement).
+   */
+  inventoryHistory?: boolean;
 }
 
 /**
@@ -1519,6 +1526,9 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   const valuation: Array<{ itemId: string; quantity: string; value: string; at: RowAt }> = [];
   const reconciledControls = new Map<string, { asOf: string; amount: Decimal; statementDate?: string; dateAt?: RowAt | undefined; at: RowAt }>();
   let valuationRows = 0;
+  // U-332: the source's movements, and its valuation per date (item id -> quantity and value).
+  const movementControls: Array<{ c: ImportStagedControlRow; at: RowAt }> = [];
+  const valuationByDate = new Map<string, Map<string, { q: Decimal; v: Decimal; at: RowAt }>>();
   for await (const { row: c, at } of stagedRows<ImportStagedControlRow>(tx, input.sessionId, 'controls')) {
     bump('controls');
     if (c.statementDate !== undefined && c.kind !== 'reconciled') {
@@ -1540,6 +1550,23 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
       }
       continue;
     }
+    if (input.inventoryHistory === true && c.kind === 'inventory_movement') {
+      at.sourceId = c.parentKey ?? c.key;
+      movementControls.push({ c, at: { ...at } });
+      continue;
+    }
+    if (input.inventoryHistory === true && c.kind === 'inventory_valuation' && input.lastDate && c.asOf <= input.lastDate) {
+      at.sourceId = c.key;
+      const item = itemRefs.get(c.key);
+      if (!item || !item.id || item.itemType !== 'inventory_part') {
+        throw rowError(422, 'IMPORT_ITEM_NOT_INVENTORY', 'A valuation row names an item that is not an inventory part of the package.', at, { field: 'key' });
+      }
+      try { assertWholeCentAmount(c.amount, 'amount'); } catch (e) { atRow(e, at); }
+      const day = valuationByDate.get(c.asOf) ?? new Map<string, { q: Decimal; v: Decimal; at: RowAt }>();
+      const prior = day.get(item.id);
+      day.set(item.id, { q: (prior?.q ?? D(0)).plus(D(c.quantity)), v: (prior?.v ?? D(0)).plus(D(c.amount)), at: prior?.at ?? { ...at } });
+      valuationByDate.set(c.asOf, day);
+    }
     if (c.kind !== 'inventory_valuation' || !input.lastDate || c.asOf !== input.lastDate) continue;
     at.sourceId = c.key;
     valuationRows++;
@@ -1557,7 +1584,14 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   }
   if (sawInventory && valuationRows === 0) valuationRequired(input.lastDate);
   let stockValue = D(0);
-  if (valuation.length > 0) {
+  let historyMovements = 0;
+  if (input.inventoryHistory === true) {
+    historyMovements = await postInventoryHistory();
+    const opening = await postOpeningEntries();
+    stockValue = opening.value;
+    toStamp.push(...opening.ids);
+    await stamp();
+  } else if (valuation.length > 0) {
     const offset = historyInventory ?? await historyAccount(ctx, 'inventory');
     const { postAdjustment } = await import('../inventory-adjustment.service.js');
     // The costing lock sets lock_timeout 5 s for the rest of its transaction (SET LOCAL); the job's transaction goes
@@ -1590,6 +1624,122 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     toStamp.push(...stocked);
     await stamp();
   }
+  /**
+   * U-332: the source's movements as stock-ledger rows on their posted transactions: value given, no correction, no
+   * residual, running figures in the engine's position order (date, the transaction's created_at, its id); one row per
+   * (transaction, item), several source rows summed. Then the running state per item must equal the valuation at every
+   * date the package gives one (an item it leaves out: 0 and 0.00). Returns the rows written.
+   */
+  async function postInventoryHistory(): Promise<number> {
+    const unresolved = (at: RowAt, field: string, message: string) => rowError(422, 'IMPORT_MOVEMENT_UNRESOLVED', message, at, { field });
+    const byKey = new Map<string, { txnId: string; type: string; itemId: string; date: string; q: Decimal; v: Decimal }>();
+    for (const { c, at } of movementControls) {
+      if (!c.parentKey) throw unresolved(at, 'parentKey', 'A movement row needs the transaction it belongs to (parentKey).');
+      const txn = posted.get(c.parentKey);
+      if (!txn || txn.voided) throw unresolved(at, 'parentKey', 'A movement row names a transaction the package did not post.');
+      const item = itemRefs.get(c.key);
+      if (!item || !item.id || item.itemType !== 'inventory_part') throw unresolved(at, 'key', 'A movement row names an item that is not an inventory part of the package.');
+      if (!input.lastDate || c.asOf > input.lastDate) throw unresolved(at, 'asOf', 'A movement row is dated after the last date of the package.');
+      try { assertWholeCentAmount(c.amount, 'amount'); } catch (e) { atRow(e, at); }
+      const k = `${txn.id}|${item.id}`;
+      const prior = byKey.get(k);
+      if (prior && prior.date !== c.asOf) throw unresolved(at, 'asOf', 'Two movement rows of one transaction and item have different dates.');
+      byKey.set(k, { txnId: txn.id, type: txn.type, itemId: item.id, date: c.asOf, q: (prior?.q ?? D(0)).plus(D(c.quantity)), v: (prior?.v ?? D(0)).plus(D(c.amount)) });
+    }
+    const list = [...byKey.values()];
+    const created = new Map<string, Date>();
+    const txnIds = [...new Set(list.map((m) => m.txnId))];
+    for (let i = 0; i < txnIds.length; i += LINK_INSERT) {
+      for (const r of await tx.select({ id: transactions.id, createdAt: transactions.createdAt }).from(transactions)
+        .where(and(eq(transactions.tenantId, tenantId), inArray(transactions.id, txnIds.slice(i, i + LINK_INSERT))))) created.set(r.id, r.createdAt ?? new Date(0));
+    }
+    const kindOf = (type: string, q: Decimal): MovementKind => {
+      if (type === 'invoice' || type === 'cash_sale') return q.greaterThan(0) ? 'customer_return' : 'sale';
+      if (type === 'credit_memo') return q.lessThan(0) ? 'sale' : 'customer_return';
+      if (type === 'bill' || type === 'expense' || type === 'deposit') return q.lessThan(0) ? 'vendor_return' : 'receipt';
+      if (type === 'vendor_credit') return q.greaterThan(0) ? 'receipt' : 'vendor_return';
+      return q.isZero() ? 'adjust_value' : 'adjust_qty';
+    };
+    // Position order (idx_inventory_movements_position): date, created_at, transaction id (uuid order = its hex text).
+    list.sort((a, b) => (a.itemId < b.itemId ? -1 : a.itemId > b.itemId ? 1 : 0) || (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)
+      || created.get(a.txnId)!.getTime() - created.get(b.txnId)!.getTime() || (a.txnId < b.txnId ? -1 : a.txnId > b.txnId ? 1 : 0));
+    const runs = new Map<string, Array<{ date: string; q: Decimal; v: Decimal }>>();
+    const values: Array<typeof inventoryMovements.$inferInsert> = [];
+    let state = { item: '', q: D(0), v: D(0), l: D(0) };
+    for (const m of list) {
+      if (state.item !== m.itemId) state = { item: m.itemId, q: D(0), v: D(0), l: D(0) };
+      // As every walk takes a given row exactly (inventory-walk stepRow asGiven, rewalkCompany's fixed rows).
+      const q = state.q.plus(m.q);
+      const v = state.v.plus(m.v);
+      const l = q.greaterThan(0) && v.greaterThan(0) ? v.dividedBy(q).toDecimalPlaces(6, Decimal.ROUND_HALF_UP) : state.l;
+      state = { item: m.itemId, q, v, l };
+      const run = runs.get(m.itemId) ?? [];
+      run.push({ date: m.date, q, v });
+      runs.set(m.itemId, run);
+      values.push({
+        tenantId, companyId, itemId: m.itemId, transactionId: m.txnId, movementDate: m.date, txnCreatedAt: created.get(m.txnId)!,
+        kind: kindOf(m.type, m.q), quantity: m.q.toFixed(4), valueMode: 'given', value: m.v.toFixed(4), correction: '0', residual: '0',
+        runningQty: q.toFixed(4), runningValue: v.toFixed(4), lastCost: l.toFixed(6),
+      });
+    }
+    for (let i = 0; i < values.length; i += LINK_INSERT) await tx.insert(inventoryMovements).values(values.slice(i, i + LINK_INSERT));
+    if (values.length >= ANALYZE_FIRST_AT) await refreshPlannerStats(tx, ['inventory_movements']);
+    // The running state per item at every valuation date equals the source's valuation.
+    for (const asOf of [...valuationByDate.keys()].sort()) {
+      const want = valuationByDate.get(asOf)!;
+      for (const itemId of [...new Set([...want.keys(), ...runs.keys()])].sort()) {
+        const last = (runs.get(itemId) ?? []).filter((r) => r.date <= asOf).pop();
+        const w = want.get(itemId);
+        if (!(last?.q ?? D(0)).equals(w?.q ?? D(0)) || !(last?.v ?? D(0)).equals(w?.v ?? D(0))) {
+          const msg = 'The inventory movements do not add up to the source\'s inventory valuation on this date.';
+          if (w) throw rowError(422, 'IMPORT_VALUATION_MISMATCH', msg, w.at, { field: 'amount', asOf });
+          throw new AppError(422, msg, 'IMPORT_VALUATION_MISMATCH', { part: 'controls', asOf, field: 'key' });
+        }
+      }
+    }
+    return values.length;
+  }
+
+  /**
+   * U-332: the opening stock at the last date of a history batch, GL only: per chunk of items, one journal entry with
+   * a line per item on its inventory asset account (the item named, no quantity, no movement: the stock is in the
+   * history rows) and the offset on "Inventory before conversion". The ledger is the same as the per-item opening
+   * adjustment's; its part lines keep it inside the freeze (edits, void and delete are 409 INVENTORY_FROZEN_BEFORE).
+   */
+  async function postOpeningEntries(): Promise<{ ids: string[]; value: Decimal }> {
+    const ids: string[] = [];
+    let value = D(0);
+    const withValue = valuation.filter((v) => !D(v.value).isZero());
+    if (withValue.length === 0) return { ids, value };
+    const offset = historyInventory ?? await historyAccount(ctx, 'inventory');
+    const assetOf = new Map((await tx.select({ id: items.id, asset: items.assetAccountId }).from(items)
+      .where(and(eq(items.tenantId, tenantId), inArray(items.id, withValue.map((v) => v.itemId))))).map((x) => [x.id, x.asset]));
+    for (let i = 0; i < withValue.length; i += LINK_INSERT) {
+      const chunk = withValue.slice(i, i + LINK_INSERT);
+      let net = D(0);
+      const lines: Array<Record<string, unknown>> = [];
+      for (const v of chunk) {
+        const amt = D(v.value);
+        const asset = assetOf.get(v.itemId);
+        if (!asset) throw rowError(422, 'IMPORT_ITEM_NOT_INVENTORY', 'A valuation row names an inventory part with no asset account.', v.at, { field: 'key' });
+        net = net.plus(amt);
+        lines.push({ accountId: asset, itemId: v.itemId, debit: amt.isPositive() ? amt.toFixed(2) : '0', credit: amt.isNegative() ? amt.negated().toFixed(2) : '0' });
+      }
+      if (!net.isZero()) lines.push({ accountId: offset, debit: net.isNegative() ? net.negated().toFixed(2) : '0', credit: net.isPositive() ? net.toFixed(2) : '0' });
+      const debits = lines.reduce((sum, l) => sum.plus(D(l['debit'] as string)), D(0));
+      let txn: { id: string };
+      try {
+        txn = await postTransaction(tenantId, {
+          txnType: 'journal_entry', txnDate: input.lastDate!, total: debits.toFixed(4),
+          memo: `Opening inventory from the imported books (valuation as of ${input.lastDate})`, lines,
+        } as never, userId, companyId, tx, { historical: true });
+      } catch (e) { atRow(e, chunk[0]!.at); }
+      ids.push(txn.id);
+      value = value.plus(net);
+    }
+    return { ids, value };
+  }
+
   // ── 5. Opening reconciliations (U-277, imports-cleared-v1; U-316, imports-cleared-v2) ───────
   // Per bank or credit card account with reconciled lines: ONE completed reconciliation dated the source's last
   // statement date (the latest statementDate of its controls, each on or after its own source account's latest reconciled
@@ -1721,6 +1871,8 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     // The package accounts that took their number from an unused starter account, and those left without one (first 100 each).
     accountNumbers: numberNotes,
     openingStock: { items: valuation.length, value: stockValue.toFixed(2), date: valuation.length > 0 ? input.lastDate : null },
+    // U-332: the stock-ledger rows the source's inventory history became (null: a batch without inventoryHistory).
+    inventoryHistory: input.inventoryHistory === true ? { movements: historyMovements, valuationDates: valuationByDate.size } : null,
     inventoryFrozenThrough: frozenThrough,
     reconciled: { ...recon, clearedNotReconciled: counts['clearedNotReconciled'] ?? 0 },
     externalIds: recorded,
