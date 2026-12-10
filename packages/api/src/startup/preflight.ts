@@ -394,8 +394,37 @@ export async function runDesktopPreflight(): Promise<DesktopPreflightResult> {
       `The database role has ${role.warnings.join(', ')}; the engine does not need them.`,
     );
   }
+  try {
+    await revokeSessionsOnStart();
+  } catch {
+    // Never serve with the sessions the restore brought back. A fixed
+    // message: the database's own error text stays out of the fatal line.
+    return {
+      status: 'blocked',
+      code: 'SESSIONS_REVOKE_FAILED',
+      details: 'cannot end the stored sessions (CL_REVOKE_SESSIONS_ON_START)',
+    };
+  }
   console.log('[preflight] desktop preflight ok');
   return { status: 'ok', dbSuperuser: role.superuser };
+}
+
+/**
+ * session-secret-generation-v1: with CL_REVOKE_SESSIONS_ON_START=1 (desktop
+ * only; the desktop sets it on the first engine start after a full database
+ * restore) every session row in the database is deleted before the engine
+ * serves requests, so no refresh token the restore brought back works, even
+ * a row from an engine that did not record secret fingerprints. API keys
+ * (agent keys included) and MCP OAuth tokens are not sessions: untouched.
+ * Logs one line with the count only. Returns the count, or null when off.
+ */
+export async function revokeSessionsOnStart(): Promise<number | null> {
+  const profile = desktopProfile();
+  if (profile.mode !== 'desktop' || !profile.revokeSessionsOnStart) return null;
+  const r = await db.execute(sql`DELETE FROM sessions`);
+  const count = r.rowCount ?? 0;
+  console.log(JSON.stringify({ event: 'sessions_revoked', reason: 'CL_REVOKE_SESSIONS_ON_START', count }));
+  return count;
 }
 
 // Reference `env` so the import is not tree-shaken. Preflight does not use

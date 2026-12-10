@@ -2558,4 +2558,23 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * An engine without this capability refuses an archive made with it (ARCHIVE_TABLE_UNKNOWN mcp_*).
    */
   'mcp-backup-v1',
+  /**
+   * ClientLedger P37 (Q-P37fb4; migration 0304_session_secret_generation, additive + rollback). Each session row
+   * records a fingerprint of the JWT_SECRET it was issued under (sessions.secret_fp: HMAC-SHA256 of a fixed label keyed
+   * with the secret; the secret is never stored). POST /auth/refresh with a row from another secret is 401
+   * SESSION_SECRET_CHANGED and the row is spent, as every refused refresh. So once JWT_SECRET changes (the desktop moves
+   * it on after a full database restore) neither earlier access tokens nor earlier refresh tokens work, including a
+   * refresh token whose row came back with the restore. Sign-in, refresh and switch-tenant stamp the row; rows from
+   * before 0304 (NULL) still refresh once and their rotated row is stamped. Desktop start option
+   * CL_REVOKE_SESSIONS_ON_START=1 (set it only on the first engine start after a full database restore): the preflight
+   * deletes every session row in the database (all tenants) before the engine serves requests and logs one line
+   * {event: sessions_revoked, reason, count}; a failure is fatal SESSIONS_REVOKE_FAILED (exit 78); ignored in server
+   * mode. That also ends rows a backup from an engine without this capability holds (no fingerprint), which would
+   * otherwise refresh until they expire (7 days). Without the option a stale row still shows in GET /desktop/sessions
+   * and counts toward MAX_SESSIONS_PER_USER until it is used or expires. With an unchanged
+   * secret (the server) nothing changes; a server operator who rotates JWT_SECRET now signs everyone out at their
+   * next refresh (before, only access tokens were refused). Switch-tenant treats a prior refresh token from another
+   * secret as absent (its chain and auth time are not carried on; the row is still deleted). API keys (agent keys) and MCP OAuth tokens are not sessions: unchanged.
+   */
+  'session-secret-generation-v1',
 ];

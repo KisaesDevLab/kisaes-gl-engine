@@ -112,4 +112,8 @@ export const sessions = pgTable('sessions', {
   chainId: uuid('chain_id').notNull().defaultRandom(),
   // LAN device fingerprint the chain was created from (NULL: host app, server).
   deviceId: varchar('device_id', { length: 64 }),
+  // Fingerprint of the JWT_SECRET the session was issued under (migration
+  // 0304, session-secret-generation-v1); a refresh under another secret is
+  // refused. NULL: issued before 0304, refreshes and is stamped on rotation.
+  secretFp: varchar('secret_fp', { length: 64 }),
 });

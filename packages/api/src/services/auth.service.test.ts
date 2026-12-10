@@ -4,6 +4,7 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import jwt from 'jsonwebtoken';
+import crypto from 'node:crypto';
 import { db, pool } from '../db/index.js';
 import { tenants, users, sessions, companies, accounts, userTenantAccess, passwordResetTokens } from '../db/schema/index.js';
 import { auditLog } from '../db/schema/index.js';
@@ -321,6 +322,77 @@ describe('Auth Service', () => {
       const refreshed = await authService.refresh(switched.refreshToken);
       const payload = jwt.verify(refreshed.accessToken, env.JWT_SECRET) as JwtPayload;
       expect(payload.tenantId).toBe(reg.user.tenantId); // fell back home
+    });
+  });
+
+  describe('refresh across signing-secret generations (session-secret-generation-v1)', () => {
+    const rowFor = async (refreshToken: string) => {
+      const h = crypto.createHash('sha256').update(refreshToken).digest('hex');
+      return db.query.sessions.findFirst({ where: eq(sessions.refreshTokenHash, h) });
+    };
+    const register = () => authService.register({
+      email: 'test@example.com', password: 'password123', displayName: 'Test User', companyName: 'Test Company',
+    });
+
+    it('stamps the session with the current secret fingerprint and refreshes normally', async () => {
+      const reg = await register();
+      const fp = authService.sessionSecretFingerprint();
+      expect(fp).toMatch(/^[0-9a-f]{64}$/);
+      expect(fp).not.toContain(env.JWT_SECRET);
+      expect((await rowFor(reg.tokens.refreshToken))?.secretFp).toBe(fp);
+
+      const next = await authService.refresh(reg.tokens.refreshToken);
+      expect((await rowFor(next.refreshToken))?.secretFp).toBe(fp);
+    });
+
+    it('refuses a session issued under an earlier JWT_SECRET (and spends its row)', async () => {
+      const reg = await register();
+      const original = env.JWT_SECRET;
+      try {
+        env.JWT_SECRET = crypto.randomBytes(32).toString('hex');
+        const err = await authService.refresh(reg.tokens.refreshToken).then(() => null, (e: unknown) => e);
+        expect(err).toMatchObject({ statusCode: 401, code: 'SESSION_SECRET_CHANGED' });
+        expect(await rowFor(reg.tokens.refreshToken)).toBeUndefined();
+
+        // A sign-in under the new secret refreshes as usual.
+        const login = await authService.login({ email: 'test@example.com', password: 'password123' });
+        const next = await authService.refresh(login.tokens.refreshToken);
+        expect(jwt.verify(next.accessToken, env.JWT_SECRET)).toBeTruthy();
+      } finally {
+        env.JWT_SECRET = original;
+      }
+    });
+
+    it('refreshes a row from before migration 0304 (no fingerprint) and stamps the rotated row', async () => {
+      const reg = await register();
+      const h = crypto.createHash('sha256').update(reg.tokens.refreshToken).digest('hex');
+      await db.update(sessions).set({ secretFp: null }).where(eq(sessions.refreshTokenHash, h));
+      expect((await rowFor(reg.tokens.refreshToken))?.secretFp).toBeNull();
+
+      const next = await authService.refresh(reg.tokens.refreshToken);
+      expect((await rowFor(next.refreshToken))?.secretFp).toBe(authService.sessionSecretFingerprint());
+    });
+
+    it('stamps the row a tenant switch writes', async () => {
+      const reg = await register();
+      const [tenantB] = await db.insert(tenants).values({ name: 'Tenant B', slug: 'tenant-b-' + Date.now() }).returning();
+      await db.insert(userTenantAccess).values({ userId: reg.user.id, tenantId: tenantB!.id, role: 'bookkeeper', isActive: true });
+      const switched = await authService.switchTenant(reg.user.id, tenantB!.id, reg.tokens.refreshToken);
+      expect((await rowFor(switched.refreshToken))?.secretFp).toBe(authService.sessionSecretFingerprint());
+    });
+
+    it('a tenant switch treats a prior session from another secret as absent', async () => {
+      const reg = await register();
+      const h = crypto.createHash('sha256').update(reg.tokens.refreshToken).digest('hex');
+      await db.update(sessions).set({ secretFp: 'f'.repeat(64) }).where(eq(sessions.refreshTokenHash, h));
+      const priorChain = (await rowFor(reg.tokens.refreshToken))!.chainId;
+      const [tenantB] = await db.insert(tenants).values({ name: 'Tenant B', slug: 'tenant-b-' + Date.now() }).returning();
+      await db.insert(userTenantAccess).values({ userId: reg.user.id, tenantId: tenantB!.id, role: 'bookkeeper', isActive: true });
+      const switched = await authService.switchTenant(reg.user.id, tenantB!.id, reg.tokens.refreshToken);
+      const row = await rowFor(switched.refreshToken);
+      expect(row?.chainId).not.toBe(priorChain);
+      expect(row?.secretFp).toBe(authService.sessionSecretFingerprint());
+      expect(await rowFor(reg.tokens.refreshToken)).toBeUndefined();
     });
   });
 
