@@ -1279,47 +1279,97 @@ export async function afterRestore(req: Request): Promise<{ interrupted: number;
   });
 }
 
+/** A stored step as the propose input it came from (the file binding of an upload included). */
+function proposeStepOf(s: StoredStep): ProposeStepInput {
+  return {
+    method: s.method, path: s.path, body: s.contentType === 'json' ? s.body : null,
+    file: s.contentType === 'multipart' && s.fileSha256 ? { sha256: s.fileSha256, name: s.fileName, fields: s.fileFields ?? {} } : null,
+  };
+}
+
+/**
+ * Rebuilds an imported proposal from its (remapped) steps with the propose
+ * validator: the steps, classes, ref_ids, account_ids, payload text and its
+ * SHA-256 exactly as propose would have built them. Null when the steps no
+ * longer validate or the rebuilt payload differs from the stored one (the row
+ * then never becomes acceptable).
+ */
+function rebuildImported(row: { summary: string; steps: StoredStep[]; payload: string; before_text: string | null }):
+  { built: ReturnType<typeof buildSteps>; payload: { text: string; sha: string } } | null {
+  try {
+    if (row.steps.some((s) => s.contentType === 'multipart' && !s.fileSha256)) return null;
+    const built = buildSteps({ summary: row.summary, steps: row.steps.map(proposeStepOf) });
+    const payload = payloadOf(row.summary, built.steps, row.before_text);
+    return payload.text === row.payload ? { built, payload } : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * mcp-backup-v1 (Q-SECe): a company archive import (restore) carries the AI
  * settings, connections and Activity; this runs in the import transaction,
  * after verification, for every company of the new tenant. As afterRestore:
- * accepted | applying -> interrupted, a pending revoke finishes, every
- * connection needs Confirm again (it has no key here: api_keys never travel)
- * and generation rises. Also: the import gave every record a new id inside
- * the steps, payload and before text, so the hashes of the rows a person may
- * still accept (waiting, claimed, interrupted) are computed again over what
- * they now hold; what is accepted is still exactly what the steps send.
+ * accepted | applying -> interrupted, a pending revoke finishes (and its
+ * revoking mark is cleared), every connection needs Confirm again (it has no
+ * key here: api_keys never travel) and generation rises; undoing ->
+ * undo_partial (Needs attention: a person runs Undo again). The import gave
+ * every record a new id inside the steps, payload and before text, so a row a
+ * person may still accept (waiting, claimed, interrupted) is rebuilt from its
+ * steps with the propose validator (steps, classes, ref_ids, account_ids,
+ * payload and SHA-256); one that does not rebuild to its stored payload is
+ * rejected (reason restore_mismatch), or stays interrupted when part of it is
+ * already in the books (its stale hash never accepts).
  */
-export async function afterArchiveImport(tx: Tx, tenantId: string, userId: string): Promise<{ interrupted: number; connectionsToConfirm: number; rehashed: number }> {
-  const inflight = await tx.execute<{ id: string; status: string; connection_id: string }>(sql`SELECT id, status, connection_id FROM mcp_actions
-    WHERE tenant_id = ${tenantId} AND status IN ('accepted', 'applying') ORDER BY id FOR UPDATE`);
+export async function afterArchiveImport(tx: Tx, tenantId: string, userId: string):
+  Promise<{ interrupted: number; connectionsToConfirm: number; rebuilt: number; rejected: number }> {
+  const inflight = await tx.execute<{ id: string; status: string }>(sql`SELECT id, status FROM mcp_actions
+    WHERE tenant_id = ${tenantId} AND status IN ('accepted', 'applying', 'undoing') ORDER BY id FOR UPDATE`);
+  let interrupted = 0;
   for (const row of inflight.rows) {
-    await transition(tx, tenantId, row.id, row.status, 'interrupted', userId, { reason: 'restore' });
+    if (row.status === 'undoing') {
+      await transition(tx, tenantId, row.id, 'undoing', 'undo_partial', userId, { reason: 'restore' });
+    } else {
+      await transition(tx, tenantId, row.id, row.status, 'interrupted', userId, { reason: 'restore' });
+      interrupted++;
+    }
   }
   const revoking = await tx.execute<{ id: string }>(sql`SELECT id FROM mcp_connections
     WHERE tenant_id = ${tenantId} AND revoking_at IS NOT NULL ORDER BY id`);
-  for (const c of revoking.rows) await finishPendingRevoke(tx, tenantId, c.id);
-  const open = await tx.execute<{ id: string; steps: StoredStep[]; payload: string }>(sql`SELECT id, steps, payload FROM mcp_actions
+  for (const c of revoking.rows) {
+    await finishPendingRevoke(tx, tenantId, c.id);
+    await tx.execute(sql`UPDATE mcp_connections SET revoking_at = NULL WHERE id = ${c.id} AND tenant_id = ${tenantId}`);
+  }
+  const open = await tx.execute<{ id: string; status: string; summary: string; steps: StoredStep[]; payload: string; before_text: string | null; next_step: number }>(sql`
+    SELECT id, status, summary, steps, payload, before_text, next_step FROM mcp_actions
     WHERE tenant_id = ${tenantId} AND status IN ('waiting', 'claimed', 'interrupted') ORDER BY id FOR UPDATE`);
+  let rebuilt = 0;
+  let rejected = 0;
   for (const row of open.rows) {
-    const steps = row.steps.map((s) => ({
-      ...s,
-      bodySha256: s.contentType === 'json' && s.body != null ? sha256Hex(Buffer.from(s.body, 'utf8'))
-        : s.contentType === 'multipart' && s.fileSha256 ? multipartSha(s.fileFields ?? {}, s.fileSha256, s.fileName ?? '')
-          : s.bodySha256,
-    }));
-    await tx.execute(sql`UPDATE mcp_actions SET steps = ${JSON.stringify(steps)}::jsonb,
-      payload_sha256 = ${sha256Hex(Buffer.from(row.payload, 'utf8'))} WHERE id = ${row.id} AND tenant_id = ${tenantId}`);
+    const r = rebuildImported(row);
+    if (r) {
+      await tx.execute(sql`UPDATE mcp_actions SET steps = ${JSON.stringify(r.built.steps)}::jsonb, payload_sha256 = ${r.payload.sha},
+        classes = ${sql`ARRAY[${sql.join(r.built.classes.map((c) => sql`${c}`), sql`, `)}]::text[]`},
+        ref_ids = ${uuidArraySql(r.built.refIds)}, account_ids = ${uuidArraySql(r.built.accountIds)}
+        WHERE id = ${row.id} AND tenant_id = ${tenantId}`);
+      rebuilt++;
+      continue;
+    }
+    if (row.status === 'interrupted' && await hasCommittedSteps(tx, row)) continue;
+    await transition(tx, tenantId, row.id, row.status, 'rejected', userId, { reason: 'restore_mismatch' },
+      sql`, reason = ${'Restored from a backup, but it no longer matches its steps. Ask for the change again.'},
+        claimed_by = NULL, claimed_at = NULL, claim_touched_at = NULL`);
+    rejected++;
   }
   const conns = await tx.execute<{ id: string; company_id: string }>(sql`UPDATE mcp_connections SET needs_confirm = true
-    WHERE tenant_id = ${tenantId} AND revoking_at IS NULL RETURNING id, company_id`);
+    WHERE tenant_id = ${tenantId} RETURNING id, company_id`);
   for (const c of [...conns.rows].sort((a, b) => a.id.localeCompare(b.id))) {
     await auditLog(tenantId, 'update', 'mcp_connection', c.id, null, { needsConfirm: true, reason: 'restore' }, userId, tx);
   }
   const companies = await tx.execute<{ company_id: string }>(sql`SELECT company_id FROM mcp_settings WHERE tenant_id = ${tenantId}
     UNION SELECT company_id FROM mcp_connections WHERE tenant_id = ${tenantId} ORDER BY 1`);
   for (const co of companies.rows) await bumpGeneration(tx, tenantId, co.company_id);
-  return { interrupted: inflight.rows.length, connectionsToConfirm: conns.rows.length, rehashed: open.rows.length };
+  return { interrupted, connectionsToConfirm: conns.rows.length, rebuilt, rejected };
 }
 
 export { WRITE_CLASSES };

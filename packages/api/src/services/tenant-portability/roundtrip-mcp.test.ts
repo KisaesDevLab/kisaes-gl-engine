@@ -40,6 +40,7 @@ let companyId = '';
 let ownerId = '';
 let callerId = '';
 let agentId = '';
+let goneId = '';
 let expenseId = '';
 let archive: ExportResult;
 
@@ -102,6 +103,15 @@ beforeAll(async () => {
   await seedApplying(db, at, [rename], { status: 'waiting', summary: 'B waiting rename' });
   await seedApplying(db, at, [rename], { status: 'accepted', summary: 'C accepted rename' });
   await seedApplying(db, at, [rename], { status: 'rejected', summary: 'D rejected rename' });
+  // A waiting row whose stored payload no longer matches its steps (security review: never re-hash it as is).
+  const tampered = await seedApplying(db, at, [rename], { status: 'waiting', summary: 'E tampered waiting' });
+  await q(`UPDATE mcp_actions SET payload = replace(payload, 'Office costs', 'Something else') WHERE id = $1`, [tampered]);
+  await seedApplying(db, at, [rename], { status: 'undoing', summary: 'F undoing rename' });
+  // A second connection removed while a change was applying.
+  const gone = await mintAgentPrincipal(tenantId, { name: 'Gone', companyId, role: 'readonly' }, ownerId);
+  goneId = gone.connection.id;
+  createdUsers.push(goneId);
+  await q(`UPDATE mcp_connections SET revoking_at = now() WHERE id = $1`, [goneId]);
 
   archive = await runExport(tenantId, callerId, { passphrase: PASS, host: { app: 'ClientLedger', kind: 'backup' } });
 }, 180_000);
@@ -145,12 +155,18 @@ describe('AI connection setup in company backups (mcp-backup-v1, Q-SECe)', () =>
     const reader = await ArchiveReader.open(archive.path!, PASS);
     await reader.verifyAll();
     const counts = Object.fromEntries(reader.manifest.tables.filter((t) => MCP_TABLES.includes(t.name)).map((t) => [t.name, t.rows]));
-    expect(counts).toEqual({ mcp_settings: 1, mcp_connections: 1, mcp_actions: 4, mcp_action_steps: 1, mcp_action_reversals: 1 });
+    expect(counts).toEqual({ mcp_settings: 1, mcp_connections: 2, mcp_actions: 6, mcp_action_steps: 1, mcp_action_reversals: 1 });
     expect(reader.manifest.tables.some((t) => t.name === 'api_keys')).toBe(false);
     // Neither the raw key nor its hash is anywhere in the file's rows.
     const keyHash = (await q<{ key_hash: string }>(`SELECT key_hash FROM api_keys WHERE user_id = $1`, [agentId]))[0]!.key_hash;
     for (const t of reader.manifest.tables) {
       for await (const line of reader.lines(tablePartName(t.name))) expect(line.includes(keyHash), t.name).toBe(false);
+    }
+    // Nor a key prefix in the AI tables (the audit rows of a mint name it; that predates mcp-backup-v1).
+    const prefixes = (await q<{ key_prefix: string }>(`SELECT key_prefix FROM api_keys WHERE user_id IN ($1, $2)`, [agentId, goneId])).map((r) => r.key_prefix);
+    expect(prefixes).toHaveLength(2);
+    for (const t of MCP_TABLES) {
+      for await (const line of reader.lines(tablePartName(t))) for (const pre of prefixes) expect(line.includes(pre), t).toBe(false);
     }
   }, 120_000);
 
@@ -173,13 +189,21 @@ describe('AI connection setup in company backups (mcp-backup-v1, Q-SECe)', () =>
     const after = await activity(nt);
     expect(after.map((r) => [r.summary, r.status])).toEqual([
       ['A done rename', 'undone'], ['B waiting rename', 'waiting'], ['C accepted rename', 'interrupted'], ['D rejected rename', 'rejected'],
+      ['E tampered waiting', 'rejected'], ['F undoing rename', 'undo_partial'],
     ]);
     expect(after.map(({ status: _s, ...r }) => r)).toEqual(before.map(({ status: _s, ...r }) => r));
 
     // Its own connection, a new agent user, not the kept company's.
     const conns = await listAgentConnections(nt);
-    expect(conns).toHaveLength(1);
-    const conn = conns[0]!;
+    expect(conns).toHaveLength(2);
+    const conn = conns.find((c) => c.name === 'Claude')!;
+    // The removal pending at backup time finished on restore: off, and no longer marked revoking.
+    expect(conns.find((c) => c.name === 'Gone')).toMatchObject({ isActive: false, revoking: false, needsConfirm: true });
+    const [mismatch] = await q<{ reason: string }>(`SELECT reason FROM mcp_actions WHERE tenant_id = $1 AND summary = 'E tampered waiting'`, [nt]);
+    expect(mismatch!.reason).toMatch(/no longer matches/);
+    const mismatchAudit = await q<{ n: number }>(`SELECT count(*)::int AS n FROM audit_log WHERE tenant_id = $1 AND entity_type = 'mcp_action'
+      AND ((after_data #>> '{}')::jsonb ->> 'reason') = 'restore_mismatch'`, [nt]);
+    expect(mismatchAudit[0]!.n).toBe(1);
     expect(conn.id).not.toBe(agentId);
     expect(conn).toMatchObject({ name: 'Claude', companyId: newCompany!.id, needsConfirm: true, keyPrefix: null, isActive: false, revoking: false });
     expect((await loadConnection(db, nt, conn.id))).toMatchObject({ needsConfirm: true });

@@ -86,8 +86,8 @@ export interface IdentityResult {
   accessRows: number;
   callerAccessAdded: boolean;
   /**
-   * New ids of created agent users (mcp-backup-v1) whose archived address
-   * was taken here and who got a new `agent-<uuid>@agents.invalid` one.
+   * New ids of created agent users (mcp-backup-v1): each got a new
+   * `agent-<uuid>@agents.invalid` address.
    */
   agentsReaddressed: string[];
 }
@@ -188,13 +188,19 @@ export async function applyIdentity(client: ArchiveClient, input: IdentityInput)
   for (const u of input.users) {
     let email = normalizeEmail(u.email);
     const isAgent = u.user_type === 'agent';
-    const existing = (await client.query('SELECT id FROM users WHERE lower(email) = $1 ORDER BY created_at LIMIT 1', [email])).rows[0] as { id: string } | undefined;
-    // An AI connection's user (mcp-backup-v1) is never matched: the restored
+    const existing = (await client.query('SELECT id, user_type FROM users WHERE lower(email) = $1 ORDER BY created_at LIMIT 1', [email])).rows[0] as
+      { id: string; user_type: string | null } | undefined;
+    // An existing AI connection user is never matched, whatever the archived
+    // row says (mcp-backup-v1): a person row with an agent's address is a
+    // damaged (or crafted) file.
+    if (existing && existing.user_type === 'agent' && !isAgent) {
+      throw new ArchiveError('ARCHIVE_CORRUPT', 'The archive is damaged (a person uses an AI connection address).');
+    }
+    // An archived AI connection user is never matched either: the restored
     // company gets its own, beside the one a kept company still has, under
     // the id its mcp_connections row was given (a connection id is its agent
-    // user id); a taken address gets a new non-routable one.
-    const readdressed = existing !== undefined && isAgent;
-    if (readdressed) email = `agent-${crypto.randomUUID()}@agents.invalid`;
+    // user id), always with a new non-routable address.
+    if (isAgent) email = `agent-${crypto.randomUUID()}@agents.invalid`;
     if (existing && !isAgent) {
       // Never modified; the archived id maps to the existing id (or stays when equal).
       if (existing.id.toLowerCase() !== u.id.toLowerCase()) idMap.set(u.id, existing.id);
@@ -237,7 +243,7 @@ export async function applyIdentity(client: ArchiveClient, input: IdentityInput)
       );
     }
     result.created.push(newId);
-    if (readdressed) result.agentsReaddressed.push(newId);
+    if (isAgent) result.agentsReaddressed.push(newId);
   }
 
   // Access rows of the company, with mapped ids.
