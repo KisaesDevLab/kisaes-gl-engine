@@ -144,6 +144,13 @@ describe('report-packs-memorized-v1', () => {
     });
     expect(hidden.status).toBe(403);
     expect(hidden.json.error.code).toBe('SENSITIVE_ACCOUNT');
+    // Nor in a new pack (the sweep leaves pack create to this test).
+    const hiddenNew = await h.call('bk', 'POST', PACKS, {
+      name: 'Hidden', items: [{ reportId: 'transaction-report', options: { accountId: h.acct.wages } }],
+    });
+    expect(hiddenNew.status).toBe(403);
+    expect(hiddenNew.json.error.code).toBe('SENSITIVE_ACCOUNT');
+    expect((await h.call('bk', 'GET', PACKS)).json.packs.map((p: { name: string }) => p.name)).not.toContain('Hidden');
     // The owner (sees every account) may name it.
     const owner = await h.call('owner', 'PUT', `${PACKS}/${id}`, {
       name: 'Renamed', items: [{ reportId: 'transaction-report', options: { accountId: h.acct.wages } }],

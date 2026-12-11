@@ -60,6 +60,7 @@ let hiddenTxn = '';
 let mixedTxn = '';
 let savedDefId = '';
 let savedDefVersion = 1;
+let packId = '';
 
 interface Route { method: string; path: string }
 
@@ -145,6 +146,13 @@ beforeAll(async () => {
   if (def.status !== 201) throw new Error(`saved definition: ${def.status} ${def.text}`);
   savedDefId = def.json.id;
   savedDefVersion = def.json.version;
+  // A report pack the owner made with a section on a hidden account (report-packs-memorized-v1): the GET sweep reads
+  // it (and the pack list) as the bookkeeper, who must get it without the account's id.
+  const pack = await h.call('owner', 'POST', '/api/v1/reports/packs', {
+    name: 'Owner pack', items: [{ reportId: 'transaction-report', options: { accountId: h.acct.wages } }],
+  });
+  if (pack.status !== 201) throw new Error(`report pack: ${pack.status} ${pack.text}`);
+  packId = pack.json.id;
   await db.delete(aiConfig);
   await enableAi();
 }, 180_000);
@@ -168,6 +176,11 @@ const WRITES_TESTED_ELSEWHERE = [
   // P29 review B2: budgets.sensitive.routes.test.ts (a budget header names no account; consent reads none; the
   // categorize preview offers only visible accounts).
   '/api/v1/budgets', '/api/v1/budgets/', '/api/v1/ai/consent/:companyId/accept', '/api/v1/ai/consent/:companyId/revoke', '/api/v1/ai/categorize/preview',
+  // Report packs (report-packs-memorized-v1, U-336): create and copy store settings and read no figures; they answer
+  // 201, not the 200 a read route gives here. report-packs-memorized.routes.test.ts covers them for a viewer with
+  // hidden accounts: naming a hidden account is 403 SENSITIVE_ACCOUNT, copying a pack that names one is 403
+  // SENSITIVE_DEFINITION, a read never shows its id (the GET sweep reads the owner's pack seeded above), runs refuse.
+  '/api/v1/reports/packs', '/api/v1/reports/packs/:id/duplicate',
 ];
 
 /**
@@ -190,7 +203,7 @@ describe('sensitive accounts canary sweep', () => {
     const gets = routes.filter((r) => r.method === 'GET' && r.path.startsWith('/api/') && !SKIP.some((s) => r.path.startsWith(s)));
     expect(gets.length).toBeGreaterThan(200);
 
-    const fills = [h.acct.bank, h.acct.wages, seed.hidden.revenue, hiddenTxn, mixedTxn, seed.invoiceId, seed.allHiddenTxn, savedDefId, ...seed.templateIds];
+    const fills = [h.acct.bank, h.acct.wages, seed.hidden.revenue, hiddenTxn, mixedTxn, seed.invoiceId, seed.allHiddenTxn, savedDefId, packId, ...seed.templateIds];
     const leaks: string[] = [];
     let refused = 0;
     let checked = 0;
