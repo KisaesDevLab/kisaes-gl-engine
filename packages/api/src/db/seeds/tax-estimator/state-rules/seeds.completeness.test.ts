@@ -136,6 +136,18 @@ describe('state rule seeds', () => {
     expect(STATE_RULE_SEEDS.find((r) => r.state === 'AR' && r.year === 2025 && r.key === 'starting_point')?.value).toBe('state_specific');
   });
 
+  it('Ohio keeps the flat $2,400 exemption and its note says, in plain words, what that means (owner 2026-12-03)', () => {
+    for (const year of [2025, 2026]) {
+      const row = STATE_RULE_SEEDS.find((r) => r.state === 'OH' && r.year === year && r.key === 'exemptions');
+      const value = row?.value as { personal_exemption: number; simplified: boolean; note: string };
+      expect(value.personal_exemption).toBe(2400);
+      expect(value.simplified).toBe(true); // the estimate shows the note (TE_STATE_EXEMPTIONS_SIMPLIFIED)
+      expect(value.note).toContain('$2,400 up to $40,000, $2,150 up to $80,000');
+      expect(value.note).toContain('above $40,000 MAGI the Ohio tax comes out slightly low');
+      expect(value.note).not.toContain('Q44 DEFAULT');
+    }
+  });
+
   it('every row sits in its own file: state and year match', async () => {
     const wrong: string[] = [];
     for (const code of STATE_CODES) {
