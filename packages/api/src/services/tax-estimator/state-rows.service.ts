@@ -42,6 +42,26 @@ export interface StateRowForEngine {
   priorYearAgi: string | null;
 }
 
+/**
+ * The resident-state row the estimate uses when a scenario has NO saved state rows but the
+ * taxpayer has a resident state: a full-year resident on the state's rate schedule over
+ * federal AGI — the same defaults the States editor pre-fills. Never stored.
+ */
+export function implicitResidentStateRow(scenarioId: string, state: string): StateRowForEngine {
+  return {
+    dto: {
+      id: `implicit-resident-${state}`, scenarioId, residency: 'resident', state,
+      effectiveRate: 0, base: 'federal_agi', rateMode: 'brackets', nonresidentMode: 'ratio',
+      customBase: null, sourcedIncome: null, sourcedManual: false, creditOverride: null, memo: null,
+      withholding: null, otherCredits: null, grossIncome: null, priorYearGrossIncome: null,
+      nonWithheldIncome: null, exemptions: null, stateDeductions: null,
+      priorYearTaxPresent: false, priorYearAgiPresent: false,
+    },
+    priorYearTax: null,
+    priorYearAgi: null,
+  };
+}
+
 export async function listStateRowsForEngine(scope: FirmScope, scenarioId: string): Promise<StateRowForEngine[]> {
   await loadScenarioForFirm(scope, scenarioId);
   const rows = await db.select().from(taxEstStateRows).where(eq(taxEstStateRows.scenarioId, scenarioId));
