@@ -2562,10 +2562,31 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * still follow the payments. Replaces Q-PR4a (they followed settlement: payments, write-offs, applied credit memos).
    * One change in the virtual ledger (cashBasisLinesWith), so every cash-basis report agrees: P&L, balance sheet,
    * report builder, report lens, Report Packs, portal P&L, the trial balance workpaper and the import tie-out's
-   * cash_pl. The inventory valuation's basisNote says so. Bills and vendor credits are unchanged (their lines follow
-   * their payments); accrual is untouched.
+   * cash_pl. The inventory valuation's basisNote says so. Bills and vendor credits were unchanged (their lines
+   * followed their payments; since U-337 cash-basis-held-lines-v1 their inventory and costing lines stay on their
+   * date); accrual is untouched.
    */
   'cash-basis-cogs-on-sale-v1',
+  /**
+   * U-334 fix and U-337 (ClientLedger P35.1c; owner 2026-12-10 "Yes, bill date"; no migration): held lines on cash
+   * basis. (1) A settled journal entry (cash-basis-je-once-v1) keeps its balance-sheet lines (bank, card, equity, the
+   * other control account) on its own date; only its income and expense lines are spread over its applications,
+   * scaled by its A/R amount (its A/P amount when it has no A/R amount). An entry settled only by a credit memo is
+   * handled as an invoice is: the credit memo application is not cash, so its income and expense lines stay off cash
+   * while its balance-sheet lines (a refund check's bank line) stay on its date, and the cash-basis bank balance is the
+   * register's. An entry with both an A/R and an A/P amount spreads its income and expense over its A/R applications
+   * only; its A/P applications clear A/P (counted once). (2) A bill's or vendor credit's inventory lines (a line naming
+   * an inventory part, or on an inventory asset account) stay on its date, as QuickBooks Desktop keeps them, and its
+   * costing lines likewise; its expense lines still follow its payments (or a vendor refund). A vendor credit applied
+   * to a bill (in a bill payment) when either holds lines settles both at the payment's date, as cash would: the
+   * expense lines net (bill 300.00 less credit 50.00) and A/P clears; with neither holding lines the application is
+   * still not recognised (no cash moved). Each held amount sits on
+   * the document's control account (A/R or A/P) from its date until the applications clear it. One change in the
+   * virtual ledger (cashBasisLinesWith), so every cash-basis report agrees. The 1099 report scales a journal entry
+   * paid by bill payments by its A/P amount (not its total) and counts only its income and expense lines. Accrual,
+   * aging and open items are unchanged.
+   */
+  'cash-basis-held-lines-v1',
   /**
    * ClientLedger P37 security M4 (no migration, no route or response change). An agent principal (an AI / MCP
    * connection, users.user_type 'agent', authenticated by its API key) never holds `sensitive_accounts` (or any other

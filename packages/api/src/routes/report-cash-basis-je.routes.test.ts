@@ -104,7 +104,7 @@ const links: Row[] = [
 const post = (p: string, body: unknown, k: string | null = key()) =>
   h.request('POST', `/api/v1/imports${p}`, c.token, body, k ? { 'Idempotency-Key': k } : {});
 
-async function importPackage(): Promise<void> {
+async function importPackage(parts: { lists: Row[]; txns: Row[]; links: Row[] } = { lists: lists(), txns: txns(), links }): Promise<void> {
   await db.update(companies).set({ inventoryEnabled: true }).where(eq(companies.id, c.companyId));
   const created = await post('/batches', {
     sourceSystem: 'quickbooks_desktop', kind: 'qbd_sdk', sessionIds: [],
@@ -113,7 +113,7 @@ async function importPackage(): Promise<void> {
   expect(created.status, JSON.stringify(created.json)).toBe(201);
   const batchId = created.json['batch']['id'] as string;
   let seq = 0;
-  for (const [type, rows] of [['lists', lists()], ['txns', txns()], ['links', links]] as const) {
+  for (const [type, rows] of [['lists', parts.lists], ['txns', parts.txns], ['links', parts.links]] as const) {
     const part = { type, rows };
     const sha256 = crypto.createHash('sha256').update(JSON.stringify(part)).digest('hex');
     const r = await post(`/batches/${batchId}/stage`, { seq: seq++, sha256, part });
@@ -137,6 +137,20 @@ async function cash(from: string | null, to: string): Promise<Record<string, str
   return Object.fromEntries((r.rows as Array<{ name: string; amt: string }>).filter((x) => x.amt !== '0.00').map((x) => [x.name, x.amt]));
 }
 
+/** The posted (register) balance of an account at a date, debit - credit. */
+async function gl(name: string, asOf: string): Promise<string> {
+  const r = await db.execute(sql`SELECT COALESCE(SUM(jl.debit - jl.credit), 0)::numeric(19,2)::text AS amt FROM journal_lines jl
+    JOIN transactions t ON t.id = jl.transaction_id JOIN accounts a ON a.id = jl.account_id
+    WHERE t.company_id = ${c.companyId} AND t.status = 'posted' AND jl.is_void_reversal = false AND a.name = ${name} AND t.txn_date <= ${asOf}::date`);
+  return (r.rows[0] as { amt: string }).amt;
+}
+
+async function balances(asOf: string): Promise<string> {
+  const r = await executeCashBasis(sql`WITH ${cashBasisLinesWith(c.tenantId, null, asOf, c.companyId)}
+    SELECT COALESCE(SUM(debit - credit), 0)::numeric(19,2)::text AS n FROM cb_lines`);
+  return (r.rows[0] as { n: string }).n;
+}
+
 async function accrual(from: string, to: string): Promise<Record<string, string>> {
   const r = await db.execute(sql`SELECT a.name, SUM(jl.credit - jl.debit)::numeric(19,2)::text AS amt FROM journal_lines jl
     JOIN transactions t ON t.id = jl.transaction_id JOIN accounts a ON a.id = jl.account_id
@@ -149,6 +163,7 @@ async function accrual(from: string, to: string): Promise<Record<string, string>
 describe('cash basis counts a settled journal entry once (U-334, cash-basis-je-once)', () => {
   it('is advertised', () => {
     expect(DESKTOP_CAPABILITIES).toContain('cash-basis-je-once-v1');
+    expect(DESKTOP_CAPABILITIES).toContain('cash-basis-held-lines-v1');
   });
 
   it('spreads applied journal entries over their payments (A/R and A/P), passes unapplied ones through, keeps accrual', async () => {
@@ -164,14 +179,19 @@ describe('cash basis counts a settled journal entry once (U-334, cash-basis-je-o
     expect(fy24['JE Fee Income'] ?? '0.00').toBe('0.00');
     // No applications: on its own date.
     expect(fy24['JE Plain Income']).toBe('25.00');
+    // Rule 3e: JE8's 10.00 checking line stays on the entry's date (before: spread over its payment), so the
+    // cash-basis bank balance is the register's.
+    expect((await cash('2024-11-01', '2024-11-01'))['JE Checking']).toBe('10.00');
+    expect(fy24['JE Checking']).toBe('5010.00');
     // A/P mirror: the rent in the year it was paid, once.
     expect(fy24['JE Rent'] ?? '0.00').toBe('0.00');
     expect(fy25['JE Rent']).toBe('60.00');
     // A settled entry's costing lines stay on its date (U-335), once; its income follows the payment.
     expect([fy24['JE COGS'], fy25['JE COGS'] ?? '0.00', fy24['JE Sale Income'] ?? '0.00', fy25['JE Sale Income']]).toEqual(['40.00', '0.00', '0.00', '100.00']);
 
-    // The virtual ledger balances at every date.
-    for (const d of ['2024-12-31', L]) {
+    // The virtual ledger balances at every date, and the bank is the register.
+    for (const d of ['2024-11-01', '2024-12-31', '2025-02-01', L]) {
+      expect((await cash(null, d))['JE Checking'], d).toBe(await gl('JE Checking', d));
       const r = await executeCashBasis(sql`WITH ${cashBasisLinesWith(c.tenantId, null, d, c.companyId)}
         SELECT COALESCE(SUM(debit - credit), 0)::numeric(19,2)::text AS n FROM cb_lines`);
       expect((r.rows[0] as { n: string }).n, d).toBe('0.00');
@@ -187,5 +207,57 @@ describe('cash basis counts a settled journal entry once (U-334, cash-basis-je-o
         UNION ALL SELECT bill_id, amount FROM bill_payment_applications WHERE tenant_id = ${c.tenantId}) x
       JOIN transactions t ON t.id = x.id GROUP BY t.txn_number ORDER BY t.txn_number`);
     expect(applied.rows).toEqual([{ n: 'J7', amt: '90.00' }, { n: 'J8', amt: '40.00' }, { n: 'JP', amt: '60.00' }, { n: 'JS', amt: '100.00' }]);
+  }, 120_000);
+  // Rule 3e (the U-334 fix): a settled entry's balance-sheet lines stay on its date; only its income and expense
+  // lines follow the applications. Credit memo applications are not cash, for an entry as for an invoice.
+  it('refund check, an entry settled only by a credit memo, and an entry with both A/R and A/P', async () => {
+    const extra = (sourceId: string, name: string, type: string, x: Row = {}) => acc(sourceId, name, type, x);
+    const custs = ['C10', 'C11', 'C12', 'C13'].map((id) => ({ kind: 'contact', sourceType: 'Customer', sourceId: id, contactType: 'customer', displayName: `JE ${id}`, taxAgency: false, active: true }));
+    const parts = {
+      lists: [...lists(), ...custs, extra('A-RBANK', 'JE Refund Bank', 'asset', { qbType: 'Bank' }), extra('A-RET', 'JE Returns', 'revenue'),
+        extra('A-MISC', 'JE Misc Income', 'revenue'), extra('A-BOTH', 'JE Both Income', 'revenue')],
+      txns: [
+        txn('E1', 'journal_entry', 'GeneralJournal', '2024-01-02', { lines: [ln('A-RBANK', '1000.00'), ln('A-EQ', '-1000.00')] }),
+        txn('E0', 'journal_entry', 'GeneralJournal', '2024-01-02', { lines: [ln('A-CHK', '5000.00'), ln('A-EQ', '-5000.00')] }),
+        // A QuickBooks refund check: a credit memo's credit paid out by a check on A/R (an A/R debit and a bank credit).
+        txn('CM10', 'credit_memo', 'CreditMemo', '2024-09-01', { contactRef: 'C10', number: 'CM10', lines: [ln('A-AR', '-50.00'), ln('A-RET', '50.00')] }),
+        txn('RC10', 'journal_entry', 'Check', '2024-09-15', { number: 'RC10', lines: [ln('A-AR', '50.00', { contactRef: 'C10' }), ln('A-RBANK', '-50.00')] }),
+        // An entry settled only by a credit memo, beside an invoice settled the same way.
+        txn('JM11', 'journal_entry', 'GeneralJournal', '2024-10-01', { number: 'JM11', lines: [ln('A-AR', '70.00', { contactRef: 'C11' }), ln('A-MISC', '-70.00')] }),
+        txn('CM11', 'credit_memo', 'CreditMemo', '2024-10-05', { contactRef: 'C11', number: 'CM11', lines: [ln('A-AR', '-70.00'), ln('A-RET', '70.00')] }),
+        txn('IN12', 'invoice', 'Invoice', '2024-10-01', { contactRef: 'C12', number: 'IN12', lines: [ln('A-AR', '70.00'), ln('A-MISC', '-70.00')] }),
+        txn('CM12', 'credit_memo', 'CreditMemo', '2024-10-05', { contactRef: 'C12', number: 'CM12', lines: [ln('A-AR', '-70.00'), ln('A-RET', '70.00')] }),
+        // A/R and A/P on one entry: income 60.00 once (with the customer's payment); the A/P payment only clears A/P.
+        txn('JB13', 'journal_entry', 'GeneralJournal', '2024-07-01', { number: 'JB13', lines: [ln('A-AR', '100.00', { contactRef: 'C13' }),
+          ln('A-BOTH', '-60.00'), ln('A-AP', '-40.00', { contactRef: 'V1' })] }),
+        pay('PB13', 'C13', '2024-08-01', '100.00'),
+        txn('BB13', 'bill_payment', 'BillPaymentCheck', '2024-08-05', { contactRef: 'V1', lines: [ln('A-AP', '40.00'), ln('A-CHK', '-40.00')] }),
+      ],
+      links: [
+        { kind: 'ar', fromRef: 'CM10', toRef: 'RC10', amount: '50.00', date: '2024-09-15' },
+        { kind: 'ar', fromRef: 'CM11', toRef: 'JM11', amount: '70.00', date: '2024-10-05' },
+        { kind: 'ar', fromRef: 'CM12', toRef: 'IN12', amount: '70.00', date: '2024-10-05' },
+        { kind: 'ar', fromRef: 'PB13', toRef: 'JB13', amount: '100.00', date: '2024-08-01' },
+        { kind: 'ap', fromRef: 'BB13', toRef: 'JB13', amount: '40.00', date: '2024-08-05' },
+      ],
+    };
+    await importPackage(parts);
+    const fy24 = await cash('2024-01-01', '2024-12-31');
+    // The refund check's bank line on its date: the cash-basis bank balance is the register's at every date.
+    for (const d of ['2024-09-14', '2024-09-15', '2024-12-31']) {
+      expect((await cash(null, d))['JE Refund Bank'], d).toBe(await gl('JE Refund Bank', d));
+      expect((await cash(null, d))['JE Checking'], d).toBe(await gl('JE Checking', d));
+      expect(await balances(d), d).toBe('0.00');
+    }
+    expect((await cash('2024-09-15', '2024-09-15'))['JE Refund Bank']).toBe('-50.00');
+    // Credit memo applications are not cash: the memos' returns and what they settled stay off, for the entry
+    // (JM11) exactly as for the invoice (IN12). Before this fix the refund check's bank line vanished with JM11's.
+    expect(fy24['JE Returns'] ?? '0.00').toBe('0.00');
+    expect(fy24['JE Misc Income'] ?? '0.00').toBe('0.00');
+    // A/R and A/P on one entry: 60.00 once, A/P back to 0.00 after its payment.
+    expect(fy24['JE Both Income']).toBe('60.00');
+    expect((await cash('2024-08-01', '2024-08-01'))['JE Both Income']).toBe('60.00');
+    expect((await cash(null, '2024-12-31'))['Accounts Payable'] ?? '0.00').toBe('0.00');
+    expect((await cash(null, '2024-07-31'))['Accounts Payable']).toBe('40.00');
   }, 120_000);
 });

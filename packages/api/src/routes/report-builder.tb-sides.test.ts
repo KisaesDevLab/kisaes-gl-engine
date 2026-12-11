@@ -253,7 +253,9 @@ describe('Trial Balance debit / credit per account (B-1)', () => {
       expect(cellPair(byType.rows.find((r) => r.kind === 'line' && r.path.join() === ['n:accounts', 'account_type:asset'].join())!))
         .toEqual(basis === 'accrual' ? [D('6975'), D('30')] : [D('6975'), D('30')]);
       expect(cellPair(byType.rows.find((r) => r.kind === 'line' && r.path[2] === `account:${bank2}`)!)).toEqual([null, D('30')]);
-    });
+    // Every group-by and mode reads the cash virtual ledger; the file took 32.8 s on the CI runner before
+    // cash-basis-held-lines-v1, which adds a few ms of planning to each query (30 s default was exceeded).
+    }, 90_000);
 
     it(`a tag filter decides each account's side on the filtered net, as buildTrialBalance does (${basis})`, async () => {
       const ref = { dates: { asOf: AS_OF }, basis };
