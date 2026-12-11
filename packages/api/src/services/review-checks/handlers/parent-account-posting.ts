@@ -6,7 +6,7 @@ import { sql } from 'drizzle-orm';
 import type { FindingDraft } from '@kis-books/shared';
 import { db } from '../../../db/index.js';
 import type { CheckHandler } from './index.js';
-import { money, summaryLine } from './present.js';
+import { money, summaryLine, txnTypeLabel } from './present.js';
 import { periodDateClause } from './period.js';
 
 // `parent_account_posting` — flag any journal_line whose
@@ -50,7 +50,7 @@ export const handler: CheckHandler = async (tenantId, companyId, params): Promis
     checkKey: 'parent_account_posting',
     transactionId: r.transaction_id,
     payload: {
-      summary: summaryLine(r.txn_date, r.payee ?? r.txn_type, r.total != null ? money(r.total) : null) || null,
+      summary: summaryLine(r.txn_date, r.payee ?? txnTypeLabel(r.txn_type), r.total != null ? money(r.total) : null) || null,
       accountName: r.account_name,
       reason: `Posted directly to "${r.account_name}", which is a parent account with sub-accounts below it.`,
       suggestion: `Recode the line to the specific sub-account under "${r.account_name}" it belongs to. Parent-level postings don't roll up cleanly — reports end up mixing the parent's own activity with its children's subtotals.`,

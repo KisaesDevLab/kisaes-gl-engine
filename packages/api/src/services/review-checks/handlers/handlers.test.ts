@@ -242,6 +242,15 @@ describe('transaction_above_materiality', () => {
     expect(drafts).toHaveLength(1);
   });
 
+  it('names a payee-less journal entry in words, not by its type code', async () => {
+    await seedTransaction({ txnType: 'journal_entry', total: '15000.0000', txnDate: '2026-04-15', contactId: null });
+    const drafts = await HANDLERS['transaction_above_materiality']!(tenantId, companyId, { thresholdAmount: 10000 });
+    expect(drafts).toHaveLength(1);
+    const summary = String((drafts[0]!.payload as Record<string, unknown>)['summary']);
+    expect(summary).toContain('Journal entry');
+    expect(summary).not.toContain('journal_entry');
+  });
+
   it('does not flag transactions under the threshold', async () => {
     await seedTransaction({ txnType: 'expense', total: '500.0000', txnDate: '2026-04-15' });
     const drafts = await HANDLERS['transaction_above_materiality']!(tenantId, companyId, { thresholdAmount: 10000 });

@@ -6,7 +6,7 @@ import { sql } from 'drizzle-orm';
 import type { FindingDraft } from '@kis-books/shared';
 import { db } from '../../../db/index.js';
 import type { CheckHandler } from './index.js';
-import { money, summaryLine } from './present.js';
+import { money, summaryLine, txnTypeLabel } from './present.js';
 
 // `closed_period_posting` — transactions dated INSIDE a company's
 // closed period (txn_date <= companies.lock_date) that were created
@@ -50,7 +50,7 @@ export const handler: CheckHandler = async (tenantId, companyId): Promise<Findin
     // deep link renders (was payload-only before).
     transactionId: r.id,
     payload: {
-      summary: summaryLine(r.txn_date, r.payee ?? r.txn_type, r.total != null ? money(r.total) : null),
+      summary: summaryLine(r.txn_date, r.payee ?? txnTypeLabel(r.txn_type), r.total != null ? money(r.total) : null),
       txnType: r.txn_type,
       txnDate: r.txn_date,
       createdAt: r.created_at,
