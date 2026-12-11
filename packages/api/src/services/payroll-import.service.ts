@@ -169,13 +169,18 @@ export async function uploadPayrollFile(
   // Store file
   const { filePath, fileHash } = await storePayrollFile(file.buffer, file.originalname, UPLOAD_DIR);
 
-  // Check for duplicate
+  // Check for duplicate: the same rule as the hard check at post time (a
+  // posted, still-live import of this file for this company). An upload that
+  // was abandoned before posting, or a reversed import, is not a duplicate.
+  const hashConditions = [
+    eq(payrollImportSessions.tenantId, tenantId),
+    eq(payrollImportSessions.fileHash, fileHash),
+    eq(payrollImportSessions.status, 'posted'),
+  ];
+  if (companyId) hashConditions.push(eq(payrollImportSessions.companyId, companyId));
   const [existing] = await db.select({ id: payrollImportSessions.id })
     .from(payrollImportSessions)
-    .where(and(
-      eq(payrollImportSessions.tenantId, tenantId),
-      eq(payrollImportSessions.fileHash, fileHash),
-    ))
+    .where(and(...hashConditions))
     .limit(1);
   const isDuplicate = !!existing;
 
@@ -183,7 +188,14 @@ export async function uploadPayrollFile(
   const { rows, fileType } = await parseFile(file.buffer, file.originalname);
   const headerRowIdx = detectHeaderRow(rows);
   const headers = rows[headerRowIdx] || [];
-  const detection = detectProvider(headers);
+  // A template the user picked names the provider; guessing from the headers
+  // is only for "Auto-detect". (A generic file with the standard column
+  // names otherwise matched the Gusto signature and its journal entry memo
+  // said "Gusto".) The generic template names no provider.
+  const chosen = options.templateId ? await getTemplate(tenantId, options.templateId) : null;
+  const detection = chosen
+    ? (chosen.providerKey && chosen.providerKey !== 'custom' ? { provider: chosen.providerKey, confidence: 100 } : null)
+    : detectProvider(headers);
   const detectedMode = detection ? detectImportMode(detection.provider) : 'employee_level';
   const importMode = options.importMode || detectedMode;
 
@@ -395,17 +407,56 @@ export async function applyMapping(tenantId: string, sessionId: string, config: 
     }
   }
 
-  // Update session
+  // Update session. Pay dates typed at upload stay; when none were given,
+  // take them from the mapped rows so Import History and the overlap check
+  // show the period the file carries instead of a blank.
+  // Dates taken from rows are marked in metadata so a re-map refreshes them.
+  const fromRows = payDatesFromRows(mappedRows);
+  const meta = (session.metadata ?? {}) as Record<string, unknown>;
+  const rowDerived = new Set(Array.isArray(meta['payDatesFromRows']) ? meta['payDatesFromRows'] as string[] : []);
+  const pickDate = (field: 'payPeriodStart' | 'payPeriodEnd' | 'checkDate') => {
+    if (session[field] && !rowDerived.has(field)) return session[field];
+    if (fromRows[field]) rowDerived.add(field); else rowDerived.delete(field);
+    return fromRows[field];
+  };
+  const payPeriodStart = pickDate('payPeriodStart');
+  const payPeriodEnd = pickDate('payPeriodEnd');
+  const checkDate = pickDate('checkDate');
   await db.update(payrollImportSessions)
     .set({
       status: 'mapped',
       columnMapSnapshot: config,
       rowCount: mappedRows.length,
+      payPeriodStart,
+      payPeriodEnd,
+      checkDate,
+      metadata: { ...meta, payDatesFromRows: [...rowDerived] },
       updatedAt: new Date(),
     })
     .where(eq(payrollImportSessions.id, sessionId));
 
   return { mappedCount: mappedRows.length, skippedCount };
+}
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * The pay period and check date a set of mapped rows carries: the earliest
+ * period start, the latest period end, and the check date when every row
+ * has the same one (a file with several pay dates has no single one).
+ */
+export function payDatesFromRows(rows: ReadonlyArray<Record<string, unknown>>): {
+  payPeriodStart: string | null; payPeriodEnd: string | null; checkDate: string | null;
+} {
+  const pick = (field: string) => rows.map(r => String(r[field] ?? '').trim()).filter(v => ISO_DATE.test(v)).sort();
+  const starts = pick('pay_period_start');
+  const ends = pick('pay_period_end');
+  const checks = [...new Set(pick('check_date'))];
+  return {
+    payPeriodStart: starts[0] ?? null,
+    payPeriodEnd: ends[ends.length - 1] ?? null,
+    checkDate: checks.length === 1 ? checks[0]! : null,
+  };
 }
 
 // ── List Sessions ──
@@ -832,8 +883,34 @@ export async function autoMapAccounts(tenantId: string, companyId: string) {
     }
   }
 
+  // Most small-business charts (including the default one) keep a single
+  // "Payroll Liabilities" account and one wages-and-taxes expense account.
+  // Withholdings and deductions with no account of their own fall back to
+  // the payroll liabilities match, and employer taxes to an expense account
+  // named for payroll or wage taxes, so a new company is not left with ten
+  // unmapped lines.
+  const liabilityFallback = suggestions[PayrollLineType.OTHER_TAX_PAYABLE];
+  if (liabilityFallback && accts.find(a => a.id === liabilityFallback)?.accountType === 'liability') {
+    for (const lineType of PAYROLL_WITHHOLDING_LINE_TYPES) {
+      if (!suggestions[lineType]) suggestions[lineType] = liabilityFallback;
+    }
+  }
+  if (!suggestions[PayrollLineType.EMPLOYER_TAX_EXPENSE]) {
+    const taxExpense = accts.find(a => a.accountType === 'expense'
+      && /\btax(es)?\b/i.test(a.name) && /\b(payroll|wages?|employee|employer)\b/i.test(a.name));
+    if (taxExpense) suggestions[PayrollLineType.EMPLOYER_TAX_EXPENSE] = taxExpense.id;
+  }
+
   return suggestions;
 }
+
+/** Withholding and deduction payables that may share one payroll liabilities account. */
+const PAYROLL_WITHHOLDING_LINE_TYPES: readonly string[] = [
+  PayrollLineType.FIT_PAYABLE, PayrollLineType.SIT_PAYABLE, PayrollLineType.LOCAL_TAX_PAYABLE,
+  PayrollLineType.SS_PAYABLE, PayrollLineType.MEDICARE_PAYABLE, PayrollLineType.FUTA_PAYABLE,
+  PayrollLineType.SUTA_PAYABLE, PayrollLineType.HEALTH_INS_PAYABLE, PayrollLineType.RETIREMENT_PAYABLE,
+  PayrollLineType.OTHER_DEDUCTION_PAYABLE,
+];
 
 // ── Duplicate File Guard (shared by Mode A + Mode B posting) ──
 
