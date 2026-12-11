@@ -493,15 +493,27 @@ export function cashBasisLinesWith(
       SELECT a.id FROM accounts a WHERE a.tenant_id = ${tenantId} AND (a.system_tag = 'inventory_asset' OR EXISTS (
         SELECT 1 FROM items i WHERE i.tenant_id = a.tenant_id AND i.item_type = 'inventory_part' AND i.asset_account_id = a.id))
     ),
+    -- A bill's or vendor credit's inventory lines, then the control (first A/P) line of only those documents.
+    cb_bill_inv AS (
+      SELECT jl.id AS line_id, jl.transaction_id, jl.debit::numeric - jl.credit::numeric AS net
+      FROM journal_lines jl
+      JOIN transactions d ON d.id = jl.transaction_id AND d.tenant_id = ${tenantId} AND d.txn_type IN ('bill', 'vendor_credit')
+      JOIN accounts a ON a.id = jl.account_id AND a.tenant_id = ${tenantId}
+      LEFT JOIN items i ON i.id = jl.item_id AND i.tenant_id = ${tenantId}
+      WHERE jl.tenant_id = ${tenantId} AND jl.is_void_reversal = false
+        AND (jl.line_role IS NULL OR jl.line_role NOT IN (${CASH_DERIVED_ROLES}))
+        AND a.detail_type IS DISTINCT FROM 'accounts_payable'
+        AND (i.item_type = 'inventory_part' OR jl.account_id IN (SELECT id FROM cb_inv_acc))
+    ),
     cb_ap_ctl AS (
       SELECT DISTINCT ON (jl.transaction_id) jl.transaction_id AS id, jl.account_id AS ctl_acc, jl.contact_id AS ctl_contact
       FROM journal_lines jl
-      JOIN transactions d ON d.id = jl.transaction_id AND d.tenant_id = ${tenantId} AND d.txn_type IN ('bill', 'vendor_credit')
       JOIN accounts a ON a.id = jl.account_id AND a.tenant_id = ${tenantId} AND a.detail_type = 'accounts_payable'
       WHERE jl.tenant_id = ${tenantId} AND jl.is_void_reversal = false
+        AND jl.transaction_id IN (SELECT transaction_id FROM cb_bill_inv)
       ORDER BY jl.transaction_id, jl.line_order, jl.id
     ),
-    cb_held AS (
+    cb_held AS MATERIALIZED (
       SELECT jl.id AS line_id, jl.transaction_id, s.ctl_acc, s.ctl_contact, jl.debit::numeric - jl.credit::numeric AS net
       FROM journal_lines jl
       JOIN cb_je_settled s ON s.id = jl.transaction_id
@@ -511,14 +523,9 @@ export function cashBasisLinesWith(
         AND a.account_type NOT IN (${CASH_PL_TYPES})
         AND a.detail_type IS DISTINCT FROM (CASE WHEN s.ar_side THEN 'accounts_receivable' ELSE 'accounts_payable' END)
       UNION ALL
-      SELECT jl.id, jl.transaction_id, k.ctl_acc, k.ctl_contact, jl.debit::numeric - jl.credit::numeric
-      FROM journal_lines jl
-      JOIN cb_ap_ctl k ON k.id = jl.transaction_id
-      LEFT JOIN items i ON i.id = jl.item_id AND i.tenant_id = ${tenantId}
-      WHERE jl.tenant_id = ${tenantId} AND jl.is_void_reversal = false
-        AND (jl.line_role IS NULL OR jl.line_role NOT IN (${CASH_DERIVED_ROLES}))
-        AND (i.item_type = 'inventory_part' OR jl.account_id IN (SELECT id FROM cb_inv_acc))
-        AND jl.account_id IS DISTINCT FROM k.ctl_acc
+      SELECT b.line_id, b.transaction_id, k.ctl_acc, k.ctl_contact, b.net
+      FROM cb_bill_inv b
+      JOIN cb_ap_ctl k ON k.id = b.transaction_id
     ),
     cb_r2 AS (
       SELECT jl.account_id, a.detail_type, a.system_tag, jl.tag_id,
@@ -556,12 +563,11 @@ export function cashBasisLinesWith(
         AND vcr.txn_type = 'vendor_credit' AND a.detail_type = 'accounts_payable'
       LEFT JOIN cb_wo wo ON wo.txn_id = t.id AND wo.account_id = jl.account_id
       LEFT JOIN cb_bd bd ON bd.txn_id = t.id
-      LEFT JOIN cb_held hl ON hl.line_id = jl.id
       WHERE t.tenant_id = ${tenantId} AND t.status = 'posted'
         AND t.basis <> 'accrual'  -- basis: exclude accrual-only entries from cash-basis reports
         AND ${dateCondT} AND ${companyT} AND ${adjustingCond(adjusting, 't.is_adjusting')}
         -- Rule 3e: held lines pass through on their document's date, whatever its type.
-        AND (hl.line_id IS NOT NULL OR (
+        AND (EXISTS (SELECT 1 FROM cb_held hl WHERE hl.line_id = jl.id) OR (
           t.txn_type NOT IN ('invoice', 'bill', 'credit_memo', 'vendor_credit', 'bad_debt_recovery')
           -- U-334: a journal entry settled by applications is spread over them (rule 3), not passed through;
           -- U-335: except its costing lines (an imported sale's COGS pair), which stay on its date as a sale's do.
@@ -663,7 +669,8 @@ export function cashBasisLinesWith(
       -- scaled by the refunded amount / credit total; its A/P line is dropped
       -- in rule 2, so A/P carries no residue.
       ${centAllocated(sql`
-      SELECT COALESCE(vh.ctl_acc, vl.account_id) AS account_id, vl.tag_id,
+      -- Rule 3e (U-337): the credit's inventory lines were on its date; here they clear A/P.
+      SELECT COALESCE((SELECT vh.ctl_acc FROM cb_held vh WHERE vh.line_id = vl.id), vl.account_id) AS account_id, vl.tag_id,
         dep.id AS transaction_id, dep.txn_date, dep.txn_type, ${docNumberSql('dep')} AS txn_number, dep.memo,
         dep.contact_id AS txn_contact_id, vl.contact_id AS line_contact_id, vl.description, vl.item_id, vl.line_order,
         vl.id AS src_line_id, 'vr:' || rl.id::text AS alloc_key,
@@ -681,8 +688,6 @@ export function cashBasisLinesWith(
         AND vc.txn_type = 'vendor_credit' AND vc.status = 'posted' AND NULLIF(vc.total::numeric, 0) IS NOT NULL
       JOIN journal_lines vl ON vl.transaction_id = vc.id AND vl.tenant_id = ${tenantId} AND vl.is_void_reversal = false
       JOIN accounts va ON va.id = vl.account_id AND va.tenant_id = ${tenantId}
-      -- Rule 3e (U-337): the credit's inventory lines were on its date; here they clear A/P.
-      LEFT JOIN cb_held vh ON vh.line_id = vl.id
       WHERE rl.tenant_id = ${tenantId} AND rl.is_void_reversal = false
         AND va.detail_type IS DISTINCT FROM 'accounts_payable'
         -- U-337: the credit's costing lines stay on its own date (rule 3d).
@@ -772,7 +777,7 @@ export function cashBasisLinesWith(
         -- Rule 3e: held lines were on the document's date; here they clear its A/P. A journal entry spread over its
         -- A/R applications (it has an A/R amount) books every line here to A/P: its A/P payments only clear A/P.
         CASE WHEN bill.txn_type = 'journal_entry' AND (jb.ar_side OR ba.account_type NOT IN (${CASH_PL_TYPES})) THEN jb.ap_acc
-             ELSE COALESCE(bh.ctl_acc, bl.account_id) END AS account_id,
+             ELSE COALESCE((SELECT bh.ctl_acc FROM cb_held bh WHERE bh.line_id = bl.id), bl.account_id) END AS account_id,
         bl.tag_id,
         pay.id AS transaction_id, pay.txn_date, pay.txn_type, ${docNumberSql('pay')} AS txn_number, pay.memo,
         pay.contact_id AS txn_contact_id, bl.contact_id AS line_contact_id,
@@ -792,7 +797,6 @@ export function cashBasisLinesWith(
       JOIN journal_lines bl ON bl.transaction_id = bill.id AND bl.tenant_id = ${tenantId}
         AND bl.is_void_reversal = false
       JOIN accounts ba ON ba.id = bl.account_id AND ba.tenant_id = ${tenantId}
-      LEFT JOIN cb_held bh ON bh.line_id = bl.id AND bill.txn_type <> 'journal_entry'
       WHERE app.tenant_id = ${tenantId}
         AND ba.detail_type IS DISTINCT FROM 'accounts_payable'
         -- U-337 / U-335: costing lines stay on the document's own date (rules 3d and 2).
