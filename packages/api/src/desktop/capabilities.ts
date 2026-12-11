@@ -2577,7 +2577,10 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * register's. An entry with both an A/R and an A/P amount spreads its income and expense over its A/R applications
    * only; its A/P applications clear A/P (counted once). (2) A bill's or vendor credit's inventory lines (a line naming
    * an inventory part, or on an inventory asset account) stay on its date, as QuickBooks Desktop keeps them, and its
-   * costing lines likewise; its expense lines still follow its payments (or a vendor refund). Each held amount sits on
+   * costing lines likewise; its expense lines still follow its payments (or a vendor refund). A vendor credit applied
+   * to a bill (in a bill payment) when either holds lines settles both at the payment's date, as cash would: the
+   * expense lines net (bill 300.00 less credit 50.00) and A/P clears; with neither holding lines the application is
+   * still not recognised (no cash moved). Each held amount sits on
    * the document's control account (A/R or A/P) from its date until the applications clear it. One change in the
    * virtual ledger (cashBasisLinesWith), so every cash-basis report agrees. The 1099 report scales a journal entry
    * paid by bill payments by its A/P amount (not its total) and counts only its income and expense lines. Accrual,

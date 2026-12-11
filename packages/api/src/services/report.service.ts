@@ -186,7 +186,9 @@ export async function getFiscalYearStart(tenantId: string, companyId: string | n
 //      the spread over the applications (rules 3, 3b AP) the same lines are
 //      booked to that control account instead, so the control account
 //      clears as the document is paid. Only income and expense lines follow
-//      the payments. A journal entry with both an A/R and an A/P amount
+//      the payments. A vendor credit applied to a bill (in a bill payment)
+//      when either holds lines is spread on both, at the payment's date, as
+//      cash would be (cb_vca): the expense lines net and A/P clears. A journal entry with both an A/R and an A/P amount
 //      spreads its income and expense lines over its A/R applications only;
 //      its A/P applications clear A/P (no double count).
 //
@@ -196,7 +198,9 @@ export async function getFiscalYearStart(tenantId: string, companyId: string | n
 // bill_payment_applications: the cash plus the early-payment discount
 // per bill (Q-SPF7), so A/P clears and the expense nets to the cash paid
 // once the discount income line passes through — vendor-credit-settled
-// portions are correctly never recognized (no cash moved). A vendor refund of
+// portions are correctly never recognized (no cash moved), except where the
+// bill or the credit holds lines (rule 3e): then the application settles
+// both at the bill payment's date, so A/P clears. A vendor refund of
 // a vendor credit (a deposit's A/P line linked to the credit, U-54) is cash
 // back for those expenses: rule 3b (AP) books the credit's lines at the
 // refund date and drops the A/P line, as rule 3b (AR) does for credit memos.
@@ -411,30 +415,6 @@ export function cashBasisLinesWith(
       WINDOW w AS (PARTITION BY pay.source_payment_id ORDER BY pay.txn_date, pay.created_at, pay.id
                    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
     ),
-    cb_vr_run AS (
-      SELECT rl.id AS refund_line_id,
-        SUM(rl.credit::numeric - rl.debit::numeric) OVER w AS p_k,
-        SUM(rl.credit::numeric - rl.debit::numeric) OVER w - (rl.credit::numeric - rl.debit::numeric) AS p_prev
-      FROM journal_lines rl
-      JOIN accounts ra ON ra.id = rl.account_id AND ra.tenant_id = ${tenantId} AND ra.detail_type = 'accounts_payable'
-      JOIN transactions dep ON dep.id = rl.transaction_id AND dep.tenant_id = ${tenantId} AND dep.status = 'posted'
-        AND dep.basis <> 'accrual' AND dep.txn_date <= ${endDate}
-      JOIN transactions vc ON vc.id = rl.source_transaction_id AND vc.tenant_id = ${tenantId}
-        AND vc.txn_type = 'vendor_credit' AND vc.status = 'posted'
-      WHERE rl.tenant_id = ${tenantId} AND rl.is_void_reversal = false
-      WINDOW w AS (PARTITION BY rl.source_transaction_id ORDER BY dep.txn_date, dep.created_at, rl.id
-                   ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
-    ),
-    cb_ap_run AS (
-      SELECT app.id AS app_id,
-        SUM(app.amount::numeric + app.discount_amount::numeric) OVER w AS p_k,
-        SUM(app.amount::numeric + app.discount_amount::numeric) OVER w - (app.amount::numeric + app.discount_amount::numeric) AS p_prev
-      FROM bill_payment_applications app
-      JOIN transactions pay ON pay.id = app.payment_id AND pay.tenant_id = ${tenantId} AND pay.status = 'posted'
-      WHERE app.tenant_id = ${tenantId} AND pay.txn_date <= ${endDate}
-      WINDOW w AS (PARTITION BY app.bill_id ORDER BY pay.txn_date, app.created_at, app.id
-                   ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
-    ),
     -- U-334 (cash-basis-je-once): journal entries that payments (or credits) are
     -- applied to. They are settled like invoices and bills: their lines are
     -- spread over the applications (rules 3 AR and AP, scaled by the entry's
@@ -526,6 +506,62 @@ export function cashBasisLinesWith(
       SELECT b.line_id, b.transaction_id, k.ctl_acc, k.ctl_contact, b.net
       FROM cb_bill_inv b
       JOIN cb_ap_ctl k ON k.id = b.transaction_id
+    ),
+    -- Rule 3e (U-337): a vendor credit applied to a bill (in a bill payment)
+    -- settles both on the payment's date when either holds lines: the bill's
+    -- lines and the credit's are spread over it as cash spreads them (rules 3
+    -- AP and 3b AP), so the held amounts on A/P clear and the expense lines
+    -- net. Other credit applications are not recognised (no cash moved; as
+    -- before).
+    cb_vca AS (
+      SELECT v.id, v.payment_id, v.credit_id, v.bill_id, v.amount::numeric AS amount, v.created_at
+      FROM vendor_credit_applications v
+      JOIN transactions b ON b.id = v.bill_id AND b.tenant_id = ${tenantId} AND b.txn_type = 'bill' AND b.status = 'posted'
+      JOIN transactions c ON c.id = v.credit_id AND c.tenant_id = ${tenantId} AND c.txn_type = 'vendor_credit' AND c.status = 'posted'
+      JOIN transactions pay ON pay.id = v.payment_id AND pay.tenant_id = ${tenantId} AND pay.status = 'posted' AND pay.basis <> 'accrual'
+      WHERE v.tenant_id = ${tenantId}
+        AND (v.bill_id IN (SELECT transaction_id FROM cb_held) OR v.credit_id IN (SELECT transaction_id FROM cb_held))
+    ),
+    -- A vendor credit's uses: vendor refunds (a deposit's A/P line linked to
+    -- it, U-54) and, rule 3e, its applications above; one running total per
+    -- credit, so the cents of every use add up to the credit.
+    cb_vr_set AS (
+      SELECT rl.id AS use_id, rl.source_transaction_id AS credit_id, rl.transaction_id AS txn_id, false AS vc,
+        rl.credit::numeric - rl.debit::numeric AS amt, dep.txn_date, dep.created_at
+      FROM journal_lines rl
+      JOIN accounts ra ON ra.id = rl.account_id AND ra.tenant_id = ${tenantId} AND ra.detail_type = 'accounts_payable'
+      JOIN transactions dep ON dep.id = rl.transaction_id AND dep.tenant_id = ${tenantId} AND dep.status = 'posted'
+        AND dep.basis <> 'accrual'
+      JOIN transactions vc ON vc.id = rl.source_transaction_id AND vc.tenant_id = ${tenantId}
+        AND vc.txn_type = 'vendor_credit' AND vc.status = 'posted'
+      WHERE rl.tenant_id = ${tenantId} AND rl.is_void_reversal = false
+      UNION ALL
+      SELECT v.id, v.credit_id, v.payment_id, true, v.amount, pay.txn_date, pay.created_at
+      FROM cb_vca v JOIN transactions pay ON pay.id = v.payment_id AND pay.tenant_id = ${tenantId}
+    ),
+    cb_vr_run AS (
+      SELECT u.use_id, SUM(u.amt) OVER w AS p_k, SUM(u.amt) OVER w - u.amt AS p_prev
+      FROM cb_vr_set u
+      WHERE u.txn_date <= ${endDate}
+      WINDOW w AS (PARTITION BY u.credit_id ORDER BY u.txn_date, u.created_at, u.use_id
+                   ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+    ),
+    -- What settles a bill: its payments' cash plus discount (Q-SPF7) and,
+    -- rule 3e, the credits above; one running total per bill.
+    cb_ap_set AS (
+      SELECT app.id, app.payment_id, app.bill_id, false AS vc,
+        app.amount::numeric + app.discount_amount::numeric AS amt, app.created_at
+      FROM bill_payment_applications app WHERE app.tenant_id = ${tenantId}
+      UNION ALL
+      SELECT v.id, v.payment_id, v.bill_id, true, v.amount, v.created_at FROM cb_vca v
+    ),
+    cb_ap_run AS (
+      SELECT app.id AS app_id, SUM(app.amt) OVER w AS p_k, SUM(app.amt) OVER w - app.amt AS p_prev
+      FROM cb_ap_set app
+      JOIN transactions pay ON pay.id = app.payment_id AND pay.tenant_id = ${tenantId} AND pay.status = 'posted'
+      WHERE pay.txn_date <= ${endDate}
+      WINDOW w AS (PARTITION BY app.bill_id ORDER BY pay.txn_date, app.created_at, app.id
+                   ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
     ),
     cb_r2 AS (
       SELECT jl.account_id, a.detail_type, a.system_tag, jl.tag_id,
@@ -667,29 +703,28 @@ export function cashBasisLinesWith(
       -- deposit line on A/P linked to the credit) is cash coming back for
       -- those expenses: the credit's non-A/P lines at the refund's date,
       -- scaled by the refunded amount / credit total; its A/P line is dropped
-      -- in rule 2, so A/P carries no residue.
+      -- in rule 2, so A/P carries no residue. Rule 3e: a credit applied to a
+      -- bill likewise, at the bill payment's date (cb_vca).
       ${centAllocated(sql`
       -- Rule 3e (U-337): the credit's inventory lines were on its date; here they clear A/P.
       SELECT COALESCE((SELECT vh.ctl_acc FROM cb_held vh WHERE vh.line_id = vl.id), vl.account_id) AS account_id, vl.tag_id,
         dep.id AS transaction_id, dep.txn_date, dep.txn_type, ${docNumberSql('dep')} AS txn_number, dep.memo,
         dep.contact_id AS txn_contact_id, vl.contact_id AS line_contact_id, vl.description, vl.item_id, vl.line_order,
-        vl.id AS src_line_id, 'vr:' || rl.id::text AS alloc_key,
+        vl.id AS src_line_id, CASE WHEN u.vc THEN 'vc:' ELSE 'vr:' END || u.use_id::text AS alloc_key,
         COALESCE(vl.line_role IN (${CASH_DERIVED_ROLES}), false) AS grp,
         COALESCE(va.system_tag = 'sales_tax_payable', false) AS is_tax,
         vl.debit::numeric - vl.credit::numeric AS net, vl.debit::numeric >= vl.credit::numeric AS side_debit,
         run.p_k, run.p_prev, vc.total::numeric AS doc_total
-      FROM journal_lines rl
-      JOIN cb_vr_run run ON run.refund_line_id = rl.id
-      JOIN accounts ra ON ra.id = rl.account_id AND ra.tenant_id = ${tenantId} AND ra.detail_type = 'accounts_payable'
-      JOIN transactions dep ON dep.id = rl.transaction_id AND dep.tenant_id = ${tenantId} AND dep.status = 'posted'
+      FROM cb_vr_set u
+      JOIN cb_vr_run run ON run.use_id = u.use_id
+      JOIN transactions dep ON dep.id = u.txn_id AND dep.tenant_id = ${tenantId} AND dep.status = 'posted'
         AND dep.basis <> 'accrual' AND dep.txn_date >= ${startDate ?? '0001-01-01'} AND dep.txn_date <= ${endDate}
         AND ${companyId ? sql`dep.company_id = ${companyId}` : sql`TRUE`} AND ${adjustingCond(adjusting, 'dep.is_adjusting')}
-      JOIN transactions vc ON vc.id = rl.source_transaction_id AND vc.tenant_id = ${tenantId}
+      JOIN transactions vc ON vc.id = u.credit_id AND vc.tenant_id = ${tenantId}
         AND vc.txn_type = 'vendor_credit' AND vc.status = 'posted' AND NULLIF(vc.total::numeric, 0) IS NOT NULL
       JOIN journal_lines vl ON vl.transaction_id = vc.id AND vl.tenant_id = ${tenantId} AND vl.is_void_reversal = false
       JOIN accounts va ON va.id = vl.account_id AND va.tenant_id = ${tenantId}
-      WHERE rl.tenant_id = ${tenantId} AND rl.is_void_reversal = false
-        AND va.detail_type IS DISTINCT FROM 'accounts_payable'
+      WHERE va.detail_type IS DISTINCT FROM 'accounts_payable'
         -- U-337: the credit's costing lines stay on its own date (rule 3d).
         AND (vl.line_role IS NULL OR vl.line_role NOT IN (${CASH_DERIVED_ROLES}))`)}
 
@@ -782,12 +817,12 @@ export function cashBasisLinesWith(
         pay.id AS transaction_id, pay.txn_date, pay.txn_type, ${docNumberSql('pay')} AS txn_number, pay.memo,
         pay.contact_id AS txn_contact_id, bl.contact_id AS line_contact_id,
         bl.description, bl.item_id, bl.line_order,
-        bl.id AS src_line_id, 'bp:' || app.id::text AS alloc_key,
+        bl.id AS src_line_id, CASE WHEN app.vc THEN 'vb:' ELSE 'bp:' END || app.id::text AS alloc_key,
         COALESCE(bl.line_role IN (${CASH_DERIVED_ROLES}), false) AS grp,
         COALESCE(ba.system_tag = 'sales_tax_payable', false) AS is_tax,
         bl.debit::numeric - bl.credit::numeric AS net, bl.debit::numeric >= bl.credit::numeric AS side_debit,
         run.p_k, run.p_prev, CASE WHEN bill.txn_type = 'journal_entry' THEN jb.ap ELSE bill.total::numeric END AS doc_total
-      FROM bill_payment_applications app
+      FROM cb_ap_set app
       JOIN cb_ap_run run ON run.app_id = app.id
       JOIN transactions pay ON pay.id = app.payment_id AND pay.tenant_id = ${tenantId}
         AND pay.status = 'posted' AND ${dateCondPay} AND ${companyPay} AND ${adjustingCond(adjusting, 'pay.is_adjusting')}
@@ -797,8 +832,7 @@ export function cashBasisLinesWith(
       JOIN journal_lines bl ON bl.transaction_id = bill.id AND bl.tenant_id = ${tenantId}
         AND bl.is_void_reversal = false
       JOIN accounts ba ON ba.id = bl.account_id AND ba.tenant_id = ${tenantId}
-      WHERE app.tenant_id = ${tenantId}
-        AND ba.detail_type IS DISTINCT FROM 'accounts_payable'
+      WHERE ba.detail_type IS DISTINCT FROM 'accounts_payable'
         -- U-337 / U-335: costing lines stay on the document's own date (rules 3d and 2).
         AND (bl.line_role IS NULL OR bl.line_role NOT IN (${CASH_DERIVED_ROLES}))
         AND NULLIF(CASE WHEN bill.txn_type = 'journal_entry' THEN jb.ap ELSE bill.total::numeric END, 0) IS NOT NULL`)}

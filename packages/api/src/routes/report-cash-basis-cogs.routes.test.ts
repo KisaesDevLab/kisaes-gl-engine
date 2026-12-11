@@ -227,6 +227,116 @@ describe('cash basis keeps a sale\'s COGS on its date (U-335, cash-basis-cogs-on
     expect(await pl('accrual', '2024-01-01', '2024-12-31')).toEqual({ 'CG COGS': '120.00', 'CG Part Sales': '300.00', 'CG Supplies': '100.00' });
   }, 120_000);
 
+  // U-337, the vendor credit path (rule 3e): a credit returning parts holds its inventory lines on its own date (stock
+  // off then, as a bill's comes on at the bill's); its expense lines follow the cash. A credit applied to a bill (in a
+  // bill payment) settles both at the payment's date when either holds lines: the bill's share and the credit's are
+  // spread as cash would spread them, so A/P clears and the expense nets (300.00 - 50.00 below). A credit applied to a
+  // bill with neither holding lines is not recognised (no cash moved), as before.
+  describe('vendor credits (U-337, rule 3e)', () => {
+    const SUP = acc('A-SUP', 'CG Supplies', 'expense');
+    const E0 = txn('E0', 'journal_entry', 'GeneralJournal', '2023-12-01', { lines: [ln('A-CHK', '5000.00'), ln('A-EQ', '-5000.00')] });
+    const part = (amount: string, qty: string) => ln('A-INV', amount, { itemRef: 'I-PART', qty, rate: '10' });
+    const bill = (id: string, date: string, lines: Row[], total: string) =>
+      txn(id, 'bill', 'Bill', date, { contactRef: 'V1', number: id, lines: [...lines, ln('A-AP', `-${total}`)] });
+    const credit = (id: string, date: string, lines: Row[], total: string) =>
+      txn(id, 'vendor_credit', 'VendorCredit', date, { contactRef: 'V1', number: id, lines: [...lines, ln('A-AP', total)] });
+    const paid = (id: string, date: string, amount: string) =>
+      txn(id, 'bill_payment', 'BillPaymentCheck', date, { contactRef: 'V1', lines: [ln('A-AP', amount), ln('A-CHK', `-${amount}`)] });
+    const ap = (fromRef: string, toRef: string, amount: string, date: string) => ({ kind: 'ap', fromRef, toRef, amount, date });
+    const vca = (fromRef: string, toRef: string, inRef: string, amount: string, date: string) =>
+      ({ kind: 'vendor_credit', fromRef, toRef, inRef, amount, date });
+    const stock = (quantity: string, amount: string) => [{ kind: 'inventory_valuation', asOf: L, key: 'I-PART', keyName: 'CG Widget', quantity, amount }];
+    const apBalance = async (asOf: string) => (await bankTies('Accounts Payable', asOf))[0];
+    /** The cash balance sheet balances, A/P is clear and the bank is the register, once everything is settled at L. */
+    const settled = async (inventory: string) => {
+      expect(await cashBalances(L)).toEqual({ total: '0.00', inventory });
+      expect(await apBalance(L)).toBe('0.00');
+      const [cb, gl] = await bankTies('CG Checking', L);
+      expect(cb).toBe(gl);
+    };
+    // Bill: 50 parts (500.00) and supplies (300.00); credit: 10 parts back (100.00) and supplies (50.00).
+    const BILL = bill('BILL8', '2024-09-01', [part('500.00', '50'), ln('A-SUP', '300.00')], '800.00');
+    const CREDIT = credit('VC8', '2024-10-01', [part('-100.00', '10'), ln('A-SUP', '-50.00')], '150.00');
+
+    it('a credit with parts applied to a bill with parts: stock off on the credit date, expense with the payment', async () => {
+      await importPackage({ lists: [...lists, SUP], txns: [E0, BILL, CREDIT, paid('BP8', L, '650.00')],
+        links: [ap('BP8', 'BILL8', '650.00', L), vca('VC8', 'BILL8', 'BP8', '150.00', L)], controls: stock('40', '400.00') });
+      // The bill's stock on its date, the returned stock off on the credit's; A/P holds what the stock is owed for.
+      expect(await cashBalances('2024-09-01')).toEqual({ total: '0.00', inventory: '500.00' });
+      expect(await cashBalances('2024-10-01')).toEqual({ total: '0.00', inventory: '400.00' });
+      expect(await apBalance('2024-10-01')).toBe('-400.00');
+      // No expense before the cash moves: neither the bill's 300.00 nor the credit's -50.00.
+      expect(await pl('cash', '2024-01-01', '2024-12-31')).toEqual({});
+      // The payment (650.00 cash, the credit's 150.00 applied in it) settles the bill: supplies 300.00 - 50.00.
+      expect(await pl('cash', '2025-01-01', L)).toEqual({ 'CG Supplies': '250.00' });
+      await settled('400.00');
+      // Accrual is untouched.
+      expect(await pl('accrual', '2024-01-01', '2024-12-31')).toEqual({ 'CG Supplies': '250.00' });
+    }, 120_000);
+
+    it('a plain credit applied to a bill with parts', async () => {
+      await importPackage({ lists: [...lists, SUP],
+        txns: [E0, BILL, credit('VC8', '2024-10-01', [ln('A-SUP', '-150.00')], '150.00'), paid('BP8', L, '650.00')],
+        links: [ap('BP8', 'BILL8', '650.00', L), vca('VC8', 'BILL8', 'BP8', '150.00', L)], controls: stock('50', '500.00') });
+      expect(await apBalance('2024-12-31')).toBe('-500.00');
+      expect(await pl('cash', '2024-01-01', '2024-12-31')).toEqual({});
+      expect(await pl('cash', '2025-01-01', L)).toEqual({ 'CG Supplies': '150.00' });
+      await settled('500.00');
+    }, 120_000);
+
+    it('a credit with parts applied to a plain bill', async () => {
+      await importPackage({ lists: [...lists, SUP],
+        txns: [E0, bill('BILL0', '2024-08-01', [part('500.00', '50')], '500.00'), paid('BP0', '2024-08-01', '500.00'),
+          bill('BILL8', '2024-09-01', [ln('A-SUP', '800.00')], '800.00'), CREDIT, paid('BP8', L, '650.00')],
+        links: [ap('BP0', 'BILL0', '500.00', '2024-08-01'), ap('BP8', 'BILL8', '650.00', L), vca('VC8', 'BILL8', 'BP8', '150.00', L)],
+        controls: stock('40', '400.00') });
+      // The returned stock is off on the credit's date; A/P holds it (a debit) until the credit is used.
+      expect(await cashBalances('2024-10-01')).toEqual({ total: '0.00', inventory: '400.00' });
+      expect(await apBalance('2024-10-01')).toBe('100.00');
+      expect(await pl('cash', '2024-01-01', '2024-12-31')).toEqual({});
+      expect(await pl('cash', '2025-01-01', L)).toEqual({ 'CG Supplies': '750.00' });
+      await settled('400.00');
+    }, 120_000);
+
+    it('the credit applied in one year, the rest paid in the next', async () => {
+      await importPackage({ lists: [...lists, SUP], txns: [E0, BILL, CREDIT, paid('BP8A', '2024-12-15', '100.00'), paid('BP8B', L, '550.00')],
+        links: [ap('BP8A', 'BILL8', '100.00', '2024-12-15'), vca('VC8', 'BILL8', 'BP8A', '150.00', '2024-12-15'), ap('BP8B', 'BILL8', '550.00', L)],
+        controls: stock('40', '400.00') });
+      // At the year-end 250.00 of the bill is settled: its supplies share 93.75, less the credit's 50.00; A/P holds the
+      // stock part of what is still owed (550.00 x 500 / 800).
+      expect(await pl('cash', '2024-01-01', '2024-12-31')).toEqual({ 'CG Supplies': '43.75' });
+      expect(await apBalance('2024-12-31')).toBe('-343.75');
+      expect(await cashBalances('2024-12-31')).toEqual({ total: '0.00', inventory: '400.00' });
+      expect(await pl('cash', '2025-01-01', L)).toEqual({ 'CG Supplies': '206.25' });
+      await settled('400.00');
+    }, 120_000);
+
+    it('a credit with parts partly refunded, the rest applied to the bill', async () => {
+      const refund = txn('D9', 'deposit', 'Deposit', '2024-11-01', { lines: [ln('A-CHK', '60.00'), ln('A-AP', '-60.00', { contactRef: 'V1' })] });
+      await importPackage({ lists: [...lists, SUP], txns: [E0, BILL, CREDIT, refund, paid('BP8', L, '710.00')],
+        links: [{ kind: 'deposit', fromRef: 'VC8', toRef: 'D9', amount: '60.00', date: '2024-11-01' },
+          ap('BP8', 'BILL8', '710.00', L), vca('VC8', 'BILL8', 'BP8', '90.00', L)],
+        controls: stock('40', '400.00') });
+      // The refund is 60 / 150 of the credit: its supplies -20.00 then; the stock part (40.00) clears A/P.
+      expect(await pl('cash', '2024-01-01', '2024-12-31')).toEqual({ 'CG Supplies': '-20.00' });
+      expect(await apBalance('2024-12-31')).toBe('-440.00');
+      expect(await cashBalances('2024-12-31')).toEqual({ total: '0.00', inventory: '400.00' });
+      expect(await pl('cash', '2025-01-01', L)).toEqual({ 'CG Supplies': '270.00' });
+      await settled('400.00');
+    }, 120_000);
+
+    it('no parts on either: the credit applied is not recognised (no cash moved), as before', async () => {
+      await importPackage({ lists: [...lists, SUP, acc('A-RENT', 'CG Rent', 'expense')],
+        txns: [E0, bill('BILL8', '2024-09-01', [ln('A-SUP', '800.00')], '800.00'),
+          credit('VC8', '2024-10-01', [ln('A-RENT', '-150.00')], '150.00'), paid('BP8', L, '650.00')],
+        links: [ap('BP8', 'BILL8', '650.00', L), vca('VC8', 'BILL8', 'BP8', '150.00', L)], controls: stock('0', '0.00') });
+      expect(await pl('cash', '2024-01-01', '2024-12-31')).toEqual({});
+      expect(await pl('cash', '2025-01-01', L)).toEqual({ 'CG Supplies': '650.00' });
+      expect(await cashBalances(L)).toEqual({ total: '0.00', inventory: '0.00' });
+      expect(await apBalance(L)).toBe('0.00');
+    }, 120_000);
+  });
+
   // U-335 coverage (rule 3c, gone, covered credit memos applied to sales): a credit memo returning a part puts its cost
   // back on its own date, applied or not; a write-off, a void and a sale paid across a year-end move no COGS off the
   // sale's date. Native documents after the last date.
