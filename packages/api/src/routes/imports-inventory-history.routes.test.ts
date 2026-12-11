@@ -25,6 +25,14 @@ import * as ledger from '../services/ledger.service.js';
 import { valuationSummary } from '../services/inventory-report.service.js';
 import { rewalkCompany } from '../services/inventory-costing.service.js';
 import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { runChecks } from '../services/integrity.service.js';
+import { reinstateTransaction } from '../services/txn-reinstate.service.js';
+import { runExport } from '../services/tenant-portability/export.service.js';
+import { runImport } from '../services/tenant-portability/import.service.js';
+import { buildPortabilityPlan, scopeSql } from '../services/tenant-portability/plan.js';
 import { Harness, type Co, key } from './receivables.test-support.js';
 import { cleanImports, batchRow } from './imports-batch.test-support.js';
 
@@ -268,4 +276,77 @@ describe('imports-inventory-history-v1', () => {
       options: { packageSha256: crypto.randomBytes(32).toString('hex'), sourceScope: 'qbw-cut', cutoffDate: '2024-01-01', inventoryHistory: true } }, null);
     expect(cut.status, JSON.stringify(cut.json)).toBe(400);
   }, 120_000);
+  // U-332 review: the readers of the history rows. The valuation finds "Inventory before conversion" by the id the
+  // batch stored, not its name; Verify Data and reinstate leave the frozen rows alone; a tenant archive (export and
+  // import) keeps the history rows and the freeze.
+  it('valuation by the stored account, Verify Data, reinstate, and a tenant archive keep the history', async () => {
+    const { row } = await importPackage(pkg());
+    expect(row.status, JSON.stringify(row.error)).toBe('committed');
+    const ids = await extIds();
+    const id = (k: string) => ids.get(k)!;
+    const histId = (row.result as { historyAccounts: { inventory: string } }).historyAccounts.inventory;
+    expect(histId).toBeTruthy();
+    // Renamed by the owner, and another account named as it was: the valuation still uses the stored one.
+    await db.execute(sql`UPDATE accounts SET name = 'IH Stock history' WHERE id = ${histId}`);
+    await db.execute(sql`INSERT INTO accounts (tenant_id, company_id, name, account_type, detail_type)
+      VALUES (${c.tenantId}, ${c.companyId}, 'Inventory before conversion', 'asset', 'other_current_asset')`);
+    const fye = await valuationSummary(c.tenantId, FYE, c.companyId);
+    expect(fye.accounts.map((a) => [a.accountId, a.name, a.difference])).toEqual([[histId, 'IH Stock history and the inventory asset accounts', '0.00']]);
+
+    const shape = async (tid: string) => (await db.execute(sql`SELECT i.name AS item, m.kind, m.movement_date::text AS d, m.quantity::text AS q,
+        m.value::text AS v, m.running_qty::text AS rq, m.running_value::text AS rv, m.value_mode AS mode, m.voided
+      FROM inventory_movements m JOIN items i ON i.id = m.item_id WHERE m.tenant_id = ${tid}
+      ORDER BY i.name, m.movement_date, m.quantity`)).rows;
+    const before = await shape(c.tenantId);
+    expect(before).toHaveLength(6);
+
+    // Verify Data (full): no inventory difference, and it changes no row.
+    const run = await runChecks({ tenantId: c.tenantId, companyId: c.companyId }, 'full', c.userId);
+    expect(run.checks.find((x) => x.code === 'INVENTORY_VALUE_DIFFERENCE')).toMatchObject({ status: 'ok', found: 0 });
+    // Reinstate: a history document can't be voided (frozen), so there is nothing to put back, and nothing moves.
+    await expect(ledger.voidTransaction(c.tenantId, id('BILL1'), 'test', c.userId)).rejects.toMatchObject({ code: 'INVENTORY_FROZEN_BEFORE' });
+    await expect(reinstateTransaction(c.tenantId, id('BILL1'), { companyId: c.companyId, userId: c.userId })).rejects.toMatchObject({ code: 'REINSTATE_CONFLICT' });
+    expect(await shape(c.tenantId)).toEqual(before);
+
+    // A tenant archive round trip keeps the history rows, the freeze and the stored history account.
+    const plan = await buildPortabilityPlan(db);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cl-archives-ih-'));
+    process.env['CL_ARCHIVE_DIR'] = root;
+    const callerId = crypto.randomUUID();
+    let importedId = '';
+    try {
+      await db.execute(sql`INSERT INTO users (id, tenant_id, email, password_hash, display_name, role, is_super_admin, is_active)
+        VALUES (${callerId}, ${c.tenantId}, ${`ih-caller-${callerId.slice(0, 8)}@example.test`}, '$2b$12$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', 'Caller', 'owner', true, true)`);
+      const pass = 'inventory history round trip 2026!';
+      const archive = await runExport(c.tenantId, callerId, { passphrase: pass, host: { app: 'ClientLedger', kind: 'backup' } });
+      const imported = await runImport({ filePath: archive.path!, passphrase: pass, callerUserId: callerId });
+      importedId = imported.tenantId;
+      expect(imported.verification).toMatchObject({ contentEqual: true, trialBalanceEqual: true });
+      expect(await shape(importedId)).toEqual(before);
+      const [co] = (await db.execute(sql`SELECT id::text AS id, inventory_frozen_through::text AS frozen FROM companies WHERE tenant_id = ${importedId}`)).rows as Array<{ id: string; frozen: string }>;
+      expect(co!.frozen).toBe(L);
+      const [b] = (await db.execute(sql`SELECT result->'historyAccounts'->>'inventory' AS inv FROM import_batches WHERE tenant_id = ${importedId}`)).rows as Array<{ inv: string }>;
+      const [acct] = (await db.execute(sql`SELECT name FROM accounts WHERE tenant_id = ${importedId} AND id::text = ${b!.inv}`)).rows as Array<{ name: string }>;
+      expect(acct?.name).toBe('IH Stock history');
+      const fye2 = await valuationSummary(importedId, FYE, co!.id);
+      expect(fye2.accounts.map((a) => [a.accountId, a.difference])).toEqual([[b!.inv, '0.00']]);
+      const run2 = await runChecks({ tenantId: importedId, companyId: co!.id }, 'full', null);
+      expect(run2.checks.find((x) => x.code === 'INVENTORY_VALUE_DIFFERENCE')).toMatchObject({ status: 'ok', found: 0 });
+    } finally {
+      if (importedId) {
+        for (const t of [...plan.scoped].reverse()) {
+          const where = scopeSql(plan, t, 'a').replace('$1', `'${importedId}'::uuid`);
+          await db.execute(sql.raw(`DELETE FROM "${t}" a WHERE ${where}`)).catch(() => undefined);
+        }
+        for (const q of [`DELETE FROM tenant_archive_imports WHERE tenant_id = '${importedId}'`,
+          `DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE tenant_id = '${importedId}')`,
+          `DELETE FROM user_tenant_access WHERE tenant_id = '${importedId}'`, `DELETE FROM users WHERE tenant_id = '${importedId}'`,
+          `DELETE FROM tenants WHERE id = '${importedId}'`]) await db.execute(sql.raw(q)).catch(() => undefined);
+      }
+      await db.execute(sql`DELETE FROM user_tenant_access WHERE user_id = ${callerId}`).catch(() => undefined);
+      await db.execute(sql`DELETE FROM users WHERE id = ${callerId}`).catch(() => undefined);
+      fs.rmSync(root, { recursive: true, force: true });
+      delete process.env['CL_ARCHIVE_DIR'];
+    }
+  }, 180_000);
 });

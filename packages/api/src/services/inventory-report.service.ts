@@ -140,9 +140,12 @@ export async function valuationSummary(tenantId: string, asOf: string, companyId
   const history = company?.frozen && asOf < company.frozen ? (await executor.execute(sql`SELECT 1 FROM inventory_movements
     WHERE tenant_id = ${tenantId} AND company_id = ${co} AND movement_date < ${company.frozen}::date LIMIT 1`)).rows.length > 0 : false;
   if (history) {
-    const [hist] = (await executor.execute(sql`SELECT a.id::text AS id, a.name FROM accounts a
-      WHERE a.tenant_id = ${tenantId} AND (a.company_id = ${co} OR a.company_id IS NULL) AND a.account_type = 'asset'
-        AND lower(a.name) = 'inventory before conversion' ORDER BY a.created_at, a.id LIMIT 1`)).rows as Array<{ id: string; name: string }>;
+    // The account the history batch posted to, by the id its result stores (historyAccounts.inventory, remapped by a
+    // tenant import), never by name: the owner may rename it, or name another account so.
+    const [hist] = (await executor.execute(sql`SELECT a.id::text AS id, a.name FROM import_batches b
+      JOIN accounts a ON a.tenant_id = b.tenant_id AND a.id::text = b.result->'historyAccounts'->>'inventory'
+      WHERE b.tenant_id = ${tenantId} AND b.company_id = ${co} AND b.status = 'committed'
+      ORDER BY b.committed_at DESC NULLS LAST, b.created_at DESC, b.id DESC LIMIT 1`)).rows as Array<{ id: string; name: string }>;
     if (hist) {
       const [hb] = (await executor.execute(sql`SELECT COALESCE(SUM(jl.debit - jl.credit), 0)::text AS b
         FROM journal_lines jl JOIN transactions t ON t.id = jl.transaction_id

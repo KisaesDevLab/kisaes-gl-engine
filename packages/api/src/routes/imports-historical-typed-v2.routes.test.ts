@@ -269,7 +269,9 @@ describe('imports-historical-typed-v2', () => {
     await db.update(companies).set({ lockDate: L, closingPasswordHash: await bcrypt.hash('close sesame', 4) })
       .where(and(eq(companies.id, c.companyId), eq(companies.tenantId, c.tenantId)));
     r = await call('PUT', `/bills/${id('RCPT1')}`, body);
-    expect(r.status, JSON.stringify(r.json)).not.toBe(200);
+    expect(r.status, JSON.stringify(r.json)).toBe(423);
+    expect(r.json['error']['code']).toBe('TB_PERIOD_LOCKED');
+    expect(r.json['error']['details']).toMatchObject({ lockDate: L, closingPasswordRequired: true });
     r = await call('PUT', `/bills/${id('RCPT1')}`, { ...body, closingPassword: 'close sesame' });
     expect(r.status, JSON.stringify(r.json)).toBe(200);
     const [ir] = await db.select().from(transactions).where(eq(transactions.id, id('RCPT1')));
