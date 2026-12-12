@@ -895,13 +895,14 @@ export async function importAsNewTenant(
     await db.execute(sql`
       INSERT INTO items (
         id, tenant_id, company_id, name, description, item_type,
-        rate, income_account_id, expense_account_id, is_active, custom_values
+        unit_price, income_account_id, expense_account_id, is_active, custom_values
       ) VALUES (
         ${newId}, ${tenantId}, ${companyId},
         ${item['name'] as string},
         ${(item['description'] as string) || null},
         ${(item['item_type'] as string) || 'service'},
-        ${(item['rate'] as string) || '0'},
+        ${/* items.rate never existed (the column is unit_price): older exports carry unit_price too. */
+          (item['unit_price'] as string | null) ?? (item['rate'] as string | null) ?? null},
         ${incomeAccountId},
         ${expenseAccountId},
         ${item['is_active'] !== false},
@@ -1552,11 +1553,13 @@ export async function importMergeIntoTenant(
     } else {
       const newId = remap(oldId)!;
       await db.execute(sql`
-        INSERT INTO items (id, tenant_id, company_id, name, description, item_type, rate, is_active, custom_values)
+        INSERT INTO items (id, tenant_id, company_id, name, description, item_type, unit_price, income_account_id, expense_account_id, is_active, custom_values)
         VALUES (${newId}, ${targetTenantId}, ${companyId},
           ${name}, ${(item['description'] as string) || null},
           ${(item['item_type'] as string) || 'service'},
-          ${(item['rate'] as string) || '0'}, ${item['is_active'] !== false},
+          ${(item['unit_price'] as string | null) ?? (item['rate'] as string | null) ?? null},
+          ${/* NOT NULL since items gained accounts; the accounts were merged above. */ remap(item['income_account_id'] as string | null)},
+          ${remap(item['expense_account_id'] as string | null)}, ${item['is_active'] !== false},
           ${remapCustomValues(item['custom_values'], customFieldIds)}::jsonb)
       `);
       counts.items++;

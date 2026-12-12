@@ -120,7 +120,7 @@ beforeAll(async () => {
   await q(`INSERT INTO contacts (tenant_id, company_id, contact_type, display_name, custom_values) VALUES ($1, $2, 'customer', $3, $4::jsonb)`,
     [tenantId, companyId, `Acme ${stamp}`, JSON.stringify({ [f.region]: 'East' })]);
   const income = (await db.query.accounts.findFirst({ where: and(eq(accounts.tenantId, tenantId), eq(accounts.accountType, 'revenue')) }))!;
-  await q(`INSERT INTO items (tenant_id, company_id, name, item_type, rate, income_account_id, custom_values) VALUES ($1, $2, $3, 'service', '0', $4, $5::jsonb)`,
+  await q(`INSERT INTO items (tenant_id, company_id, name, item_type, unit_price, income_account_id, custom_values) VALUES ($1, $2, $3, 'service', '0', $4, $5::jsonb)`,
     [tenantId, companyId, `Mower ${stamp}`, income.id, JSON.stringify({ [f.serial]: 'SN-1' })]);
   const bank = (await db.query.accounts.findFirst({ where: and(eq(accounts.tenantId, tenantId), eq(accounts.detailType, 'bank')) }))!;
   const expense = (await db.query.accounts.findFirst({ where: and(eq(accounts.tenantId, tenantId), eq(accounts.accountType, 'expense')) }))!;

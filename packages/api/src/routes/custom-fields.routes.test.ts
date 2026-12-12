@@ -210,78 +210,6 @@ describe('line values', () => {
   });
 });
 
-describe('edits from a client that sends no values (owner 2026-12-12: keep, never refuse)', () => {
-  const audits = (txnId: string) => db.execute(sql`
-    SELECT after_data FROM audit_log WHERE tenant_id = ${c.tenantId} AND entity_type = 'custom_values' AND entity_id = ${txnId}`)
-    .then((r) => r.rows.map((x) => String((x as { after_data: unknown }).after_data)));
-  const lineValuesOf = async (txnId: string) => (await db.select({ a: journalLines.accountId, d: journalLines.debit, cv: journalLines.customValues })
-    .from(journalLines).where(and(eq(journalLines.tenantId, c.tenantId), eq(journalLines.transactionId, txnId), eq(journalLines.isVoidReversal, false)))
-    .orderBy(journalLines.lineOrder, journalLines.id));
-
-  it('matches lines by account and amount, in stored order when several match; no note when nothing is dropped', async () => {
-    const tag = await field({ appliesTo: 'line', name: 'Crew', kind: 'text' });
-    const lines = (withValues: boolean) => [
-      { accountId: c.expense, debit: '15.00', credit: '0', ...(withValues ? { customValues: { [tag.id]: 'Crew A' } } : {}) },
-      { accountId: c.expense, debit: '15.00', credit: '0', ...(withValues ? { customValues: { [tag.id]: 'Crew B' } } : {}) },
-      { accountId: c.expense2, debit: '5.00', credit: '0', ...(withValues ? { customValues: { [tag.id]: 'Crew C' } } : {}) },
-      { accountId: c.bank, debit: '0', credit: '35.00' },
-    ];
-    const je = await call('POST', '/transactions', { txnType: 'journal_entry', txnDate: '2026-06-01', lines: lines(true) });
-    expect(je.status, JSON.stringify(je.json)).toBe(201);
-    const id = je.json.transaction.id as string;
-    // Sent back without values, the 5.00 line first and with amounts written "15" (decimal compare).
-    const sent = lines(false);
-    const edit = await call('PUT', `/transactions/${id}`, {
-      txnType: 'journal_entry', txnDate: '2026-06-01', memo: 'edited elsewhere',
-      lines: [sent[2], { ...sent[0], debit: '15' }, sent[1], sent[3]],
-    });
-    expect(edit.status, JSON.stringify(edit.json)).toBe(200);
-    const after = await lineValuesOf(id);
-    expect(after.map((r) => r.cv)).toEqual([{ [tag.id]: 'Crew C' }, { [tag.id]: 'Crew A' }, { [tag.id]: 'Crew B' }, null]);
-    expect(await audits(id)).toEqual([]);
-  });
-
-  it('drops the values of a line it cannot match and writes an audit note with the count only', async () => {
-    const tag = await field({ appliesTo: 'line', name: 'Unit no', kind: 'text' });
-    const shade = await field({ appliesTo: 'line', name: 'Shade', kind: 'choice', choices: ['Oak', 'Ash'] });
-    const bill = await call('POST', '/bills', {
-      contactId: c.vendor, txnDate: '2026-06-02',
-      lines: [
-        { accountId: c.expense, amount: '40.00', customValues: { [tag.id]: 'U-12', [shade.id]: 'Oak' } },
-        { accountId: c.expense2, amount: '9.00', customValues: { [tag.id]: 'U-13' } },
-      ],
-    });
-    expect(bill.status, JSON.stringify(bill.json)).toBe(201);
-    const id = (bill.json.bill ?? bill.json.transaction).id as string;
-    // The 40.00 line changed amount: its two values are dropped; the 9.00 line keeps its value.
-    const edit = await call('PUT', `/bills/${id}`, {
-      contactId: c.vendor, txnDate: '2026-06-02',
-      lines: [{ accountId: c.expense, amount: '45.00' }, { accountId: c.expense2, amount: '9.00' }],
-    });
-    expect(edit.status, JSON.stringify(edit.json)).toBe(200);
-    const after = (await lineValuesOf(id)).filter((r) => r.a === c.expense || r.a === c.expense2);
-    expect(after.map((r) => [r.a, r.cv])).toEqual([[c.expense, null], [c.expense2, { [tag.id]: 'U-13' }]]);
-    const notes = await audits(id);
-    expect(notes).toHaveLength(1);
-    expect(JSON.parse(notes[0]!)).toEqual({ transactionId: id, droppedValues: 2, reason: 'lines_sent_without_custom_values' });
-    // No values or amounts in the note.
-    for (const secret of ['U-12', 'Oak', '40', '45']) expect(notes[0]).not.toContain(secret);
-  });
-
-  it('keeps customer and item values when a save leaves them out', async () => {
-    const terr = await field({ appliesTo: 'customer', name: 'Territory', kind: 'text' });
-    expect((await call('PUT', `/contacts/${c.customer}`, { customValues: { [terr.id]: 'West' } })).status).toBe(200);
-    const r = await call('PUT', `/contacts/${c.customer}`, { notes: 'edited elsewhere' });
-    expect(r.status, JSON.stringify(r.json)).toBe(200);
-    expect(r.json.contact.customValues?.[terr.id]).toBe('West');
-    const bin = await field({ appliesTo: 'item', name: 'Bin', kind: 'text' });
-    const item = await call('POST', '/items', { name: `Rake ${suffix()}`, incomeAccountId: c.income, customValues: { [bin.id]: 'B4' } });
-    const ie = await call('PUT', `/items/${item.json.item.id}`, { description: 'edited elsewhere' });
-    expect(ie.status, JSON.stringify(ie.json)).toBe(200);
-    expect(ie.json.item.customValues).toEqual({ [bin.id]: 'B4' });
-  });
-});
-
 describe('imported history (U-322, Q-P47p)', () => {
   it('keeps line values locked like amounts: a changed value is 409 IMPORT_HISTORICAL_LOCKED, the same values pass', async () => {
     const lot = await field({ appliesTo: 'line', name: 'Batch', kind: 'text' });
@@ -360,5 +288,80 @@ describe('Report Builder', () => {
     // A custom field filter without its id is a schema error.
     const bad = await run(section([{ field: 'custom_field', op: 'in', values: ['Roof'] }], []));
     expect(bad.status).toBe(400);
+  });
+});
+
+describe('edits from a client that sends no values (owner 2026-12-12: keep, never refuse)', () => {
+  const audits = (txnId: string) => db.execute(sql`
+    SELECT after_data FROM audit_log WHERE tenant_id = ${c.tenantId} AND entity_type = 'custom_values' AND entity_id = ${txnId}`)
+    .then((r) => r.rows.map((x) => {
+      const v = (x as { after_data: unknown }).after_data;
+      return typeof v === 'string' ? v : JSON.stringify(v);
+    }));
+  const lineValuesOf = async (txnId: string) => (await db.select({ a: journalLines.accountId, d: journalLines.debit, cv: journalLines.customValues })
+    .from(journalLines).where(and(eq(journalLines.tenantId, c.tenantId), eq(journalLines.transactionId, txnId), eq(journalLines.isVoidReversal, false)))
+    .orderBy(journalLines.lineOrder, journalLines.id));
+
+  it('matches lines by account and amount, in stored order when several match; no note when nothing is dropped', async () => {
+    const tag = await field({ appliesTo: 'line', name: 'Crew', kind: 'text' });
+    const lines = (withValues: boolean) => [
+      { accountId: c.expense, debit: '15.00', credit: '0', ...(withValues ? { customValues: { [tag.id]: 'Crew A' } } : {}) },
+      { accountId: c.expense, debit: '15.00', credit: '0', ...(withValues ? { customValues: { [tag.id]: 'Crew B' } } : {}) },
+      { accountId: c.expense2, debit: '5.00', credit: '0', ...(withValues ? { customValues: { [tag.id]: 'Crew C' } } : {}) },
+      { accountId: c.bank, debit: '0', credit: '35.00' },
+    ];
+    const je = await call('POST', '/transactions', { txnType: 'journal_entry', txnDate: '2026-06-01', lines: lines(true) });
+    expect(je.status, JSON.stringify(je.json)).toBe(201);
+    const id = je.json.transaction.id as string;
+    // Sent back without values, the 5.00 line first and with amounts written "15" (decimal compare).
+    const sent = lines(false);
+    const edit = await call('PUT', `/transactions/${id}`, {
+      txnType: 'journal_entry', txnDate: '2026-06-01', memo: 'edited elsewhere',
+      lines: [sent[2], { ...sent[0], debit: '15' }, sent[1], sent[3]],
+    });
+    expect(edit.status, JSON.stringify(edit.json)).toBe(200);
+    const after = await lineValuesOf(id);
+    expect(after.map((r) => r.cv)).toEqual([{ [tag.id]: 'Crew C' }, { [tag.id]: 'Crew A' }, { [tag.id]: 'Crew B' }, null]);
+    expect(await audits(id)).toEqual([]);
+  });
+
+  it('drops the values of a line it cannot match and writes an audit note with the count only', async () => {
+    const tag = await field({ appliesTo: 'line', name: 'Unit no', kind: 'text' });
+    const shade = await field({ appliesTo: 'line', name: 'Shade', kind: 'choice', choices: ['Oak', 'Ash'] });
+    const bill = await call('POST', '/bills', {
+      contactId: c.vendor, txnDate: '2026-06-02',
+      lines: [
+        { accountId: c.expense, amount: '40.00', customValues: { [tag.id]: 'U-12', [shade.id]: 'Oak' } },
+        { accountId: c.expense2, amount: '9.00', customValues: { [tag.id]: 'U-13' } },
+      ],
+    });
+    expect(bill.status, JSON.stringify(bill.json)).toBe(201);
+    const id = (bill.json.bill ?? bill.json.transaction).id as string;
+    // The 40.00 line changed amount: its two values are dropped; the 9.00 line keeps its value.
+    const edit = await call('PUT', `/bills/${id}`, {
+      contactId: c.vendor, txnDate: '2026-06-02',
+      lines: [{ accountId: c.expense, amount: '45.00' }, { accountId: c.expense2, amount: '9.00' }],
+    });
+    expect(edit.status, JSON.stringify(edit.json)).toBe(200);
+    const after = (await lineValuesOf(id)).filter((r) => r.a === c.expense || r.a === c.expense2);
+    expect(after.map((r) => [r.a, r.cv])).toEqual([[c.expense, null], [c.expense2, { [tag.id]: 'U-13' }]]);
+    const notes = await audits(id);
+    expect(notes).toHaveLength(1);
+    expect(JSON.parse(notes[0]!)).toEqual({ transactionId: id, droppedValues: 2, reason: 'lines_sent_without_custom_values' });
+    // No values or amounts in the note.
+    for (const secret of ['U-12', 'Oak', '40', '45']) expect(notes[0]).not.toContain(secret);
+  });
+
+  it('keeps customer and item values when a save leaves them out', async () => {
+    const terr = await field({ appliesTo: 'customer', name: 'Territory', kind: 'text' });
+    expect((await call('PUT', `/contacts/${c.customer}`, { customValues: { [terr.id]: 'West' } })).status).toBe(200);
+    const r = await call('PUT', `/contacts/${c.customer}`, { notes: 'edited elsewhere' });
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    expect(r.json.contact.customValues?.[terr.id]).toBe('West');
+    const bin = await field({ appliesTo: 'item', name: 'Bin', kind: 'text' });
+    const item = await call('POST', '/items', { name: `Rake ${suffix()}`, incomeAccountId: c.income, customValues: { [bin.id]: 'B4' } });
+    const ie = await call('PUT', `/items/${item.json.item.id}`, { description: 'edited elsewhere' });
+    expect(ie.status, JSON.stringify(ie.json)).toBe(200);
+    expect(ie.json.item.customValues).toEqual({ [bin.id]: 'B4' });
   });
 });
