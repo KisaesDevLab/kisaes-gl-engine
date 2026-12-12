@@ -621,7 +621,7 @@ interface PostTransactionInput {
   reversesTransactionId?: string;
   // Edit only (custom-fields-v1): the lines sent carry every custom value the
   // transaction keeps. Without it, an edit whose lines send no customValues
-  // of a transaction that has some is 409 CUSTOM_VALUES_MISSING.
+  // keeps the stored values on matching lines (same account and amount).
   customValuesComplete?: boolean;
   // Posted as part of another transaction (U-132): a returned_payment -> the
   // payment it returns; a bounce's bank fee -> the bounce. Create only.
@@ -1890,18 +1890,31 @@ export async function updateTransaction(
     // before the closing date is 409 INVENTORY_PERIOD_CLOSED, before the
     // closing-date check (owner decision 2026-11-06).
     await resolveLineUnits(tx, tenantId, input.lines); // U-161, as postTransaction
-    // Custom line values (custom-fields-v1): an edit that sends none on any line
-    // would drop the stored ones (an older client): 409 CUSTOM_VALUES_MISSING,
-    // unless customValuesComplete says so. Values already stored may be sent
-    // back unchanged even when their field was archived since.
-    const storedCustomValues = (await tx.select({ cv: journalLines.customValues }).from(journalLines)
-      .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId), eq(journalLines.isVoidReversal, false))))
-      .map((r) => r.cv);
+    // Custom line values (custom-fields-v1). Values already stored may be sent
+    // back unchanged even when their field was archived since. An edit whose
+    // lines send no customValues at all, without customValuesComplete (a
+    // client that doesn't know custom fields, e.g. MyBooks Online), keeps the
+    // stored values on the lines it can match (owner decision 2026-12-12):
+    // same account, same debit and credit, each stored line used once, in
+    // stored order. The values it can't match are dropped and an audit note
+    // names the transaction and how many were dropped. With
+    // customValuesComplete the lines sent are exact.
+    const storedCustomLines = await tx.select({
+      accountId: journalLines.accountId, debit: journalLines.debit, credit: journalLines.credit, cv: journalLines.customValues,
+    }).from(journalLines)
+      .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId), eq(journalLines.isVoidReversal, false)))
+      .orderBy(journalLines.lineOrder, journalLines.id);
+    const storedCustomValues = storedCustomLines.map((r) => r.cv);
+    const customValues = await customFieldsSvc.lineValues(tx, tenantId, companyId ?? existing.companyId, input.lines, storedCustomValues);
     if (input.customValuesComplete !== true && !input.lines.some((l) => l.customValues !== undefined)
       && customFieldsSvc.anyValues(storedCustomValues)) {
-      throw customFieldsSvc.valuesMissingError();
+      const carried = customFieldsSvc.carryLineValues(storedCustomLines, input.lines);
+      carried.values.forEach((v, i) => { customValues[i] = v; });
+      if (carried.droppedValues > 0) {
+        await auditLog(tenantId, 'update', 'custom_values', txnId, null,
+          { transactionId: txnId, droppedValues: carried.droppedValues, reason: 'lines_sent_without_custom_values' }, userId, tx);
+      }
     }
-    const customValues = await customFieldsSvc.lineValues(tx, tenantId, companyId ?? existing.companyId, input.lines, storedCustomValues);
     const customValuesOf = (line: (typeof input.lines)[number]) => customValues[input.lines.indexOf(line)] ?? null;
     const costingLock = await costing.prepareEdit(tx, tenantId, companyId ?? existing.companyId ?? null, txnId, input.txnType ?? existing.txnType,
       existing.txnDate, input.txnDate, input.lines);

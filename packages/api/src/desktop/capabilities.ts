@@ -2720,8 +2720,10 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * invoices, sales receipts, credit memos, bills, vendor credits, checks, expenses and journal entries (a line is written as
    * sent). Numbers are decimal strings (12.4), never money; dates YYYY-MM-DD; yes_no booleans; choice one of the choices. An
    * archived field or removed choice keeps stored values, which may be sent back unchanged; else 400 VALIDATION_ERROR
-   * {fieldId, path}. A PUT whose lines send no customValues on a transaction that has some is 409 CUSTOM_VALUES_MISSING
-   * unless customValuesComplete: true. On imported history (U-322) line values stay as imported, like amounts (Q-P47p,
+   * {fieldId, path}. A PUT whose lines send no customValues (an older client) keeps the stored values on lines
+   * with the same account, debit and credit (each stored line once, in order) and drops the rest with an audit note
+   * (custom_values, droppedValues); customValuesComplete: true makes the lines sent exact. On imported history (U-322) line
+   * values stay as imported, like amounts (Q-P47p,
    * owner): sent, they must equal the stored ones, else 409 IMPORT_HISTORICAL_LOCKED (changed lines.N.customValues);
    * edits of closed-period transactions need the closing-date password as any edit. Void,
    * delete and reinstate reversals carry them. Report Builder: custom_field filter (in / not_in values, is_none) and

@@ -313,10 +313,40 @@ export function anyValues(maps: ReadonlyArray<CustomValues | null | undefined>):
   return maps.some((m) => !!m && Object.keys(m).length > 0);
 }
 
-/** The refusal for an edit that would drop a document's line values (an older client). */
-export function valuesMissingError(): AppError {
-  return AppError.conflict(
-    'This transaction has custom line values this change leaves out. Reload it and send its lines with their customValues, or send customValuesComplete: true.',
-    'CUSTOM_VALUES_MISSING',
-  );
+/** Two amounts as equal decimals ("100.0000" and "100"); null and "" read as 0. */
+function sameAmount(a: string | null | undefined, b: string | null | undefined): boolean {
+  const norm = (v: string | null | undefined) => {
+    const s = (v ?? '').trim();
+    if (!/^-?\d+(\.\d+)?$/.test(s)) return s === '' ? '0' : s;
+    const [i, f = ''] = s.replace(/^-/, '').split('.');
+    const int = i!.replace(/^0+(?=\d)/, '');
+    const frac = f.replace(/0+$/, '');
+    const body = frac ? `${int}.${frac}` : int;
+    return body === '0' ? '0' : (s.startsWith('-') ? `-${body}` : body);
+  };
+  return norm(a) === norm(b);
+}
+
+/**
+ * The line values an edit keeps when its lines send no customValues (a client
+ * that doesn't know custom fields; owner decision 2026-12-12). Each line sent
+ * takes the values of the first stored line, in stored order, with the same
+ * account, debit and credit not yet taken; other lines get none. Returns one
+ * entry per line sent and the number of stored values (keys) no line took.
+ */
+export function carryLineValues(
+  stored: ReadonlyArray<{ accountId: string; debit: string | null; credit: string | null; cv: CustomValues | null }>,
+  sent: ReadonlyArray<{ accountId: string; debit?: string | null; credit?: string | null }>,
+): { values: Array<CustomValues | null>; droppedValues: number } {
+  const taken = new Set<number>();
+  const values = sent.map((l) => {
+    const idx = stored.findIndex((s, i) => !taken.has(i) && s.cv && Object.keys(s.cv).length > 0
+      && s.accountId.toLowerCase() === l.accountId.toLowerCase() && sameAmount(s.debit, l.debit) && sameAmount(s.credit, l.credit));
+    if (idx < 0) return null;
+    taken.add(idx);
+    return stored[idx]!.cv;
+  });
+  let droppedValues = 0;
+  stored.forEach((s, i) => { if (!taken.has(i) && s.cv) droppedValues += Object.keys(s.cv).length; });
+  return { values, droppedValues };
 }

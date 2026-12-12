@@ -51,7 +51,7 @@ const journalLineInputSchema = z.object({
   contactId: z.string().uuid().nullable().optional(),
   // Custom line fields (custom-fields-v1): the line's whole value map, keyed
   // by field id (a line is written as sent; left out on every line of an edit
-  // of a document that has values is 409 CUSTOM_VALUES_MISSING).
+  // without customValuesComplete, stored values stay on matching lines).
   customValues: customValuesSchema.optional(),
 });
 
@@ -120,7 +120,7 @@ export const createExpenseSchema = z.object({
     unitId: z.string().uuid().nullable().optional(),
     // Custom line fields (custom-fields-v1): the line's whole value map, keyed
     // by field id (a line is written as sent; left out on every line of an edit
-    // of a document that has values is 409 CUSTOM_VALUES_MISSING).
+    // without customValuesComplete, stored values stay on matching lines).
     customValues: customValuesSchema.optional(),
   })).max(MAX_LINES).optional(),
   memo: z.string().optional(),
@@ -244,7 +244,7 @@ export const invoiceLineFields = {
   taxCodeId: z.string().uuid().nullable().optional(),
   // Custom line fields (custom-fields-v1): the line's whole value map, keyed
   // by field id (a line is written as sent; left out on every line of an edit
-  // of a document that has values is 409 CUSTOM_VALUES_MISSING).
+  // without customValuesComplete, stored values stay on matching lines).
   customValues: customValuesSchema.optional(),
 };
 const hasAccountOrItem = (l: { accountId?: string; itemId?: string | null; billableSourceLineId?: string }) => !!l.accountId || !!l.itemId || !!l.billableSourceLineId;
