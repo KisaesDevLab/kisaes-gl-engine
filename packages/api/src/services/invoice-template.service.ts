@@ -352,18 +352,20 @@ export function designToLegacy(formType: FormLayoutType, design: FormDesign, bas
   const out: LegacyOptions = {};
   if (formType !== 'statement') {
     const cols = { ...base };
+    // A columns list prints only what it names (an entry left out is off).
     for (const k of LEGACY_COLUMN_KEYS) {
-      const entry = design.columns?.find((c) => c.key === k);
-      if (entry) cols[k] = entry.shown !== false;
+      if (!design.columns) continue;
+      const entry = design.columns.find((c) => c.key === k);
+      cols[k] = !!entry && entry.shown !== false;
     }
     out.lineColumns = cols;
   }
   if (design.showShipTo !== undefined) out.showShipTo = design.showShipTo;
-  if (formType === 'invoice') {
-    const po = design.headerFields?.find((h) => h.key === 'poNumber');
-    if (po) out.showPoNumber = po.shown !== false;
-    const terms = design.headerFields?.find((h) => h.key === 'terms');
-    if (terms) out.showTerms = terms.shown !== false;
+  if (formType === 'invoice' && design.headerFields) {
+    const po = design.headerFields.find((h) => h.key === 'poNumber');
+    out.showPoNumber = !!po && po.shown !== false;
+    const terms = design.headerFields.find((h) => h.key === 'terms');
+    out.showTerms = !!terms && terms.shown !== false;
   }
   if (design.accentColor) out.accentColor = design.accentColor;
   return out;
@@ -375,13 +377,25 @@ export function legacyIntoDesign(design: FormDesign, input: {
 }): FormDesign {
   const next: FormDesign = { ...design };
   if (input.columns && next.columns) {
+    const sent = input.columns as Record<string, boolean | undefined>;
     next.columns = next.columns.map((c) => {
-      const v = c.key ? (input.columns as Record<string, boolean | undefined>)[c.key] : undefined;
+      const v = c.key ? sent[c.key] : undefined;
       return v === undefined ? c : { ...c, shown: v };
     });
+    // A column turned on that the list leaves out is added before the amount.
+    for (const k of LEGACY_COLUMN_KEYS) {
+      if (sent[k] === true && !next.columns.some((c) => c.key === k)) {
+        const at = next.columns.findIndex((c) => c.key === 'amount');
+        next.columns.splice(at < 0 ? next.columns.length : at, 0, { key: k, shown: true });
+      }
+    }
   }
   const setHeader = (key: 'poNumber' | 'terms', shown: boolean | undefined) => {
     if (shown === undefined || !next.headerFields) return;
+    if (!next.headerFields.some((h) => h.key === key)) {
+      if (shown) next.headerFields = [...next.headerFields, { key, shown: true }];
+      return;
+    }
     next.headerFields = next.headerFields.map((h) => (h.key === key ? { ...h, shown } : h));
   };
   setHeader('poNumber', input.showPoNumber);

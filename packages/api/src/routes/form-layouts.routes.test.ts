@@ -205,6 +205,16 @@ describe('form-layouts-v2 (U-340): layouts per form type', () => {
     expect(JSON.stringify(bad.json)).toContain('REQUIRED');
     const shape = await put(std.id, { design: { ...desktopStandard('invoice'), version: 2 } });
     expect(shape.status).toBe(400);
+    // A partial design prints only what it lists; an older client's write adds what it turns on.
+    const partial = await put(std.id, { design: { version: 1, columns: [{ key: 'description' }, { key: 'amount' }], headerFields: [{ key: 'number' }] } });
+    expect(partial.status, JSON.stringify(partial.json)).toBe(200);
+    expect(partial.json.layout).toMatchObject({
+      columns: { item: false, description: true, serviceDate: false, quantity: false, rate: false }, showTerms: false, showPoNumber: false,
+    });
+    const on = await put(std.id, { columns: { quantity: true }, showPoNumber: true });
+    expect((on.json.layout.design as FormDesign).columns!.map((x) => x.key)).toEqual(['description', 'quantity', 'amount']);
+    expect((on.json.layout.design as FormDesign).headerFields!.map((x) => x.key)).toEqual(['number', 'poNumber']);
+    expect(on.json.layout).toMatchObject({ columns: { quantity: true }, showPoNumber: true });
     // null goes back to the standard form.
     const reset = await put(std.id, { design: null });
     expect(reset.json.layout.design).toBeNull();
@@ -230,6 +240,20 @@ describe('form-layouts-v2 (U-340): layoutId by form type', () => {
     const wrong = await receipt(st.id);
     expect(wrong.status).toBe(400);
     expect(JSON.stringify(wrong.json)).toContain('INVOICE_LAYOUT_WRONG_FORM');
+
+    const memo = (layoutId: string) => call('POST', '/api/v1/credit-memos', c.token,
+      { txnDate: '2026-11-04', contactId: c.customer, lines: [line()], layoutId }, key());
+    const [cm] = await list('credit_memo');
+    for (const id of [cm.id, inv.id]) {
+      const ok = await memo(id);
+      expect(ok.status, JSON.stringify(ok.json)).toBe(201);
+      expect(ok.json.creditMemo.layoutId).toBe(id);
+    }
+    for (const id of [st.id, sr.id]) {
+      const no = await memo(id);
+      expect(no.status).toBe(400);
+      expect(JSON.stringify(no.json)).toContain('INVOICE_LAYOUT_WRONG_FORM');
+    }
 
     const run = (layoutId?: string) => call('POST', '/api/v1/customer-statement-runs', c.token,
       { asOf: '2026-11-30', contactIds: [c.customer], ...(layoutId !== undefined ? { layoutId } : {}) }, key());

@@ -2728,8 +2728,8 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * layout; null = the statement default), stored per statement and returned as layoutId. Any other is 400
    * INVOICE_LAYOUT_WRONG_FORM. A document without its own layout prints with its form's default, else the invoice default. New
    * sales receipts and credit memos take the client's default invoice layout only while the company has no layout of their form.
-   * The engine's invoice and sales receipt PDF honours the design (title, details, columns, order, labels, font, logo position,
-   * nudge); credit memos and statements are printed by the client. Tenant archives and transfer files carry form types, designs
+   * The engine's invoice and sales receipt PDF honours the design (title, details, columns, order, labels, font family, nudge;
+   * it prints no logo, as before); credit memos and statements are printed by the client. Tenant archives and transfer files carry form types, designs
    * (custom field ids remapped) and statement layouts.
    */
   'form-layouts-v2',

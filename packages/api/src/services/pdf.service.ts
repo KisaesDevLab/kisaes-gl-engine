@@ -14,7 +14,6 @@ import {
   columnCanHide, headerFitsForm, headerRequired, standardColumnWidth,
   type FormColumnKey, type FormDesign, type FormHeaderKey,
 } from '@kis-books/shared';
-import { env } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
 import * as invoiceTemplateService from './invoice-template.service.js';
 import { isDerivedRole } from './inventory-costing.service.js';
@@ -76,35 +75,14 @@ interface InvoicePdfData {
   /**
    * U-340 (form-layouts-v2): the layout's design. NULL prints the form as
    * before; a design sets the title, the header details and the columns
-   * (order, labels, hidden), the font, the logo position and the nudge.
+   * (order, labels, hidden), the font family and the nudge. The logo
+   * position is the client's (this PDF prints no logo, as before).
    */
   design: FormDesign | null;
   formType: 'invoice' | 'sales_receipt';
   /** Sales receipts: printed as header details when the design shows them. */
   paymentMethod: string | null;
   referenceNumber: string | null;
-  /** The company logo as a data: URI (designed forms only; the renderer loads nothing from the network). */
-  logoDataUri: string | null;
-}
-
-const LOGO_URL_RE = /^\/uploads\/logos\/([0-9a-f-]{36})\.(png|jpg|webp)$/i;
-const LOGO_MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' };
-
-/** An uploaded company logo (POST /company/logo) as a data: URI, else null. */
-function logoDataUri(logoUrl: string | null | undefined): string | null {
-  const m = LOGO_URL_RE.exec(logoUrl ?? '');
-  if (!m) return null;
-  const ext = m[2]!.toLowerCase();
-  const dir = path.resolve(env.UPLOAD_DIR, 'logos');
-  const file = path.join(dir, `${m[1]!.toLowerCase()}.${ext}`);
-  if (path.dirname(file) !== dir) return null;
-  try {
-    const bytes = fs.readFileSync(file);
-    if (bytes.length > 5 * 1024 * 1024) return null;
-    return `data:${LOGO_MIME[ext]};base64,${bytes.toString('base64')}`;
-  } catch {
-    return null;
-  }
 }
 
 async function gatherInvoiceData(tenantId: string, invoiceId: string): Promise<InvoicePdfData> {
@@ -268,7 +246,6 @@ async function gatherInvoiceData(tenantId: string, invoiceId: string): Promise<I
     formType,
     paymentMethod: txn.paymentMethod ?? null,
     referenceNumber: txn.referenceNumber ?? null,
-    logoDataUri: template?.design && template.design.logoPosition !== 'none' ? logoDataUri(company.logoUrl) : null,
   };
 }
 
@@ -383,7 +360,6 @@ function renderInvoiceHtml(data: InvoicePdfData): string {
   let details = '';
   let fontFamily = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif";
   let pageExtra = '';
-  let logoHtml = '';
   if (design) {
     title = design.title || documentType;
     const cols = designedColumns(design, columns, lines.some((l) => !!l.serviceDate));
@@ -418,10 +394,6 @@ function renderInvoiceHtml(data: InvoicePdfData): string {
     const nx = design.nudge?.xTenthsMm ?? 0;
     const ny = design.nudge?.yTenthsMm ?? 0;
     if (nx !== 0 || ny !== 0) pageExtra = `;transform:translate(${nx / 10}mm,${ny / 10}mm)`;
-    const pos = design.logoPosition ?? 'right';
-    if (data.logoDataUri && pos !== 'none') {
-      logoHtml = `<div class="logo" style="text-align:${pos}"><img src="${esc(data.logoDataUri)}" alt="" style="max-height:0.75in;max-width:2.5in"></div>`;
-    }
   }
 
   // Layout designed for #9 double-window envelope:
@@ -486,7 +458,7 @@ function renderInvoiceHtml(data: InvoicePdfData): string {
        routed through esc() — the document is rendered by Puppeteer with
        --no-sandbox and network access, so stored XSS here would let a
        malicious invoice-data value exfiltrate the document during render. -->
-  ${logoHtml}<div class="invoice-header">
+  <div class="invoice-header">
     <h2>${esc(title)}</h2>
     ${design ? details : `${inv.txnNumber ? `<div class="detail"><strong>${esc(documentType)} #${esc(inv.txnNumber)}</strong></div>` : ''}
     <div class="detail">Date: ${esc(inv.txnDate)}</div>
