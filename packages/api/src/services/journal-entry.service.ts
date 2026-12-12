@@ -28,6 +28,8 @@ export function buildJournalEntryPayload(input: CreateJournalEntryInput) {
     // U-60: omitted is false on create and unchanged on edit.
     ...(input.isAdjusting !== undefined ? { isAdjusting: input.isAdjusting } : {}),
     lines: input.lines.map((l) => ({ ...l, contactId: l.contactId ?? null })),
+    // custom-fields-v1 (edit only): the lines carry every custom value the entry keeps.
+    customValuesComplete: input.customValuesComplete,
   };
 }
 
@@ -155,6 +157,7 @@ export async function updateJournalEntry(tenantId: string, txnId: string, input:
       const lineEdit = await historicalEdit.formLines(tx, tenantId, txnId, 'journal_entry', input.lines.map((l) => ({
         accountId: l.accountId, amount: new Decimal(l.debit || '0').minus(l.credit || '0').toFixed(),
         description: l.description, tagId: l.tagId, contactId: l.contactId, quantity: l.quantity, unitPrice: l.unitPrice,
+        customValues: l.customValues,
       })));
       await historicalEdit.assertHeaderOnly(tx, tenantId, txnId, [
         ...historicalEdit.headerChanges([
@@ -169,7 +172,7 @@ export async function updateJournalEntry(tenantId: string, txnId: string, input:
         memo: input.memo || null,
         ...(input.txnNumber !== undefined ? { txnNumber: input.txnNumber.trim() || null } : {}),
         ...(input.isAdjusting !== undefined ? { isAdjusting: input.isAdjusting } : {}),
-      }, userId, { lineTags: lineEdit.lineTags });
+      }, userId, { lineTags: lineEdit.lineTags, lineValues: lineEdit.lineValues });
       return { ...await loadEntry(tx, tenantId, txnId), reversalTransactionId: reversal?.id ?? null, reverseOn: reversal?.txnDate ?? null };
     }
     const targetReverseOn = input.reverseOn === undefined ? (reversal?.txnDate ?? null) : input.reverseOn;

@@ -314,6 +314,7 @@ async function historicalSalesDocEdit(
   const lineEdit = await historicalEdit.formLines(tx, tenantId, row.id, kind, input.lines.map((l) => ({
     accountId: l.accountId, itemId: l.itemId, quantity: l.quantity, unitPrice: l.unitPrice, description: l.description,
     tagId: l.tagId, taxCodeId: l.taxCodeId, isTaxable: l.isTaxable, serviceDate: l.serviceDate, unitId: l.unitId, taxRate: l.taxRate,
+    customValues: l.customValues,
     extras: {
       discountPercent: l.discountPercent, billableSourceLineId: l.billableSourceLineId, markupPercent: l.markupPercent,
       returnOf: 'returnOf' in l ? (l as { returnOf?: unknown }).returnOf : undefined,
@@ -348,7 +349,7 @@ async function historicalSalesDocEdit(
     ...(input.layoutId !== undefined ? { layoutId: input.layoutId } : {}),
     ...(receipt?.paymentMethod !== undefined ? { paymentMethod: receipt.paymentMethod } : {}),
     ...(receipt?.refNo !== undefined ? { referenceNumber: receipt.refNo || null } : {}),
-  }, userId, { lineTags: lineEdit.lineTags });
+  }, userId, { lineTags: lineEdit.lineTags, lineValues: lineEdit.lineValues });
   // Tags are reporting only: header tags sent are written (left out: kept), as a full edit.
   if (input.tagIds !== undefined) {
     await historicalEdit.assertTagsHere(tx, tenantId, input.tagIds);
@@ -529,6 +530,7 @@ export async function updateCreditMemoDocument(tenantId: string, id: string, inp
       });
     }
     await ledger.updateTransaction(tenantId, id, {
+      customValuesComplete: input.customValuesComplete, // custom-fields-v1
       txnType: 'credit_memo', txnDate: input.txnDate, contactId: input.contactId, memo: input.memo,
       ...(newNumber ? { txnNumber: newNumber } : {}),
       subtotal: m4(doc.computed.subtotal), taxAmount: m4(doc.computed.taxTotal), total: m4(doc.computed.total),
@@ -661,6 +663,7 @@ export async function updateSalesReceipt(tenantId: string, id: string, input: Sa
       });
     }
     await ledger.updateTransaction(tenantId, id, {
+      customValuesComplete: input.customValuesComplete, // custom-fields-v1
       txnType: 'cash_sale', txnDate: input.txnDate, contactId: input.contactId ?? undefined, memo: input.memo,
       paymentMethod: input.paymentMethod, referenceNumber: input.refNo,
       ...(newNumber ? { txnNumber: newNumber } : {}),

@@ -201,6 +201,7 @@ export interface ApLineInput {
   tagId?: string | null;
   contactId?: string | null;
   isBillable?: boolean;
+  customValues?: Record<string, string | boolean | null> | null;
 }
 
 export interface BuiltApLine {
@@ -214,6 +215,8 @@ export interface BuiltApLine {
   tagId?: string | null;
   contactId: string | null;
   isBillable: boolean;
+  /** Custom line values as sent (custom-fields-v1); the ledger checks them. */
+  customValues?: Record<string, string | boolean | null> | null;
 }
 
 // A line amount as bills have always taken it (balance-exact-v1): a plain
@@ -280,6 +283,7 @@ export function buildApLines(lines: readonly ApLineInput[], opts: { allowBillabl
       tagId: l.tagId,
       contactId: l.contactId || null,
       isBillable: l.isBillable === true,
+      customValues: l.customValues,
     };
   });
   // Summed at 40 digits (review L4), then bounded to the money column.
@@ -367,6 +371,7 @@ function lineExtras(l: BuiltApLine) {
     unitId: l.unitId ?? undefined,
     contactId: l.contactId,
     isBillable: l.isBillable,
+    customValues: l.customValues,
   };
 }
 
@@ -511,7 +516,8 @@ export async function getBill(tenantId: string, billId: string, companyId?: stri
 export function historicalApLine(l: CreateBillInput['lines'][number]): historicalEdit.SentLine {
   return {
     accountId: l.accountId, amount: l.amount, description: l.description, itemId: l.itemId, quantity: l.quantity,
-    unitPrice: l.unitPrice, tagId: l.tagId, contactId: l.contactId, unitId: l.unitId, extras: { isBillable: l.isBillable },
+    unitPrice: l.unitPrice, tagId: l.tagId, contactId: l.contactId, unitId: l.unitId, customValues: l.customValues,
+    extras: { isBillable: l.isBillable },
   };
 }
 
@@ -549,7 +555,7 @@ async function historicalBillEdit(tx: Tx, tenantId: string, existing: typeof tra
     vendorInvoiceNumber: input.vendorInvoiceNumber || null,
     billReceived,
     ...(input.internalNotes !== undefined ? { internalNotes: input.internalNotes || null } : {}),
-  }, userId, { lineTags: lineEdit.lineTags });
+  }, userId, { lineTags: lineEdit.lineTags, lineValues: lineEdit.lineValues });
 }
 
 /**
@@ -689,6 +695,7 @@ export async function updateBill(tenantId: string, billId: string, input: Create
       vendorInvoiceNumber: input.vendorInvoiceNumber,
       total: total.toFixed(4),
       balanceDue: isLocked ? (existing.balanceDue || '0') : total.toFixed(4),
+      customValuesComplete: input.customValuesComplete,
       lines: journalLines,
     }, userId, companyId, tx, { apDocumentEdit: true });
 

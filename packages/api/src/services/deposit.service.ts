@@ -464,7 +464,7 @@ async function historicalDepositEdit(tx: Tx, tenantId: string, txnId: string, in
     ]),
     ...lineEdit.changes,
   ]);
-  await historicalEdit.applyHeaderEdit(tx, tenantId, row!, { memo: input.memo || null }, userId, { lineTags: lineEdit.lineTags });
+  await historicalEdit.applyHeaderEdit(tx, tenantId, row!, { memo: input.memo || null }, userId, { lineTags: lineEdit.lineTags, lineValues: lineEdit.lineValues });
   const [fresh] = await tx.select().from(transactions).where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, txnId))).limit(1);
   const lines = await tx.select().from(journalLines).where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId)))
     .orderBy(journalLines.lineOrder, journalLines.id);

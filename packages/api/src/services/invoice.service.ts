@@ -132,6 +132,8 @@ interface ResolvedInvoiceLine {
   taxCode?: salesTaxSvc.DocTaxCode | null;
   tagId?: string | null;
   serviceDate: string | null;
+  /** Custom line values as sent (custom-fields-v1); the ledger checks them. */
+  customValues?: Record<string, string | boolean | null> | null;
   item: { id: string; type: SalesItemType; unitPrice: string | null; discountPercent: string | null } | null;
   /** A billable cost line (U-128): the cost it bills, filled in by resolveBillableLines. */
   bill: {
@@ -185,7 +187,7 @@ async function resolveInvoiceLines(
       return {
         accountId: l.accountId, itemId: null, itemType: null, description: l.description,
         isTaxable: l.isTaxable ?? true, taxRate: l.taxRate, taxCodeId: l.taxCodeId ?? null, tagId: l.tagId, serviceDate: l.serviceDate ?? null,
-        item: null, bill: { sourceLineId: l.billableSourceLineId, markupPercent: l.markupPercent },
+        customValues: l.customValues, item: null, bill: { sourceLineId: l.billableSourceLineId, markupPercent: l.markupPercent },
       };
     }
     const item = l.itemId ? byId.get(l.itemId) : undefined;
@@ -212,6 +214,7 @@ async function resolveInvoiceLines(
       itemTaxCodeId: item?.taxCodeId ?? null,
       tagId: l.tagId,
       serviceDate: l.serviceDate ?? null,
+      customValues: l.customValues,
       item: item ? { id: item.id, type: itemType!, unitPrice: item.unitPrice, discountPercent: item.discountPercent } : null,
       bill: null,
     };
@@ -312,6 +315,7 @@ async function buildInvoiceJournal(
         const common = {
           description: l.description, isTaxable: c.isTaxable, taxRate: c.taxRate, taxCodeId: l.taxCode?.id ?? null, tagId: l.tagId,
           serviceDate: l.serviceDate, unitPriceSource: 'billable_cost', billableSourceLineId: l.bill.sourceLineId,
+          customValues: l.customValues,
         };
         const costLine = {
           accountId: l.accountId, ...side(f.costAmount, 'credit'), ...common,
@@ -345,6 +349,7 @@ async function buildInvoiceJournal(
         // AR and sales-tax lines remain untagged (internal postings).
         tagId: l.tagId,
         serviceDate: l.serviceDate,
+        customValues: l.customValues,
       }];
     }),
   ];
@@ -702,6 +707,7 @@ async function historicalInvoiceEdit(
   const lineEdit = await historicalEdit.formLines(tx, tenantId, existing.id, 'invoice', input.lines.map((l) => ({
     accountId: l.accountId, itemId: l.itemId, quantity: l.quantity, unitPrice: l.unitPrice, description: l.description,
     tagId: l.tagId, taxCodeId: l.taxCodeId, isTaxable: l.isTaxable, serviceDate: l.serviceDate, unitId: l.unitId, taxRate: l.taxRate,
+    customValues: l.customValues,
     extras: { discountPercent: l.discountPercent, billableSourceLineId: l.billableSourceLineId, markupPercent: l.markupPercent },
   })));
   const changes = [
@@ -734,7 +740,7 @@ async function historicalInvoiceEdit(
     ...(input.customerMessage !== undefined ? { customerMessage: input.customerMessage || null } : {}),
     ...(input.hideZeroLines !== undefined ? { hideZeroLines: input.hideZeroLines } : {}),
     ...(input.layoutId !== undefined ? { layoutId: input.layoutId } : {}),
-  }, userId, { lineTags: lineEdit.lineTags });
+  }, userId, { lineTags: lineEdit.lineTags, lineValues: lineEdit.lineValues });
   // Tags are reporting only: header tags sent are written (left out: kept), as a full edit.
   if (input.tagIds !== undefined) {
     await historicalEdit.assertTagsHere(tx, tenantId, input.tagIds);
@@ -859,6 +865,7 @@ export async function updateInvoiceWithWarnings(
       total: money4(computed.total),
       balanceDue: balanceDue.toFixed(4),
       salesTaxId: tax.salesTaxId, salesTaxRates: tax.unit?.members ?? null,
+      customValuesComplete: input.customValuesComplete,
       lines: journal,
     }, userId, companyId, tx);
 

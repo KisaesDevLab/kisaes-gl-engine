@@ -73,6 +73,7 @@ function creditJournal(apAccountId: string, input: CreateVendorCreditInput, buil
       unitPrice: l.unitPrice ?? undefined,
       unitId: l.unitId ?? undefined,
       contactId: l.contactId,
+      customValues: l.customValues,
     })),
   ];
 }
@@ -158,7 +159,7 @@ export async function updateVendorCredit(tenantId: string, creditId: string, inp
       ]);
       await historicalEdit.applyHeaderEdit(tx, tenantId, existing, {
         memo: input.memo || null, vendorInvoiceNumber: input.vendorInvoiceNumber || null,
-      }, userId, { lineTags: lineEdit.lineTags });
+      }, userId, { lineTags: lineEdit.lineTags, lineValues: lineEdit.lineValues });
       return;
     }
     await ledger.assertApDocumentUnapplied(tx, tenantId, existing, { includeRefunds: true });
@@ -177,6 +178,7 @@ export async function updateVendorCredit(tenantId: string, creditId: string, inp
       vendorInvoiceNumber: input.vendorInvoiceNumber,
       total: built.total.toFixed(4),
       balanceDue: built.total.toFixed(4),
+      customValuesComplete: input.customValuesComplete,
       lines: creditJournal(apAccountId, input, built),
     }, userId, companyId, tx, { apDocumentEdit: true });
 
