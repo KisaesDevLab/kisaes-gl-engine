@@ -2,7 +2,7 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
-import { pgTable, uuid, varchar, text, decimal, boolean, date, timestamp, integer, index, uniqueIndex, check } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, varchar, text, decimal, boolean, date, timestamp, integer, index, uniqueIndex, check, jsonb } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
 export const transactions = pgTable('transactions', {
@@ -227,6 +227,9 @@ export const journalLines = pgTable('journal_lines', {
   // round4(quantity x factor), stored only when unitId is set.
   unitId: uuid('unit_id'),
   baseQuantity: decimal('base_quantity', { precision: 12, scale: 4 }),
+  // Custom field values (custom-fields-v1, migration 0305): keyed by custom_fields.id;
+  // numbers and dates as strings, yes/no as booleans. NULL = none.
+  customValues: jsonb('custom_values').$type<Record<string, string | boolean>>(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({
   transactionIdx: index('idx_jl_transaction').on(table.transactionId),

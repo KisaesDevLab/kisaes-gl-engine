@@ -24,6 +24,7 @@ import { resolveDefaultTag } from './tags/resolve-default-tag.js';
 import { escapeLike } from '../utils/sql-like.js';
 import { assertNotDeposited, releaseDepositLinks, liveDepositsForSource } from './deposit-links.service.js';
 import { releaseBilledCosts, assertSourceLinksIntact, billedInvoicesForLines } from './billable-links.js';
+import * as customFieldsSvc from './custom-fields.service.js';
 import * as salesTaxRows from './sales-tax.service.js';
 import * as costing from './inventory-costing.service.js';
 import { isHistorical, historicalLockedError } from './imports/historical-lock.js';
@@ -618,6 +619,10 @@ interface PostTransactionInput {
   // Automatic reversing entry (U-61): the journal entry this one reverses.
   // Create only.
   reversesTransactionId?: string;
+  // Edit only (custom-fields-v1): the lines sent carry every custom value the
+  // transaction keeps. Without it, an edit whose lines send no customValues
+  // of a transaction that has some is 409 CUSTOM_VALUES_MISSING.
+  customValuesComplete?: boolean;
   // Posted as part of another transaction (U-132): a returned_payment -> the
   // payment it returns; a bounce's bank fee -> the bounce. Create only.
   sourceTxnId?: string;
@@ -946,6 +951,11 @@ export async function postTransaction(
       loadItemDefaultTagMap(tx, tenantId, input.lines),
     ]);
 
+    // Custom line values (custom-fields-v1): line fields of the company, checked and normalized.
+    // U-276: a history import writes what it staged.
+    const customValues = historical ? input.lines.map((l) => (l.customValues as customFieldsSvc.CustomValues | null | undefined) ?? null)
+      : await customFieldsSvc.lineValues(tx, tenantId, companyId, input.lines);
+
     // Insert journal lines
     const lineValues = input.lines.map((line, i) => ({
       tenantId,
@@ -970,6 +980,7 @@ export async function postTransaction(
       unitPriceSource: line.unitPriceSource ?? null,
       ...billableColumns(line),
       ...settlementColumns(line),
+      customValues: customValues[i] ?? null,
       tagId: historical ? (line.tagId ?? null) : resolveDefaultTag({
         explicitUserTagId: line.tagId,
         bankRuleTagId: line.bankRuleTagId ?? undefined,
@@ -1289,6 +1300,8 @@ export async function voidTransactionInTx(tx: Tx, tenantId: string, txnId: strin
         // The line's name stays on its reversal, as on delete (U-81), so
         // reports by name over all lines net to zero for the void.
         contactId: line.contactId,
+        // Custom line values ride on the reversal too, so a report by a custom field nets to zero (custom-fields-v1).
+        customValues: line.customValues,
         lineOrder: maxOrder + 1 + i,
         isVoidReversal: true,
       })));
@@ -1668,6 +1681,8 @@ export async function deleteTransactionInTx(
         description: `Deleted: ${line.description || ''}`.trim(),
         tagId: line.tagId,
         contactId: line.contactId,
+        // Custom line values ride on the reversal too, so a report by a custom field nets to zero (custom-fields-v1).
+        customValues: line.customValues,
         lineOrder: maxOrder + 1 + i,
         isVoidReversal: true,
       })));
@@ -1875,6 +1890,19 @@ export async function updateTransaction(
     // before the closing date is 409 INVENTORY_PERIOD_CLOSED, before the
     // closing-date check (owner decision 2026-11-06).
     await resolveLineUnits(tx, tenantId, input.lines); // U-161, as postTransaction
+    // Custom line values (custom-fields-v1): an edit that sends none on any line
+    // would drop the stored ones (an older client): 409 CUSTOM_VALUES_MISSING,
+    // unless customValuesComplete says so. Values already stored may be sent
+    // back unchanged even when their field was archived since.
+    const storedCustomValues = (await tx.select({ cv: journalLines.customValues }).from(journalLines)
+      .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId), eq(journalLines.isVoidReversal, false))))
+      .map((r) => r.cv);
+    if (input.customValuesComplete !== true && !input.lines.some((l) => l.customValues !== undefined)
+      && customFieldsSvc.anyValues(storedCustomValues)) {
+      throw customFieldsSvc.valuesMissingError();
+    }
+    const customValues = await customFieldsSvc.lineValues(tx, tenantId, companyId ?? existing.companyId, input.lines, storedCustomValues);
+    const customValuesOf = (line: (typeof input.lines)[number]) => customValues[input.lines.indexOf(line)] ?? null;
     const costingLock = await costing.prepareEdit(tx, tenantId, companyId ?? existing.companyId ?? null, txnId, input.txnType ?? existing.txnType,
       existing.txnDate, input.txnDate, input.lines);
     // Check lock date for both old and new dates (company-scoped).
@@ -2038,7 +2066,7 @@ export async function updateTransaction(
       // 1. Kept lines: update tag/description IN PLACE (no amount/account
       //    change, so reconciliation references stay untouched).
       for (const { lineId, input: inLine } of bsPairs) {
-        await tx.update(journalLines).set({ tagId: tagFor(inLine), description: inLine.description || null, ...settlementColumns(inLine) })
+        await tx.update(journalLines).set({ tagId: tagFor(inLine), description: inLine.description || null, ...settlementColumns(inLine), customValues: customValuesOf(inLine) })
           .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.id, lineId)));
       }
       // 2. Replace the other lines: delete, reverse old balances, insert new,
@@ -2062,6 +2090,7 @@ export async function updateTransaction(
         unitPriceSource: line.unitPriceSource ?? null,
         ...billableFor(line),
         ...settlementColumns(line),
+        customValues: customValuesOf(line),
       }));
       const inserted = newPLValues.length > 0
         ? await tx.insert(journalLines).values(newPLValues).returning()
@@ -2174,6 +2203,7 @@ export async function updateTransaction(
       unitPriceSource: line.unitPriceSource ?? null,
       ...billableFor(line),
       ...settlementColumns(line),
+      customValues: customValues[i] ?? null,
       tagId: resolveDefaultTag({
         explicitUserTagId: line.tagId,
         bankRuleTagId: line.bankRuleTagId ?? undefined,

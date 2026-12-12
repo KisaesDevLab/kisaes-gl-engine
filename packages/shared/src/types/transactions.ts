@@ -237,6 +237,10 @@ export interface JournalLineInput {
   // by the ledger core, round4(quantity x factor); callers never send it.
   unitId?: string | null;
   baseQuantity?: string | null;
+  // Custom line fields (custom-fields-v1): the line's value map keyed by field
+  // id. undefined = not sent; persisted on journal_lines.custom_values after
+  // the ledger checks it against the company's line fields.
+  customValues?: Record<string, string | boolean | null> | null;
 }
 
 export interface CreateJournalEntryInput {

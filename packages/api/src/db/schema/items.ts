@@ -2,7 +2,7 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
-import { pgTable, uuid, varchar, text, decimal, boolean, integer, timestamp, date, index, uniqueIndex } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, varchar, text, decimal, boolean, integer, timestamp, date, index, uniqueIndex, jsonb } from 'drizzle-orm/pg-core';
 
 export const items = pgTable('items', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -40,6 +40,9 @@ export const items = pgTable('items', {
   // default purchase / sale units (NULL = the base unit). unitLabel stays the
   // display unit of an item without a set.
   unitSetId: uuid('unit_set_id'),
+  // Custom field values (custom-fields-v1, migration 0305): keyed by custom_fields.id;
+  // numbers and dates as strings, yes/no as booleans. NULL = none.
+  customValues: jsonb('custom_values').$type<Record<string, string | boolean>>(),
   defaultPurchaseUnitId: uuid('default_purchase_unit_id'),
   defaultSaleUnitId: uuid('default_sale_unit_id'),
   // U-261 (migration 0282): the Bulk Import batch that created this item.

@@ -43,6 +43,8 @@ export interface Item {
   assetValue: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Custom field values keyed by field id (custom-fields-v1); null = none. */
+  customValues?: Record<string, string | boolean> | null;
 }
 
 export interface CreateItemInput {
@@ -67,6 +69,8 @@ export interface CreateItemInput {
   unitSetId?: string | null;
   defaultPurchaseUnitId?: string | null;
   defaultSaleUnitId?: string | null;
+  /** Custom fields (custom-fields-v1): values keyed by field id; a key sent sets or (null / "") clears it, keys left out keep theirs. */
+  customValues?: Record<string, string | boolean | null>;
 }
 
 export interface UpdateItemInput {
@@ -92,6 +96,8 @@ export interface UpdateItemInput {
   defaultSaleUnitId?: string | null;
   /** updatedAt as last read (item-types-v1); a mismatch is 409 STALE. */
   expectedUpdatedAt?: string;
+  /** Custom fields (custom-fields-v1): values keyed by field id; a key sent sets or (null / "") clears it, keys left out keep theirs. */
+  customValues?: Record<string, string | boolean | null>;
 }
 
 export type LineEntryMode = 'category' | 'item';

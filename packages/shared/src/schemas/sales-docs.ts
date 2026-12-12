@@ -3,6 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import { z } from 'zod';
+import { customValuesSchema } from './custom-fields.js';
 import { creditMemoLineSchema, invoiceLineSchema, salesTaxDocFields } from './transactions.js';
 import { wholeCentsAmount } from './payments.js';
 import { PAYMENT_METHODS } from '../constants/payment-methods.js';
@@ -26,6 +27,9 @@ const salesDocHeader = {
   txnNumber: z.string().trim().max(50).optional(),
   warnOnly: z.boolean().optional(),
   printLater: z.boolean().optional(),
+  // PUT only (custom-fields-v1): true says the lines sent carry every custom
+  // value the document keeps, so values left out were removed on purpose.
+  customValuesComplete: z.boolean().optional(),
   // U-147: the document's sales tax (null = none) and useCurrentRates, as on invoices.
   ...salesTaxDocFields,
 };

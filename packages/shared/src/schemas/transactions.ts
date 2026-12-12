@@ -3,6 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import { z } from 'zod';
+import { customValuesSchema } from './custom-fields.js';
 import { currencyAmountIssue } from '../utils/currency-amount.js';
 import { csvEnumSet, csvUuidSet } from './list-view.js';
 import { PAYMENT_METHODS } from '../constants/payment-methods.js';
@@ -48,6 +49,10 @@ const journalLineInputSchema = z.object({
   // persisted on journal_lines.contact_id. Must belong to the tenant and
   // the company scope. On a journal entry, an A/R or A/P line requires one.
   contactId: z.string().uuid().nullable().optional(),
+  // Custom line fields (custom-fields-v1): the line's whole value map, keyed
+  // by field id (a line is written as sent; left out on every line of an edit
+  // of a document that has values is 409 CUSTOM_VALUES_MISSING).
+  customValues: customValuesSchema.optional(),
 });
 
 // A calendar date, YYYY-MM-DD (no time part, no impossible dates such as
@@ -79,6 +84,9 @@ export const createJournalEntrySchema = z.object({
   // it, a date moves (or creates) it.
   reverseOn: isoDateOnly.nullable().optional(),
   lines: z.array(journalLineInputSchema).min(2, 'At least 2 lines required').max(MAX_LINES),
+  // PUT only (custom-fields-v1): true says the lines sent carry every custom
+  // value the document keeps, so values left out were removed on purpose.
+  customValuesComplete: z.boolean().optional(),
 });
 
 export const createExpenseSchema = z.object({
@@ -110,9 +118,16 @@ export const createExpenseSchema = z.object({
     unitPrice: z.string().min(1).nullable().optional(),
     // The unit quantity and unitPrice are in (U-161, units-of-measure-v1): a unit of the item's set; null = the base unit.
     unitId: z.string().uuid().nullable().optional(),
+    // Custom line fields (custom-fields-v1): the line's whole value map, keyed
+    // by field id (a line is written as sent; left out on every line of an edit
+    // of a document that has values is 409 CUSTOM_VALUES_MISSING).
+    customValues: customValuesSchema.optional(),
   })).max(MAX_LINES).optional(),
   memo: z.string().optional(),
   tags: z.array(z.string().uuid()).optional(),
+  // PUT only (custom-fields-v1): true says the lines sent carry every custom
+  // value the document keeps, so values left out were removed on purpose.
+  customValuesComplete: z.boolean().optional(),
 });
 
 export const createTransferSchema = z.object({
@@ -227,6 +242,10 @@ export const invoiceLineFields = {
   // else the item's, else the taxable flag (Tax / Non). Its taxable flag
   // decides whether the line is taxed when the document has a sales tax.
   taxCodeId: z.string().uuid().nullable().optional(),
+  // Custom line fields (custom-fields-v1): the line's whole value map, keyed
+  // by field id (a line is written as sent; left out on every line of an edit
+  // of a document that has values is 409 CUSTOM_VALUES_MISSING).
+  customValues: customValuesSchema.optional(),
 };
 const hasAccountOrItem = (l: { accountId?: string; itemId?: string | null; billableSourceLineId?: string }) => !!l.accountId || !!l.itemId || !!l.billableSourceLineId;
 const needsAccountOrItem = () => ({ message: 'Each line needs an accountId or an itemId', path: ['accountId'] });
@@ -307,6 +326,9 @@ export const createInvoiceSchema = z.object({
   // with discount or subtotal lines is 409 INVOICE_LINES_MISSING (a client
   // that doesn't know items would drop them).
   pricingLinesComplete: z.boolean().optional(),
+  // PUT only (custom-fields-v1): true says the lines sent carry every custom
+  // value the document keeps, so values left out were removed on purpose.
+  customValuesComplete: z.boolean().optional(),
   ...salesTaxDocFields,
 });
 

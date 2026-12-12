@@ -262,6 +262,7 @@ export async function reinstateTransactionInTx(tx: Tx, tenantId: string, txnId: 
       description: `Reinstated: ${line.description || ''}`.trim(),
       tagId: line.tagId,
       contactId: line.contactId,
+      customValues: line.customValues, // custom-fields-v1, as the void's reversal
       lineOrder: maxOrder + 1 + i,
       isVoidReversal: true,
     })));
