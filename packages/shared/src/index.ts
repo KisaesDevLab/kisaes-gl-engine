@@ -55,6 +55,7 @@ export * from './schemas/conditional-rules.js';
 export * from './schemas/client-rules-overview.js';
 export * from './schemas/review-checks.js';
 export * from './schemas/company.js';
+export * from './schemas/form-layouts.js';
 export * from './schemas/intake-settings.js';
 export * from './schemas/document-drafts.js';
 export * from './schemas/document-reading.js';

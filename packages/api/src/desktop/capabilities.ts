@@ -2711,4 +2711,26 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * ClientLedger only", label, skipped: true} whatever onError says.
    */
   'report-packs-memorized-v1',
+  /**
+   * ClientLedger P47b (U-340; migration 0305_form_layouts, additive + rollback). Layouts per form type: invoice_templates.form_type
+   * (invoice | sales_receipt | credit_memo | statement; existing rows invoice) with one default per company and form type.
+   * GET /company/invoice-layouts?formType= (default invoice; a form without layouts gets its "Standard" default, a copy of the
+   * invoice default with no design); POST takes formType (never changes) and design; PUT takes design; POST /:id/default makes it
+   * the default of its form type; names are unique per company and form type. Layout view adds formType and design.
+   * design (shared formDesignSchema, version 1; null = the standard form): title (40), headerFields and columns in print order
+   * ({key | customFieldId, shown, label (30), widthTenthsMm}), showShipTo, logoPosition right | center | left | none, accentColor,
+   * font sans | serif (IBM Plex), nudge {xTenthsMm, yTenthsMm} (±127, never off the sheet). Money columns (amount, openAmount,
+   * balance) and required header details always print; at most 8 columns and 5 header details print; widths in tenths of a mm,
+   * money no narrower than standard; 400 FORM_DESIGN_INVALID {problems: [{path, code, message}]}. Custom fields are kept by id
+   * (archived or unknown ones don't print). A design is kept in step with columns / showShipTo / showPoNumber / showTerms /
+   * accentColor both ways, so older clients read and write what prints. layoutId: invoices take invoice layouts; sales receipts
+   * and credit memos their own form's or (as before) an invoice layout; POST /customer-statement-runs takes layoutId (a statement
+   * layout; null = the statement default), stored per statement and returned as layoutId. Any other is 400
+   * INVOICE_LAYOUT_WRONG_FORM. A document without its own layout prints with its form's default, else the invoice default. New
+   * sales receipts and credit memos take the client's default invoice layout only while the company has no layout of their form.
+   * The engine's invoice and sales receipt PDF honours the design (title, details, columns, order, labels, font, logo position,
+   * nudge); credit memos and statements are printed by the client. Tenant archives and transfer files carry form types, designs
+   * (custom field ids remapped) and statement layouts.
+   */
+  'form-layouts-v2',
 ];

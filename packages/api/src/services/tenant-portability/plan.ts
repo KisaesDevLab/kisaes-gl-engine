@@ -488,6 +488,8 @@ export const SOFT_REFS: Record<string, SoftRefClass> = {
   'customer_statements.run_id': 'tenant-ref:customer_statement_runs',
   'customer_statements.company_id': 'tenant-ref:companies',
   'customer_statements.contact_id': 'tenant-ref:contacts',
+  // The statement layout a run chose (U-340, migration 0305; NULL = the statement default).
+  'customer_statements.layout_id': 'tenant-ref:invoice_templates',
   'customer_statement_send_events.company_id': 'tenant-ref:companies',
   'customer_statement_send_events.customer_statement_id': 'tenant-ref:customer_statements',
   'customer_statement_send_events.user_id': 'identity',
@@ -619,6 +621,10 @@ export const SOFT_REFS: Record<string, SoftRefClass> = {
   'invoice_templates.company_id': 'tenant-ref:companies',
   // The invoice layout an invoice prints with (U-130, migration 0246; NULL =
   // the company default). invoice_templates.line_columns holds no ids.
+  // invoice_templates.design (U-340, migration 0305) names custom field
+  // definitions by id (customFieldId); the id map rewrites every uuid it
+  // knows inside the row, jsonb included (roundtrip-layouts.test.ts). A
+  // sales receipt or credit memo names its layout in the same column.
   'transactions.invoice_layout_id': 'tenant-ref:invoice_templates',
   // The layout a client's new invoices start on (U-130; NULL = company default).
   'contacts.default_invoice_layout_id': 'tenant-ref:invoice_templates',
