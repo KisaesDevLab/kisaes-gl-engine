@@ -76882,6 +76882,10 @@
                                       "items": {
                                         "additionalProperties": false,
                                         "properties": {
+                                          "customFieldId": {
+                                            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                                            "type": "string"
+                                          },
                                           "field": {
                                             "enum": [
                                               "account",
@@ -76893,7 +76897,8 @@
                                               "cleared",
                                               "due_status",
                                               "aging_bucket",
-                                              "amount"
+                                              "amount",
+                                              "custom_field"
                                             ],
                                             "type": "string"
                                           },
@@ -76921,7 +76926,7 @@
                                           },
                                           "values": {
                                             "items": {
-                                              "maxLength": 40,
+                                              "maxLength": 255,
                                               "minLength": 1,
                                               "type": "string"
                                             },
@@ -76942,6 +76947,10 @@
                                       "items": {
                                         "additionalProperties": false,
                                         "properties": {
+                                          "customFieldId": {
+                                            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                                            "type": "string"
+                                          },
                                           "key": {
                                             "enum": [
                                               "account",
@@ -76955,7 +76964,8 @@
                                               "year",
                                               "cleared",
                                               "due_status",
-                                              "aging_bucket"
+                                              "aging_bucket",
+                                              "custom_field"
                                             ],
                                             "type": "string"
                                           },
@@ -77405,6 +77415,15 @@
                                 "maxLength": 40,
                                 "type": "string"
                               },
+                              "appliesTo": {
+                                "enum": [
+                                  "customer",
+                                  "vendor",
+                                  "item",
+                                  "line"
+                                ],
+                                "type": "string"
+                              },
                               "contactType": {
                                 "enum": [
                                   "customer",
@@ -77425,7 +77444,8 @@
                                   "item",
                                   "tag",
                                   "tagGroup",
-                                  "budget"
+                                  "budget",
+                                  "customField"
                                 ],
                                 "type": "string"
                               },
@@ -77829,6 +77849,10 @@
                                       "items": {
                                         "additionalProperties": false,
                                         "properties": {
+                                          "customFieldId": {
+                                            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                                            "type": "string"
+                                          },
                                           "field": {
                                             "enum": [
                                               "account",
@@ -77840,7 +77864,8 @@
                                               "cleared",
                                               "due_status",
                                               "aging_bucket",
-                                              "amount"
+                                              "amount",
+                                              "custom_field"
                                             ],
                                             "type": "string"
                                           },
@@ -77868,7 +77893,7 @@
                                           },
                                           "values": {
                                             "items": {
-                                              "maxLength": 40,
+                                              "maxLength": 255,
                                               "minLength": 1,
                                               "type": "string"
                                             },
@@ -77889,6 +77914,10 @@
                                       "items": {
                                         "additionalProperties": false,
                                         "properties": {
+                                          "customFieldId": {
+                                            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                                            "type": "string"
+                                          },
                                           "key": {
                                             "enum": [
                                               "account",
@@ -77902,7 +77931,8 @@
                                               "year",
                                               "cleared",
                                               "due_status",
-                                              "aging_bucket"
+                                              "aging_bucket",
+                                              "custom_field"
                                             ],
                                             "type": "string"
                                           },

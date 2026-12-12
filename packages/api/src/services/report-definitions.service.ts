@@ -34,7 +34,7 @@ import { z } from 'zod';
 import { parseBuilderDefinition, RB_MAX_DEFINITION_BYTES, type BuilderDefinition } from '@kis-books/shared';
 import { db, type Tx } from '../db/index.js';
 import {
-  accounts, budgets, contacts, items, reportDefinitionGroups, reportDefinitions, tagGroups, tags, users,
+  accounts, budgets, contacts, customFields, items, reportDefinitionGroups, reportDefinitions, tagGroups, tags, users,
   type ReportDefinitionKind,
 } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
@@ -119,7 +119,7 @@ const definitionShape = z.object({
   options: z.record(z.unknown()).default({}),
 }).strict();
 
-type IdKind = 'accounts' | 'contacts' | 'tags' | 'items' | 'tagGroups' | 'budgets';
+type IdKind = 'accounts' | 'contacts' | 'tags' | 'items' | 'tagGroups' | 'budgets' | 'customFields';
 /** The ids a definition names, by path. */
 export type DefinitionRefs = Array<{ kind: IdKind; path: string; ids: string[] }>;
 
@@ -209,7 +209,7 @@ export function parseDefinition(raw: unknown): { definition: ReportDefinition; r
   return { definition, refs };
 }
 
-const REF_TABLES = { accounts, contacts, tags, items, tagGroups, budgets } as const;
+const REF_TABLES = { accounts, contacts, tags, items, tagGroups, budgets, customFields } as const;
 
 /**
  * Every id must be a row of this tenant, shared or of this company. `code`

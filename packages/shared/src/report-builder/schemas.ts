@@ -14,7 +14,8 @@
  * `definition` (e.g. `definition.nodes.0.children.2.terms.0.nodeId`).
  *
  * Entity ids appear only at `nodes.**.filters.N.ids` (typed by the filter's
- * field) and `nodes.**.groupBy.N.tagGroupId`, at any `children` depth. A
+ * field), `nodes.**.groupBy.N.tagGroupId` and (custom-fields-v1)
+ * `nodes.**.{filters,groupBy}.N.customFieldId`, at any `children` depth. A
  * uuid anywhere else (a caption, text, header) is refused (UUID_IN_TEXT).
  */
 
@@ -67,8 +68,10 @@ export interface RbFilter {
   ids?: string[];
   values?: string[];
   value?: string;
+  /** custom_field only (custom-fields-v1): the field. */
+  customFieldId?: string;
 }
-export interface RbGroupBy { key: RbGroupKey; tagGroupId?: string }
+export interface RbGroupBy { key: RbGroupKey; tagGroupId?: string; customFieldId?: string }
 export type RbPolarity = 'natural' | 'debit' | 'credit';
 export type RbDisplay = 'summary' | 'detail' | 'expandable';
 
@@ -129,13 +132,16 @@ const filterSchema = z.object({
   field: z.enum(RB_FILTER_FIELDS),
   op: z.enum(RB_FILTER_OPS),
   ids: z.array(z.string().regex(UUID_RE, 'must be an id')).max(RB_MAX_IDS).optional(),
-  values: z.array(z.string().min(1).max(40)).max(RB_MAX_VALUES).optional(),
+  // 255: a custom field's text value (custom-fields-v1); the enumerated filters check their own values.
+  values: z.array(z.string().min(1).max(255)).max(RB_MAX_VALUES).optional(),
   value: z.string().regex(RB_DECIMAL_RE, 'must be a decimal amount').optional(),
+  customFieldId: z.string().regex(UUID_RE, 'must be an id').optional(),
 }).strict();
 
 const groupBySchema = z.object({
   key: z.enum(RB_GROUP_KEYS),
   tagGroupId: z.string().regex(UUID_RE, 'must be an id').optional(),
+  customFieldId: z.string().regex(UUID_RE, 'must be an id').optional(),
 }).strict();
 
 const sectionSchema = z.object({
@@ -213,7 +219,7 @@ export const builderDefinitionSchema: z.ZodType<BuilderDefinition> = z.object({
 export interface RbIssue { path: string; code: RbErrorCode; message: string }
 
 /** The entity tables a builder definition can name. */
-export type RbRefKind = 'accounts' | 'contacts' | 'items' | 'tags' | 'tagGroups';
+export type RbRefKind = 'accounts' | 'contacts' | 'items' | 'tags' | 'tagGroups' | 'customFields';
 export type RbRefs = Array<{ kind: RbRefKind; path: string; ids: string[] }>;
 
 export interface RbWalkEntry { node: RbNode; path: string; depth: number; ancestors: string[] }
@@ -315,14 +321,17 @@ export function checkBuilderRules(def: BuilderDefinition): RbIssue[] {
     s.groupBy.forEach((g, gi) => {
       if (!info.groupBy.includes(g.key)) add(`${path}.groupBy.${gi}.key`, 'NOT_IN_SOURCE', `${info.caption} can't be grouped this way.`);
       if ((g.tagGroupId !== undefined) !== (g.key === 'tag')) add(`${path}.groupBy.${gi}.tagGroupId`, 'SCHEMA', 'A tag group is given with, and only with, group by tag.');
+      if ((g.customFieldId !== undefined) !== (g.key === 'custom_field')) add(`${path}.groupBy.${gi}.customFieldId`, 'SCHEMA', 'A custom field is given with, and only with, group by custom field.');
     });
-    if (new Set(s.groupBy.map((g) => g.key)).size !== s.groupBy.length) add(`${path}.groupBy`, 'SCHEMA', 'Each grouping can be used once.');
+    if (new Set(s.groupBy.map((g) => `${g.key}:${g.customFieldId?.toLowerCase() ?? ''}`)).size !== s.groupBy.length) add(`${path}.groupBy`, 'SCHEMA', 'Each grouping can be used once.');
     s.filters.forEach((f, fi) => {
       const fp = `${path}.filters.${fi}`;
       if (!info.filters.includes(f.field)) add(`${fp}.field`, 'NOT_IN_SOURCE', `${info.caption} can't be filtered this way.`);
       const listOp = f.op === 'in' || f.op === 'not_in';
+      if ((f.customFieldId !== undefined) !== (f.field === 'custom_field')) add(`${fp}.customFieldId`, 'SCHEMA', 'A custom field is given with, and only with, a custom field filter.');
       let ok: boolean;
-      if (f.op === 'is_none') ok = isNullable(f.field) && f.ids === undefined && f.values === undefined && f.value === undefined;
+      if (f.field === 'custom_field' && f.op !== 'is_none') ok = listOp && f.values !== undefined && f.values.length > 0 && f.ids === undefined && f.value === undefined;
+      else if (f.op === 'is_none') ok = isNullable(f.field) && f.ids === undefined && f.values === undefined && f.value === undefined;
       else if (f.op === 'gte' || f.op === 'lte') ok = isScalar(f.field) && f.value !== undefined && f.ids === undefined && f.values === undefined;
       else if (ID_FIELDS[f.field]) ok = listOp && f.ids !== undefined && f.ids.length > 0 && f.values === undefined && f.value === undefined;
       else if (isValueField(f.field)) {
@@ -408,9 +417,11 @@ export function builderRefs(def: BuilderDefinition): RbRefs {
     node.filters.forEach((f, fi) => {
       const kind = ID_FIELDS[f.field];
       if (kind && f.ids) refs.push({ kind, path: `${path}.filters.${fi}.ids`, ids: [...new Set(f.ids.map((x) => x.toLowerCase()))] });
+      if (f.customFieldId) refs.push({ kind: 'customFields', path: `${path}.filters.${fi}.customFieldId`, ids: [f.customFieldId.toLowerCase()] });
     });
     node.groupBy.forEach((g, gi) => {
       if (g.tagGroupId) refs.push({ kind: 'tagGroups', path: `${path}.groupBy.${gi}.tagGroupId`, ids: [g.tagGroupId.toLowerCase()] });
+      if (g.customFieldId) refs.push({ kind: 'customFields', path: `${path}.groupBy.${gi}.customFieldId`, ids: [g.customFieldId.toLowerCase()] });
     });
   }
   return refs;

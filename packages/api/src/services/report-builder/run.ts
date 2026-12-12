@@ -313,7 +313,49 @@ function clearedExpr(tenantId: string, lineCol: string): SQL {
 }
 
 /** `hidden`: the accounts hidden from the viewer (U-33; [] when none), left out at the outer accounts join of every line read. */
-interface Ctx { v: Viewer; exec: RunExec; plan: Plan; fyStarts: string[]; hidden: string[] }
+/** `cf`: the custom fields the definition names (custom-fields-v1), by lower-case id; a deleted one is absent. */
+interface Ctx { v: Viewer; exec: RunExec; plan: Plan; fyStarts: string[]; hidden: string[]; cf: Map<string, { appliesTo: string }> }
+
+/** The custom fields a definition's filters and group-bys name, of this tenant and visible to the company. */
+async function customFieldsOf(exec: RunExec, v: Viewer, def: BuilderDefinition): Promise<Map<string, { appliesTo: string }>> {
+  const ids = new Set<string>();
+  for (const s of sectionsOf(def.nodes)) {
+    for (const f of s.filters) if (f.customFieldId) ids.add(f.customFieldId.toLowerCase());
+    for (const g of s.groupBy) if (g.customFieldId) ids.add(g.customFieldId.toLowerCase());
+  }
+  const out = new Map<string, { appliesTo: string }>();
+  if (ids.size === 0) return out;
+  const r = await exec.execute(sql`SELECT id::text AS id, applies_to FROM custom_fields
+    WHERE tenant_id = ${v.tenantId} AND (company_id IS NULL OR company_id = ${v.companyId}::uuid) AND id IN (${uuids([...ids])})`);
+  for (const row of r.rows as Array<{ id: string; applies_to: string }>) out.set(row.id.toLowerCase(), { appliesTo: row.applies_to });
+  return out;
+}
+
+/**
+ * A custom field's value on a line (custom-fields-v1): a line field from the
+ * line itself (accrual only: on cash basis payment lines are spread from
+ * their documents' lines and carry no line values, 400 NOT_ON_CASH), a
+ * customer or vendor field from the line's name, an item field from its item.
+ * `display`: yes/no as Yes / No (group keys); else the stored text (filters:
+ * numbers as entered, yes/no as true / false). NULL for no value or a
+ * deleted field.
+ */
+function customValueSql(ctx: Ctx, s: RbSectionNode, k: LineCols, cash: boolean, fieldId: string, path: string, display: boolean): SQL {
+  const id = fieldId.toLowerCase();
+  const field = ctx.cf.get(id);
+  if (!field) return sql`NULL::text`;
+  let map: SQL;
+  if (field.appliesTo === 'line') {
+    if (cash) throw invalidAt(path, 'NOT_ON_CASH', 'Line custom fields are not available on cash basis.');
+    map = sql`jl.custom_values`;
+  } else if (field.appliesTo === 'item') {
+    map = sql`(SELECT cfi.custom_values FROM items cfi WHERE cfi.id = ${raw(k.item)} AND cfi.tenant_id = ${ctx.v.tenantId})`;
+  } else {
+    map = sql`(SELECT cfc.custom_values FROM contacts cfc WHERE cfc.id = ${raw(s.source === 'tax' ? k.docContact : k.contact)} AND cfc.tenant_id = ${ctx.v.tenantId})`;
+  }
+  if (!display) return sql`(${map} ->> ${id}::text)`;
+  return sql`(CASE WHEN jsonb_typeof(${map} -> ${id}::text) = 'boolean' THEN (CASE WHEN (${map} ->> ${id}::text)::boolean THEN 'Yes' ELSE 'No' END) ELSE ${map} ->> ${id}::text END)`;
+}
 
 function sourceCond(s: RbSectionNode, cash: boolean, k: LineCols): SQL {
   const purchaseTypes = cash ? ['bill', 'vendor_credit', 'expense', 'bill_payment'] : ['bill', 'vendor_credit', 'expense'];
@@ -327,8 +369,9 @@ function sourceCond(s: RbSectionNode, cash: boolean, k: LineCols): SQL {
   }
 }
 
-function filterCol(ctx: Ctx, s: RbSectionNode, f: RbFilter, k: LineCols): SQL {
+function filterCol(ctx: Ctx, s: RbSectionNode, f: RbFilter, k: LineCols, cash = false): SQL {
   switch (f.field) {
+    case 'custom_field': return customValueSql(ctx, s, k, cash, f.customFieldId!, `node:${s.id}.filters`, false);
     case 'account': return sql`a.id`;
     case 'account_type': return sql`a.account_type`;
     case 'contact': return raw(s.source === 'tax' ? k.docContact : k.contact);
@@ -355,7 +398,7 @@ function filterSql(ctx: Ctx, s: RbSectionNode, k: LineCols, cash: boolean): SQL 
         : sql`EXISTS (SELECT 1 FROM journal_lines jl2 WHERE jl2.transaction_id = t.id AND jl2.tenant_id = ${ctx.v.tenantId} AND jl2.tag_id IN (${uuids(f.ids!)}))`);
       continue;
     }
-    const col = filterCol(ctx, s, f, k);
+    const col = filterCol(ctx, s, f, k, cash);
     const vals = f.ids ? uuids(f.ids) : f.values ? list(f.values) : null;
     if (f.op === 'is_none') parts.push(sql`${col} IS NULL`);
     else if (f.op === 'in') parts.push(sql`${col} IN (${vals!})`);
@@ -380,6 +423,7 @@ function keyExpr(ctx: Ctx, s: RbSectionNode, level: number, k: LineCols, cash: b
     case 'year': return sql`to_char(${fyOf}, 'YYYY-MM-DD')`;
     case 'quarter': return sql`to_char((${fyOf} + make_interval(months => (3 * floor(((extract(year FROM age(${date}, ${fyOf})) * 12 + extract(month FROM age(${date}, ${fyOf}))) / 3))::int)))::date, 'YYYY-MM-DD')`;
     case 'cleared': return clearedExpr(ctx.v.tenantId, k.lineId);
+    case 'custom_field': return customValueSql(ctx, s, k, cash, g.customFieldId!, `node:${s.id}.groupBy.${level}`, true);
     default: return cash ? sql`NULL::text` : sql`NULL::text`;
   }
 }
@@ -750,7 +794,7 @@ async function namesFor(ctx: Ctx, kind: 'account' | 'contact' | 'item' | 'tag', 
   return m;
 }
 
-const NONE_CAPTION: Record<string, string> = { contact: 'No name', item: 'No item', tag: 'No tag', account: 'No account' };
+const NONE_CAPTION: Record<string, string> = { contact: 'No name', item: 'No item', tag: 'No tag', account: 'No account', custom_field: 'No value' };
 const TYPE_LABEL = (t: string) => (t === 'check' ? 'Check' : (TXN_TYPE_LABELS as Record<string, string>)[t] ?? t);
 const TITLE = (s: string) => s.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
 
@@ -763,6 +807,8 @@ function keyCaption(key: string, value: string | null, names: Map<string, { name
     case 'quarter': return { caption: `Quarter from ${fmtDay(value)}`, sort: value };
     case 'year': return { caption: `Fiscal year from ${fmtDay(value)}`, sort: value };
     case 'aging_bucket': return { caption: BUCKET_CAPTION[value] ?? value, sort: String(RB_BUCKETS.indexOf(value as never)) };
+    // custom-fields-v1: the value as stored (yes/no as Yes / No).
+    case 'custom_field': return { caption: value, sort: value.toLowerCase() };
     default: return { caption: TITLE(value), sort: value };
   }
 }
@@ -825,7 +871,7 @@ export async function runReport(v: Viewer, req: RunRequest, signal?: AbortSignal
   return inSnapshot(async (exec) => {
     const def = await loadDefinition(exec, v, req);
     const plan = await makePlan(v, def, req);
-    const ctx: Ctx = { v, exec, plan, fyStarts: req.fiscalYearStarts, hidden };
+    const ctx: Ctx = { v, exec, plan, fyStarts: req.fiscalYearStarts, hidden, cf: await customFieldsOf(exec, v, def) };
     const stamp = await readStamp(ctx);
     const out = await assemble(ctx, req);
     return { ...out, fingerprint: fingerprintOf(req), stamp, meta: { ...out.meta, basis: plan.basis, dates: req.dates } };
@@ -1429,7 +1475,7 @@ export async function runDetail(v: Viewer, req: DetailRequest, signal?: AbortSig
     if (fingerprintOf(req) !== req.fingerprint) throw runChanged('params');
     const def = await loadDefinition(exec, v, req);
     const plan = await makePlan(v, def, req);
-    const ctx: Ctx = { v, exec, plan, fyStarts: req.fiscalYearStarts, hidden };
+    const ctx: Ctx = { v, exec, plan, fyStarts: req.fiscalYearStarts, hidden, cf: await customFieldsOf(exec, v, def) };
     if ((await readStamp(ctx)) !== req.stamp) throw runChanged('books');
     const s = sectionsOf(def.nodes).find((x) => x.id === req.nodeId);
     if (!s) throw AppError.badRequest('No such part of the report.', 'INVALID_PARAM', { field: 'nodeId' });

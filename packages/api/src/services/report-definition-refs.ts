@@ -10,7 +10,8 @@
  * Ids sit only at these paths (the paths parseDefinition and the shared
  * builder schema accept):
  *   - builder: nodes.**.filters.N.ids (filter field account, contact, item or
- *     tag) and nodes.**.groupBy.N.tagGroupId, at any `children` depth;
+ *     tag), nodes.**.groupBy.N.tagGroupId and (custom-fields-v1)
+ *     nodes.**.{filters,groupBy}.N.customFieldId, at any `children` depth;
  *   - standard: options.filters.{accountIds, contactIds, tagIds, itemIds},
  *     options.tagSplit.tagGroupId, options.columnTagGroupId, options.budgetId.
  *
@@ -27,11 +28,11 @@
 
 import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { DbOrTx, Tx } from '../db/index.js';
-import { accounts, auditLog, budgets, contacts, items, reportDefinitions, tagGroups, tags } from '../db/schema/index.js';
+import { accounts, auditLog, budgets, contacts, customFields, items, reportDefinitions, tagGroups, tags } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import { auditLogMany } from '../middleware/audit.js';
 
-export type RefKind = 'account' | 'contact' | 'item' | 'tag' | 'tagGroup' | 'budget';
+export type RefKind = 'account' | 'contact' | 'item' | 'tag' | 'tagGroup' | 'budget' | 'customField';
 
 /** Where an id sits: the list or scalar path (dotted from `definition`), its node and the field that holds it. */
 export interface SiteAt { path: string; nodeId: string | null; field: string }
@@ -103,6 +104,15 @@ export function idSites(def: Record<string, unknown>): Sites {
         const filters = n['filters'];
         if (Array.isArray(filters)) {
           filters.forEach((f, fi) => {
+            // custom-fields-v1: a custom field filter names its field; a deleted one drops the filter.
+            if (isObj(f) && f['customFieldId'] !== undefined) {
+              const path = `${np}.filters.${fi}.customFieldId`;
+              sites.push({
+                kind: 'customField', path, at: { path, nodeId, field: 'filters.customFieldId' },
+                get: () => f['customFieldId'], set: (v) => { f['customFieldId'] = v; },
+                drop: () => { const at = filters.indexOf(f); if (at >= 0) filters.splice(at, 1); return 'filter_removed'; },
+              });
+            }
             if (!isObj(f) || !Array.isArray(f['ids'])) return;
             const kind = BUILDER_FIELD_KIND[String(f['field'])];
             if (!kind) return;
@@ -115,6 +125,15 @@ export function idSites(def: Record<string, unknown>): Sites {
         const groupBy = n['groupBy'];
         if (Array.isArray(groupBy)) {
           groupBy.forEach((g, gi) => {
+            // custom-fields-v1: group by a custom field names its field; a deleted one drops the grouping.
+            if (isObj(g) && g['customFieldId'] !== undefined) {
+              const path = `${np}.groupBy.${gi}.customFieldId`;
+              sites.push({
+                kind: 'customField', path, at: { path, nodeId, field: 'groupBy.customFieldId' },
+                get: () => g['customFieldId'], set: (v) => { g['customFieldId'] = v; },
+                drop: () => { const at = groupBy.indexOf(g); if (at >= 0) groupBy.splice(at, 1); return 'group_by_removed'; },
+              });
+            }
             if (!isObj(g) || g['tagGroupId'] === undefined) return;
             const path = `${np}.groupBy.${gi}.tagGroupId`;
             sites.push({
@@ -168,7 +187,7 @@ export function idSites(def: Record<string, unknown>): Sites {
   return { sites, compact };
 }
 
-const TABLE = { account: accounts, contact: contacts, item: items, tag: tags, tagGroup: tagGroups, budget: budgets } as const;
+const TABLE = { account: accounts, contact: contacts, item: items, tag: tags, tagGroup: tagGroups, budget: budgets, customField: customFields } as const;
 
 // ── Missing references (Q-PRA2c) ───────────────────────────────────
 
