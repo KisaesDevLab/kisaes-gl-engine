@@ -16,7 +16,7 @@
 UPDATE invoice_templates SET is_default = false, is_archived = true
   WHERE form_type IS DISTINCT FROM 'invoice';
 --> statement-breakpoint
-DROP INDEX IF EXISTS uq_invoice_templates_company_form_default;
+DROP INDEX IF EXISTS uq_invoice_templates_company_default;
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS uq_invoice_templates_company_default
   ON invoice_templates (tenant_id, company_id) WHERE is_default IS TRUE AND company_id IS NOT NULL;
