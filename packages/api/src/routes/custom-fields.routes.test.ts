@@ -17,7 +17,7 @@ import type { AddressInfo } from 'net';
 import type { Server } from 'http';
 import { and, eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { customFields, journalLines } from '../db/schema/index.js';
+import { customFields, journalLines, transactions } from '../db/schema/index.js';
 import { customFieldsRouter } from './custom-fields.routes.js';
 import { contactsRouter } from './contacts.routes.js';
 import { itemsRouter } from './items.routes.js';
@@ -90,7 +90,7 @@ it('advertises custom-fields-v1', () => {
 describe('definitions', () => {
   it('creates, lists, edits, archives and deletes; names, kinds, the limit and use are checked', async () => {
     const f = await field({ appliesTo: 'vendor', name: 'Account rep', kind: 'text' });
-    expect((await call('POST', '/custom-fields', { appliesTo: 'vendor', name: 'account REP', kind: 'text' })).json.code).toBe('CUSTOM_FIELD_NAME_IN_USE');
+    expect((await call('POST', '/custom-fields', { appliesTo: 'vendor', name: 'account REP', kind: 'text' })).json.error?.code).toBe('CUSTOM_FIELD_NAME_IN_USE');
     // Same name on another kind of record is fine.
     await field({ appliesTo: 'item', name: 'Account rep', kind: 'text' });
     expect((await call('POST', '/custom-fields', { appliesTo: 'vendor', name: 'Tier', kind: 'choice' })).status).toBe(400);
@@ -99,12 +99,12 @@ describe('definitions', () => {
 
     for (let i = 0; i < 14; i++) await field({ appliesTo: 'vendor', name: `V${i}`, kind: 'number' });
     const over = await call('POST', '/custom-fields', { appliesTo: 'vendor', name: 'V-over', kind: 'number' });
-    expect([over.status, over.json.code]).toEqual([409, 'CUSTOM_FIELD_LIMIT']);
+    expect([over.status, over.json.error?.code]).toEqual([409, 'CUSTOM_FIELD_LIMIT']);
     // Archive one: room again; bringing it back is over the limit.
     const arch = await call('PUT', `/custom-fields/${f.id}`, { isArchived: true });
     expect(arch.status, JSON.stringify(arch.json)).toBe(200);
     const extra = await field({ appliesTo: 'vendor', name: 'V-15', kind: 'date' });
-    expect((await call('PUT', `/custom-fields/${f.id}`, { isArchived: false })).json.code).toBe('CUSTOM_FIELD_LIMIT');
+    expect((await call('PUT', `/custom-fields/${f.id}`, { isArchived: false })).json.error?.code).toBe('CUSTOM_FIELD_LIMIT');
     expect((await call('GET', '/custom-fields?appliesTo=vendor')).json.data).toHaveLength(15);
     expect((await call('GET', '/custom-fields?appliesTo=vendor&includeArchived=true')).json.data).toHaveLength(16);
 
@@ -115,7 +115,7 @@ describe('definitions', () => {
     await call('PUT', `/custom-fields/${f.id}`, { isArchived: false });
     expect((await call('PUT', `/contacts/${c.vendor}`, { customValues: { [f.id]: 'Dana' } })).status).toBe(200);
     const inUse = await call('DELETE', `/custom-fields/${f.id}`);
-    expect([inUse.status, inUse.json.code, inUse.json.details?.contacts]).toEqual([409, 'CUSTOM_FIELD_IN_USE', 1]);
+    expect([inUse.status, inUse.json.error?.code, inUse.json.error?.details?.contacts]).toEqual([409, 'CUSTOM_FIELD_IN_USE', 1]);
     expect((await call('GET', `/custom-fields/${crypto.randomUUID()}`)).status).toBe(404);
     for (const r of (await call('GET', '/custom-fields?appliesTo=vendor&includeArchived=true')).json.data) {
       if (r.id !== f.id) await call('PUT', `/custom-fields/${r.id}`, { isArchived: true });
@@ -175,7 +175,7 @@ describe('line values', () => {
     expect(form[0].customValues).toEqual({ [lot.id]: 'L-7' });
 
     const missing = await call('PUT', `/invoices/${id}`, body({ txnNumber: inv.json.invoice.txnNumber }));
-    expect([missing.status, missing.json.code]).toEqual([409, 'CUSTOM_VALUES_MISSING']);
+    expect([missing.status, missing.json.error?.code]).toEqual([409, 'CUSTOM_VALUES_MISSING']);
     await call('PUT', `/custom-fields/${lot.id}`, { isArchived: true });
     // Sent back unchanged while archived: fine. A new value: 400.
     expect((await call('PUT', `/invoices/${id}`, body({}, { customValues: { [lot.id]: 'L-7' }, unitPrice: '110.00' }))).status).toBe(200);
@@ -201,6 +201,29 @@ describe('line values', () => {
     const jl = await db.select({ cv: journalLines.customValues, rev: journalLines.isVoidReversal }).from(journalLines)
       .where(and(eq(journalLines.tenantId, c.tenantId), eq(journalLines.transactionId, jeId)));
     expect(jl.filter((r) => r.cv !== null).map((r) => r.rev).sort()).toEqual([false, true]);
+  });
+});
+
+describe('imported history (U-322, Q-P47p)', () => {
+  it('keeps line values locked like amounts: a changed value is 409 IMPORT_HISTORICAL_LOCKED, the same values pass', async () => {
+    const lot = await field({ appliesTo: 'line', name: 'Batch', kind: 'text' });
+    const lines = (v: string) => [
+      { accountId: c.expense, debit: '12.00', credit: '0', customValues: { [lot.id]: v } },
+      { accountId: c.bank, debit: '0', credit: '12.00' },
+    ];
+    const je = await call('POST', '/transactions', { txnType: 'journal_entry', txnDate: '2026-05-01', memo: 'old', lines: lines('B-1') });
+    expect(je.status, JSON.stringify(je.json)).toBe(201);
+    const id = je.json.transaction.id as string;
+    await db.update(transactions).set({ source: 'import_historical' }).where(eq(transactions.id, id));
+
+    const changed = await call('PUT', `/transactions/${id}`, { txnType: 'journal_entry', txnDate: '2026-05-01', memo: 'old', lines: lines('B-2') });
+    expect([changed.status, changed.json.error?.code], JSON.stringify(changed.json)).toEqual([409, 'IMPORT_HISTORICAL_LOCKED']);
+    expect(JSON.stringify(changed.json.error?.details)).toContain('customValues');
+    const same = await call('PUT', `/transactions/${id}`, { txnType: 'journal_entry', txnDate: '2026-05-01', memo: 'new memo', lines: lines(' B-1 ') });
+    expect(same.status, JSON.stringify(same.json)).toBe(200);
+    const stored = await db.select({ cv: journalLines.customValues }).from(journalLines)
+      .where(and(eq(journalLines.tenantId, c.tenantId), eq(journalLines.transactionId, id), eq(journalLines.accountId, c.expense)));
+    expect(stored[0]!.cv).toEqual({ [lot.id]: 'B-1' });
   });
 });
 
@@ -252,7 +275,7 @@ describe('Report Builder', () => {
     expect(captions).toEqual(expect.arrayContaining(['Roof', 'Deck', 'No value']));
 
     const cash = await run(section([{ field: 'custom_field', customFieldId: job.id, op: 'in', values: ['Roof'] }], []), 'cash');
-    expect([cash.status, cash.json.details?.code]).toEqual([400, 'NOT_ON_CASH']);
+    expect([cash.status, cash.json.error?.details?.code]).toEqual([400, 'NOT_ON_CASH']);
     const cashRegion = await run(section([{ field: 'custom_field', customFieldId: region.id, op: 'in', values: ['East'] }], []), 'cash');
     expect(cashRegion.status, JSON.stringify(cashRegion.json).slice(0, 400)).toBe(200);
 

@@ -2721,8 +2721,9 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * sent). Numbers are decimal strings (12.4), never money; dates YYYY-MM-DD; yes_no booleans; choice one of the choices. An
    * archived field or removed choice keeps stored values, which may be sent back unchanged; else 400 VALIDATION_ERROR
    * {fieldId, path}. A PUT whose lines send no customValues on a transaction that has some is 409 CUSTOM_VALUES_MISSING
-   * unless customValuesComplete: true. Line values are reporting only: on imported history (U-322) they are written in
-   * place and audited (Q-P47p); edits of closed-period transactions need the closing-date password as any edit. Void,
+   * unless customValuesComplete: true. On imported history (U-322) line values stay as imported, like amounts (Q-P47p,
+   * owner): sent, they must equal the stored ones, else 409 IMPORT_HISTORICAL_LOCKED (changed lines.N.customValues);
+   * edits of closed-period transactions need the closing-date password as any edit. Void,
    * delete and reinstate reversals carry them. Report Builder: custom_field filter (in / not_in values, is_none) and
    * group-by with customFieldId on line sources (line fields accrual only, 400 NOT_ON_CASH); saved reports list them as
    * references (deleted = missing). Tenant archives and transfer files carry definitions and values with remapped ids.

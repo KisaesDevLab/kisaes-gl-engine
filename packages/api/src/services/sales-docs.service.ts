@@ -349,7 +349,7 @@ async function historicalSalesDocEdit(
     ...(input.layoutId !== undefined ? { layoutId: input.layoutId } : {}),
     ...(receipt?.paymentMethod !== undefined ? { paymentMethod: receipt.paymentMethod } : {}),
     ...(receipt?.refNo !== undefined ? { referenceNumber: receipt.refNo || null } : {}),
-  }, userId, { lineTags: lineEdit.lineTags, lineValues: lineEdit.lineValues });
+  }, userId, { lineTags: lineEdit.lineTags });
   // Tags are reporting only: header tags sent are written (left out: kept), as a full edit.
   if (input.tagIds !== undefined) {
     await historicalEdit.assertTagsHere(tx, tenantId, input.tagIds);

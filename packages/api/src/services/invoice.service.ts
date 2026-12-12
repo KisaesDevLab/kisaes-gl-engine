@@ -740,7 +740,7 @@ async function historicalInvoiceEdit(
     ...(input.customerMessage !== undefined ? { customerMessage: input.customerMessage || null } : {}),
     ...(input.hideZeroLines !== undefined ? { hideZeroLines: input.hideZeroLines } : {}),
     ...(input.layoutId !== undefined ? { layoutId: input.layoutId } : {}),
-  }, userId, { lineTags: lineEdit.lineTags, lineValues: lineEdit.lineValues });
+  }, userId, { lineTags: lineEdit.lineTags });
   // Tags are reporting only: header tags sent are written (left out: kept), as a full edit.
   if (input.tagIds !== undefined) {
     await historicalEdit.assertTagsHere(tx, tenantId, input.tagIds);

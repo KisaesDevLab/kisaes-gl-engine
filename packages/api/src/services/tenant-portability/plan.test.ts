@@ -396,7 +396,7 @@ describe('rule 8: triggers', () => {
       { source: 'payment_applications', target: 'gl_version_stamps' },
       { source: 'vendor_credit_applications', target: 'gl_version_stamps' },
     ]);
-    expect(plan.sideEffectEdges.filter((e) => e.target === 'change_feed').length).toBe(23);
+    expect(plan.sideEffectEdges.filter((e) => e.target === 'change_feed').length).toBe(24);
   });
 });
 

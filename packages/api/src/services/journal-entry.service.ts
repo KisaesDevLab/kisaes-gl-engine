@@ -172,7 +172,7 @@ export async function updateJournalEntry(tenantId: string, txnId: string, input:
         memo: input.memo || null,
         ...(input.txnNumber !== undefined ? { txnNumber: input.txnNumber.trim() || null } : {}),
         ...(input.isAdjusting !== undefined ? { isAdjusting: input.isAdjusting } : {}),
-      }, userId, { lineTags: lineEdit.lineTags, lineValues: lineEdit.lineValues });
+      }, userId, { lineTags: lineEdit.lineTags });
       return { ...await loadEntry(tx, tenantId, txnId), reversalTransactionId: reversal?.id ?? null, reverseOn: reversal?.txnDate ?? null };
     }
     const targetReverseOn = input.reverseOn === undefined ? (reversal?.txnDate ?? null) : input.reverseOn;

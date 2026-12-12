@@ -21,9 +21,9 @@
  * its tags are written: tags are reporting only (they post nothing), so a
  * line or header tag that differs is written, never a change. Every journal
  * line amount, tax row, application and link stays as imported, nothing is
- * recomputed. Custom line values (custom-fields-v1, Q-P47p) are reporting
- * only too: a line's customValues sent is checked and written in place, on
- * the same line id, and audited. Anything else is 409
+ * recomputed. Custom line values (custom-fields-v1) stay as imported, like
+ * amounts (owner, Q-P47p = no): a line's customValues sent must equal the
+ * stored ones, else it is a change. Anything else is 409
  * IMPORT_HISTORICAL_LOCKED (historical-lock.ts) with details.changed.
  */
 
@@ -39,10 +39,19 @@ import { checkExpectedStamp } from '../stale-context.js';
 import { rowsSalesTaxId } from '../sales-tax.service.js';
 import { AppError } from '../../utils/errors.js';
 import { historicalLockedError } from './historical-lock.js';
-import * as customFieldsSvc from '../custom-fields.service.js';
+import type { CustomValues } from '@kis-books/shared';
 
-type CustomValues = customFieldsSvc.CustomValues;
-const canon = (m: CustomValues | null) => (m ? JSON.stringify(Object.keys(m).sort().map((k) => [k.toLowerCase(), m[k]])) : 'null');
+/** A value map in one comparable form: keys lower-case and sorted, text trimmed, empty values left out. */
+function canonSent(m: Record<string, string | boolean | null> | null): string {
+  const out: Array<[string, string | boolean]> = [];
+  for (const [k, v] of Object.entries(m ?? {})) {
+    if (v === null || (typeof v === 'string' && v.trim() === '')) continue;
+    out.push([k.toLowerCase(), typeof v === 'string' ? v.trim() : v]);
+  }
+  out.sort((a, b) => a[0].localeCompare(b[0]));
+  return JSON.stringify(out);
+}
+const canon = (m: CustomValues | null) => canonSent(m);
 
 export { isHistorical } from './historical-lock.js';
 
@@ -88,7 +97,7 @@ export interface SentLine {
   sourceTransactionId?: string | null;
   /** A line's own tax rate: sent, it must be the stored one. */
   taxRate?: string | null;
-  /** Custom line values (custom-fields-v1): sent, written in place (they post nothing, Q-P47p). */
+  /** Custom line values (custom-fields-v1): sent, they must be the stored ones (locked, Q-P47p). */
   customValues?: Record<string, string | boolean | null> | null;
   /** Fields an imported line never has (discount percent, billable cost, markup, billable flag, return link). A value in any of them is a change. */
   extras?: Record<string, unknown>;
@@ -217,6 +226,7 @@ export function lineChanges(kind: FormKind, sent: readonly SentLine[], stored: r
     if (s.unitId !== undefined && (s.unitId ?? null) !== st.unitId) at('unitId');
     if (s.sourceTransactionId !== undefined && (s.sourceTransactionId ?? null) !== st.sourceTransactionId) at('sourceTransactionId');
     if (s.taxRate !== undefined && s.taxRate !== null && !sameDec(s.taxRate, st.taxRate ?? '0')) at('taxRate');
+    if (s.customValues !== undefined && canonSent(s.customValues) !== canon(st.customValues)) at('customValues');
     for (const [k, v] of Object.entries(s.extras ?? {})) {
       if (v !== undefined && v !== null && v !== false && !(Array.isArray(v) && v.length === 0)) at(k);
     }
@@ -236,32 +246,13 @@ export function lineTagChanges(sent: readonly SentLine[], stored: readonly Store
   });
 }
 
-/**
- * Custom line values (custom-fields-v1, Q-P47p): the sent maps that differ
- * from the stored ones, as sent (checked when written). Call after
- * assertHeaderOnly (the lines match one to one).
- */
-export function lineValueChanges(sent: readonly SentLine[], stored: readonly StoredFormLine[]): LineValueChange[] {
-  return sent.flatMap((s, i) => {
-    const st = stored[i];
-    if (!st || s.customValues === undefined) return [];
-    return [{ lineId: st.id, customValues: s.customValues ?? null, stored: st.customValues }];
-  });
-}
-
-export interface LineValueChange { lineId: string; customValues: Record<string, string | boolean | null> | null; stored: CustomValues | null }
-
-/** A form's sent lines against its stored ones: the changes, and the line tags and custom values to write (they change freely). */
+/** A form's sent lines against its stored ones: the changes, and the line tags to write (tags change freely). */
 export async function formLines(
   tx: Tx, tenantId: string, txnId: string, kind: FormKind, sent: readonly SentLine[],
-): Promise<{ changes: string[]; lineTags: Array<{ lineId: string; tagId: string | null }>; lineValues: LineValueChange[] }> {
+): Promise<{ changes: string[]; lineTags: Array<{ lineId: string; tagId: string | null }> }> {
   const stored = await storedFormLines(tx, tenantId, txnId, kind);
   const changes = lineChanges(kind, sent, stored);
-  return {
-    changes,
-    lineTags: changes.length > 0 ? [] : lineTagChanges(sent, stored),
-    lineValues: changes.length > 0 ? [] : lineValueChanges(sent, stored),
-  };
+  return { changes, lineTags: changes.length > 0 ? [] : lineTagChanges(sent, stored) };
 }
 
 /** How a header field compares: text ("" = none), a decimal, or exact. */
@@ -305,8 +296,6 @@ export async function applyHeaderEdit(
     lineTags?: ReadonlyArray<{ lineId: string; tagId: string | null }>;
     /** Writes the header tags (after the line tags) and gives the set before and after, for the audit row. */
     headerTags?: () => Promise<{ before: string[]; after: string[] }>;
-    /** Custom line values (custom-fields-v1, Q-P47p): checked, then written on the same line ids. */
-    lineValues?: readonly LineValueChange[];
   } = {},
 ): Promise<void> {
   await claimIdempotency(tx);
@@ -325,14 +314,10 @@ export async function applyHeaderEdit(
   const lineTags = opts.lineTags ?? [];
   await assertTagsHere(tx, tenantId, lineTags.map((t) => t.tagId));
   if (lineTags.length > 0) await writeLineTags(tx, tenantId, existing, lineTags);
-  const lineValues = await writeLineValues(tx, tenantId, existing, opts.lineValues ?? []);
   const headerTags = opts.headerTags ? await opts.headerTags() : undefined;
   const before = Object.fromEntries(Object.keys(changed).map((k) => [k, (existing as Record<string, unknown>)[k] ?? null]));
   await auditLog(tenantId, 'update', 'transaction', existing.id, { ...before, ...(headerTags ? { tagIds: headerTags.before } : {}) },
-    {
-      ...changed, ...(lineTags.length > 0 ? { lineTags } : {}), ...(headerTags ? { tagIds: headerTags.after } : {}),
-      ...(lineValues.length > 0 ? { lineCustomValues: lineValues } : {}), via: 'historical_header_edit',
-    },
+    { ...changed, ...(lineTags.length > 0 ? { lineTags } : {}), ...(headerTags ? { tagIds: headerTags.after } : {}), via: 'historical_header_edit' },
     userId, tx);
 }
 
@@ -357,31 +342,6 @@ async function writeLineTags(tx: Tx, tenantId: string, existing: TxnRow, lineTag
       .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, existing.id), eq(journalLines.id, t.lineId)));
   }
   await ledger.syncTransactionTagsFromLines(tx, tenantId, existing.companyId ?? null, existing.id, await linesOf(), keep);
-}
-
-/**
- * Writes the custom values of imported lines in place (custom-fields-v1,
- * Q-P47p): checked against the company's line fields (values already on the
- * transaction may be sent back unchanged); only lines whose map changes are
- * written. Returns {lineId, before, after} for the audit row.
- */
-async function writeLineValues(
-  tx: Tx, tenantId: string, existing: TxnRow, changes: readonly LineValueChange[],
-): Promise<Array<{ lineId: string; before: CustomValues | null; after: CustomValues | null }>> {
-  if (changes.length === 0) return [];
-  const stored = (await tx.select({ cv: journalLines.customValues }).from(journalLines)
-    .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, existing.id), eq(journalLines.isVoidReversal, false))))
-    .map((r) => r.cv);
-  const normalized = await customFieldsSvc.lineValues(tx, tenantId, existing.companyId, changes, stored);
-  const out: Array<{ lineId: string; before: CustomValues | null; after: CustomValues | null }> = [];
-  for (const [i, c] of changes.entries()) {
-    const after = normalized[i] ?? null;
-    if (canon(after) === canon(c.stored)) continue;
-    await tx.update(journalLines).set({ customValues: after })
-      .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, existing.id), eq(journalLines.id, c.lineId)));
-    out.push({ lineId: c.lineId, before: c.stored, after });
-  }
-  return out;
 }
 
 /** The document's own sales tax, as the read-back reports it (stored, else the one its tax rows name). */

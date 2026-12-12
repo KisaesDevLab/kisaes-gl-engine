@@ -422,7 +422,6 @@ async function historicalCheckEdit(
       ? { txnNumber: String(input.checkNumber) } : {}),
   }, userId, {
     lineTags: lineEdit.lineTags,
-    lineValues: lineEdit.lineValues,
     ...(input.tagIds !== undefined ? { headerTags: async () => {
       const tagSet = async () => (await tx.select({ tagId: transactionTags.tagId }).from(transactionTags)
         .where(and(eq(transactionTags.tenantId, tenantId), eq(transactionTags.transactionId, existing.id)))).map((r) => r.tagId).sort();

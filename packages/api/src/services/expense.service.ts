@@ -135,7 +135,7 @@ async function historicalExpenseEdit(tx: Tx, tenantId: string, existing: typeof 
   await historicalEdit.applyHeaderEdit(tx, tenantId, existing, {
     memo: input.memo || null,
     ...(input.txnNumber !== undefined ? { txnNumber: input.txnNumber.trim() || null } : {}),
-  }, userId, { lineTags: lineEdit.lineTags, lineValues: lineEdit.lineValues });
+  }, userId, { lineTags: lineEdit.lineTags });
   const [txn] = await tx.select().from(transactions)
     .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, existing.id))).limit(1);
   const lines = await tx.select().from(journalLines)

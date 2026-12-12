@@ -555,7 +555,7 @@ async function historicalBillEdit(tx: Tx, tenantId: string, existing: typeof tra
     vendorInvoiceNumber: input.vendorInvoiceNumber || null,
     billReceived,
     ...(input.internalNotes !== undefined ? { internalNotes: input.internalNotes || null } : {}),
-  }, userId, { lineTags: lineEdit.lineTags, lineValues: lineEdit.lineValues });
+  }, userId, { lineTags: lineEdit.lineTags });
 }
 
 /**

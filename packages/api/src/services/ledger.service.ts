@@ -2520,6 +2520,8 @@ export async function getTransaction(tenantId: string, txnId: string, companyId?
     // U-161: the line's unit (null = base) and its quantity in base units.
     unitId: journalLines.unitId,
     baseQuantity: journalLines.baseQuantity,
+    // custom-fields-v1: the line's custom values (null = none).
+    customValues: journalLines.customValues,
   }).from(journalLines)
     .leftJoin(accounts, eq(journalLines.accountId, accounts.id))
     // Exclude the persisted void-reversal rows (rule 23) so the detail

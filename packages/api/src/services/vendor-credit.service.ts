@@ -159,7 +159,7 @@ export async function updateVendorCredit(tenantId: string, creditId: string, inp
       ]);
       await historicalEdit.applyHeaderEdit(tx, tenantId, existing, {
         memo: input.memo || null, vendorInvoiceNumber: input.vendorInvoiceNumber || null,
-      }, userId, { lineTags: lineEdit.lineTags, lineValues: lineEdit.lineValues });
+      }, userId, { lineTags: lineEdit.lineTags });
       return;
     }
     await ledger.assertApDocumentUnapplied(tx, tenantId, existing, { includeRefunds: true });
