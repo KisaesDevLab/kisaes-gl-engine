@@ -20539,6 +20539,9 @@
                     "format": "uuid",
                     "type": "string"
                   },
+                  "customValuesComplete": {
+                    "type": "boolean"
+                  },
                   "discountDate": {
                     "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
                     "type": "string"
@@ -20589,6 +20592,26 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "customValues": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "maxLength": 255,
+                                "type": "string"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "format": "uuid"
+                          },
+                          "type": "object"
                         },
                         "description": {
                           "type": "string"
@@ -21735,6 +21758,9 @@
                     "format": "uuid",
                     "type": "string"
                   },
+                  "customValuesComplete": {
+                    "type": "boolean"
+                  },
                   "discountDate": {
                     "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
                     "type": "string"
@@ -21785,6 +21811,26 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "customValues": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "maxLength": 255,
+                                "type": "string"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "format": "uuid"
+                          },
+                          "type": "object"
                         },
                         "description": {
                           "type": "string"
@@ -22553,6 +22599,9 @@
                     "format": "uuid",
                     "type": "string"
                   },
+                  "customValuesComplete": {
+                    "type": "boolean"
+                  },
                   "discountDate": {
                     "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
                     "type": "string"
@@ -22603,6 +22652,26 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "customValues": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "maxLength": 255,
+                                "type": "string"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "format": "uuid"
+                          },
+                          "type": "object"
                         },
                         "description": {
                           "type": "string"
@@ -24679,6 +24748,9 @@
                     "format": "uuid",
                     "type": "string"
                   },
+                  "customValuesComplete": {
+                    "type": "boolean"
+                  },
                   "draftAttachmentId": {
                     "format": "uuid",
                     "type": "string"
@@ -24705,6 +24777,26 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "customValues": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "maxLength": 255,
+                                "type": "string"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "format": "uuid"
+                          },
+                          "type": "object"
                         },
                         "description": {
                           "type": "string"
@@ -25915,6 +26007,9 @@
                     "format": "uuid",
                     "type": "string"
                   },
+                  "customValuesComplete": {
+                    "type": "boolean"
+                  },
                   "lines": {
                     "items": {
                       "additionalProperties": true,
@@ -25937,6 +26032,26 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "customValues": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "maxLength": 255,
+                                "type": "string"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "format": "uuid"
+                          },
+                          "type": "object"
                         },
                         "description": {
                           "type": "string"
@@ -30421,6 +30536,26 @@
                     ],
                     "type": "string"
                   },
+                  "customValues": {
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "maxLength": 255,
+                          "type": "string"
+                        },
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "propertyNames": {
+                      "format": "uuid"
+                    },
+                    "type": "object"
+                  },
                   "defaultDiscountDays": {
                     "anyOf": [
                       {
@@ -31186,6 +31321,26 @@
                     ],
                     "type": "string"
                   },
+                  "customValues": {
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "maxLength": 255,
+                          "type": "string"
+                        },
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "propertyNames": {
+                      "format": "uuid"
+                    },
+                    "type": "object"
+                  },
                   "defaultDiscountDays": {
                     "anyOf": [
                       {
@@ -31654,6 +31809,9 @@
                     "format": "uuid",
                     "type": "string"
                   },
+                  "customValuesComplete": {
+                    "type": "boolean"
+                  },
                   "customerMessage": {
                     "maxLength": 4000,
                     "type": "string"
@@ -31687,6 +31845,26 @@
                         "billableSourceLineId": {
                           "format": "uuid",
                           "type": "string"
+                        },
+                        "customValues": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "maxLength": 255,
+                                "type": "string"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "format": "uuid"
+                          },
+                          "type": "object"
                         },
                         "description": {
                           "maxLength": 4000,
@@ -31919,6 +32097,9 @@
                     "format": "uuid",
                     "type": "string"
                   },
+                  "customValuesComplete": {
+                    "type": "boolean"
+                  },
                   "customerMessage": {
                     "maxLength": 4000,
                     "type": "string"
@@ -31956,6 +32137,26 @@
                         "billableSourceLineId": {
                           "format": "uuid",
                           "type": "string"
+                        },
+                        "customValues": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "maxLength": 255,
+                                "type": "string"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "format": "uuid"
+                          },
+                          "type": "object"
                         },
                         "description": {
                           "maxLength": 4000,
@@ -32359,6 +32560,9 @@
                     "format": "uuid",
                     "type": "string"
                   },
+                  "customValuesComplete": {
+                    "type": "boolean"
+                  },
                   "customerMessage": {
                     "maxLength": 4000,
                     "type": "string"
@@ -32392,6 +32596,26 @@
                         "billableSourceLineId": {
                           "format": "uuid",
                           "type": "string"
+                        },
+                        "customValues": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "maxLength": 255,
+                                "type": "string"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "format": "uuid"
+                          },
+                          "type": "object"
                         },
                         "description": {
                           "maxLength": 4000,
@@ -33171,6 +33395,337 @@
         ],
         "x-lan": "host",
         "x-stale": "n-a"
+      }
+    },
+    "/api/v1/custom-fields": {
+      "get": {
+        "description": "custom-fields-v1: {data: [{id, appliesTo (customer | vendor | item | line), name, kind (text | number | date | yes_no | choice), choices (pick-list, or null), lineForms (line fields: the forms that show it, null = every line form), sortOrder, isArchived, companyId, createdAt, updatedAt}]} by appliesTo, sortOrder and name; archived fields only with includeArchived=true. Values are sent and read as customValues, a map keyed by field id, on contacts, items and form lines (invoices, sales receipts, credit memos, bills, vendor credits, checks, expenses, journal entries): text (at most 255), number (a decimal string, at most 12 integer digits and 4 places; never money), date (YYYY-MM-DD), yes_no (true / false), choice (one of the choices). null or \"\" clears a value. At most 15 active fields per kind of record (409 CUSTOM_FIELD_LIMIT; archived fields don't count). An archived field or a removed choice keeps the values records already have; they may be sent back unchanged.",
+        "operationId": "get_api_v1_custom_fields",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "appliesTo",
+            "required": false,
+            "schema": {
+              "enum": [
+                "customer",
+                "vendor",
+                "item",
+                "line"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "includeArchived",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "List custom fields",
+        "tags": [
+          "custom-fields"
+        ],
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
+      },
+      "post": {
+        "description": "custom-fields-v1: response 201 {customField: {id, appliesTo (customer | vendor | item | line), name, kind (text | number | date | yes_no | choice), choices (pick-list, or null), lineForms (line fields: the forms that show it, null = every line form), sortOrder, isArchived, companyId, createdAt, updatedAt}}. A name already used for the same kind of record (case-insensitive) is 409 CUSTOM_FIELD_NAME_IN_USE; a 16th active field is 409 CUSTOM_FIELD_LIMIT. Needs Company Settings. Values are sent and read as customValues, a map keyed by field id, on contacts, items and form lines (invoices, sales receipts, credit memos, bills, vendor credits, checks, expenses, journal entries): text (at most 255), number (a decimal string, at most 12 integer digits and 4 places; never money), date (YYYY-MM-DD), yes_no (true / false), choice (one of the choices). null or \"\" clears a value. At most 15 active fields per kind of record (409 CUSTOM_FIELD_LIMIT; archived fields don't count). An archived field or a removed choice keeps the values records already have; they may be sent back unchanged.",
+        "operationId": "post_api_v1_custom_fields",
+        "parameters": [
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "appliesTo": {
+                    "enum": [
+                      "customer",
+                      "vendor",
+                      "item",
+                      "line"
+                    ],
+                    "type": "string"
+                  },
+                  "choices": {
+                    "items": {
+                      "maxLength": 60,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "maxItems": 50,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "kind": {
+                    "enum": [
+                      "text",
+                      "number",
+                      "date",
+                      "yes_no",
+                      "choice"
+                    ],
+                    "type": "string"
+                  },
+                  "lineForms": {
+                    "items": {
+                      "enum": [
+                        "invoice",
+                        "sales_receipt",
+                        "credit_memo",
+                        "bill",
+                        "vendor_credit",
+                        "check",
+                        "expense",
+                        "journal_entry"
+                      ],
+                      "type": "string"
+                    },
+                    "maxItems": 8,
+                    "type": "array"
+                  },
+                  "name": {
+                    "maxLength": 60,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "sortOrder": {
+                    "maximum": 1000,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "appliesTo",
+                  "name",
+                  "kind"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Create a custom field",
+        "tags": [
+          "custom-fields"
+        ],
+        "x-idempotency": true,
+        "x-lan": "workstation",
+        "x-stale": "create"
+      }
+    },
+    "/api/v1/custom-fields/{id}": {
+      "delete": {
+        "description": "custom-fields-v1: deletes a field no record has a value of; 409 CUSTOM_FIELD_IN_USE (details.contacts, items, lines) otherwise (archive it instead). A saved report naming a deleted field shows it as missing. Response {message}.",
+        "operationId": "delete_api_v1_custom_fields_by_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Delete a custom field",
+        "tags": [
+          "custom-fields"
+        ],
+        "x-lan": "workstation",
+        "x-stale": "stale(updatedAt)",
+        "x-stamp": "expectedUpdatedAt"
+      },
+      "get": {
+        "description": "custom-fields-v1: {customField: {id, appliesTo (customer | vendor | item | line), name, kind (text | number | date | yes_no | choice), choices (pick-list, or null), lineForms (line fields: the forms that show it, null = every line form), sortOrder, isArchived, companyId, createdAt, updatedAt}}; another company's is 404.",
+        "operationId": "get_api_v1_custom_fields_by_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Get a custom field",
+        "tags": [
+          "custom-fields"
+        ],
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
+      },
+      "put": {
+        "description": "custom-fields-v1: omitted fields keep their values; the kind and what the field applies to never change. isArchived: true archives it (its values stay on records); false brings it back (409 CUSTOM_FIELD_LIMIT when 15 are active). choices sent replaces the pick-list. Response {customField}. Errors as create; 404 for another company's. Values are sent and read as customValues, a map keyed by field id, on contacts, items and form lines (invoices, sales receipts, credit memos, bills, vendor credits, checks, expenses, journal entries): text (at most 255), number (a decimal string, at most 12 integer digits and 4 places; never money), date (YYYY-MM-DD), yes_no (true / false), choice (one of the choices). null or \"\" clears a value. At most 15 active fields per kind of record (409 CUSTOM_FIELD_LIMIT; archived fields don't count). An archived field or a removed choice keeps the values records already have; they may be sent back unchanged.",
+        "operationId": "put_api_v1_custom_fields_by_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "choices": {
+                    "items": {
+                      "maxLength": 60,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "maxItems": 50,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "isArchived": {
+                    "type": "boolean"
+                  },
+                  "lineForms": {
+                    "items": {
+                      "enum": [
+                        "invoice",
+                        "sales_receipt",
+                        "credit_memo",
+                        "bill",
+                        "vendor_credit",
+                        "check",
+                        "expense",
+                        "journal_entry"
+                      ],
+                      "type": "string"
+                    },
+                    "maxItems": 8,
+                    "type": "array"
+                  },
+                  "name": {
+                    "maxLength": 60,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "sortOrder": {
+                    "maximum": 1000,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Edit or archive a custom field",
+        "tags": [
+          "custom-fields"
+        ],
+        "x-idempotency": true,
+        "x-lan": "workstation",
+        "x-stale": "stale(updatedAt)",
+        "x-stamp": "expectedUpdatedAt"
       }
     },
     "/api/v1/customer-refunds": {
@@ -36302,6 +36857,9 @@
                                 "format": "uuid",
                                 "type": "string"
                               },
+                              "customValuesComplete": {
+                                "type": "boolean"
+                              },
                               "discountDate": {
                                 "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
                                 "type": "string"
@@ -36344,6 +36902,26 @@
                                           "type": "null"
                                         }
                                       ]
+                                    },
+                                    "customValues": {
+                                      "additionalProperties": {
+                                        "anyOf": [
+                                          {
+                                            "maxLength": 255,
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "boolean"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "propertyNames": {
+                                        "format": "uuid"
+                                      },
+                                      "type": "object"
                                     },
                                     "description": {
                                       "type": "string"
@@ -36480,6 +37058,9 @@
                                 "format": "uuid",
                                 "type": "string"
                               },
+                              "customValuesComplete": {
+                                "type": "boolean"
+                              },
                               "expenseAccountId": {
                                 "format": "uuid",
                                 "type": "string"
@@ -36502,6 +37083,26 @@
                                           "type": "null"
                                         }
                                       ]
+                                    },
+                                    "customValues": {
+                                      "additionalProperties": {
+                                        "anyOf": [
+                                          {
+                                            "maxLength": 255,
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "boolean"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "propertyNames": {
+                                        "format": "uuid"
+                                      },
+                                      "type": "object"
                                     },
                                     "description": {
                                       "type": "string"
@@ -36631,6 +37232,9 @@
                                 "format": "uuid",
                                 "type": "string"
                               },
+                              "customValuesComplete": {
+                                "type": "boolean"
+                              },
                               "expenseAccountId": {
                                 "format": "uuid",
                                 "type": "string"
@@ -36653,6 +37257,26 @@
                                           "type": "null"
                                         }
                                       ]
+                                    },
+                                    "customValues": {
+                                      "additionalProperties": {
+                                        "anyOf": [
+                                          {
+                                            "maxLength": 255,
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "boolean"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "propertyNames": {
+                                        "format": "uuid"
+                                      },
+                                      "type": "object"
                                     },
                                     "description": {
                                       "type": "string"
@@ -36791,6 +37415,9 @@
                                 "format": "uuid",
                                 "type": "string"
                               },
+                              "customValuesComplete": {
+                                "type": "boolean"
+                              },
                               "lines": {
                                 "items": {
                                   "additionalProperties": true,
@@ -36813,6 +37440,26 @@
                                           "type": "null"
                                         }
                                       ]
+                                    },
+                                    "customValues": {
+                                      "additionalProperties": {
+                                        "anyOf": [
+                                          {
+                                            "maxLength": 255,
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "boolean"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "propertyNames": {
+                                        "format": "uuid"
+                                      },
+                                      "type": "object"
                                     },
                                     "description": {
                                       "type": "string"
@@ -49469,6 +50116,9 @@
                     "format": "uuid",
                     "type": "string"
                   },
+                  "customValuesComplete": {
+                    "type": "boolean"
+                  },
                   "customerMessage": {
                     "maxLength": 4000,
                     "type": "string"
@@ -49508,6 +50158,26 @@
                         "billableSourceLineId": {
                           "format": "uuid",
                           "type": "string"
+                        },
+                        "customValues": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "maxLength": 255,
+                                "type": "string"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "format": "uuid"
+                          },
+                          "type": "object"
                         },
                         "description": {
                           "maxLength": 4000,
@@ -49717,6 +50387,9 @@
                     "format": "uuid",
                     "type": "string"
                   },
+                  "customValuesComplete": {
+                    "type": "boolean"
+                  },
                   "customerMessage": {
                     "maxLength": 4000,
                     "type": "string"
@@ -49760,6 +50433,26 @@
                         "billableSourceLineId": {
                           "format": "uuid",
                           "type": "string"
+                        },
+                        "customValues": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "maxLength": 255,
+                                "type": "string"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "format": "uuid"
+                          },
+                          "type": "object"
                         },
                         "description": {
                           "maxLength": 4000,
@@ -50161,6 +50854,9 @@
                     "format": "uuid",
                     "type": "string"
                   },
+                  "customValuesComplete": {
+                    "type": "boolean"
+                  },
                   "customerMessage": {
                     "maxLength": 4000,
                     "type": "string"
@@ -50200,6 +50896,26 @@
                         "billableSourceLineId": {
                           "format": "uuid",
                           "type": "string"
+                        },
+                        "customValues": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "maxLength": 255,
+                                "type": "string"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "format": "uuid"
+                          },
+                          "type": "object"
                         },
                         "description": {
                           "maxLength": 4000,
@@ -51416,6 +52132,26 @@
                       }
                     ]
                   },
+                  "customValues": {
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "maxLength": 255,
+                          "type": "string"
+                        },
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "propertyNames": {
+                      "format": "uuid"
+                    },
+                    "type": "object"
+                  },
                   "defaultPurchaseUnitId": {
                     "anyOf": [
                       {
@@ -51890,6 +52626,26 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "customValues": {
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "maxLength": 255,
+                          "type": "string"
+                        },
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "propertyNames": {
+                      "format": "uuid"
+                    },
+                    "type": "object"
                   },
                   "defaultPurchaseUnitId": {
                     "anyOf": [
@@ -84097,6 +84853,9 @@
                       }
                     ]
                   },
+                  "customValuesComplete": {
+                    "type": "boolean"
+                  },
                   "customerMessage": {
                     "maxLength": 4000,
                     "type": "string"
@@ -84134,6 +84893,26 @@
                         "billableSourceLineId": {
                           "format": "uuid",
                           "type": "string"
+                        },
+                        "customValues": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "maxLength": 255,
+                                "type": "string"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "format": "uuid"
+                          },
+                          "type": "object"
                         },
                         "description": {
                           "maxLength": 4000,
@@ -84340,6 +85119,9 @@
                       }
                     ]
                   },
+                  "customValuesComplete": {
+                    "type": "boolean"
+                  },
                   "customerMessage": {
                     "maxLength": 4000,
                     "type": "string"
@@ -84381,6 +85163,26 @@
                         "billableSourceLineId": {
                           "format": "uuid",
                           "type": "string"
+                        },
+                        "customValues": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "maxLength": 255,
+                                "type": "string"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "format": "uuid"
+                          },
+                          "type": "object"
                         },
                         "description": {
                           "maxLength": 4000,
@@ -84779,6 +85581,9 @@
                       }
                     ]
                   },
+                  "customValuesComplete": {
+                    "type": "boolean"
+                  },
                   "customerMessage": {
                     "maxLength": 4000,
                     "type": "string"
@@ -84816,6 +85621,26 @@
                         "billableSourceLineId": {
                           "format": "uuid",
                           "type": "string"
+                        },
+                        "customValues": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "maxLength": 255,
+                                "type": "string"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "format": "uuid"
+                          },
+                          "type": "object"
                         },
                         "description": {
                           "maxLength": 4000,
@@ -93901,6 +94726,9 @@
                     ],
                     "type": "string"
                   },
+                  "customValuesComplete": {
+                    "type": "boolean"
+                  },
                   "draftAttachmentId": {
                     "format": "uuid",
                     "type": "string"
@@ -93930,6 +94758,26 @@
                         "credit": {
                           "default": "0",
                           "type": "string"
+                        },
+                        "customValues": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "maxLength": 255,
+                                "type": "string"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "format": "uuid"
+                          },
+                          "type": "object"
                         },
                         "debit": {
                           "default": "0",
@@ -94061,6 +94909,9 @@
                     ],
                     "type": "string"
                   },
+                  "customValuesComplete": {
+                    "type": "boolean"
+                  },
                   "draftAttachmentId": {
                     "format": "uuid",
                     "type": "string"
@@ -94090,6 +94941,26 @@
                         "credit": {
                           "default": "0",
                           "type": "string"
+                        },
+                        "customValues": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "maxLength": 255,
+                                "type": "string"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "format": "uuid"
+                          },
+                          "type": "object"
                         },
                         "debit": {
                           "default": "0",
@@ -112364,6 +113235,9 @@
                         "format": "uuid",
                         "type": "string"
                       },
+                      "customValuesComplete": {
+                        "type": "boolean"
+                      },
                       "expenseAccountId": {
                         "format": "uuid",
                         "type": "string"
@@ -112386,6 +113260,26 @@
                                   "type": "null"
                                 }
                               ]
+                            },
+                            "customValues": {
+                              "additionalProperties": {
+                                "anyOf": [
+                                  {
+                                    "maxLength": 255,
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "boolean"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "propertyNames": {
+                                "format": "uuid"
+                              },
+                              "type": "object"
                             },
                             "description": {
                               "type": "string"
@@ -112512,6 +113406,9 @@
                         "description": "closing-date password (closing-password-v1); never stored or echoed",
                         "type": "string"
                       },
+                      "customValuesComplete": {
+                        "type": "boolean"
+                      },
                       "isAdjusting": {
                         "type": "boolean"
                       },
@@ -112537,6 +113434,26 @@
                             "credit": {
                               "default": "0",
                               "type": "string"
+                            },
+                            "customValues": {
+                              "additionalProperties": {
+                                "anyOf": [
+                                  {
+                                    "maxLength": 255,
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "boolean"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "propertyNames": {
+                                "format": "uuid"
+                              },
+                              "type": "object"
                             },
                             "debit": {
                               "default": "0",
@@ -113210,6 +114127,9 @@
                         "format": "uuid",
                         "type": "string"
                       },
+                      "customValuesComplete": {
+                        "type": "boolean"
+                      },
                       "expenseAccountId": {
                         "format": "uuid",
                         "type": "string"
@@ -113232,6 +114152,26 @@
                                   "type": "null"
                                 }
                               ]
+                            },
+                            "customValues": {
+                              "additionalProperties": {
+                                "anyOf": [
+                                  {
+                                    "maxLength": 255,
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "boolean"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "propertyNames": {
+                                "format": "uuid"
+                              },
+                              "type": "object"
                             },
                             "description": {
                               "type": "string"
@@ -113358,6 +114298,9 @@
                         "description": "closing-date password (closing-password-v1); never stored or echoed",
                         "type": "string"
                       },
+                      "customValuesComplete": {
+                        "type": "boolean"
+                      },
                       "isAdjusting": {
                         "type": "boolean"
                       },
@@ -113383,6 +114326,26 @@
                             "credit": {
                               "default": "0",
                               "type": "string"
+                            },
+                            "customValues": {
+                              "additionalProperties": {
+                                "anyOf": [
+                                  {
+                                    "maxLength": 255,
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "boolean"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "propertyNames": {
+                                "format": "uuid"
+                              },
+                              "type": "object"
                             },
                             "debit": {
                               "default": "0",
@@ -114594,6 +115557,9 @@
                     "format": "uuid",
                     "type": "string"
                   },
+                  "customValuesComplete": {
+                    "type": "boolean"
+                  },
                   "draftAttachmentId": {
                     "format": "uuid",
                     "type": "string"
@@ -114624,6 +115590,26 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "customValues": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "maxLength": 255,
+                                "type": "string"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "format": "uuid"
+                          },
+                          "type": "object"
                         },
                         "description": {
                           "type": "string"
@@ -114888,6 +115874,9 @@
                     "format": "uuid",
                     "type": "string"
                   },
+                  "customValuesComplete": {
+                    "type": "boolean"
+                  },
                   "draftAttachmentId": {
                     "format": "uuid",
                     "type": "string"
@@ -114918,6 +115907,26 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "customValues": {
+                          "additionalProperties": {
+                            "anyOf": [
+                              {
+                                "maxLength": 255,
+                                "type": "string"
+                              },
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "propertyNames": {
+                            "format": "uuid"
+                          },
+                          "type": "object"
                         },
                         "description": {
                           "type": "string"
