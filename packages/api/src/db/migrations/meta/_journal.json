@@ -2143,6 +2143,13 @@
       "when": 1796542300000,
       "tag": "0305_custom_fields",
       "breakpoints": true
+    },
+    {
+      "idx": 306,
+      "version": "7",
+      "when": 1796542360000,
+      "tag": "0306_form_layouts",
+      "breakpoints": true
     }
   ]
 }

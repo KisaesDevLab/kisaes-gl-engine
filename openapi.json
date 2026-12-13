@@ -27579,7 +27579,7 @@
     },
     "/api/v1/company/invoice-layouts": {
       "get": {
-        "description": "Response {data: [layout]}: the layouts the picker offers; archived ones only with ?includeArchived=true. A company without layouts gets its default one (\"Standard\", a copy of the template it printed with) on first read.",
+        "description": "Response {data: [layout]}: the layouts the picker offers; archived ones only with ?includeArchived=true. A company without layouts gets its default one (\"Standard\", a copy of the template it printed with) on first read. form-layouts-v2: ?formType= lists one form’s layouts (default invoice); a form without layouts gets its \"Standard\" default, a copy of the invoice default with no design.",
         "operationId": "get_api_v1_company_invoice_layouts",
         "parameters": [
           {
@@ -27590,6 +27590,21 @@
               "enum": [
                 "true",
                 "false"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "formType",
+            "required": false,
+            "schema": {
+              "description": "which form’s layouts (default invoice; form-layouts-v2)",
+              "enum": [
+                "invoice",
+                "sales_receipt",
+                "credit_memo",
+                "statement"
               ],
               "type": "string"
             }
@@ -27640,6 +27655,199 @@
                           "createdAt": {
                             "type": "string"
                           },
+                          "design": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "accentColor": {
+                                    "anyOf": [
+                                      {
+                                        "pattern": "^#[0-9a-fA-F]{6}$",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "columns": {
+                                    "description": "line columns in print order (statements: both tables’ columns in one list); money columns always print",
+                                    "items": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "customFieldId": {
+                                          "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
+                                          "format": "uuid",
+                                          "type": "string"
+                                        },
+                                        "key": {
+                                          "enum": [
+                                            "item",
+                                            "description",
+                                            "serviceDate",
+                                            "quantity",
+                                            "rate",
+                                            "amount",
+                                            "date",
+                                            "transaction",
+                                            "dueDate",
+                                            "openAmount",
+                                            "balance"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        "label": {
+                                          "anyOf": [
+                                            {
+                                              "maxLength": 200,
+                                              "type": "string"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ],
+                                          "description": "the printed name (at most 30 characters once trimmed); null, blank or absent is the standard name"
+                                        },
+                                        "shown": {
+                                          "description": "absent = shown",
+                                          "type": "boolean"
+                                        },
+                                        "widthTenthsMm": {
+                                          "anyOf": [
+                                            {
+                                              "maximum": 1905,
+                                              "minimum": 0,
+                                              "type": "integer"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ],
+                                          "description": "tenths of a millimetre; null or absent = the standard width. Description and Transaction take the rest and have none"
+                                        }
+                                      },
+                                      "type": "object"
+                                    },
+                                    "maxItems": 40,
+                                    "type": "array"
+                                  },
+                                  "font": {
+                                    "description": "IBM Plex Sans or IBM Plex Serif",
+                                    "enum": [
+                                      "sans",
+                                      "serif"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "headerFields": {
+                                    "description": "header details in print order; details left out print as on the standard form when required, else not",
+                                    "items": {
+                                      "additionalProperties": false,
+                                      "properties": {
+                                        "customFieldId": {
+                                          "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
+                                          "format": "uuid",
+                                          "type": "string"
+                                        },
+                                        "key": {
+                                          "enum": [
+                                            "number",
+                                            "date",
+                                            "dueDate",
+                                            "terms",
+                                            "poNumber",
+                                            "paymentMethod",
+                                            "reference",
+                                            "statementDate",
+                                            "previousBalance",
+                                            "amountDue"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        "label": {
+                                          "anyOf": [
+                                            {
+                                              "maxLength": 200,
+                                              "type": "string"
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ],
+                                          "description": "the printed name (at most 30 characters once trimmed); null, blank or absent is the standard name"
+                                        },
+                                        "shown": {
+                                          "description": "absent = shown",
+                                          "type": "boolean"
+                                        }
+                                      },
+                                      "type": "object"
+                                    },
+                                    "maxItems": 40,
+                                    "type": "array"
+                                  },
+                                  "logoPosition": {
+                                    "enum": [
+                                      "right",
+                                      "center",
+                                      "left",
+                                      "none"
+                                    ],
+                                    "type": "string"
+                                  },
+                                  "nudge": {
+                                    "additionalProperties": false,
+                                    "description": "moves the whole form (right and down are positive), at most 0.5 in each way, and never off the sheet",
+                                    "properties": {
+                                      "xTenthsMm": {
+                                        "maximum": 127,
+                                        "minimum": -127,
+                                        "type": "integer"
+                                      },
+                                      "yTenthsMm": {
+                                        "maximum": 127,
+                                        "minimum": -127,
+                                        "type": "integer"
+                                      }
+                                    },
+                                    "required": [
+                                      "xTenthsMm",
+                                      "yTenthsMm"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "showShipTo": {
+                                    "type": "boolean"
+                                  },
+                                  "title": {
+                                    "anyOf": [
+                                      {
+                                        "maxLength": 200,
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "the printed title (at most 40 characters once trimmed); null or blank = the form's standard title"
+                                  },
+                                  "version": {
+                                    "const": 1,
+                                    "type": "number"
+                                  }
+                                },
+                                "required": [
+                                  "version"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "the form design; null = the standard form (form-layouts-v2)"
+                          },
                           "footerOverrides": {
                             "additionalProperties": {
                               "type": [
@@ -27655,12 +27863,22 @@
                               "null"
                             ]
                           },
+                          "formType": {
+                            "description": "the kind of form it prints (form-layouts-v2)",
+                            "enum": [
+                              "invoice",
+                              "sales_receipt",
+                              "credit_memo",
+                              "statement"
+                            ],
+                            "type": "string"
+                          },
                           "id": {
                             "format": "uuid",
                             "type": "string"
                           },
                           "invoiceCount": {
-                            "description": "invoices (void ones too) that print with this layout",
+                            "description": "documents (void ones too) that print with this layout",
                             "type": "integer"
                           },
                           "isArchived": {
@@ -27728,6 +27946,8 @@
                           "footerText",
                           "footerOverrides",
                           "columns",
+                          "formType",
+                          "design",
                           "resolvedFooters",
                           "invoiceCount",
                           "createdAt",
@@ -27766,7 +27986,7 @@
         "x-lan": "workstation"
       },
       "post": {
-        "description": "Response 201 {layout}; never the default. Omitted options copy the default layout. 409 INVOICE_LAYOUT_NAME_IN_USE (names are unique in the company, any case).",
+        "description": "Response 201 {layout}; never the default. Omitted options copy the default layout of its form type. 409 INVOICE_LAYOUT_NAME_IN_USE (names are unique per company and form type, any case). 400 FORM_DESIGN_INVALID.",
         "operationId": "post_api_v1_company_invoice_layouts",
         "requestBody": {
           "content": {
@@ -27799,6 +28019,199 @@
                       }
                     },
                     "type": "object"
+                  },
+                  "design": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "accentColor": {
+                            "anyOf": [
+                              {
+                                "pattern": "^#[0-9a-fA-F]{6}$",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "columns": {
+                            "description": "line columns in print order (statements: both tables’ columns in one list); money columns always print",
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "customFieldId": {
+                                  "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                "key": {
+                                  "enum": [
+                                    "item",
+                                    "description",
+                                    "serviceDate",
+                                    "quantity",
+                                    "rate",
+                                    "amount",
+                                    "date",
+                                    "transaction",
+                                    "dueDate",
+                                    "openAmount",
+                                    "balance"
+                                  ],
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "anyOf": [
+                                    {
+                                      "maxLength": 200,
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "the printed name (at most 30 characters once trimmed); null, blank or absent is the standard name"
+                                },
+                                "shown": {
+                                  "description": "absent = shown",
+                                  "type": "boolean"
+                                },
+                                "widthTenthsMm": {
+                                  "anyOf": [
+                                    {
+                                      "maximum": 1905,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "tenths of a millimetre; null or absent = the standard width. Description and Transaction take the rest and have none"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "maxItems": 40,
+                            "type": "array"
+                          },
+                          "font": {
+                            "description": "IBM Plex Sans or IBM Plex Serif",
+                            "enum": [
+                              "sans",
+                              "serif"
+                            ],
+                            "type": "string"
+                          },
+                          "headerFields": {
+                            "description": "header details in print order; details left out print as on the standard form when required, else not",
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "customFieldId": {
+                                  "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                "key": {
+                                  "enum": [
+                                    "number",
+                                    "date",
+                                    "dueDate",
+                                    "terms",
+                                    "poNumber",
+                                    "paymentMethod",
+                                    "reference",
+                                    "statementDate",
+                                    "previousBalance",
+                                    "amountDue"
+                                  ],
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "anyOf": [
+                                    {
+                                      "maxLength": 200,
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "the printed name (at most 30 characters once trimmed); null, blank or absent is the standard name"
+                                },
+                                "shown": {
+                                  "description": "absent = shown",
+                                  "type": "boolean"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "maxItems": 40,
+                            "type": "array"
+                          },
+                          "logoPosition": {
+                            "enum": [
+                              "right",
+                              "center",
+                              "left",
+                              "none"
+                            ],
+                            "type": "string"
+                          },
+                          "nudge": {
+                            "additionalProperties": false,
+                            "description": "moves the whole form (right and down are positive), at most 0.5 in each way, and never off the sheet",
+                            "properties": {
+                              "xTenthsMm": {
+                                "maximum": 127,
+                                "minimum": -127,
+                                "type": "integer"
+                              },
+                              "yTenthsMm": {
+                                "maximum": 127,
+                                "minimum": -127,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "xTenthsMm",
+                              "yTenthsMm"
+                            ],
+                            "type": "object"
+                          },
+                          "showShipTo": {
+                            "type": "boolean"
+                          },
+                          "title": {
+                            "anyOf": [
+                              {
+                                "maxLength": 200,
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "the printed title (at most 40 characters once trimmed); null or blank = the form's standard title"
+                          },
+                          "version": {
+                            "const": 1,
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "version"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "the form design (version 1); null = the standard form. Sent, it replaces the stored design and sets the columns and show* options it decides; 400 FORM_DESIGN_INVALID {problems: [{path, code, message}]} when it can’t print on this form"
                   },
                   "footerOverrides": {
                     "additionalProperties": false,
@@ -27860,6 +28273,16 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "formType": {
+                    "description": "the kind of form it prints (default invoice); never changes",
+                    "enum": [
+                      "invoice",
+                      "sales_receipt",
+                      "credit_memo",
+                      "statement"
+                    ],
+                    "type": "string"
                   },
                   "logoUrl": {
                     "anyOf": [
@@ -27940,6 +28363,199 @@
                         "createdAt": {
                           "type": "string"
                         },
+                        "design": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "accentColor": {
+                                  "anyOf": [
+                                    {
+                                      "pattern": "^#[0-9a-fA-F]{6}$",
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "columns": {
+                                  "description": "line columns in print order (statements: both tables’ columns in one list); money columns always print",
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "customFieldId": {
+                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "key": {
+                                        "enum": [
+                                          "item",
+                                          "description",
+                                          "serviceDate",
+                                          "quantity",
+                                          "rate",
+                                          "amount",
+                                          "date",
+                                          "transaction",
+                                          "dueDate",
+                                          "openAmount",
+                                          "balance"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "label": {
+                                        "anyOf": [
+                                          {
+                                            "maxLength": 200,
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "the printed name (at most 30 characters once trimmed); null, blank or absent is the standard name"
+                                      },
+                                      "shown": {
+                                        "description": "absent = shown",
+                                        "type": "boolean"
+                                      },
+                                      "widthTenthsMm": {
+                                        "anyOf": [
+                                          {
+                                            "maximum": 1905,
+                                            "minimum": 0,
+                                            "type": "integer"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "tenths of a millimetre; null or absent = the standard width. Description and Transaction take the rest and have none"
+                                      }
+                                    },
+                                    "type": "object"
+                                  },
+                                  "maxItems": 40,
+                                  "type": "array"
+                                },
+                                "font": {
+                                  "description": "IBM Plex Sans or IBM Plex Serif",
+                                  "enum": [
+                                    "sans",
+                                    "serif"
+                                  ],
+                                  "type": "string"
+                                },
+                                "headerFields": {
+                                  "description": "header details in print order; details left out print as on the standard form when required, else not",
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "customFieldId": {
+                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "key": {
+                                        "enum": [
+                                          "number",
+                                          "date",
+                                          "dueDate",
+                                          "terms",
+                                          "poNumber",
+                                          "paymentMethod",
+                                          "reference",
+                                          "statementDate",
+                                          "previousBalance",
+                                          "amountDue"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "label": {
+                                        "anyOf": [
+                                          {
+                                            "maxLength": 200,
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "the printed name (at most 30 characters once trimmed); null, blank or absent is the standard name"
+                                      },
+                                      "shown": {
+                                        "description": "absent = shown",
+                                        "type": "boolean"
+                                      }
+                                    },
+                                    "type": "object"
+                                  },
+                                  "maxItems": 40,
+                                  "type": "array"
+                                },
+                                "logoPosition": {
+                                  "enum": [
+                                    "right",
+                                    "center",
+                                    "left",
+                                    "none"
+                                  ],
+                                  "type": "string"
+                                },
+                                "nudge": {
+                                  "additionalProperties": false,
+                                  "description": "moves the whole form (right and down are positive), at most 0.5 in each way, and never off the sheet",
+                                  "properties": {
+                                    "xTenthsMm": {
+                                      "maximum": 127,
+                                      "minimum": -127,
+                                      "type": "integer"
+                                    },
+                                    "yTenthsMm": {
+                                      "maximum": 127,
+                                      "minimum": -127,
+                                      "type": "integer"
+                                    }
+                                  },
+                                  "required": [
+                                    "xTenthsMm",
+                                    "yTenthsMm"
+                                  ],
+                                  "type": "object"
+                                },
+                                "showShipTo": {
+                                  "type": "boolean"
+                                },
+                                "title": {
+                                  "anyOf": [
+                                    {
+                                      "maxLength": 200,
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "the printed title (at most 40 characters once trimmed); null or blank = the form's standard title"
+                                },
+                                "version": {
+                                  "const": 1,
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "version"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "the form design; null = the standard form (form-layouts-v2)"
+                        },
                         "footerOverrides": {
                           "additionalProperties": {
                             "type": [
@@ -27955,12 +28571,22 @@
                             "null"
                           ]
                         },
+                        "formType": {
+                          "description": "the kind of form it prints (form-layouts-v2)",
+                          "enum": [
+                            "invoice",
+                            "sales_receipt",
+                            "credit_memo",
+                            "statement"
+                          ],
+                          "type": "string"
+                        },
                         "id": {
                           "format": "uuid",
                           "type": "string"
                         },
                         "invoiceCount": {
-                          "description": "invoices (void ones too) that print with this layout",
+                          "description": "documents (void ones too) that print with this layout",
                           "type": "integer"
                         },
                         "isArchived": {
@@ -28028,6 +28654,8 @@
                         "footerText",
                         "footerOverrides",
                         "columns",
+                        "formType",
+                        "design",
                         "resolvedFooters",
                         "invoiceCount",
                         "createdAt",
@@ -28159,6 +28787,199 @@
                         "createdAt": {
                           "type": "string"
                         },
+                        "design": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "accentColor": {
+                                  "anyOf": [
+                                    {
+                                      "pattern": "^#[0-9a-fA-F]{6}$",
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "columns": {
+                                  "description": "line columns in print order (statements: both tables’ columns in one list); money columns always print",
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "customFieldId": {
+                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "key": {
+                                        "enum": [
+                                          "item",
+                                          "description",
+                                          "serviceDate",
+                                          "quantity",
+                                          "rate",
+                                          "amount",
+                                          "date",
+                                          "transaction",
+                                          "dueDate",
+                                          "openAmount",
+                                          "balance"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "label": {
+                                        "anyOf": [
+                                          {
+                                            "maxLength": 200,
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "the printed name (at most 30 characters once trimmed); null, blank or absent is the standard name"
+                                      },
+                                      "shown": {
+                                        "description": "absent = shown",
+                                        "type": "boolean"
+                                      },
+                                      "widthTenthsMm": {
+                                        "anyOf": [
+                                          {
+                                            "maximum": 1905,
+                                            "minimum": 0,
+                                            "type": "integer"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "tenths of a millimetre; null or absent = the standard width. Description and Transaction take the rest and have none"
+                                      }
+                                    },
+                                    "type": "object"
+                                  },
+                                  "maxItems": 40,
+                                  "type": "array"
+                                },
+                                "font": {
+                                  "description": "IBM Plex Sans or IBM Plex Serif",
+                                  "enum": [
+                                    "sans",
+                                    "serif"
+                                  ],
+                                  "type": "string"
+                                },
+                                "headerFields": {
+                                  "description": "header details in print order; details left out print as on the standard form when required, else not",
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "customFieldId": {
+                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "key": {
+                                        "enum": [
+                                          "number",
+                                          "date",
+                                          "dueDate",
+                                          "terms",
+                                          "poNumber",
+                                          "paymentMethod",
+                                          "reference",
+                                          "statementDate",
+                                          "previousBalance",
+                                          "amountDue"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "label": {
+                                        "anyOf": [
+                                          {
+                                            "maxLength": 200,
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "the printed name (at most 30 characters once trimmed); null, blank or absent is the standard name"
+                                      },
+                                      "shown": {
+                                        "description": "absent = shown",
+                                        "type": "boolean"
+                                      }
+                                    },
+                                    "type": "object"
+                                  },
+                                  "maxItems": 40,
+                                  "type": "array"
+                                },
+                                "logoPosition": {
+                                  "enum": [
+                                    "right",
+                                    "center",
+                                    "left",
+                                    "none"
+                                  ],
+                                  "type": "string"
+                                },
+                                "nudge": {
+                                  "additionalProperties": false,
+                                  "description": "moves the whole form (right and down are positive), at most 0.5 in each way, and never off the sheet",
+                                  "properties": {
+                                    "xTenthsMm": {
+                                      "maximum": 127,
+                                      "minimum": -127,
+                                      "type": "integer"
+                                    },
+                                    "yTenthsMm": {
+                                      "maximum": 127,
+                                      "minimum": -127,
+                                      "type": "integer"
+                                    }
+                                  },
+                                  "required": [
+                                    "xTenthsMm",
+                                    "yTenthsMm"
+                                  ],
+                                  "type": "object"
+                                },
+                                "showShipTo": {
+                                  "type": "boolean"
+                                },
+                                "title": {
+                                  "anyOf": [
+                                    {
+                                      "maxLength": 200,
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "the printed title (at most 40 characters once trimmed); null or blank = the form's standard title"
+                                },
+                                "version": {
+                                  "const": 1,
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "version"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "the form design; null = the standard form (form-layouts-v2)"
+                        },
                         "footerOverrides": {
                           "additionalProperties": {
                             "type": [
@@ -28174,12 +28995,22 @@
                             "null"
                           ]
                         },
+                        "formType": {
+                          "description": "the kind of form it prints (form-layouts-v2)",
+                          "enum": [
+                            "invoice",
+                            "sales_receipt",
+                            "credit_memo",
+                            "statement"
+                          ],
+                          "type": "string"
+                        },
                         "id": {
                           "format": "uuid",
                           "type": "string"
                         },
                         "invoiceCount": {
-                          "description": "invoices (void ones too) that print with this layout",
+                          "description": "documents (void ones too) that print with this layout",
                           "type": "integer"
                         },
                         "isArchived": {
@@ -28247,6 +29078,8 @@
                         "footerText",
                         "footerOverrides",
                         "columns",
+                        "formType",
+                        "design",
                         "resolvedFooters",
                         "invoiceCount",
                         "createdAt",
@@ -28327,6 +29160,199 @@
                       }
                     },
                     "type": "object"
+                  },
+                  "design": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "accentColor": {
+                            "anyOf": [
+                              {
+                                "pattern": "^#[0-9a-fA-F]{6}$",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "columns": {
+                            "description": "line columns in print order (statements: both tables’ columns in one list); money columns always print",
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "customFieldId": {
+                                  "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                "key": {
+                                  "enum": [
+                                    "item",
+                                    "description",
+                                    "serviceDate",
+                                    "quantity",
+                                    "rate",
+                                    "amount",
+                                    "date",
+                                    "transaction",
+                                    "dueDate",
+                                    "openAmount",
+                                    "balance"
+                                  ],
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "anyOf": [
+                                    {
+                                      "maxLength": 200,
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "the printed name (at most 30 characters once trimmed); null, blank or absent is the standard name"
+                                },
+                                "shown": {
+                                  "description": "absent = shown",
+                                  "type": "boolean"
+                                },
+                                "widthTenthsMm": {
+                                  "anyOf": [
+                                    {
+                                      "maximum": 1905,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "tenths of a millimetre; null or absent = the standard width. Description and Transaction take the rest and have none"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "maxItems": 40,
+                            "type": "array"
+                          },
+                          "font": {
+                            "description": "IBM Plex Sans or IBM Plex Serif",
+                            "enum": [
+                              "sans",
+                              "serif"
+                            ],
+                            "type": "string"
+                          },
+                          "headerFields": {
+                            "description": "header details in print order; details left out print as on the standard form when required, else not",
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "customFieldId": {
+                                  "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                "key": {
+                                  "enum": [
+                                    "number",
+                                    "date",
+                                    "dueDate",
+                                    "terms",
+                                    "poNumber",
+                                    "paymentMethod",
+                                    "reference",
+                                    "statementDate",
+                                    "previousBalance",
+                                    "amountDue"
+                                  ],
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "anyOf": [
+                                    {
+                                      "maxLength": 200,
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "the printed name (at most 30 characters once trimmed); null, blank or absent is the standard name"
+                                },
+                                "shown": {
+                                  "description": "absent = shown",
+                                  "type": "boolean"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "maxItems": 40,
+                            "type": "array"
+                          },
+                          "logoPosition": {
+                            "enum": [
+                              "right",
+                              "center",
+                              "left",
+                              "none"
+                            ],
+                            "type": "string"
+                          },
+                          "nudge": {
+                            "additionalProperties": false,
+                            "description": "moves the whole form (right and down are positive), at most 0.5 in each way, and never off the sheet",
+                            "properties": {
+                              "xTenthsMm": {
+                                "maximum": 127,
+                                "minimum": -127,
+                                "type": "integer"
+                              },
+                              "yTenthsMm": {
+                                "maximum": 127,
+                                "minimum": -127,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "xTenthsMm",
+                              "yTenthsMm"
+                            ],
+                            "type": "object"
+                          },
+                          "showShipTo": {
+                            "type": "boolean"
+                          },
+                          "title": {
+                            "anyOf": [
+                              {
+                                "maxLength": 200,
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "the printed title (at most 40 characters once trimmed); null or blank = the form's standard title"
+                          },
+                          "version": {
+                            "const": 1,
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "version"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "the form design (version 1); null = the standard form. Sent, it replaces the stored design and sets the columns and show* options it decides; 400 FORM_DESIGN_INVALID {problems: [{path, code, message}]} when it can’t print on this form"
                   },
                   "expectedUpdatedAt": {
                     "description": "the layout updatedAt as last read; a mismatch is 409 STALE (details.updatedAt) and nothing changes",
@@ -28474,6 +29500,199 @@
                         "createdAt": {
                           "type": "string"
                         },
+                        "design": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "accentColor": {
+                                  "anyOf": [
+                                    {
+                                      "pattern": "^#[0-9a-fA-F]{6}$",
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "columns": {
+                                  "description": "line columns in print order (statements: both tables’ columns in one list); money columns always print",
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "customFieldId": {
+                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "key": {
+                                        "enum": [
+                                          "item",
+                                          "description",
+                                          "serviceDate",
+                                          "quantity",
+                                          "rate",
+                                          "amount",
+                                          "date",
+                                          "transaction",
+                                          "dueDate",
+                                          "openAmount",
+                                          "balance"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "label": {
+                                        "anyOf": [
+                                          {
+                                            "maxLength": 200,
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "the printed name (at most 30 characters once trimmed); null, blank or absent is the standard name"
+                                      },
+                                      "shown": {
+                                        "description": "absent = shown",
+                                        "type": "boolean"
+                                      },
+                                      "widthTenthsMm": {
+                                        "anyOf": [
+                                          {
+                                            "maximum": 1905,
+                                            "minimum": 0,
+                                            "type": "integer"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "tenths of a millimetre; null or absent = the standard width. Description and Transaction take the rest and have none"
+                                      }
+                                    },
+                                    "type": "object"
+                                  },
+                                  "maxItems": 40,
+                                  "type": "array"
+                                },
+                                "font": {
+                                  "description": "IBM Plex Sans or IBM Plex Serif",
+                                  "enum": [
+                                    "sans",
+                                    "serif"
+                                  ],
+                                  "type": "string"
+                                },
+                                "headerFields": {
+                                  "description": "header details in print order; details left out print as on the standard form when required, else not",
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "customFieldId": {
+                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "key": {
+                                        "enum": [
+                                          "number",
+                                          "date",
+                                          "dueDate",
+                                          "terms",
+                                          "poNumber",
+                                          "paymentMethod",
+                                          "reference",
+                                          "statementDate",
+                                          "previousBalance",
+                                          "amountDue"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "label": {
+                                        "anyOf": [
+                                          {
+                                            "maxLength": 200,
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "the printed name (at most 30 characters once trimmed); null, blank or absent is the standard name"
+                                      },
+                                      "shown": {
+                                        "description": "absent = shown",
+                                        "type": "boolean"
+                                      }
+                                    },
+                                    "type": "object"
+                                  },
+                                  "maxItems": 40,
+                                  "type": "array"
+                                },
+                                "logoPosition": {
+                                  "enum": [
+                                    "right",
+                                    "center",
+                                    "left",
+                                    "none"
+                                  ],
+                                  "type": "string"
+                                },
+                                "nudge": {
+                                  "additionalProperties": false,
+                                  "description": "moves the whole form (right and down are positive), at most 0.5 in each way, and never off the sheet",
+                                  "properties": {
+                                    "xTenthsMm": {
+                                      "maximum": 127,
+                                      "minimum": -127,
+                                      "type": "integer"
+                                    },
+                                    "yTenthsMm": {
+                                      "maximum": 127,
+                                      "minimum": -127,
+                                      "type": "integer"
+                                    }
+                                  },
+                                  "required": [
+                                    "xTenthsMm",
+                                    "yTenthsMm"
+                                  ],
+                                  "type": "object"
+                                },
+                                "showShipTo": {
+                                  "type": "boolean"
+                                },
+                                "title": {
+                                  "anyOf": [
+                                    {
+                                      "maxLength": 200,
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "the printed title (at most 40 characters once trimmed); null or blank = the form's standard title"
+                                },
+                                "version": {
+                                  "const": 1,
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "version"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "the form design; null = the standard form (form-layouts-v2)"
+                        },
                         "footerOverrides": {
                           "additionalProperties": {
                             "type": [
@@ -28489,12 +29708,22 @@
                             "null"
                           ]
                         },
+                        "formType": {
+                          "description": "the kind of form it prints (form-layouts-v2)",
+                          "enum": [
+                            "invoice",
+                            "sales_receipt",
+                            "credit_memo",
+                            "statement"
+                          ],
+                          "type": "string"
+                        },
                         "id": {
                           "format": "uuid",
                           "type": "string"
                         },
                         "invoiceCount": {
-                          "description": "invoices (void ones too) that print with this layout",
+                          "description": "documents (void ones too) that print with this layout",
                           "type": "integer"
                         },
                         "isArchived": {
@@ -28562,6 +29791,8 @@
                         "footerText",
                         "footerOverrides",
                         "columns",
+                        "formType",
+                        "design",
                         "resolvedFooters",
                         "invoiceCount",
                         "createdAt",
@@ -28601,7 +29832,7 @@
     },
     "/api/v1/company/invoice-layouts/{id}/default": {
       "post": {
-        "description": "Response {layout}. Invoices without their own layout print with it; GET/PUT /company/invoice-template read and write it. 409 INVOICE_LAYOUT_ARCHIVED (unarchive it first). 404 INVOICE_LAYOUT_NOT_FOUND (not a layout of this company).",
+        "description": "Response {layout}. The default of its form type (form-layouts-v2): documents of that form without their own layout print with it; GET/PUT /company/invoice-template read and write it. 409 INVOICE_LAYOUT_ARCHIVED (unarchive it first). 404 INVOICE_LAYOUT_NOT_FOUND (not a layout of this company).",
         "operationId": "post_api_v1_company_invoice_layouts_by_id_default",
         "parameters": [
           {
@@ -28658,6 +29889,199 @@
                         "createdAt": {
                           "type": "string"
                         },
+                        "design": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "accentColor": {
+                                  "anyOf": [
+                                    {
+                                      "pattern": "^#[0-9a-fA-F]{6}$",
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "columns": {
+                                  "description": "line columns in print order (statements: both tables’ columns in one list); money columns always print",
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "customFieldId": {
+                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "key": {
+                                        "enum": [
+                                          "item",
+                                          "description",
+                                          "serviceDate",
+                                          "quantity",
+                                          "rate",
+                                          "amount",
+                                          "date",
+                                          "transaction",
+                                          "dueDate",
+                                          "openAmount",
+                                          "balance"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "label": {
+                                        "anyOf": [
+                                          {
+                                            "maxLength": 200,
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "the printed name (at most 30 characters once trimmed); null, blank or absent is the standard name"
+                                      },
+                                      "shown": {
+                                        "description": "absent = shown",
+                                        "type": "boolean"
+                                      },
+                                      "widthTenthsMm": {
+                                        "anyOf": [
+                                          {
+                                            "maximum": 1905,
+                                            "minimum": 0,
+                                            "type": "integer"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "tenths of a millimetre; null or absent = the standard width. Description and Transaction take the rest and have none"
+                                      }
+                                    },
+                                    "type": "object"
+                                  },
+                                  "maxItems": 40,
+                                  "type": "array"
+                                },
+                                "font": {
+                                  "description": "IBM Plex Sans or IBM Plex Serif",
+                                  "enum": [
+                                    "sans",
+                                    "serif"
+                                  ],
+                                  "type": "string"
+                                },
+                                "headerFields": {
+                                  "description": "header details in print order; details left out print as on the standard form when required, else not",
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "customFieldId": {
+                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "key": {
+                                        "enum": [
+                                          "number",
+                                          "date",
+                                          "dueDate",
+                                          "terms",
+                                          "poNumber",
+                                          "paymentMethod",
+                                          "reference",
+                                          "statementDate",
+                                          "previousBalance",
+                                          "amountDue"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      "label": {
+                                        "anyOf": [
+                                          {
+                                            "maxLength": 200,
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "the printed name (at most 30 characters once trimmed); null, blank or absent is the standard name"
+                                      },
+                                      "shown": {
+                                        "description": "absent = shown",
+                                        "type": "boolean"
+                                      }
+                                    },
+                                    "type": "object"
+                                  },
+                                  "maxItems": 40,
+                                  "type": "array"
+                                },
+                                "logoPosition": {
+                                  "enum": [
+                                    "right",
+                                    "center",
+                                    "left",
+                                    "none"
+                                  ],
+                                  "type": "string"
+                                },
+                                "nudge": {
+                                  "additionalProperties": false,
+                                  "description": "moves the whole form (right and down are positive), at most 0.5 in each way, and never off the sheet",
+                                  "properties": {
+                                    "xTenthsMm": {
+                                      "maximum": 127,
+                                      "minimum": -127,
+                                      "type": "integer"
+                                    },
+                                    "yTenthsMm": {
+                                      "maximum": 127,
+                                      "minimum": -127,
+                                      "type": "integer"
+                                    }
+                                  },
+                                  "required": [
+                                    "xTenthsMm",
+                                    "yTenthsMm"
+                                  ],
+                                  "type": "object"
+                                },
+                                "showShipTo": {
+                                  "type": "boolean"
+                                },
+                                "title": {
+                                  "anyOf": [
+                                    {
+                                      "maxLength": 200,
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "the printed title (at most 40 characters once trimmed); null or blank = the form's standard title"
+                                },
+                                "version": {
+                                  "const": 1,
+                                  "type": "number"
+                                }
+                              },
+                              "required": [
+                                "version"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "the form design; null = the standard form (form-layouts-v2)"
+                        },
                         "footerOverrides": {
                           "additionalProperties": {
                             "type": [
@@ -28673,12 +30097,22 @@
                             "null"
                           ]
                         },
+                        "formType": {
+                          "description": "the kind of form it prints (form-layouts-v2)",
+                          "enum": [
+                            "invoice",
+                            "sales_receipt",
+                            "credit_memo",
+                            "statement"
+                          ],
+                          "type": "string"
+                        },
                         "id": {
                           "format": "uuid",
                           "type": "string"
                         },
                         "invoiceCount": {
-                          "description": "invoices (void ones too) that print with this layout",
+                          "description": "documents (void ones too) that print with this layout",
                           "type": "integer"
                         },
                         "isArchived": {
@@ -28746,6 +30180,8 @@
                         "footerText",
                         "footerOverrides",
                         "columns",
+                        "formType",
+                        "design",
                         "resolvedFooters",
                         "invoiceCount",
                         "createdAt",
@@ -33881,7 +35317,7 @@
     },
     "/api/v1/customer-statement-runs": {
       "post": {
-        "description": "Response 201 {runId, statements: [{statementId, contactId, number, amountDue}]}. One snapshot per client (1 to 500 clients; more is 400 TOO_MANY_CONTACTS), numbered from the company's statement counter, in one database transaction. The snapshot is display data only (no ids): GET /customer-statements/:id returns it for print, PDF, email and later Outbox sends. No GL effect, no closing-date check. Idempotency-Key: the run is the stored entity; a replay rebuilds the response from it.",
+        "description": "Response 201 {runId, statements: [{statementId, contactId, number, amountDue, layoutId}]}. One snapshot per client (1 to 500 clients; more is 400 TOO_MANY_CONTACTS), numbered from the company's statement counter, in one database transaction. The snapshot is display data only (no ids): GET /customer-statements/:id returns it for print, PDF, email and later Outbox sends. No GL effect, no closing-date check. Idempotency-Key: the run is the stored entity; a replay rebuilds the response from it.",
         "operationId": "post_api_v1_customer_statement_runs",
         "parameters": [
           {
@@ -33920,6 +35356,18 @@
                       "transaction"
                     ],
                     "type": "string"
+                  },
+                  "layoutId": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "a statement layout of the company (form-layouts-v2); null or absent = the statement default. 400 INVOICE_LAYOUT_NOT_FOUND, INVOICE_LAYOUT_WRONG_FORM, INVOICE_LAYOUT_ARCHIVED"
                   },
                   "start": {
                     "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
@@ -33962,7 +35410,7 @@
     },
     "/api/v1/customer-statements": {
       "get": {
-        "description": "Response {data: [{id, runId, contactId, number, asOf, amountDue, createdAt, lastSentAt}]}, newest first; contactId filters one client.",
+        "description": "Response {data: [{id, runId, contactId, number, asOf, amountDue, layoutId, createdAt, lastSentAt}]}, newest first; contactId filters one client.",
         "operationId": "get_api_v1_customer_statements",
         "parameters": [
           {
@@ -33999,7 +35447,7 @@
     },
     "/api/v1/customer-statements/{id}": {
       "get": {
-        "description": "Response {statement: CustomerStatementRecord}. Another company's statement is 404. CustomerStatementRecord: {id, runId, contactId, number, asOf, amountDue, createdAt, snapshot: {number, contact: {name, address, email?}, asOf, format, start?, openingBalance?, lines: [{date, txnType, number, description, dueDate?, amount, open?, balance}], aging, amountDue, difference}, sendHistory: [{id, method, recipients, sentAt, userId}]}.",
+        "description": "Response {statement: CustomerStatementRecord}. Another company's statement is 404. CustomerStatementRecord: {id, runId, contactId, number, asOf, amountDue, layoutId (the run’s statement layout; null = the statement default), createdAt, snapshot: {number, contact: {name, address, email?}, asOf, format, start?, openingBalance?, lines: [{date, txnType, number, description, dueDate?, amount, open?, balance}], aging, amountDue, difference}, sendHistory: [{id, method, recipients, sentAt, userId}]}.",
         "operationId": "get_api_v1_customer_statements_by_id",
         "parameters": [
           {
@@ -34253,7 +35701,7 @@
     },
     "/api/v1/customer-statements/{id}/sent": {
       "post": {
-        "description": "Response {statement: CustomerStatementRecord}. Adds a send event (printing counts as sent). Recipients are stored, never logged. CustomerStatementRecord: {id, runId, contactId, number, asOf, amountDue, createdAt, snapshot: {number, contact: {name, address, email?}, asOf, format, start?, openingBalance?, lines: [{date, txnType, number, description, dueDate?, amount, open?, balance}], aging, amountDue, difference}, sendHistory: [{id, method, recipients, sentAt, userId}]}.",
+        "description": "Response {statement: CustomerStatementRecord}. Adds a send event (printing counts as sent). Recipients are stored, never logged. CustomerStatementRecord: {id, runId, contactId, number, asOf, amountDue, layoutId (the run’s statement layout; null = the statement default), createdAt, snapshot: {number, contact: {name, address, email?}, asOf, format, start?, openingBalance?, lines: [{date, txnType, number, description, dueDate?, amount, open?, balance}], aging, amountDue, difference}, sendHistory: [{id, method, recipients, sentAt, userId}]}.",
         "operationId": "post_api_v1_customer_statements_by_id_sent",
         "parameters": [
           {

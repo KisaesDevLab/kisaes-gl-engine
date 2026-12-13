@@ -348,8 +348,9 @@ describe('edits from a client that sends no values (owner 2026-12-12: keep, neve
     const notes = await audits(id);
     expect(notes).toHaveLength(1);
     expect(JSON.parse(notes[0]!)).toEqual({ transactionId: id, droppedValues: 2, reason: 'lines_sent_without_custom_values' });
-    // No values or amounts in the note.
-    for (const secret of ['U-12', 'Oak', '40', '45']) expect(notes[0]).not.toContain(secret);
+    // No values or amounts in the note (the transaction id is left out: a uuid can contain any digits).
+    const withoutId = notes[0]!.replace(id, '');
+    for (const secret of ['U-12', 'Oak', '40', '45']) expect(withoutId).not.toContain(secret);
   });
 
   it('keeps customer and item values when a save leaves them out', async () => {

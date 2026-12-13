@@ -321,7 +321,9 @@
     "company_id",
     "footer_overrides",
     "line_columns",
-    "is_archived"
+    "is_archived",
+    "form_type",
+    "design"
   ],
   "permission_templates": [
     "id",
