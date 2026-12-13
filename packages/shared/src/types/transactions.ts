@@ -237,6 +237,10 @@ export interface JournalLineInput {
   // by the ledger core, round4(quantity x factor); callers never send it.
   unitId?: string | null;
   baseQuantity?: string | null;
+  // Custom line fields (custom-fields-v1): the line's value map keyed by field
+  // id. undefined = not sent; persisted on journal_lines.custom_values after
+  // the ledger checks it against the company's line fields.
+  customValues?: Record<string, string | boolean | null> | null;
 }
 
 export interface CreateJournalEntryInput {
@@ -252,6 +256,8 @@ export interface CreateJournalEntryInput {
   /** Post an automatic reversing entry on this date, after txnDate (U-61). */
   reverseOn?: string | null;
   lines: JournalLineInput[];
+  /** PUT only (custom-fields-v1): the lines sent carry every custom value the document keeps. */
+  customValuesComplete?: boolean;
 }
 
 export interface ExpenseLineItem {
@@ -268,6 +274,8 @@ export interface ExpenseLineItem {
   unitId?: string | null;
   quantity?: string | null;
   unitPrice?: string | null;
+  /** Custom line fields (custom-fields-v1). */
+  customValues?: Record<string, string | boolean | null> | null;
 }
 
 export interface CreateExpenseInput {
@@ -283,6 +291,8 @@ export interface CreateExpenseInput {
   lines?: ExpenseLineItem[];
   memo?: string;
   tags?: string[];
+  /** PUT only (custom-fields-v1): the lines sent carry every custom value the document keeps. */
+  customValuesComplete?: boolean;
 }
 
 export interface CreateTransferInput {
@@ -405,6 +415,8 @@ export interface CreateInvoiceInput {
     markupPercent?: string;
     /** The line's sales tax code (U-147). */
     taxCodeId?: string | null;
+    /** Custom line fields (custom-fields-v1): the line's value map keyed by field id. */
+    customValues?: Record<string, string | boolean | null> | null;
   }>;
   /** The document's sales tax item or group (U-147); null = none; omitted = the client's, else the company's default. */
   salesTaxId?: string | null;
@@ -434,6 +446,8 @@ export interface CreateInvoiceInput {
   releaseBillableSourceLineIds?: string[];
   /** PUT only (invoice-pricing-lines-v1): the lines sent are every line the invoice keeps. */
   pricingLinesComplete?: boolean;
+  /** PUT only (custom-fields-v1): the lines sent carry every custom value the document keeps. */
+  customValuesComplete?: boolean;
 }
 
 export interface RecordPaymentInput {

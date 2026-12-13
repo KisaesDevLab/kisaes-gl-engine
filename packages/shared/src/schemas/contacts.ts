@@ -3,6 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import { z } from 'zod';
+import { customValuesSchema } from './custom-fields.js';
 import { currencyAmountIssue } from '../utils/currency-amount.js';
 import { sortBySchema, sortDirSchema } from './list-view.js';
 
@@ -46,6 +47,9 @@ export const createContactSchema = z.object({
   defaultExpenseAccountId: z.string().uuid().nullish(),
   // The client's price level (U-40, price-levels-v1); null clears it.
   priceLevelId: z.string().uuid().nullish(),
+  // Custom fields (custom-fields-v1): values keyed by field id; a key sent
+  // sets or (null / "") clears that value, keys left out keep theirs.
+  customValues: customValuesSchema.optional(),
   // Suggested markup on the client's billable costs (U-128, billable-costs-v1),
   // a percent ("10" = 10 %), 0 to 1000, at most 4 places; null clears it.
   defaultMarkupPercent: markupPercentSchema.nullish(),
@@ -98,6 +102,9 @@ export const updateContactSchema = z.object({
   defaultExpenseAccountId: z.string().uuid().nullish(),
   // The client's price level (U-40, price-levels-v1); null clears it.
   priceLevelId: z.string().uuid().nullish(),
+  // Custom fields (custom-fields-v1): values keyed by field id; a key sent
+  // sets or (null / "") clears that value, keys left out keep theirs.
+  customValues: customValuesSchema.optional(),
   // Suggested markup on the client's billable costs (U-128, billable-costs-v1),
   // a percent ("10" = 10 %), 0 to 1000, at most 4 places; null clears it.
   defaultMarkupPercent: markupPercentSchema.nullish(),

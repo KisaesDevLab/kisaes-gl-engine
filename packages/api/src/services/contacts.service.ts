@@ -9,6 +9,7 @@ import { db } from '../db/index.js';
 import { contacts, accounts } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import * as invoiceTemplates from './invoice-template.service.js';
+import * as customFieldsSvc from './custom-fields.service.js';
 import * as priceLevels from './price-levels.service.js';
 import * as salesTaxSvc from './sales-tax.service.js';
 import { auditLog } from '../middleware/audit.js';
@@ -178,9 +179,13 @@ export async function create(tenantId: string, input: CreateContactInput, userId
     await invoiceTemplates.assertInvoiceLayout(tx, tenantId, input.defaultInvoiceLayoutId, companyId);
     // Sales tax defaults (U-147): an active item/group and code of the company.
     await salesTaxSvc.assertTaxRefs(tx, tenantId, companyId ?? null, { defaultSalesTaxId: input.defaultSalesTaxId, taxCodeId: input.taxCodeId });
+    // Custom fields (custom-fields-v1): customer fields on customers, vendor fields on vendors.
+    const customValues = await customFieldsSvc.recordValues(tx, tenantId, companyId,
+      { kind: 'contact', contactType: input.contactType }, input.customValues, null);
     const [contact] = await tx.insert(contacts).values({
       tenantId,
       ...normalized,
+      customValues: customValues ?? null,
     }).returning();
 
     if (!contact) {
@@ -220,8 +225,12 @@ export async function update(tenantId: string, id: string, input: UpdateContactI
     defaultSalesTaxId: input.defaultSalesTaxId && input.defaultSalesTaxId !== existing.defaultSalesTaxId ? input.defaultSalesTaxId : null,
     taxCodeId: input.taxCodeId && input.taxCodeId !== existing.taxCodeId ? input.taxCodeId : null,
   });
+  // Custom fields (custom-fields-v1): keys sent set or clear, the rest are kept.
+  const customValues = await customFieldsSvc.recordValues(db, tenantId, companyId ?? existing.companyId,
+    { kind: 'contact', contactType: input.contactType ?? existing.contactType }, input.customValues, existing.customValues);
   const normalized = {
     ...input,
+    customValues,
     email: input.email === '' ? null : input.email,
     updatedAt: new Date(),
   };

@@ -230,6 +230,7 @@ export function buildCheckLines(input: CheckBody) {
       tagId: l.tagId,
       contactId: l.contactId ?? null,
       isBillable: l.isBillable === true,
+      customValues: l.customValues, // custom-fields-v1
       // An inventory item bought on the check (U-158): costed by the ledger core.
       ...itemLineDetails(l, lineAmounts[i]!, i),
     })),
@@ -369,10 +370,11 @@ async function replaceHeaderTags(
 export function historicalExpenseLine(l: {
   accountId: string; amount: string; description?: string; tagId?: string | null; contactId?: string | null; isBillable?: boolean;
   itemId?: string | null; quantity?: string | null; unitPrice?: string | null; unitId?: string | null;
+  customValues?: Record<string, string | boolean | null> | null;
 }): historicalEdit.SentLine {
   return {
     accountId: l.accountId, amount: l.amount, description: l.description, tagId: l.tagId, contactId: l.contactId, itemId: l.itemId,
-    quantity: l.quantity, unitPrice: l.unitPrice, unitId: l.unitId, extras: { isBillable: l.isBillable },
+    quantity: l.quantity, unitPrice: l.unitPrice, unitId: l.unitId, customValues: l.customValues, extras: { isBillable: l.isBillable },
   };
 }
 
@@ -628,6 +630,7 @@ export async function updateCheck(
       memo: input.memo,
       total: input.amount,
       paymentMethod: 'check',
+      customValuesComplete: input.customValuesComplete,
       lines: journalLines,
     }, userId, companyId, tx);
 

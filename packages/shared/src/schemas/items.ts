@@ -3,6 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import { z } from 'zod';
+import { customValuesSchema } from './custom-fields.js';
 import { itemOpeningSchema } from './inventory.js';
 import { sortBySchema, sortDirSchema } from './list-view.js';
 import { ITEM_TYPES } from '../types/items.js';
@@ -61,6 +62,9 @@ const purchaseFields = {
   unitSetId: z.string().uuid().nullish(),
   defaultPurchaseUnitId: z.string().uuid().nullish(),
   defaultSaleUnitId: z.string().uuid().nullish(),
+  // Custom fields (custom-fields-v1): values keyed by field id; a key sent
+  // sets or (null / "") clears that value, keys left out keep theirs.
+  customValues: customValuesSchema.optional(),
 };
 
 export const createItemSchema = z.object({

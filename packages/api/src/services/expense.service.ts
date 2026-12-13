@@ -40,6 +40,7 @@ export function buildExpensePayload(input: CreateExpenseInput) {
       // Per-line customer and billable mark (U-49, U-50).
       contactId: 'contactId' in line ? line.contactId ?? null : null,
       isBillable: 'isBillable' in line ? line.isBillable === true : false,
+      customValues: line.customValues, // custom-fields-v1
       // An inventory item bought on the card charge (U-158): costed by the ledger core.
       ...itemLineDetails(line as { itemId?: string | null; quantity?: string | null; unitPrice?: string | null; unitId?: string | null }, amounts[i]!, i),
     })),
@@ -54,6 +55,7 @@ export function buildExpensePayload(input: CreateExpenseInput) {
     contactId: input.contactId,
     memo: input.memo,
     total,
+    customValuesComplete: input.customValuesComplete, // custom-fields-v1 (edit only)
     lines: journalLines,
   };
 }

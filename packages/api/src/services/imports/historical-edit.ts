@@ -21,7 +21,9 @@
  * its tags are written: tags are reporting only (they post nothing), so a
  * line or header tag that differs is written, never a change. Every journal
  * line amount, tax row, application and link stays as imported, nothing is
- * recomputed. Anything else is 409
+ * recomputed. Custom line values (custom-fields-v1) stay as imported, like
+ * amounts (owner, Q-P47p = no): a line's customValues sent must equal the
+ * stored ones, else it is a change. Anything else is 409
  * IMPORT_HISTORICAL_LOCKED (historical-lock.ts) with details.changed.
  */
 
@@ -37,6 +39,19 @@ import { checkExpectedStamp } from '../stale-context.js';
 import { rowsSalesTaxId } from '../sales-tax.service.js';
 import { AppError } from '../../utils/errors.js';
 import { historicalLockedError } from './historical-lock.js';
+import type { CustomValues } from '@kis-books/shared';
+
+/** A value map in one comparable form: keys lower-case and sorted, text trimmed, empty values left out. */
+function canonSent(m: Record<string, string | boolean | null> | null): string {
+  const out: Array<[string, string | boolean]> = [];
+  for (const [k, v] of Object.entries(m ?? {})) {
+    if (v === null || (typeof v === 'string' && v.trim() === '')) continue;
+    out.push([k.toLowerCase(), typeof v === 'string' ? v.trim() : v]);
+  }
+  out.sort((a, b) => a[0].localeCompare(b[0]));
+  return JSON.stringify(out);
+}
+const canon = (m: CustomValues | null) => canonSent(m);
 
 export { isHistorical } from './historical-lock.js';
 
@@ -56,6 +71,7 @@ export interface StoredFormLine {
   id: string; accountId: string; amount: Dec; itemId: string | null; quantity: string | null; unitPrice: string | null;
   description: string | null; tagId: string | null; taxCodeId: string | null; isTaxable: boolean; contactId: string | null;
   serviceDate: string | null; unitId: string | null; sourceTransactionId: string | null; taxRate: string | null;
+  customValues: CustomValues | null;
 }
 
 /**
@@ -81,6 +97,8 @@ export interface SentLine {
   sourceTransactionId?: string | null;
   /** A line's own tax rate: sent, it must be the stored one. */
   taxRate?: string | null;
+  /** Custom line values (custom-fields-v1): sent, they must be the stored ones (locked, Q-P47p). */
+  customValues?: Record<string, string | boolean | null> | null;
   /** Fields an imported line never has (discount percent, billable cost, markup, billable flag, return link). A value in any of them is a change. */
   extras?: Record<string, unknown>;
 }
@@ -95,7 +113,7 @@ async function postedRows(tx: Tx, tenantId: string, txnId: string): Promise<Arra
     SELECT jl.id::text AS id, jl.account_id, a.system_tag, jl.debit::text AS debit, jl.credit::text AS credit, jl.item_id,
       jl.quantity::text AS quantity, jl.unit_price::text AS unit_price, jl.description, jl.tag_id, jl.tax_code_id,
       jl.is_taxable, jl.contact_id, to_char(jl.service_date, 'YYYY-MM-DD') AS service_date, jl.unit_id,
-      jl.source_transaction_id, jl.line_role, jl.tax_rate::text AS tax_rate
+      jl.source_transaction_id, jl.line_role, jl.tax_rate::text AS tax_rate, jl.custom_values
     FROM journal_lines jl JOIN accounts a ON a.id = jl.account_id AND a.tenant_id = jl.tenant_id
     WHERE jl.tenant_id = ${tenantId} AND jl.transaction_id = ${txnId} AND jl.is_void_reversal = false
     ORDER BY jl.line_order, jl.id`);
@@ -147,6 +165,7 @@ export async function storedFormLines(tx: Tx, tenantId: string, txnId: string, k
     unitId: (r['unit_id'] as string | null) ?? null,
     sourceTransactionId: (r['source_transaction_id'] as string | null) ?? null,
     taxRate: (r['tax_rate'] as string | null) ?? null,
+    customValues: (r['custom_values'] as CustomValues | null) ?? null,
   }));
 }
 
@@ -207,6 +226,7 @@ export function lineChanges(kind: FormKind, sent: readonly SentLine[], stored: r
     if (s.unitId !== undefined && (s.unitId ?? null) !== st.unitId) at('unitId');
     if (s.sourceTransactionId !== undefined && (s.sourceTransactionId ?? null) !== st.sourceTransactionId) at('sourceTransactionId');
     if (s.taxRate !== undefined && s.taxRate !== null && !sameDec(s.taxRate, st.taxRate ?? '0')) at('taxRate');
+    if (s.customValues !== undefined && canonSent(s.customValues) !== canon(st.customValues)) at('customValues');
     for (const [k, v] of Object.entries(s.extras ?? {})) {
       if (v !== undefined && v !== null && v !== false && !(Array.isArray(v) && v.length === 0)) at(k);
     }
