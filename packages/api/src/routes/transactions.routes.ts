@@ -338,7 +338,7 @@ function requireStampField(req: Request, _res: Response, next: NextFunction) {
 transactionsRouter.patch('/:id/dimensions', storedTypePermission, keyedById, requireStampField, expectStamp('transactions'), validate(dimensionEditSchema), describe({
   summary: 'Change only the tags and custom line values of a transaction (transaction-dimensions-v1)',
   description: 'U-342. Body {expectedUpdatedAt (required), tagIds?, lines: [{lineId, tagId?, customValues?}], overrideConfirmed?}; '
-    + 'closingPassword, as on every edit. Strict: any other field is 400. Writes only the given lines in place (ids from GET stay valid): '
+    + 'closingPassword, as on every edit. Strict, so every other field is 400. Writes only the given lines in place (ids from GET stay valid): '
     + 'tagId (null clears), customValues (the line\'s whole map, null clears; checked as a full edit). Nothing that posts changes '
     + '(accounts, amounts, dates, contacts, lines, tax rows, applications, billable links, costing, reconciliation), so it works on '
     + 'paid, reconciled, deposited and inventory documents. Types: ' + DIMENSION_EDIT_TYPES.join(', ') + '; any other is 400 '
