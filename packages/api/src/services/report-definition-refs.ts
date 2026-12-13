@@ -28,11 +28,11 @@
 
 import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { DbOrTx, Tx } from '../db/index.js';
-import { accounts, auditLog, budgets, contacts, customFields, items, reportDefinitions, tagGroups, tags } from '../db/schema/index.js';
+import { accounts, auditLog, budgets, contacts, customFields, items, projects, reportDefinitions, tagGroups, tags } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import { auditLogMany } from '../middleware/audit.js';
 
-export type RefKind = 'account' | 'contact' | 'item' | 'tag' | 'tagGroup' | 'budget' | 'customField';
+export type RefKind = 'account' | 'contact' | 'item' | 'tag' | 'tagGroup' | 'budget' | 'customField' | 'project';
 
 /** Where an id sits: the list or scalar path (dotted from `definition`), its node and the field that holds it. */
 export interface SiteAt { path: string; nodeId: string | null; field: string }
@@ -50,8 +50,9 @@ export interface Site {
   drop(): string;
 }
 
-const BUILDER_FIELD_KIND: Record<string, RefKind> = { account: 'account', contact: 'contact', item: 'item', tag: 'tag' };
-export const STANDARD_LISTS: Record<string, RefKind> = { accountIds: 'account', contactIds: 'contact', tagIds: 'tag', itemIds: 'item' };
+// projects-v1 (review M9): a project filter (the Report Builder project dimension, U-341) or a standard report's projectIds.
+const BUILDER_FIELD_KIND: Record<string, RefKind> = { account: 'account', contact: 'contact', item: 'item', tag: 'tag', project: 'project' };
+export const STANDARD_LISTS: Record<string, RefKind> = { accountIds: 'account', contactIds: 'contact', tagIds: 'tag', itemIds: 'item', projectIds: 'project' };
 const NODE_DEPTH = 16;
 
 const isObj = (v: unknown): v is Record<string, unknown> => Object.prototype.toString.call(v) === '[object Object]';
@@ -187,7 +188,7 @@ export function idSites(def: Record<string, unknown>): Sites {
   return { sites, compact };
 }
 
-const TABLE = { account: accounts, contact: contacts, item: items, tag: tags, tagGroup: tagGroups, budget: budgets, customField: customFields } as const;
+const TABLE = { account: accounts, contact: contacts, item: items, tag: tags, tagGroup: tagGroups, budget: budgets, customField: customFields, project: projects } as const;
 
 // ── Missing references (Q-PRA2c) ───────────────────────────────────
 
