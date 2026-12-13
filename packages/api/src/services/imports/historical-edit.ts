@@ -285,6 +285,31 @@ export async function assertHeaderOnly(tx: Tx, tenantId: string, txnId: string, 
 }
 
 /**
+ * The guards of an edit that writes a transaction in place without re-posting
+ * it (the header-only edit here, the dimension-only edit of
+ * dimension-edit.service.ts, U-342). Call under the caller's FOR UPDATE lock
+ * of `existing`:
+ *   - the idempotency claim and the entity record (U-18);
+ *   - the request's expected stamp (U-291, 409 STALE), once;
+ *   - sensitive accounts (U-33: a hidden line is 403 SENSITIVE_ACCOUNT);
+ *   - the closing date of the transaction's date: the closing-date password
+ *     or staff override, audited (U-15), the 423 for AI connections (U-298)
+ *     and the import fence (U-310).
+ */
+export async function guardInPlaceEdit(tx: Tx, tenantId: string, existing: TxnRow): Promise<void> {
+  await claimIdempotency(tx);
+  await recordIdempotentEntity(tx, 'transaction', existing.id);
+  // The request's expected stamp (U-291, stale-all-v1: PUT /transactions/:id
+  // expectedUpdatedAt), compared under the caller's row lock as a full edit does.
+  checkExpectedStamp('transactions', existing.id, existing);
+  await ledger.assertTxnVisible(tx, tenantId, existing.id);
+  const override = await ledger.checkLockDate(tx, tenantId, existing.txnDate, existing.companyId, undefined, { deferAudit: true });
+  if (override) {
+    await ledger.auditLockOverride(tx, tenantId, override, { txnId: existing.id, oldDate: existing.txnDate, newDate: existing.txnDate });
+  }
+}
+
+/**
  * Writes the header-only edit: the same guards as any edit of the
  * transaction (idempotency claim, sensitive accounts, the closing date of its
  * date, audited override), then only the given columns and updatedAt. Its
@@ -298,16 +323,7 @@ export async function applyHeaderEdit(
     headerTags?: () => Promise<{ before: string[]; after: string[] }>;
   } = {},
 ): Promise<void> {
-  await claimIdempotency(tx);
-  await recordIdempotentEntity(tx, 'transaction', existing.id);
-  // The request's expected stamp (U-291, stale-all-v1: PUT /transactions/:id
-  // expectedUpdatedAt), compared under the caller's row lock as a full edit does.
-  checkExpectedStamp('transactions', existing.id, existing);
-  await ledger.assertTxnVisible(tx, tenantId, existing.id);
-  const override = await ledger.checkLockDate(tx, tenantId, existing.txnDate, existing.companyId, undefined, { deferAudit: true });
-  if (override) {
-    await ledger.auditLockOverride(tx, tenantId, override, { txnId: existing.id, oldDate: existing.txnDate, newDate: existing.txnDate });
-  }
+  await guardInPlaceEdit(tx, tenantId, existing);
   const changed = Object.fromEntries(Object.entries(set).filter(([, v]) => v !== undefined)) as TxnSet;
   await tx.update(transactions).set({ ...changed, updatedAt: new Date() })
     .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, existing.id)));

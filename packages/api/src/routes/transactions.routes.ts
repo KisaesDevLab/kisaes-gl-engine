@@ -9,7 +9,7 @@ import {
   createJournalEntrySchema, createExpenseSchema, createTransferSchema,
   createDepositSchema, createCashSaleSchema, createCreditMemoSchema,
   createCustomerRefundSchema, voidTransactionSchema, deleteTransactionSchema, transactionFiltersSchema,
-  bulkUpdateTransactionsSchema, transactionRangeReportSchema, can,
+  bulkUpdateTransactionsSchema, transactionRangeReportSchema, dimensionEditSchema, can,
 } from '@kis-books/shared';
 import { authenticate, requireSessionAuth } from '../middleware/auth.js';
 import { sql } from 'drizzle-orm';
@@ -23,6 +23,9 @@ import { describe } from '../middleware/describe.js';
 import { idempotent } from '../middleware/idempotent.js';
 import { apDocumentPermission, apDocumentResource } from '../middleware/ap-document-permission.js';
 import * as ledger from '../services/ledger.service.js';
+import * as dimensionEdit from '../services/dimension-edit.service.js';
+import { DIMENSION_EDIT_TYPES } from '../services/dimension-edit.service.js';
+import { txnResource } from '../services/templates/permissions.js';
 import * as pdfService from '../services/pdf.service.js';
 import * as emailService from '../services/email.service.js';
 import * as journalEntryService from '../services/journal-entry.service.js';
@@ -307,6 +310,53 @@ transactionsRouter.put('/:id', apDocumentPermission('update'), keyedById, expect
   }
 
   res.json({ transaction: result });
+});
+
+// U-342 (transaction-dimensions-v1): the permission of the stored type's own
+// screen (an invoice needs invoices, a bill bills, a printed check checks...),
+// never a type from the body; ahead of idempotent(), so a replay is checked too.
+async function storedTypePermission(req: Request, _res: Response, next: NextFunction) {
+  const id = req.params['id'] ?? '';
+  if (z.string().uuid().safeParse(id).success) {
+    const [row] = (await db.execute(sql`SELECT txn_type, print_status FROM transactions WHERE tenant_id = ${req.tenantId} AND id = ${id}`)).rows as Array<{ txn_type: string; print_status: string | null }>;
+    if (row && !can(await resolvePermissionsForRequest(req), txnResource(row.txn_type, row.print_status), 'update')) {
+      throw AppError.forbidden('You do not have permission for this feature', 'PERMISSION_DENIED');
+    }
+  }
+  next();
+}
+
+// The stale stamp is required here (the edit runs on a document the caller read).
+function requireStampField(req: Request, _res: Response, next: NextFunction) {
+  const body = req.body as Record<string, unknown> | undefined;
+  if (!body || typeof body !== 'object' || typeof body['expectedUpdatedAt'] !== 'string') {
+    throw AppError.badRequest('expectedUpdatedAt is required: the transaction\'s updatedAt as you read it', 'VALIDATION_ERROR', { path: 'expectedUpdatedAt' });
+  }
+  next();
+}
+
+transactionsRouter.patch('/:id/dimensions', storedTypePermission, keyedById, requireStampField, expectStamp('transactions'), validate(dimensionEditSchema), describe({
+  summary: 'Change only the tags and custom line values of a transaction (transaction-dimensions-v1)',
+  description: 'U-342. Body {expectedUpdatedAt (required), tagIds?, lines: [{lineId, tagId?, customValues?}], overrideConfirmed?}; '
+    + 'closingPassword as on any edit. Strict: any other field is 400. Writes only the given lines in place (ids from GET stay valid): '
+    + 'tagId (null clears), customValues (the line\'s whole map, null clears; checked as a full edit). Nothing that posts changes '
+    + '(accounts, amounts, dates, contacts, lines, tax rows, applications, billable links, costing, reconciliation), so it works on '
+    + 'paid, reconciled, deposited and inventory documents. Types: ' + DIMENSION_EDIT_TYPES.join(', ') + '; any other is 400 '
+    + 'DIMENSION_EDIT_UNSUPPORTED, an AJE 400 TB_AJE_ROUTE; customValues on a deposit and tagIds on a type whose header tags come from '
+    + 'its lines (all but invoices, sales receipts, credit memos and printed checks) are 400 DIMENSION_EDIT_UNSUPPORTED. Editable lines: '
+    + 'the form lines GET shows (not A/R, A/P, Sales Tax Payable, a deposit\'s or sales document\'s head, a check\'s pay-from, derived '
+    + 'costing lines or void reversals) and an invoice\'s billed-cost lines; any other line id is 400 VALIDATION_ERROR. A billed '
+    + 'cost\'s markup line follows its cost line; derived costing lines take the tag of their movement\'s first item line. '
+    + 'tagIds replaces the header-only tags. A void transaction is 400; deleted or another company\'s is 404; stale 409 STALE. '
+    + 'The closing date applies to the transaction\'s date (closing-date password, audited override; AI connections 423). '
+    + 'Imported history (U-322): tags are written; customValues is 409 IMPORT_HISTORICAL_LOCKED {changed}. Needs the stored type\'s '
+    + 'own permission. Audited (via dimension_edit, each changed line before and after). Response 200 {transaction}.',
+  body: dimensionEditSchema,
+  params: z.object({ id: z.string().uuid() }),
+  response: recordResponseDoc('transaction'),
+}), async (req, res) => {
+  const txn = await dimensionEdit.editDimensions(req.tenantId, req.params['id']!, req.body, req.userId, req.companyId);
+  res.json({ transaction: txn });
 });
 
 transactionsRouter.get('/:id/pdf', async (req, res) => {

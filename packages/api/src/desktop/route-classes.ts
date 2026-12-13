@@ -359,6 +359,8 @@ export const STALE_RULES: ReadonlyArray<readonly [string, StaleClass]> = [
   ['POST /api/v1/transactions', C], ['POST /api/v1/transactions/bulk-update', B],
   ['WRITE /api/v1/transactions/*', U], ['POST /api/v1/transactions/*/duplicate', C],
   ['POST /api/v1/transactions/*/void', U], ['POST /api/v1/transactions/*/reinstate', U],
+  // U-342 (transaction-dimensions-v1): the dimension-only edit, stale-checked like the edit.
+  ['PATCH /api/v1/transactions/*/dimensions', U],
   // Vendor credits and learned vendor layouts.
   ['POST /api/v1/vendor-credits', C], ['PUT /api/v1/vendor-credits/*', U], ['POST /api/v1/vendor-credits/*/void', U],
   ['WRITE /api/v1/vendor-layout-templates/**', U],
@@ -616,6 +618,8 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   ['GET /api/v1/transactions/reinstate-support', RD, 'none'],
   ['POST /api/v1/transactions', CR, 'ledger'], ['PUT /api/v1/transactions/{id}', ED, 'ledger'],
   ['POST /api/v1/transactions/{id}/void', DV, 'ledger'], ['DELETE /api/v1/transactions/{id}', DV, 'ledger'],
+  // U-342: tags and custom line values only; a closed period is 423 for AI connections (U-298).
+  ['PATCH /api/v1/transactions/{id}/dimensions', ED, 'ledger'],
   // Checks.
   ['GET /api/v1/checks', RD, 'none'], ['GET /api/v1/checks/print-queue', RD, 'none'], ['GET /api/v1/checks/spoiled', RD, 'none'],
   ['POST /api/v1/checks', CR, 'ledger'], ['PUT /api/v1/checks/{id}', ED, 'ledger'], ['PATCH /api/v1/checks/{id}/memo', ED, 'ledger'],
