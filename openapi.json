@@ -27677,7 +27677,7 @@
                                       "additionalProperties": false,
                                       "properties": {
                                         "customFieldId": {
-                                          "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. An archived or unknown field is kept and doesn’t print",
+                                          "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
                                           "format": "uuid",
                                           "type": "string"
                                         },
@@ -27746,7 +27746,7 @@
                                       "additionalProperties": false,
                                       "properties": {
                                         "customFieldId": {
-                                          "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. An archived or unknown field is kept and doesn’t print",
+                                          "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
                                           "format": "uuid",
                                           "type": "string"
                                         },
@@ -28042,7 +28042,7 @@
                               "additionalProperties": false,
                               "properties": {
                                 "customFieldId": {
-                                  "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. An archived or unknown field is kept and doesn’t print",
+                                  "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
                                   "format": "uuid",
                                   "type": "string"
                                 },
@@ -28111,7 +28111,7 @@
                               "additionalProperties": false,
                               "properties": {
                                 "customFieldId": {
-                                  "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. An archived or unknown field is kept and doesn’t print",
+                                  "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
                                   "format": "uuid",
                                   "type": "string"
                                 },
@@ -28385,7 +28385,7 @@
                                     "additionalProperties": false,
                                     "properties": {
                                       "customFieldId": {
-                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. An archived or unknown field is kept and doesn’t print",
+                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
                                         "format": "uuid",
                                         "type": "string"
                                       },
@@ -28454,7 +28454,7 @@
                                     "additionalProperties": false,
                                     "properties": {
                                       "customFieldId": {
-                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. An archived or unknown field is kept and doesn’t print",
+                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
                                         "format": "uuid",
                                         "type": "string"
                                       },
@@ -28809,7 +28809,7 @@
                                     "additionalProperties": false,
                                     "properties": {
                                       "customFieldId": {
-                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. An archived or unknown field is kept and doesn’t print",
+                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
                                         "format": "uuid",
                                         "type": "string"
                                       },
@@ -28878,7 +28878,7 @@
                                     "additionalProperties": false,
                                     "properties": {
                                       "customFieldId": {
-                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. An archived or unknown field is kept and doesn’t print",
+                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
                                         "format": "uuid",
                                         "type": "string"
                                       },
@@ -29183,7 +29183,7 @@
                               "additionalProperties": false,
                               "properties": {
                                 "customFieldId": {
-                                  "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. An archived or unknown field is kept and doesn’t print",
+                                  "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
                                   "format": "uuid",
                                   "type": "string"
                                 },
@@ -29252,7 +29252,7 @@
                               "additionalProperties": false,
                               "properties": {
                                 "customFieldId": {
-                                  "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. An archived or unknown field is kept and doesn’t print",
+                                  "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
                                   "format": "uuid",
                                   "type": "string"
                                 },
@@ -29522,7 +29522,7 @@
                                     "additionalProperties": false,
                                     "properties": {
                                       "customFieldId": {
-                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. An archived or unknown field is kept and doesn’t print",
+                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
                                         "format": "uuid",
                                         "type": "string"
                                       },
@@ -29591,7 +29591,7 @@
                                     "additionalProperties": false,
                                     "properties": {
                                       "customFieldId": {
-                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. An archived or unknown field is kept and doesn’t print",
+                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
                                         "format": "uuid",
                                         "type": "string"
                                       },
@@ -29911,7 +29911,7 @@
                                     "additionalProperties": false,
                                     "properties": {
                                       "customFieldId": {
-                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. An archived or unknown field is kept and doesn’t print",
+                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
                                         "format": "uuid",
                                         "type": "string"
                                       },
@@ -29980,7 +29980,7 @@
                                     "additionalProperties": false,
                                     "properties": {
                                       "customFieldId": {
-                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. An archived or unknown field is kept and doesn’t print",
+                                        "description": "a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print",
                                         "format": "uuid",
                                         "type": "string"
                                       },
