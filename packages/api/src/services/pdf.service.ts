@@ -59,7 +59,7 @@ interface InvoicePdfData {
     amount: string;
     accountName: string;
     /** U-129: a percent discount prints its percent; a subtotal prints no quantity or rate. */
-    kind?: 'line' | 'discount_percent' | 'subtotal';
+    kind?: 'line' | 'discount_percent' | 'subtotal' | 'group_header' | 'group_total' | 'group';
     discountPercent?: string | null;
     /** U-130: printed when the layout shows those columns. */
     serviceDate?: string | null;
@@ -155,6 +155,28 @@ async function gatherInvoiceData(tenantId: string, invoiceId: string): Promise<I
   const billableRate = (amount: InstanceType<typeof Decimal>, qty: InstanceType<typeof Decimal>) =>
     amount.dividedBy(qty).toDecimalPlaces(4, Decimal.ROUND_HALF_UP).toFixed(4);
   let group = new Decimal(0);
+  // Group items (item-groups-v1, re-review RS2): the header comes before its
+  // members, so a pre-pass finds each group's amount (its members' sum), its
+  // quantity, its rate (null unless amount / quantity ends within 4 places)
+  // and whether it prints expanded.
+  const groupFigures = new Map<number, { amount: InstanceType<typeof Decimal>; quantity: string; rate: string | null; expanded: boolean }>();
+  for (const line of lines) {
+    if (line.groupRole !== 'header' || line.groupKey === null) continue;
+    const amount = lines.filter((m) => m.groupRole === 'member' && m.groupKey === line.groupKey)
+      .reduce((s, m) => s.plus(new Decimal(m.credit || '0').minus(m.debit || '0')), new Decimal(0));
+    const qty = new Decimal(line.groupQuantity || '1');
+    const rate = amount.dividedBy(qty);
+    groupFigures.set(line.groupKey, {
+      amount, quantity: qty.toString(), rate: rate.decimalPlaces() <= 4 ? rate.toFixed(4) : null, expanded: line.groupPrintMembers !== false,
+    });
+  }
+  let openGroupTotal: { key: number; row: InvoicePdfData['lines'][number] } | null = null;
+  // An expanded group's total row prints after its last member.
+  const flushGroupTotal = () => {
+    if (!openGroupTotal) return;
+    revenueLines.push(openGroupTotal.row);
+    openGroupTotal = null;
+  };
   for (const line of lines) {
     const posted = new Decimal(line.credit || '0').minus(line.debit || '0');
     if (line.lineRole === 'billable_markup' && line.billableSourceLineId) {
@@ -191,6 +213,48 @@ async function gatherInvoiceData(tenantId: string, invoiceId: string): Promise<I
       revenueLines.push(row);
       continue;
     }
+    // Group items (item-groups-v1; readers test group_role, re-review RS1/RS2).
+    // A header is always printed, whatever its quantity, price source or
+    // credit, and adds 0 to the running sum; every member adds its amount,
+    // shown or hidden, so a later subtotal still covers the members.
+    // Expanded (printMembers on): a header row with the description only, the
+    // members, then a group total row printed like a subtotal. Collapsed: one
+    // row with the group quantity, groupRate (blank when not exact) and
+    // groupAmount; the members are not printed. hideZeroLines never drops a
+    // header or a group total row.
+    if (line.groupRole === 'header' && line.groupKey !== null) {
+      // The group before this one closes first (back-to-back groups).
+      flushGroupTotal();
+      const g = groupFigures.get(line.groupKey)!;
+      const base = {
+        description: line.description, accountName: 'Group', discountPercent: null, serviceDate: line.serviceDate,
+        itemName: await itemName(line.itemId), customValues: line.customValues ?? null,
+      };
+      if (g.expanded) {
+        revenueLines.push({ ...base, quantity: null, unitPrice: null, amount: '0', kind: 'group_header' });
+        openGroupTotal = { key: line.groupKey, row: { ...base, description: line.description ? `Total ${line.description}` : 'Group total',
+          quantity: null, unitPrice: null, amount: g.amount.toFixed(4), kind: 'group_total', serviceDate: null, itemName: null, customValues: null } };
+      } else {
+        revenueLines.push({ ...base, quantity: g.quantity, unitPrice: g.rate, amount: g.amount.toFixed(4), kind: 'group' });
+      }
+      continue;
+    }
+    if (line.groupRole === 'member' && line.groupKey !== null) {
+      group = group.plus(posted);
+      if (!groupFigures.get(line.groupKey)?.expanded) continue;
+      if (txn.hideZeroLines && posted.isZero()) continue;
+      const account = await db.query.accounts.findFirst({
+        where: and(eq(accounts.tenantId, tenantId), eq(accounts.id, line.accountId)),
+      });
+      revenueLines.push({
+        description: line.description, quantity: line.quantity, unitPrice: line.unitPrice, amount: posted.toFixed(4),
+        accountName: account?.name || 'Revenue', kind: line.discountPercent !== null ? 'discount_percent' : 'line',
+        discountPercent: line.discountPercent, serviceDate: line.serviceDate, itemName: await itemName(line.itemId),
+        customValues: line.customValues ?? null,
+      });
+      continue;
+    }
+    flushGroupTotal();
     const isSubtotal = line.unitPriceSource === 'none';
     const amount = isSubtotal ? group : posted;
     if (isSubtotal) group = new Decimal(0);
@@ -212,6 +276,7 @@ async function gatherInvoiceData(tenantId: string, invoiceId: string): Promise<I
       customValues: isSubtotal ? null : line.customValues ?? null,
     });
   }
+  flushGroupTotal();
   // hideZeroLines covers a billable cost too (review nit 11), once its
   // markup is added: a cost that rounds to 0.00 with no markup prints nothing.
   if (txn.hideZeroLines) {
@@ -371,14 +436,35 @@ function designedCell(key: FormColumnKey, l: PdfLine, showsItem: boolean, showsD
     case 'serviceDate': return esc(l.serviceDate);
     case 'item': return esc(l.itemName || (showsDescription ? '' : l.description || l.accountName));
     case 'description': return esc(l.description || (showsItem && l.itemName ? '' : l.accountName));
-    case 'quantity': return l.kind === 'subtotal' || l.kind === 'discount_percent' ? '' : esc(l.quantity || '1');
-    case 'rate': return l.kind === 'subtotal' ? '' : l.kind === 'discount_percent'
-      ? `${esc(new Decimal(l.discountPercent || '0').toString())}%` : `$${fmt(l.unitPrice)}`;
-    case 'amount': return `$${fmt(l.amount)}`;
+    case 'quantity': return quantityCell(l);
+    case 'rate': return rateCell(l);
+    case 'amount': return amountCell(l);
     default: return '';
   }
 }
 
+
+/**
+ * A line's quantity, rate and amount cells. A subtotal or a group total row
+ * prints its amount only; a percent discount its percent as the rate; an
+ * expanded group's header row its description only (item-groups-v1); a
+ * collapsed group its quantity, rate (blank when not exact) and amount.
+ */
+function quantityCell(l: PdfLine): string {
+  if (l.kind === 'subtotal' || l.kind === 'discount_percent' || l.kind === 'group_header' || l.kind === 'group_total') return '';
+  return esc(l.quantity || '1');
+}
+
+function rateCell(l: PdfLine): string {
+  if (l.kind === 'subtotal' || l.kind === 'group_header' || l.kind === 'group_total') return '';
+  if (l.kind === 'group') return l.unitPrice === null ? '' : `$${fmt(l.unitPrice)}`;
+  if (l.kind === 'discount_percent') return `${esc(new Decimal(l.discountPercent || '0').toString())}%`;
+  return `$${fmt(l.unitPrice)}`;
+}
+
+function amountCell(l: PdfLine): string {
+  return l.kind === 'group_header' ? '' : `$${fmt(l.amount)}`;
+}
 
 function fmt(val: string | null | undefined): string {
   return parseFloat(val || '0').toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -411,9 +497,9 @@ function renderInvoiceHtml(data: InvoicePdfData): string {
       ${columns.serviceDate ? `<td style="${cell}">${esc(l.serviceDate)}</td>` : ''}
       ${columns.item ? `<td style="${cell}">${esc(l.itemName || (showDescription ? '' : l.description || l.accountName))}</td>` : ''}
       ${showDescription ? `<td style="${cell}">${esc(l.description || (columns.item && l.itemName ? '' : l.accountName))}</td>` : ''}
-      ${columns.quantity ? `<td style="${cell};text-align:center">${l.kind === 'subtotal' || l.kind === 'discount_percent' ? '' : esc(l.quantity || '1')}</td>` : ''}
-      ${columns.rate ? `<td style="${cell};text-align:right">${l.kind === 'subtotal' ? '' : l.kind === 'discount_percent' ? `${esc(new Decimal(l.discountPercent || '0').toString())}%` : `$${fmt(l.unitPrice)}`}</td>` : ''}
-      <td style="${cell};text-align:right">$${fmt(l.amount)}</td>
+      ${columns.quantity ? `<td style="${cell};text-align:center">${quantityCell(l)}</td>` : ''}
+      ${columns.rate ? `<td style="${cell};text-align:right">${rateCell(l)}</td>` : ''}
+      <td style="${cell};text-align:right">${amountCell(l)}</td>
     </tr>
   `).join('');
 

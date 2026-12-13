@@ -93,8 +93,8 @@ async function normalizeItemPrices(
   if (rows.length !== ids.length || rows.some((r) => ledger.inOtherCompany(r, companyId))) {
     throw AppError.badRequest('One or more items do not belong to this company', 'VALIDATION_ERROR');
   }
-  if (rows.some((r) => r.itemType === 'discount' || r.itemType === 'subtotal')) {
-    throw AppError.badRequest('Discount and subtotal items don’t take a level price', 'VALIDATION_ERROR');
+  if (rows.some((r) => r.itemType === 'discount' || r.itemType === 'subtotal' || r.itemType === 'group')) {
+    throw AppError.badRequest('Discount, subtotal and group items don’t take a level price', 'VALIDATION_ERROR');
   }
   return input.map((p, i) => ({ itemId: p.itemId, unitPrice: roundLevelItemPrice(p.unitPrice, `itemPrices[${i}].unitPrice`) }));
 }

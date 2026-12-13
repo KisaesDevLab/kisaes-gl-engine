@@ -65,6 +65,18 @@ const purchaseFields = {
   // Custom fields (custom-fields-v1): values keyed by field id; a key sent
   // sets or (null / "") clears that value, keys left out keep theirs.
   customValues: customValuesSchema.optional(),
+  // Group items (item-groups-v1, U-339): a group's members in order, each an
+  // item of the company (service, non_inventory, other_charge or
+  // inventory_part; never a group, discount or subtotal) with its quantity
+  // per one of the group (above 0, at most 4 places); 1 to 50 members, one
+  // level. Sent on an edit, the list replaces the members. printMembers: the
+  // default for a new sales line (print the members, or one line).
+  members: z.array(z.object({
+    itemId: z.string().uuid(),
+    quantity: z.string().trim().regex(/^\d{1,8}(\.\d{1,4})?$/, 'A quantity above 0 with at most 4 decimal places')
+      .refine((v) => Number(v) > 0, 'A member quantity must be above 0'),
+  }).strict()).max(50).optional(),
+  printMembers: z.boolean().optional(),
 };
 
 export const createItemSchema = z.object({

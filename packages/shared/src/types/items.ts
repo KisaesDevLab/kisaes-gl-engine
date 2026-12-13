@@ -4,10 +4,13 @@
 
 /** Sales item kinds (U-39a, item-kinds-sales-v1). */
 export const SALES_ITEM_TYPES = ['service', 'non_inventory', 'other_charge', 'discount', 'subtotal'] as const;
-/** Every item kind: the sales kinds plus inventory_part (U-39b, item-types-v1). */
-export const ITEM_TYPES = [...SALES_ITEM_TYPES, 'inventory_part'] as const;
+/** Every item kind: the sales kinds plus inventory_part (U-39b, item-types-v1) and group (U-339, item-groups-v1). */
+export const ITEM_TYPES = [...SALES_ITEM_TYPES, 'inventory_part', 'group'] as const;
 export type SalesItemType = typeof SALES_ITEM_TYPES[number];
 export type ItemType = typeof ITEM_TYPES[number];
+
+/** A member of a group item (item-groups-v1): the item and its quantity per one of the group (above 0, 4 places). */
+export interface ItemGroupMember { itemId: string; quantity: string }
 
 export interface Item {
   id: string;
@@ -45,6 +48,9 @@ export interface Item {
   updatedAt: string;
   /** Custom field values keyed by field id (custom-fields-v1); null = none. */
   customValues?: Record<string, string | boolean> | null;
+  /** Group items (item-groups-v1): print the members by default (null on other kinds), and the members in order ([] on other kinds). */
+  printMembers?: boolean | null;
+  members?: ItemGroupMember[];
 }
 
 export interface CreateItemInput {
@@ -71,6 +77,9 @@ export interface CreateItemInput {
   defaultSaleUnitId?: string | null;
   /** Custom fields (custom-fields-v1): values keyed by field id; a key sent sets or (null / "") clears it, keys left out keep theirs. */
   customValues?: Record<string, string | boolean | null>;
+  /** Group items (item-groups-v1): 1 to 50 members (service, non-inventory, other charge or inventory items) and the print default. */
+  members?: ItemGroupMember[];
+  printMembers?: boolean;
 }
 
 export interface UpdateItemInput {
@@ -98,6 +107,9 @@ export interface UpdateItemInput {
   expectedUpdatedAt?: string;
   /** Custom fields (custom-fields-v1): values keyed by field id; a key sent sets or (null / "") clears it, keys left out keep theirs. */
   customValues?: Record<string, string | boolean | null>;
+  /** Group items (item-groups-v1): 1 to 50 members (service, non-inventory, other charge or inventory items) and the print default. */
+  members?: ItemGroupMember[];
+  printMembers?: boolean;
 }
 
 export type LineEntryMode = 'category' | 'item';

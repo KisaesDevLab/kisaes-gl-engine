@@ -217,7 +217,8 @@
     "priceLevel": "Price levels (U-40, price-levels-v1, Q-P20l): a name and a signed percent (-7.5 = 7.5 % down; -100 to 1000, at most 4 places) plus optional fixed prices for chosen items (stored rounded half away from zero to the cent); one level per client. A level price is round2(item price x (1 + percent / 100)), half away from zero. Discount and subtotal items never take a level price.",
     "discount": "A discount line (item kind discount) applies to its group: the signed sum of the line amounts since the last subtotal line (earlier discounts included); a discount right under a subtotal takes that subtotal's amount, and each discount right under that one takes the subtotal less the discounts between them (stacked discounts compound; later subtotals still show the lines since the previous subtotal); with nothing above it the group is 0.00. Percent (the line's discountPercent, else the item's; 0 < p <= 100): amount = -round2(group x p / 100), half away from zero, and 0.00 when the group is 0.00 or less (a discount never adds). Amount (the line's unitPrice, else the item's price): amount = -|round2(price)|. quantity is not used; sending both discountPercent and unitPrice is 400. Discount items are taxable unless set otherwise: a taxable discount is a negative taxable line and reduces the taxable base (Q-P20t); a non-taxable discount leaves the base whole.",
     "subtotal": "A subtotal line (item kind subtotal) shows the signed sum of the line amounts since the previous subtotal. It is not part of the document subtotal, the taxable base or the total and is never taxed; quantity and unitPrice are ignored. It posts as a $0 line.",
-    "preview": "POST /invoices/preview computes with the same code as POST and PUT /invoices (packages/api/src/utils/invoice-compute.ts) and posts nothing: for the same body its lines and totals equal what the invoice posts."
+    "preview": "POST /invoices/preview computes with the same code as POST and PUT /invoices (packages/api/src/utils/invoice-compute.ts) and posts nothing: for the same body its lines and totals equal what the invoice posts.",
+    "group": "Group items (U-339, item-groups-v1). A group header line names an item of kind group: amount 0.00, unitPriceSource group, never taxed, not part of the subtotal, the taxable base or the total. Its members follow it right away under the same key (1 to 50, no nesting; never a group, discount, subtotal or billable cost line) and are priced like any line. groupAmount = the sum of the member amounts (2 places, exact); groupRate = groupAmount / groupQuantity when that ends within 4 places, else null. After the last member a discount right under the group takes groupAmount, as a discount right under a subtotal takes the subtotal, and stacked discounts compound; the running sum is not reset, so a later subtotal still covers the members. A credit memo posts the same figures reversed; a sales receipt as an invoice. A bad structure is 400 GROUP_INVALID {key, reason}."
   },
   "pricingCases": [
     {
@@ -525,5 +526,350 @@
     { "name": "a markup above 1000 %", "billable": { "sourceCost": "10.00", "sourceQuantity": null, "markupPercent": "1000.0001" }, "error": "VALIDATION_ERROR" },
     { "name": "a negative markup", "billable": { "sourceCost": "10.00", "sourceQuantity": null, "markupPercent": "-5" }, "error": "VALIDATION_ERROR" },
     { "name": "a markup with 5 places", "billable": { "sourceCost": "10.00", "sourceQuantity": null, "markupPercent": "10.12345" }, "error": "VALIDATION_ERROR" }
+  ],
+  "groupCases": [
+    {
+      "name": "group then a percent discount: members 260.00 + 96.00 = groupAmount 356.00 (groupRate 356.00 / 2 = 178.0000); 10 % of the group is -35.60",
+      "docType": "invoice",
+      "defaultTaxRate": "0.0825",
+      "lines": [
+        { "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "2", "printMembers": true, "isTaxable": false },
+        { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "4", "isTaxable": false },
+        { "item": { "id": "mulch", "type": "non_inventory", "unitPrice": "48.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "2", "isTaxable": true },
+        { "item": { "id": "disc10", "type": "discount", "unitPrice": null, "discountPercent": "10" }, "isTaxable": true }
+      ],
+      "expect": {
+        "lines": [
+          { "itemType": "group", "quantity": null, "unitPrice": null, "unitPriceSource": "group", "discountPercent": null, "amount": "0.00", "taxRate": "0.000000", "taxAmount": "0.00", "groupQuantity": "2", "groupAmount": "356.00", "groupRate": "178.0000" },
+          { "itemType": "service", "quantity": "4", "unitPrice": "65.00", "unitPriceSource": "item", "discountPercent": null, "amount": "260.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "non_inventory", "quantity": "2", "unitPrice": "48.00", "unitPriceSource": "item", "discountPercent": null, "amount": "96.00", "taxRate": "0.082500", "taxAmount": "7.92" },
+          { "itemType": "discount", "quantity": null, "unitPrice": null, "unitPriceSource": "item", "discountPercent": "10.0000", "amount": "-35.60", "taxRate": "0.082500", "taxAmount": "-2.94" }
+        ],
+        "subtotal": "320.40", "taxableBase": "60.40", "taxTotal": "4.98", "total": "325.38"
+      }
+    },
+    {
+      "name": "group then an amount discount: 65.00 + 32.50 = 97.50 (groupRate 97.50 / 3 = 32.5000); the item's 15.00 off",
+      "docType": "invoice",
+      "defaultTaxRate": "0",
+      "lines": [
+        { "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "3", "printMembers": false, "isTaxable": false },
+        { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "isTaxable": false },
+        { "item": { "id": "shrubs", "type": "non_inventory", "unitPrice": "32.50", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "isTaxable": false },
+        { "item": { "id": "off15", "type": "discount", "unitPrice": "15.00", "discountPercent": null }, "isTaxable": false }
+      ],
+      "expect": {
+        "lines": [
+          { "itemType": "group", "quantity": null, "unitPrice": null, "unitPriceSource": "group", "discountPercent": null, "amount": "0.00", "taxRate": "0.000000", "taxAmount": "0.00", "groupQuantity": "3", "groupAmount": "97.50", "groupRate": "32.5000" },
+          { "itemType": "service", "quantity": "1", "unitPrice": "65.00", "unitPriceSource": "item", "discountPercent": null, "amount": "65.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "non_inventory", "quantity": "1", "unitPrice": "32.50", "unitPriceSource": "item", "discountPercent": null, "amount": "32.50", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "discount", "quantity": null, "unitPrice": "-15.00", "unitPriceSource": "item", "discountPercent": null, "amount": "-15.00", "taxRate": "0.000000", "taxAmount": "0.00" }
+        ],
+        "subtotal": "82.50", "taxableBase": "0.00", "taxTotal": "0.00", "total": "82.50"
+      }
+    },
+    {
+      "name": "two stacked discounts under a group compound: 10 % of 113.00 is -11.30, then 5 % of 101.70 is -5.09 (5.085 half away from zero)",
+      "docType": "invoice",
+      "defaultTaxRate": "0",
+      "lines": [
+        { "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "1", "printMembers": true, "isTaxable": false },
+        { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "isTaxable": false },
+        { "item": { "id": "mulch", "type": "non_inventory", "unitPrice": "48.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "isTaxable": false },
+        { "item": { "id": "disc10", "type": "discount", "unitPrice": null, "discountPercent": "10" }, "isTaxable": false },
+        { "item": { "id": "disc5", "type": "discount", "unitPrice": null, "discountPercent": "5" }, "isTaxable": false }
+      ],
+      "expect": {
+        "lines": [
+          { "itemType": "group", "quantity": null, "unitPrice": null, "unitPriceSource": "group", "discountPercent": null, "amount": "0.00", "taxRate": "0.000000", "taxAmount": "0.00", "groupQuantity": "1", "groupAmount": "113.00", "groupRate": "113.0000" },
+          { "itemType": "service", "quantity": "1", "unitPrice": "65.00", "unitPriceSource": "item", "discountPercent": null, "amount": "65.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "non_inventory", "quantity": "1", "unitPrice": "48.00", "unitPriceSource": "item", "discountPercent": null, "amount": "48.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "discount", "quantity": null, "unitPrice": null, "unitPriceSource": "item", "discountPercent": "10.0000", "amount": "-11.30", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "discount", "quantity": null, "unitPrice": null, "unitPriceSource": "item", "discountPercent": "5.0000", "amount": "-5.09", "taxRate": "0.000000", "taxAmount": "0.00" }
+        ],
+        "subtotal": "96.61", "taxableBase": "0.00", "taxTotal": "0.00", "total": "96.61"
+      }
+    },
+    {
+      "name": "a line above the group, the group, then a discount: the discount covers only the group (10 % of 96.00 is -9.60), not the 130.00 above",
+      "docType": "invoice",
+      "defaultTaxRate": "0",
+      "lines": [
+        { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "quantity": "2", "isTaxable": false },
+        { "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 7, "role": "header" }, "groupQuantity": "1", "printMembers": true, "isTaxable": false },
+        { "item": { "id": "mulch", "type": "non_inventory", "unitPrice": "48.00", "discountPercent": null }, "group": { "key": 7, "role": "member" }, "quantity": "2", "isTaxable": false },
+        { "item": { "id": "disc10", "type": "discount", "unitPrice": null, "discountPercent": "10" }, "isTaxable": false }
+      ],
+      "expect": {
+        "lines": [
+          { "itemType": "service", "quantity": "2", "unitPrice": "65.00", "unitPriceSource": "item", "discountPercent": null, "amount": "130.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "group", "quantity": null, "unitPrice": null, "unitPriceSource": "group", "discountPercent": null, "amount": "0.00", "taxRate": "0.000000", "taxAmount": "0.00", "groupQuantity": "1", "groupAmount": "96.00", "groupRate": "96.0000" },
+          { "itemType": "non_inventory", "quantity": "2", "unitPrice": "48.00", "unitPriceSource": "item", "discountPercent": null, "amount": "96.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "discount", "quantity": null, "unitPrice": null, "unitPriceSource": "item", "discountPercent": "10.0000", "amount": "-9.60", "taxRate": "0.000000", "taxAmount": "0.00" }
+        ],
+        "subtotal": "216.40", "taxableBase": "0.00", "taxTotal": "0.00", "total": "216.40"
+      }
+    },
+    {
+      "name": "group, subtotal, discount: the subtotal covers the line above and the members (100.00 + 130.00 = 230.00); 10 % of it is -23.00",
+      "docType": "invoice",
+      "defaultTaxRate": "0",
+      "lines": [
+        { "quantity": "1", "unitPrice": "100.00", "isTaxable": false },
+        { "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "1", "printMembers": true, "isTaxable": false },
+        { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "isTaxable": false },
+        { "item": { "id": "shrubs", "type": "non_inventory", "unitPrice": "32.50", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "2", "isTaxable": false },
+        { "item": { "id": "subtotal", "type": "subtotal", "unitPrice": null, "discountPercent": null }, "isTaxable": false },
+        { "item": { "id": "disc10", "type": "discount", "unitPrice": null, "discountPercent": "10" }, "isTaxable": false }
+      ],
+      "expect": {
+        "lines": [
+          { "itemType": null, "quantity": "1", "unitPrice": "100.00", "unitPriceSource": "input", "discountPercent": null, "amount": "100.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "group", "quantity": null, "unitPrice": null, "unitPriceSource": "group", "discountPercent": null, "amount": "0.00", "taxRate": "0.000000", "taxAmount": "0.00", "groupQuantity": "1", "groupAmount": "130.00", "groupRate": "130.0000" },
+          { "itemType": "service", "quantity": "1", "unitPrice": "65.00", "unitPriceSource": "item", "discountPercent": null, "amount": "65.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "non_inventory", "quantity": "2", "unitPrice": "32.50", "unitPriceSource": "item", "discountPercent": null, "amount": "65.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "subtotal", "quantity": null, "unitPrice": null, "unitPriceSource": "none", "discountPercent": null, "amount": "230.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "discount", "quantity": null, "unitPrice": null, "unitPriceSource": "item", "discountPercent": "10.0000", "amount": "-23.00", "taxRate": "0.000000", "taxAmount": "0.00" }
+        ],
+        "subtotal": "207.00", "taxableBase": "0.00", "taxTotal": "0.00", "total": "207.00"
+      }
+    },
+    {
+      "name": "a group at or below 0.00: 5.00 - 5.00 = groupAmount 0.00 (groupRate 0.0000), so 10 % of it is 0.00, never positive",
+      "docType": "invoice",
+      "defaultTaxRate": "0",
+      "lines": [
+        { "quantity": "1", "unitPrice": "40.00", "isTaxable": false },
+        { "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "1", "printMembers": true, "isTaxable": false },
+        { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "unitPrice": "5.00", "isTaxable": false },
+        { "item": { "id": "mulch", "type": "non_inventory", "unitPrice": "48.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "unitPrice": "-5.00", "isTaxable": false },
+        { "item": { "id": "disc10", "type": "discount", "unitPrice": null, "discountPercent": "10" }, "isTaxable": false }
+      ],
+      "expect": {
+        "lines": [
+          { "itemType": null, "quantity": "1", "unitPrice": "40.00", "unitPriceSource": "input", "discountPercent": null, "amount": "40.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "group", "quantity": null, "unitPrice": null, "unitPriceSource": "group", "discountPercent": null, "amount": "0.00", "taxRate": "0.000000", "taxAmount": "0.00", "groupQuantity": "1", "groupAmount": "0.00", "groupRate": "0.0000" },
+          { "itemType": "service", "quantity": "1", "unitPrice": "5.00", "unitPriceSource": "input", "discountPercent": null, "amount": "5.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "non_inventory", "quantity": "1", "unitPrice": "-5.00", "unitPriceSource": "input", "discountPercent": null, "amount": "-5.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "discount", "quantity": null, "unitPrice": null, "unitPriceSource": "item", "discountPercent": "10.0000", "amount": "0.00", "taxRate": "0.000000", "taxAmount": "0.00" }
+        ],
+        "subtotal": "40.00", "taxableBase": "0.00", "taxTotal": "0.00", "total": "40.00"
+      }
+    },
+    {
+      "name": "mixed taxable and non-taxable members with a taxable discount: 100.00 + 50.00 taxable; 10 % of 150.00 is -15.00 taxable; base 35.00, tax 2.89",
+      "docType": "invoice",
+      "defaultTaxRate": "0.0825",
+      "lines": [
+        { "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "1", "printMembers": true, "isTaxable": false },
+        { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "unitPrice": "100.00", "isTaxable": false },
+        { "item": { "id": "mulch", "type": "non_inventory", "unitPrice": "48.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "unitPrice": "50.00", "isTaxable": true },
+        { "item": { "id": "disc10", "type": "discount", "unitPrice": null, "discountPercent": "10" }, "isTaxable": true }
+      ],
+      "expect": {
+        "lines": [
+          { "itemType": "group", "quantity": null, "unitPrice": null, "unitPriceSource": "group", "discountPercent": null, "amount": "0.00", "taxRate": "0.000000", "taxAmount": "0.00", "groupQuantity": "1", "groupAmount": "150.00", "groupRate": "150.0000" },
+          { "itemType": "service", "quantity": "1", "unitPrice": "100.00", "unitPriceSource": "input", "discountPercent": null, "amount": "100.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "non_inventory", "quantity": "1", "unitPrice": "50.00", "unitPriceSource": "input", "discountPercent": null, "amount": "50.00", "taxRate": "0.082500", "taxAmount": "4.13" },
+          { "itemType": "discount", "quantity": null, "unitPrice": null, "unitPriceSource": "item", "discountPercent": "10.0000", "amount": "-15.00", "taxRate": "0.082500", "taxAmount": "-1.24" }
+        ],
+        "subtotal": "135.00", "taxableBase": "35.00", "taxTotal": "2.89", "total": "137.89"
+      }
+    },
+    {
+      "name": "a price level on the members (-10 %, mulch fixed 45.00): 2 x 29.25 + 45.00 = groupAmount 103.50 (groupRate 51.7500); 10 % is -10.35",
+      "docType": "invoice",
+      "defaultTaxRate": "0",
+      "priceLevel": { "percent": "-10", "itemPrices": { "mulch": "45.00" } },
+      "lines": [
+        { "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "2", "printMembers": true, "isTaxable": false },
+        { "item": { "id": "shrubs", "type": "non_inventory", "unitPrice": "32.50", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "2", "isTaxable": false },
+        { "item": { "id": "mulch", "type": "non_inventory", "unitPrice": "48.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "isTaxable": false },
+        { "item": { "id": "disc10", "type": "discount", "unitPrice": null, "discountPercent": "10" }, "isTaxable": false }
+      ],
+      "expect": {
+        "lines": [
+          { "itemType": "group", "quantity": null, "unitPrice": null, "unitPriceSource": "group", "discountPercent": null, "amount": "0.00", "taxRate": "0.000000", "taxAmount": "0.00", "groupQuantity": "2", "groupAmount": "103.50", "groupRate": "51.7500" },
+          { "itemType": "non_inventory", "quantity": "2", "unitPrice": "29.25", "unitPriceSource": "price_level_percent", "discountPercent": null, "amount": "58.50", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "non_inventory", "quantity": "1", "unitPrice": "45.00", "unitPriceSource": "price_level", "discountPercent": null, "amount": "45.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "discount", "quantity": null, "unitPrice": null, "unitPriceSource": "item", "discountPercent": "10.0000", "amount": "-10.35", "taxRate": "0.000000", "taxAmount": "0.00" }
+        ],
+        "subtotal": "93.15", "taxableBase": "0.00", "taxTotal": "0.00", "total": "93.15"
+      }
+    },
+    {
+      "name": "a groupRate that does not end within 4 places is null: 100.00 / 3",
+      "docType": "invoice",
+      "defaultTaxRate": "0",
+      "lines": [
+        { "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "3", "printMembers": false, "isTaxable": false },
+        { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "unitPrice": "100.00", "isTaxable": false }
+      ],
+      "expect": {
+        "lines": [
+          { "itemType": "group", "quantity": null, "unitPrice": null, "unitPriceSource": "group", "discountPercent": null, "amount": "0.00", "taxRate": "0.000000", "taxAmount": "0.00", "groupQuantity": "3", "groupAmount": "100.00", "groupRate": null },
+          { "itemType": "service", "quantity": "1", "unitPrice": "100.00", "unitPriceSource": "input", "discountPercent": null, "amount": "100.00", "taxRate": "0.000000", "taxAmount": "0.00" }
+        ],
+        "subtotal": "100.00", "taxableBase": "0.00", "taxTotal": "0.00", "total": "100.00"
+      }
+    },
+    {
+      "name": "two groups: the second group's discount takes only its own members (10 % of 48.00 is -4.80)",
+      "docType": "invoice",
+      "defaultTaxRate": "0",
+      "lines": [
+        { "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "1", "printMembers": true, "isTaxable": false },
+        { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "isTaxable": false },
+        { "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 2, "role": "header" }, "groupQuantity": "1", "printMembers": true, "isTaxable": false },
+        { "item": { "id": "mulch", "type": "non_inventory", "unitPrice": "48.00", "discountPercent": null }, "group": { "key": 2, "role": "member" }, "quantity": "1", "isTaxable": false },
+        { "item": { "id": "disc10", "type": "discount", "unitPrice": null, "discountPercent": "10" }, "isTaxable": false }
+      ],
+      "expect": {
+        "lines": [
+          { "itemType": "group", "quantity": null, "unitPrice": null, "unitPriceSource": "group", "discountPercent": null, "amount": "0.00", "taxRate": "0.000000", "taxAmount": "0.00", "groupQuantity": "1", "groupAmount": "65.00", "groupRate": "65.0000" },
+          { "itemType": "service", "quantity": "1", "unitPrice": "65.00", "unitPriceSource": "item", "discountPercent": null, "amount": "65.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "group", "quantity": null, "unitPrice": null, "unitPriceSource": "group", "discountPercent": null, "amount": "0.00", "taxRate": "0.000000", "taxAmount": "0.00", "groupQuantity": "1", "groupAmount": "48.00", "groupRate": "48.0000" },
+          { "itemType": "non_inventory", "quantity": "1", "unitPrice": "48.00", "unitPriceSource": "item", "discountPercent": null, "amount": "48.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "discount", "quantity": null, "unitPrice": null, "unitPriceSource": "item", "discountPercent": "10.0000", "amount": "-4.80", "taxRate": "0.000000", "taxAmount": "0.00" }
+        ],
+        "subtotal": "108.20", "taxableBase": "0.00", "taxTotal": "0.00", "total": "108.20"
+      }
+    },
+    {
+      "name": "credit memo (posted reversed): group then a percent discount: members 260.00 + 96.00 = groupAmount 356.00 (groupRate 356.00 / 2 = 178.0000); 10 % of the group is -35.60",
+      "docType": "credit_memo",
+      "defaultTaxRate": "0.0825",
+      "lines": [
+        { "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "2", "printMembers": true, "isTaxable": false },
+        { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "4", "isTaxable": false },
+        { "item": { "id": "mulch", "type": "non_inventory", "unitPrice": "48.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "2", "isTaxable": true },
+        { "item": { "id": "disc10", "type": "discount", "unitPrice": null, "discountPercent": "10" }, "isTaxable": true }
+      ],
+      "expect": {
+        "lines": [
+          { "itemType": "group", "quantity": null, "unitPrice": null, "unitPriceSource": "group", "discountPercent": null, "amount": "0.00", "taxRate": "0.000000", "taxAmount": "0.00", "groupQuantity": "2", "groupAmount": "356.00", "groupRate": "178.0000" },
+          { "itemType": "service", "quantity": "4", "unitPrice": "65.00", "unitPriceSource": "item", "discountPercent": null, "amount": "260.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "non_inventory", "quantity": "2", "unitPrice": "48.00", "unitPriceSource": "item", "discountPercent": null, "amount": "96.00", "taxRate": "0.082500", "taxAmount": "7.92" },
+          { "itemType": "discount", "quantity": null, "unitPrice": null, "unitPriceSource": "item", "discountPercent": "10.0000", "amount": "-35.60", "taxRate": "0.082500", "taxAmount": "-2.94" }
+        ],
+        "subtotal": "320.40", "taxableBase": "60.40", "taxTotal": "4.98", "total": "325.38"
+      }
+    },
+    {
+      "name": "sales receipt: group then a percent discount: members 260.00 + 96.00 = groupAmount 356.00 (groupRate 356.00 / 2 = 178.0000); 10 % of the group is -35.60",
+      "docType": "sales_receipt",
+      "defaultTaxRate": "0.0825",
+      "lines": [
+        { "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "2", "printMembers": true, "isTaxable": false },
+        { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "4", "isTaxable": false },
+        { "item": { "id": "mulch", "type": "non_inventory", "unitPrice": "48.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "2", "isTaxable": true },
+        { "item": { "id": "disc10", "type": "discount", "unitPrice": null, "discountPercent": "10" }, "isTaxable": true }
+      ],
+      "expect": {
+        "lines": [
+          { "itemType": "group", "quantity": null, "unitPrice": null, "unitPriceSource": "group", "discountPercent": null, "amount": "0.00", "taxRate": "0.000000", "taxAmount": "0.00", "groupQuantity": "2", "groupAmount": "356.00", "groupRate": "178.0000" },
+          { "itemType": "service", "quantity": "4", "unitPrice": "65.00", "unitPriceSource": "item", "discountPercent": null, "amount": "260.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "non_inventory", "quantity": "2", "unitPrice": "48.00", "unitPriceSource": "item", "discountPercent": null, "amount": "96.00", "taxRate": "0.082500", "taxAmount": "7.92" },
+          { "itemType": "discount", "quantity": null, "unitPrice": null, "unitPriceSource": "item", "discountPercent": "10.0000", "amount": "-35.60", "taxRate": "0.082500", "taxAmount": "-2.94" }
+        ],
+        "subtotal": "320.40", "taxableBase": "60.40", "taxTotal": "4.98", "total": "325.38"
+      }
+    },
+    {
+      "name": "credit memo (posted reversed): two stacked discounts under a group compound: 10 % of 113.00 is -11.30, then 5 % of 101.70 is -5.09 (5.085 half away from zero)",
+      "docType": "credit_memo",
+      "defaultTaxRate": "0",
+      "lines": [
+        { "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "1", "printMembers": true, "isTaxable": false },
+        { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "isTaxable": false },
+        { "item": { "id": "mulch", "type": "non_inventory", "unitPrice": "48.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "isTaxable": false },
+        { "item": { "id": "disc10", "type": "discount", "unitPrice": null, "discountPercent": "10" }, "isTaxable": false },
+        { "item": { "id": "disc5", "type": "discount", "unitPrice": null, "discountPercent": "5" }, "isTaxable": false }
+      ],
+      "expect": {
+        "lines": [
+          { "itemType": "group", "quantity": null, "unitPrice": null, "unitPriceSource": "group", "discountPercent": null, "amount": "0.00", "taxRate": "0.000000", "taxAmount": "0.00", "groupQuantity": "1", "groupAmount": "113.00", "groupRate": "113.0000" },
+          { "itemType": "service", "quantity": "1", "unitPrice": "65.00", "unitPriceSource": "item", "discountPercent": null, "amount": "65.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "non_inventory", "quantity": "1", "unitPrice": "48.00", "unitPriceSource": "item", "discountPercent": null, "amount": "48.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "discount", "quantity": null, "unitPrice": null, "unitPriceSource": "item", "discountPercent": "10.0000", "amount": "-11.30", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "discount", "quantity": null, "unitPrice": null, "unitPriceSource": "item", "discountPercent": "5.0000", "amount": "-5.09", "taxRate": "0.000000", "taxAmount": "0.00" }
+        ],
+        "subtotal": "96.61", "taxableBase": "0.00", "taxTotal": "0.00", "total": "96.61"
+      }
+    },
+    {
+      "name": "sales receipt: two stacked discounts under a group compound: 10 % of 113.00 is -11.30, then 5 % of 101.70 is -5.09 (5.085 half away from zero)",
+      "docType": "sales_receipt",
+      "defaultTaxRate": "0",
+      "lines": [
+        { "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "1", "printMembers": true, "isTaxable": false },
+        { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "isTaxable": false },
+        { "item": { "id": "mulch", "type": "non_inventory", "unitPrice": "48.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "isTaxable": false },
+        { "item": { "id": "disc10", "type": "discount", "unitPrice": null, "discountPercent": "10" }, "isTaxable": false },
+        { "item": { "id": "disc5", "type": "discount", "unitPrice": null, "discountPercent": "5" }, "isTaxable": false }
+      ],
+      "expect": {
+        "lines": [
+          { "itemType": "group", "quantity": null, "unitPrice": null, "unitPriceSource": "group", "discountPercent": null, "amount": "0.00", "taxRate": "0.000000", "taxAmount": "0.00", "groupQuantity": "1", "groupAmount": "113.00", "groupRate": "113.0000" },
+          { "itemType": "service", "quantity": "1", "unitPrice": "65.00", "unitPriceSource": "item", "discountPercent": null, "amount": "65.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "non_inventory", "quantity": "1", "unitPrice": "48.00", "unitPriceSource": "item", "discountPercent": null, "amount": "48.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "discount", "quantity": null, "unitPrice": null, "unitPriceSource": "item", "discountPercent": "10.0000", "amount": "-11.30", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "discount", "quantity": null, "unitPrice": null, "unitPriceSource": "item", "discountPercent": "5.0000", "amount": "-5.09", "taxRate": "0.000000", "taxAmount": "0.00" }
+        ],
+        "subtotal": "96.61", "taxableBase": "0.00", "taxTotal": "0.00", "total": "96.61"
+      }
+    },
+    {
+      "name": "credit memo (posted reversed): mixed taxable and non-taxable members with a taxable discount: 100.00 + 50.00 taxable; 10 % of 150.00 is -15.00 taxable; base 35.00, tax 2.89",
+      "docType": "credit_memo",
+      "defaultTaxRate": "0.0825",
+      "lines": [
+        { "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "1", "printMembers": true, "isTaxable": false },
+        { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "unitPrice": "100.00", "isTaxable": false },
+        { "item": { "id": "mulch", "type": "non_inventory", "unitPrice": "48.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "unitPrice": "50.00", "isTaxable": true },
+        { "item": { "id": "disc10", "type": "discount", "unitPrice": null, "discountPercent": "10" }, "isTaxable": true }
+      ],
+      "expect": {
+        "lines": [
+          { "itemType": "group", "quantity": null, "unitPrice": null, "unitPriceSource": "group", "discountPercent": null, "amount": "0.00", "taxRate": "0.000000", "taxAmount": "0.00", "groupQuantity": "1", "groupAmount": "150.00", "groupRate": "150.0000" },
+          { "itemType": "service", "quantity": "1", "unitPrice": "100.00", "unitPriceSource": "input", "discountPercent": null, "amount": "100.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "non_inventory", "quantity": "1", "unitPrice": "50.00", "unitPriceSource": "input", "discountPercent": null, "amount": "50.00", "taxRate": "0.082500", "taxAmount": "4.13" },
+          { "itemType": "discount", "quantity": null, "unitPrice": null, "unitPriceSource": "item", "discountPercent": "10.0000", "amount": "-15.00", "taxRate": "0.082500", "taxAmount": "-1.24" }
+        ],
+        "subtotal": "135.00", "taxableBase": "35.00", "taxTotal": "2.89", "total": "137.89"
+      }
+    },
+    {
+      "name": "sales receipt: mixed taxable and non-taxable members with a taxable discount: 100.00 + 50.00 taxable; 10 % of 150.00 is -15.00 taxable; base 35.00, tax 2.89",
+      "docType": "sales_receipt",
+      "defaultTaxRate": "0.0825",
+      "lines": [
+        { "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "1", "printMembers": true, "isTaxable": false },
+        { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "unitPrice": "100.00", "isTaxable": false },
+        { "item": { "id": "mulch", "type": "non_inventory", "unitPrice": "48.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "unitPrice": "50.00", "isTaxable": true },
+        { "item": { "id": "disc10", "type": "discount", "unitPrice": null, "discountPercent": "10" }, "isTaxable": true }
+      ],
+      "expect": {
+        "lines": [
+          { "itemType": "group", "quantity": null, "unitPrice": null, "unitPriceSource": "group", "discountPercent": null, "amount": "0.00", "taxRate": "0.000000", "taxAmount": "0.00", "groupQuantity": "1", "groupAmount": "150.00", "groupRate": "150.0000" },
+          { "itemType": "service", "quantity": "1", "unitPrice": "100.00", "unitPriceSource": "input", "discountPercent": null, "amount": "100.00", "taxRate": "0.000000", "taxAmount": "0.00" },
+          { "itemType": "non_inventory", "quantity": "1", "unitPrice": "50.00", "unitPriceSource": "input", "discountPercent": null, "amount": "50.00", "taxRate": "0.082500", "taxAmount": "4.13" },
+          { "itemType": "discount", "quantity": null, "unitPrice": null, "unitPriceSource": "item", "discountPercent": "10.0000", "amount": "-15.00", "taxRate": "0.082500", "taxAmount": "-1.24" }
+        ],
+        "subtotal": "135.00", "taxableBase": "35.00", "taxTotal": "2.89", "total": "137.89"
+      }
+    }
+  ],
+  "groupErrors": [
+    { "name": "a group item sent without group", "lines": [{ "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "isTaxable": false }, { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "quantity": "1", "isTaxable": false }], "error": "GROUP_INVALID", "reason": "group_item_not_header" },
+    { "name": "a header that names an item that is not a group", "lines": [{ "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "group": { "key": 1, "role": "header" }, "isTaxable": false }, { "item": { "id": "mulch", "type": "non_inventory", "unitPrice": "48.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "isTaxable": false }], "error": "GROUP_INVALID", "reason": "header_not_group" },
+    { "name": "members whose header was stripped", "lines": [{ "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "isTaxable": false }, { "item": { "id": "mulch", "type": "non_inventory", "unitPrice": "48.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "isTaxable": false }], "error": "GROUP_INVALID", "reason": "member_without_header" },
+    { "name": "a member after another line breaks out of its group", "lines": [{ "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "1", "printMembers": true, "isTaxable": false }, { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "isTaxable": false }, { "item": { "id": "mulch", "type": "non_inventory", "unitPrice": "48.00", "discountPercent": null }, "quantity": "1", "isTaxable": false }, { "item": { "id": "shrubs", "type": "non_inventory", "unitPrice": "32.50", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "isTaxable": false }], "error": "GROUP_INVALID", "reason": "member_without_header" },
+    { "name": "a header with no members", "lines": [{ "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "1", "printMembers": true, "isTaxable": false }, { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "quantity": "1", "isTaxable": false }], "error": "GROUP_INVALID", "reason": "no_members" },
+    { "name": "a discount member", "lines": [{ "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "1", "printMembers": true, "isTaxable": false }, { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "isTaxable": false }, { "item": { "id": "disc10", "type": "discount", "unitPrice": null, "discountPercent": "10" }, "group": { "key": 1, "role": "member" }, "isTaxable": false }], "error": "GROUP_INVALID", "reason": "member_kind" },
+    { "name": "a nested group", "lines": [{ "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "1", "printMembers": true, "isTaxable": false }, { "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "member" }, "isTaxable": false }], "error": "GROUP_INVALID", "reason": "nested_group" },
+    { "name": "a key used twice", "lines": [{ "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "1", "printMembers": true, "isTaxable": false }, { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "isTaxable": false }, { "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "1", "printMembers": true, "isTaxable": false }, { "item": { "id": "mulch", "type": "non_inventory", "unitPrice": "48.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "isTaxable": false }], "error": "GROUP_INVALID", "reason": "duplicate_key" },
+    { "name": "a group quantity of 0", "lines": [{ "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "0", "printMembers": true, "isTaxable": false }, { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "isTaxable": false }], "error": "GROUP_INVALID", "reason": "bad_quantity" },
+    { "name": "51 members", "lines": [{ "item": { "id": "kit", "type": "group", "unitPrice": null, "discountPercent": null }, "group": { "key": 1, "role": "header" }, "groupQuantity": "1", "printMembers": true, "isTaxable": false }, { "item": { "id": "labor", "type": "service", "unitPrice": "65.00", "discountPercent": null }, "group": { "key": 1, "role": "member" }, "quantity": "1", "isTaxable": false }], "repeatLastLine": 50, "error": "GROUP_INVALID", "reason": "too_many_members" }
   ]
 }

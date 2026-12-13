@@ -33256,6 +33256,9 @@
                     "format": "date-time",
                     "type": "string"
                   },
+                  "groupLinesComplete": {
+                    "type": "boolean"
+                  },
                   "hideZeroLines": {
                     "type": "boolean"
                   },
@@ -33311,6 +33314,32 @@
                           "minLength": 1,
                           "type": "string"
                         },
+                        "group": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "key": {
+                              "maximum": 32767,
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "role": {
+                              "enum": [
+                                "header",
+                                "member"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "role"
+                          ],
+                          "type": "object"
+                        },
+                        "groupQuantity": {
+                          "pattern": "^\\d{1,8}(\\.\\d{1,4})?$",
+                          "type": "string"
+                        },
                         "isTaxable": {
                           "type": "boolean"
                         },
@@ -33329,6 +33358,9 @@
                           "maxLength": 12,
                           "minLength": 1,
                           "type": "string"
+                        },
+                        "printMembers": {
+                          "type": "boolean"
                         },
                         "quantity": {
                           "minLength": 1,
@@ -33548,6 +33580,9 @@
                     "format": "date-time",
                     "type": "string"
                   },
+                  "groupLinesComplete": {
+                    "type": "boolean"
+                  },
                   "hideZeroLines": {
                     "type": "boolean"
                   },
@@ -33603,6 +33638,32 @@
                           "minLength": 1,
                           "type": "string"
                         },
+                        "group": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "key": {
+                              "maximum": 32767,
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "role": {
+                              "enum": [
+                                "header",
+                                "member"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "role"
+                          ],
+                          "type": "object"
+                        },
+                        "groupQuantity": {
+                          "pattern": "^\\d{1,8}(\\.\\d{1,4})?$",
+                          "type": "string"
+                        },
                         "isTaxable": {
                           "type": "boolean"
                         },
@@ -33621,6 +33682,9 @@
                           "maxLength": 12,
                           "minLength": 1,
                           "type": "string"
+                        },
+                        "printMembers": {
+                          "type": "boolean"
                         },
                         "quantity": {
                           "minLength": 1,
@@ -34007,6 +34071,9 @@
                     "format": "date-time",
                     "type": "string"
                   },
+                  "groupLinesComplete": {
+                    "type": "boolean"
+                  },
                   "hideZeroLines": {
                     "type": "boolean"
                   },
@@ -34062,6 +34129,32 @@
                           "minLength": 1,
                           "type": "string"
                         },
+                        "group": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "key": {
+                              "maximum": 32767,
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "role": {
+                              "enum": [
+                                "header",
+                                "member"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "role"
+                          ],
+                          "type": "object"
+                        },
+                        "groupQuantity": {
+                          "pattern": "^\\d{1,8}(\\.\\d{1,4})?$",
+                          "type": "string"
+                        },
                         "isTaxable": {
                           "type": "boolean"
                         },
@@ -34080,6 +34173,9 @@
                           "maxLength": 12,
                           "minLength": 1,
                           "type": "string"
+                        },
+                        "printMembers": {
+                          "type": "boolean"
                         },
                         "quantity": {
                           "minLength": 1,
@@ -51536,7 +51632,7 @@
         "x-mcp-step": "none"
       },
       "post": {
-        "description": "Response 201 `{invoice, warnings}` (the invoice as GET /invoices/:id returns it). No txnNumber: the next free number from the company's invoice counter (numbers a live invoice already holds are skipped; a refused post takes no number). A typed txnNumber already used by an invoice of the company is 409 DOCUMENT_NUMBER_IN_USE (details {txnNumber, transactionId}), or posts with it listed in `warnings` when warnOnly is true (document-numbers-v1). An idempotent replay (same Idempotency-Key) returns only `{invoice}`, without `warnings`: treat it as absent-safe. Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; returnOf naming a sale from imported books (imports-historical-v1: it sold the item on its lines but moved no stock) is 409 INVENTORY_RETURN_IMPORTED {lineIndex, transactionId}: enter the return without returnOf; bulk recategorize of a document with a part line or a cogs/inventory_relief line is 409 INVENTORY_DOCUMENT; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; on or before the company's inventory freeze date (old or new date, imports-inventory-freeze-v1) 409 INVENTORY_FROZEN_BEFORE {date}, also any edit of an imported document with parts dated on or before it; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. An invoice dated on or before the closing date (for an edit, the old or the new date) needs closingPassword (or a staff overrideConfirmed): 423 TB_PERIOD_LOCKED, 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT; an allowed one writes a closing_date_override audit row (invoice-edit-v1). Money (sales-cents-v1): each line amount is round2(quantity x unitPrice), half away from zero (quantity and unitPrice: decimal strings, at most 4 places, either may be negative); tax is round2(taxable base x rate) once per rate, allocated to the taxable lines by largest remainder so line taxAmounts sum to the tax; on a document whose subtotal is above 0.00 a rate whose taxable base is below 0.00 taxes 0.00 (its lines tax 0.00; the negative lines still lower the total; Q-P20ag), while a document whose subtotal is 0.00 or less (a return) reverses its tax (Q-P20aj). a taxable line without taxRate takes the request company's default rate; rates are rounded to 4 places. Totals and amounts are stored at 4 places, exact to the cent. Golden cases: packages/shared/fixtures/invoice-golden.json. Lines (invoice-fields-v1): itemId (an item of the company) supplies the income account when accountId is omitted and the taxable flag when isTaxable is omitted; serviceDate YYYY-MM-DD. Header: poNumber, customerMessage (printed; memo stays internal), tagIds (header tags), hideZeroLines. Terms (invoice-terms-v1): paymentTerms is a code from GET /payment-terms (custom takes termsDays), omitted the client's default, else the company's; dueDate sent wins (stored as overridden), else computed. A customer, item or tag of another company is 400 VALIDATION_ERROR. Pricing (invoice-pricing-v1, item-kinds-sales-v1, price-levels-v1): quantity omitted is 1; unitPrice omitted takes the client's price level (a fixed level price for the item, else round2(item price x (1 + level percent / 100)) half away from zero), else the item's price, else 400 VALIDATION_ERROR. A discount item's line is -round2(group x discountPercent / 100) (discountPercent sent, else the item's) or -|unitPrice| (sent, else the item's amount), where the group is the signed sum of the lines since the last subtotal line (a discount right under a subtotal takes that subtotal's lines; stacked discounts under it compound); a percent of a group at or below 0.00 is 0.00; sending both is 400. Discounts are taxable unless isTaxable is false: a taxable discount reduces the taxable base. A subtotal item's line shows the sum of the lines since the previous subtotal, is not part of the totals, is never taxed and posts $0. Lines read back with discountPercent and unitPriceSource (input | item | price_level | price_level_percent | none). On PUT a line without unitPrice is priced again: send the stored unitPrice to keep it. A PUT on an invoice with discount or subtotal lines that sends no itemId on any line is 409 INVOICE_LINES_MISSING and nothing changes (a client that does not know items would drop them): send every non-A/R, non-tax line back, a discount as {itemId, discountPercent} or {itemId, unitPrice}, a subtotal as {itemId}. pricingLinesComplete: true (PUT, invoice-pricing-lines-v1) says the lines sent are every line the invoice keeps, so a discount or subtotal left out was removed on purpose and the check is skipped. Golden cases: packages/shared/fixtures/invoice-golden.json pricingCases. Billable costs (billable-costs-v1, U-128): a line {billableSourceLineId (GET /billable-costs sourceLineId), accountId (required: the income account the cost credits), markupPercent? (a percent, \"10\" = 10 %, 0-1000)} bills that cost whole, once, to its own customer (the invoice contactId); itemId, quantity and unitPrice come from the cost (400 BILLABLE_FIELDS_READONLY). costAmount = round2(cost), markupAmount = round2(costAmount x markupPercent / 100), none on a negative cost; amount = cost + markup, one visible line, rate = amount / quantity (unitPriceSource billable_cost); isTaxable defaults to true. Journal: a billable_cost line on accountId and, when the markup is not 0, a billable_markup line on the company billableMarkupAccountId (400 MARKUP_ACCOUNT_REQUIRED without one; kept on edit). PUT must re-send every cost the invoice bills or name it in releaseBillableSourceLineIds (409 BILLABLE_LINES_MISSING {sourceLineIds}); a void or delete through any route releases them. Errors: 409 BILLABLE_ALREADY_BILLED (details.conflicts [{sourceLineId, invoiceId?, invoiceNumber?}], named only within the company), 409 BILLABLE_COST_UNAVAILABLE (stale id, not billable, source void / deleted / of another company: reload), 400 BILLABLE_CONTACT_MISMATCH, 400 BILLABLE_DUPLICATE_LINE, 400 BILLABLE_INCOME_ACCOUNT_REQUIRED, 409 INVOICE_TOTAL_BELOW_PAID (an edit below the amount paid), 409 RETRY (deadlock: retry). GET returns billableCosts [{sourceLineId, sourceTransactionId, sourceTxnType, sourceNumber, costAmount, markupPercent, markupAmount, amount, displayRate, quantity, incomeAccountId, markupAccountId, costLineId, markupLineId, billed}]; lines carry lineRole and billableSourceLineId. Golden: invoice-golden.json billableCases.",
+        "description": "Response 201 `{invoice, warnings}` (the invoice as GET /invoices/:id returns it). No txnNumber: the next free number from the company's invoice counter (numbers a live invoice already holds are skipped; a refused post takes no number). A typed txnNumber already used by an invoice of the company is 409 DOCUMENT_NUMBER_IN_USE (details {txnNumber, transactionId}), or posts with it listed in `warnings` when warnOnly is true (document-numbers-v1). An idempotent replay (same Idempotency-Key) returns only `{invoice}`, without `warnings`: treat it as absent-safe. Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; returnOf naming a sale from imported books (imports-historical-v1: it sold the item on its lines but moved no stock) is 409 INVENTORY_RETURN_IMPORTED {lineIndex, transactionId}: enter the return without returnOf; bulk recategorize of a document with a part line or a cogs/inventory_relief line is 409 INVENTORY_DOCUMENT; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; on or before the company's inventory freeze date (old or new date, imports-inventory-freeze-v1) 409 INVENTORY_FROZEN_BEFORE {date}, also any edit of an imported document with parts dated on or before it; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. An invoice dated on or before the closing date (for an edit, the old or the new date) needs closingPassword (or a staff overrideConfirmed): 423 TB_PERIOD_LOCKED, 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT; an allowed one writes a closing_date_override audit row (invoice-edit-v1). Money (sales-cents-v1): each line amount is round2(quantity x unitPrice), half away from zero (quantity and unitPrice: decimal strings, at most 4 places, either may be negative); tax is round2(taxable base x rate) once per rate, allocated to the taxable lines by largest remainder so line taxAmounts sum to the tax; on a document whose subtotal is above 0.00 a rate whose taxable base is below 0.00 taxes 0.00 (its lines tax 0.00; the negative lines still lower the total; Q-P20ag), while a document whose subtotal is 0.00 or less (a return) reverses its tax (Q-P20aj). a taxable line without taxRate takes the request company's default rate; rates are rounded to 4 places. Totals and amounts are stored at 4 places, exact to the cent. Golden cases: packages/shared/fixtures/invoice-golden.json. Lines (invoice-fields-v1): itemId (an item of the company) supplies the income account when accountId is omitted and the taxable flag when isTaxable is omitted; serviceDate YYYY-MM-DD. Header: poNumber, customerMessage (printed; memo stays internal), tagIds (header tags), hideZeroLines. Terms (invoice-terms-v1): paymentTerms is a code from GET /payment-terms (custom takes termsDays), omitted the client's default, else the company's; dueDate sent wins (stored as overridden), else computed. A customer, item or tag of another company is 400 VALIDATION_ERROR. Pricing (invoice-pricing-v1, item-kinds-sales-v1, price-levels-v1): quantity omitted is 1; unitPrice omitted takes the client's price level (a fixed level price for the item, else round2(item price x (1 + level percent / 100)) half away from zero), else the item's price, else 400 VALIDATION_ERROR. A discount item's line is -round2(group x discountPercent / 100) (discountPercent sent, else the item's) or -|unitPrice| (sent, else the item's amount), where the group is the signed sum of the lines since the last subtotal line (a discount right under a subtotal takes that subtotal's lines; stacked discounts under it compound); a percent of a group at or below 0.00 is 0.00; sending both is 400. Discounts are taxable unless isTaxable is false: a taxable discount reduces the taxable base. A subtotal item's line shows the sum of the lines since the previous subtotal, is not part of the totals, is never taxed and posts $0. Lines read back with discountPercent and unitPriceSource (input | item | price_level | price_level_percent | none). On PUT a line without unitPrice is priced again: send the stored unitPrice to keep it. A PUT on an invoice with discount or subtotal lines that sends no itemId on any line is 409 INVOICE_LINES_MISSING and nothing changes (a client that does not know items would drop them): send every non-A/R, non-tax line back, a discount as {itemId, discountPercent} or {itemId, unitPrice}, a subtotal as {itemId}. pricingLinesComplete: true (PUT, invoice-pricing-lines-v1) says the lines sent are every line the invoice keeps, so a discount or subtotal left out was removed on purpose and the check is skipped. Group items (item-groups-v1): a line may carry group {key 1-32767, role header | member}. The header names a group item (amount 0.00, unitPriceSource group, never taxed) with groupQuantity (above 0, at most 4 places; omitted 1) and printMembers (a snapshot; omitted, the item's default); its 1 to 50 members follow it under the same key (never a group, discount, subtotal or billable cost) and are priced like any other line. A discount right under a group takes the group amount. Preview and GET return each line's group and, on a header, groupQuantity, printMembers, groupAmount (the members' sum) and groupRate (groupAmount / groupQuantity, null unless exact to 4 places). A bad structure is 400 GROUP_INVALID {key, reason}. A PUT on a document with group lines that sends no line with group is 409 GROUP_LINES_MISSING {keys} and nothing changes, unless groupLinesComplete: true. Golden cases: packages/shared/fixtures/invoice-golden.json pricingCases. Billable costs (billable-costs-v1, U-128): a line {billableSourceLineId (GET /billable-costs sourceLineId), accountId (required: the income account the cost credits), markupPercent? (a percent, \"10\" = 10 %, 0-1000)} bills that cost whole, once, to its own customer (the invoice contactId); itemId, quantity and unitPrice come from the cost (400 BILLABLE_FIELDS_READONLY). costAmount = round2(cost), markupAmount = round2(costAmount x markupPercent / 100), none on a negative cost; amount = cost + markup, one visible line, rate = amount / quantity (unitPriceSource billable_cost); isTaxable defaults to true. Journal: a billable_cost line on accountId and, when the markup is not 0, a billable_markup line on the company billableMarkupAccountId (400 MARKUP_ACCOUNT_REQUIRED without one; kept on edit). PUT must re-send every cost the invoice bills or name it in releaseBillableSourceLineIds (409 BILLABLE_LINES_MISSING {sourceLineIds}); a void or delete through any route releases them. Errors: 409 BILLABLE_ALREADY_BILLED (details.conflicts [{sourceLineId, invoiceId?, invoiceNumber?}], named only within the company), 409 BILLABLE_COST_UNAVAILABLE (stale id, not billable, source void / deleted / of another company: reload), 400 BILLABLE_CONTACT_MISMATCH, 400 BILLABLE_DUPLICATE_LINE, 400 BILLABLE_INCOME_ACCOUNT_REQUIRED, 409 INVOICE_TOTAL_BELOW_PAID (an edit below the amount paid), 409 RETRY (deadlock: retry). GET returns billableCosts [{sourceLineId, sourceTransactionId, sourceTxnType, sourceNumber, costAmount, markupPercent, markupAmount, amount, displayRate, quantity, incomeAccountId, markupAccountId, costLineId, markupLineId, billed}]; lines carry lineRole and billableSourceLineId. Golden: invoice-golden.json billableCases.",
         "operationId": "post_api_v1_invoices",
         "parameters": [
           {
@@ -51577,6 +51673,9 @@
                   "expectedUpdatedAt": {
                     "format": "date-time",
                     "type": "string"
+                  },
+                  "groupLinesComplete": {
+                    "type": "boolean"
                   },
                   "hideZeroLines": {
                     "type": "boolean"
@@ -51636,6 +51735,32 @@
                           "minLength": 1,
                           "type": "string"
                         },
+                        "group": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "key": {
+                              "maximum": 32767,
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "role": {
+                              "enum": [
+                                "header",
+                                "member"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "role"
+                          ],
+                          "type": "object"
+                        },
+                        "groupQuantity": {
+                          "pattern": "^\\d{1,8}(\\.\\d{1,4})?$",
+                          "type": "string"
+                        },
                         "isTaxable": {
                           "type": "boolean"
                         },
@@ -51654,6 +51779,9 @@
                           "maxLength": 12,
                           "minLength": 1,
                           "type": "string"
+                        },
+                        "printMembers": {
+                          "type": "boolean"
                         },
                         "quantity": {
                           "minLength": 1,
@@ -51823,7 +51951,7 @@
     },
     "/api/v1/invoices/preview": {
       "post": {
-        "description": "warnings[] (inventory-costing-v1): {code: NEGATIVE_STOCK, itemId, date, onHand} when posting this body would take an item on hand below 0: per item, the body's own outflow ending below 0 (each sale while stock is already below 0; its own inflows never warn), or the first later row that was 0 or more and would go below 0, or a later value-only adjustment that had stock and would sit at 0 or below (PR-4 S1), computed from the stock ledger with nothing written; posting is still allowed. invoice-pricing-v1: computes the invoice the body would post (POST /invoices; with invoiceId, PUT /invoices/:invoiceId) with the same code, and writes nothing. Response 200 {lines: [{itemId, itemType, quantity, unitPrice, unitPriceSource, discountPercent, amount, isTaxable, taxRate, taxAmount}], subtotal, taxableBase, taxRate (the company default), taxTotal, total, taxGroups [{rate, base, tax}], paymentTerms, dueDate, priceLevel {id, name, percent} | null, contactBalanceBefore, contactBalanceAfter}: amounts are 2-place strings; contactBalanceAfter is the client's open balance (contact-balance-v1) plus this total, with invoiceId's posted total taken out first. Errors as POST (400 VALIDATION_ERROR); invoiceId of another company or not found 404. Billable lines add {billableSourceLineId, costAmount, markupPercent, markupAmount, displayRate, error: {code: BILLABLE_ALREADY_BILLED, invoiceId, invoiceNumber} | null}: a cost another invoice holds is reported on its line and the preview still answers; a cost no longer available (409 BILLABLE_COST_UNAVAILABLE) or billable to another customer (400 BILLABLE_CONTACT_MISMATCH) fails the whole preview, as POST would, with details.conflicts naming the lines. Nothing is locked or claimed. Money (sales-cents-v1): each line amount is round2(quantity x unitPrice), half away from zero (quantity and unitPrice: decimal strings, at most 4 places, either may be negative); tax is round2(taxable base x rate) once per rate, allocated to the taxable lines by largest remainder so line taxAmounts sum to the tax; on a document whose subtotal is above 0.00 a rate whose taxable base is below 0.00 taxes 0.00 (its lines tax 0.00; the negative lines still lower the total; Q-P20ag), while a document whose subtotal is 0.00 or less (a return) reverses its tax (Q-P20aj). a taxable line without taxRate takes the request company's default rate; rates are rounded to 4 places. Totals and amounts are stored at 4 places, exact to the cent. Golden cases: packages/shared/fixtures/invoice-golden.json. Pricing (invoice-pricing-v1, item-kinds-sales-v1, price-levels-v1): quantity omitted is 1; unitPrice omitted takes the client's price level (a fixed level price for the item, else round2(item price x (1 + level percent / 100)) half away from zero), else the item's price, else 400 VALIDATION_ERROR. A discount item's line is -round2(group x discountPercent / 100) (discountPercent sent, else the item's) or -|unitPrice| (sent, else the item's amount), where the group is the signed sum of the lines since the last subtotal line (a discount right under a subtotal takes that subtotal's lines; stacked discounts under it compound); a percent of a group at or below 0.00 is 0.00; sending both is 400. Discounts are taxable unless isTaxable is false: a taxable discount reduces the taxable base. A subtotal item's line shows the sum of the lines since the previous subtotal, is not part of the totals, is never taxed and posts $0. Lines read back with discountPercent and unitPriceSource (input | item | price_level | price_level_percent | none). On PUT a line without unitPrice is priced again: send the stored unitPrice to keep it. A PUT on an invoice with discount or subtotal lines that sends no itemId on any line is 409 INVOICE_LINES_MISSING and nothing changes (a client that does not know items would drop them): send every non-A/R, non-tax line back, a discount as {itemId, discountPercent} or {itemId, unitPrice}, a subtotal as {itemId}. pricingLinesComplete: true (PUT, invoice-pricing-lines-v1) says the lines sent are every line the invoice keeps, so a discount or subtotal left out was removed on purpose and the check is skipped. Golden cases: packages/shared/fixtures/invoice-golden.json pricingCases. Billable costs (billable-costs-v1, U-128): a line {billableSourceLineId (GET /billable-costs sourceLineId), accountId (required: the income account the cost credits), markupPercent? (a percent, \"10\" = 10 %, 0-1000)} bills that cost whole, once, to its own customer (the invoice contactId); itemId, quantity and unitPrice come from the cost (400 BILLABLE_FIELDS_READONLY). costAmount = round2(cost), markupAmount = round2(costAmount x markupPercent / 100), none on a negative cost; amount = cost + markup, one visible line, rate = amount / quantity (unitPriceSource billable_cost); isTaxable defaults to true. Journal: a billable_cost line on accountId and, when the markup is not 0, a billable_markup line on the company billableMarkupAccountId (400 MARKUP_ACCOUNT_REQUIRED without one; kept on edit). PUT must re-send every cost the invoice bills or name it in releaseBillableSourceLineIds (409 BILLABLE_LINES_MISSING {sourceLineIds}); a void or delete through any route releases them. Errors: 409 BILLABLE_ALREADY_BILLED (details.conflicts [{sourceLineId, invoiceId?, invoiceNumber?}], named only within the company), 409 BILLABLE_COST_UNAVAILABLE (stale id, not billable, source void / deleted / of another company: reload), 400 BILLABLE_CONTACT_MISMATCH, 400 BILLABLE_DUPLICATE_LINE, 400 BILLABLE_INCOME_ACCOUNT_REQUIRED, 409 INVOICE_TOTAL_BELOW_PAID (an edit below the amount paid), 409 RETRY (deadlock: retry). GET returns billableCosts [{sourceLineId, sourceTransactionId, sourceTxnType, sourceNumber, costAmount, markupPercent, markupAmount, amount, displayRate, quantity, incomeAccountId, markupAccountId, costLineId, markupLineId, billed}]; lines carry lineRole and billableSourceLineId. Golden: invoice-golden.json billableCases.",
+        "description": "warnings[] (inventory-costing-v1): {code: NEGATIVE_STOCK, itemId, date, onHand} when posting this body would take an item on hand below 0: per item, the body's own outflow ending below 0 (each sale while stock is already below 0; its own inflows never warn), or the first later row that was 0 or more and would go below 0, or a later value-only adjustment that had stock and would sit at 0 or below (PR-4 S1), computed from the stock ledger with nothing written; posting is still allowed. invoice-pricing-v1: computes the invoice the body would post (POST /invoices; with invoiceId, PUT /invoices/:invoiceId) with the same code, and writes nothing. Response 200 {lines: [{itemId, itemType, quantity, unitPrice, unitPriceSource, discountPercent, amount, isTaxable, taxRate, taxAmount}], subtotal, taxableBase, taxRate (the company default), taxTotal, total, taxGroups [{rate, base, tax}], paymentTerms, dueDate, priceLevel {id, name, percent} | null, contactBalanceBefore, contactBalanceAfter}: amounts are 2-place strings; contactBalanceAfter is the client's open balance (contact-balance-v1) plus this total, with invoiceId's posted total taken out first. Errors as POST (400 VALIDATION_ERROR); invoiceId of another company or not found 404. Billable lines add {billableSourceLineId, costAmount, markupPercent, markupAmount, displayRate, error: {code: BILLABLE_ALREADY_BILLED, invoiceId, invoiceNumber} | null}: a cost another invoice holds is reported on its line and the preview still answers; a cost no longer available (409 BILLABLE_COST_UNAVAILABLE) or billable to another customer (400 BILLABLE_CONTACT_MISMATCH) fails the whole preview, as POST would, with details.conflicts naming the lines. Nothing is locked or claimed. Money (sales-cents-v1): each line amount is round2(quantity x unitPrice), half away from zero (quantity and unitPrice: decimal strings, at most 4 places, either may be negative); tax is round2(taxable base x rate) once per rate, allocated to the taxable lines by largest remainder so line taxAmounts sum to the tax; on a document whose subtotal is above 0.00 a rate whose taxable base is below 0.00 taxes 0.00 (its lines tax 0.00; the negative lines still lower the total; Q-P20ag), while a document whose subtotal is 0.00 or less (a return) reverses its tax (Q-P20aj). a taxable line without taxRate takes the request company's default rate; rates are rounded to 4 places. Totals and amounts are stored at 4 places, exact to the cent. Golden cases: packages/shared/fixtures/invoice-golden.json. Pricing (invoice-pricing-v1, item-kinds-sales-v1, price-levels-v1): quantity omitted is 1; unitPrice omitted takes the client's price level (a fixed level price for the item, else round2(item price x (1 + level percent / 100)) half away from zero), else the item's price, else 400 VALIDATION_ERROR. A discount item's line is -round2(group x discountPercent / 100) (discountPercent sent, else the item's) or -|unitPrice| (sent, else the item's amount), where the group is the signed sum of the lines since the last subtotal line (a discount right under a subtotal takes that subtotal's lines; stacked discounts under it compound); a percent of a group at or below 0.00 is 0.00; sending both is 400. Discounts are taxable unless isTaxable is false: a taxable discount reduces the taxable base. A subtotal item's line shows the sum of the lines since the previous subtotal, is not part of the totals, is never taxed and posts $0. Lines read back with discountPercent and unitPriceSource (input | item | price_level | price_level_percent | none). On PUT a line without unitPrice is priced again: send the stored unitPrice to keep it. A PUT on an invoice with discount or subtotal lines that sends no itemId on any line is 409 INVOICE_LINES_MISSING and nothing changes (a client that does not know items would drop them): send every non-A/R, non-tax line back, a discount as {itemId, discountPercent} or {itemId, unitPrice}, a subtotal as {itemId}. pricingLinesComplete: true (PUT, invoice-pricing-lines-v1) says the lines sent are every line the invoice keeps, so a discount or subtotal left out was removed on purpose and the check is skipped. Group items (item-groups-v1): a line may carry group {key 1-32767, role header | member}. The header names a group item (amount 0.00, unitPriceSource group, never taxed) with groupQuantity (above 0, at most 4 places; omitted 1) and printMembers (a snapshot; omitted, the item's default); its 1 to 50 members follow it under the same key (never a group, discount, subtotal or billable cost) and are priced like any other line. A discount right under a group takes the group amount. Preview and GET return each line's group and, on a header, groupQuantity, printMembers, groupAmount (the members' sum) and groupRate (groupAmount / groupQuantity, null unless exact to 4 places). A bad structure is 400 GROUP_INVALID {key, reason}. A PUT on a document with group lines that sends no line with group is 409 GROUP_LINES_MISSING {keys} and nothing changes, unless groupLinesComplete: true. Golden cases: packages/shared/fixtures/invoice-golden.json pricingCases. Billable costs (billable-costs-v1, U-128): a line {billableSourceLineId (GET /billable-costs sourceLineId), accountId (required: the income account the cost credits), markupPercent? (a percent, \"10\" = 10 %, 0-1000)} bills that cost whole, once, to its own customer (the invoice contactId); itemId, quantity and unitPrice come from the cost (400 BILLABLE_FIELDS_READONLY). costAmount = round2(cost), markupAmount = round2(costAmount x markupPercent / 100), none on a negative cost; amount = cost + markup, one visible line, rate = amount / quantity (unitPriceSource billable_cost); isTaxable defaults to true. Journal: a billable_cost line on accountId and, when the markup is not 0, a billable_markup line on the company billableMarkupAccountId (400 MARKUP_ACCOUNT_REQUIRED without one; kept on edit). PUT must re-send every cost the invoice bills or name it in releaseBillableSourceLineIds (409 BILLABLE_LINES_MISSING {sourceLineIds}); a void or delete through any route releases them. Errors: 409 BILLABLE_ALREADY_BILLED (details.conflicts [{sourceLineId, invoiceId?, invoiceNumber?}], named only within the company), 409 BILLABLE_COST_UNAVAILABLE (stale id, not billable, source void / deleted / of another company: reload), 400 BILLABLE_CONTACT_MISMATCH, 400 BILLABLE_DUPLICATE_LINE, 400 BILLABLE_INCOME_ACCOUNT_REQUIRED, 409 INVOICE_TOTAL_BELOW_PAID (an edit below the amount paid), 409 RETRY (deadlock: retry). GET returns billableCosts [{sourceLineId, sourceTransactionId, sourceTxnType, sourceNumber, costAmount, markupPercent, markupAmount, amount, displayRate, quantity, incomeAccountId, markupAccountId, costLineId, markupLineId, billed}]; lines carry lineRole and billableSourceLineId. Golden: invoice-golden.json billableCases.",
         "operationId": "post_api_v1_invoices_preview",
         "requestBody": {
           "content": {
@@ -51848,6 +51976,9 @@
                   "expectedUpdatedAt": {
                     "format": "date-time",
                     "type": "string"
+                  },
+                  "groupLinesComplete": {
+                    "type": "boolean"
                   },
                   "hideZeroLines": {
                     "type": "boolean"
@@ -51911,6 +52042,32 @@
                           "minLength": 1,
                           "type": "string"
                         },
+                        "group": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "key": {
+                              "maximum": 32767,
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "role": {
+                              "enum": [
+                                "header",
+                                "member"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "role"
+                          ],
+                          "type": "object"
+                        },
+                        "groupQuantity": {
+                          "pattern": "^\\d{1,8}(\\.\\d{1,4})?$",
+                          "type": "string"
+                        },
                         "isTaxable": {
                           "type": "boolean"
                         },
@@ -51929,6 +52086,9 @@
                           "maxLength": 12,
                           "minLength": 1,
                           "type": "string"
+                        },
+                        "printMembers": {
+                          "type": "boolean"
                         },
                         "quantity": {
                           "minLength": 1,
@@ -52265,7 +52425,7 @@
         "x-mcp-step": "none"
       },
       "put": {
-        "description": "imports-historical-edit-v1: a transaction a history import posted (source import_historical) takes a header-only edit: the body sends it back as GET reads it (same date, contact, posting header fields and form lines; a line description left out = none) and only header fields (memo, number or reference, message, notes, layout, print-later) and tags (reporting only: line tagId and header tagIds are written) are written; its line amounts, tax rows, totals and applications stay as imported. Any other edit is 409 IMPORT_HISTORICAL_LOCKED {transactionId, changed[]} (409 INVENTORY_FROZEN_BEFORE {date} for one with inventory parts inside the freeze date); void and delete are unchanged. Response 200 {invoice, warnings} as committed (its updatedAt is the next expectedUpdatedAt). expectedUpdatedAt (invoice-edit-v1): mismatch 409 STALE (details.updatedAt), nothing changes. A void or paid invoice is 400; one of another company 404. Terms: an omitted paymentTerms keeps the invoice's; the due date is recomputed when the date or the terms change (unless dueDate is sent), else kept. Omitted poNumber, customerMessage, hideZeroLines, internalNotes, tagIds and printLater keep their values. A finance-charge invoice (finance-charges-v1) keeps its client: a contactId change is 409 FINANCE_CHARGE_CLIENT_CHANGE (\"Void it and assess again for the right client\"); amount and date edits are allowed. Any other invoice with a live payment or credit applied keeps its client too: 409 INVOICE_HAS_PAYMENTS {payments, credits} (invoice-client-guard-v1); unapply first. An edit down to exactly the amount paid makes the invoice paid. Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; returnOf naming a sale from imported books (imports-historical-v1: it sold the item on its lines but moved no stock) is 409 INVENTORY_RETURN_IMPORTED {lineIndex, transactionId}: enter the return without returnOf; bulk recategorize of a document with a part line or a cogs/inventory_relief line is 409 INVENTORY_DOCUMENT; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; on or before the company's inventory freeze date (old or new date, imports-inventory-freeze-v1) 409 INVENTORY_FROZEN_BEFORE {date}, also any edit of an imported document with parts dated on or before it; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. An invoice dated on or before the closing date (for an edit, the old or the new date) needs closingPassword (or a staff overrideConfirmed): 423 TB_PERIOD_LOCKED, 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT; an allowed one writes a closing_date_override audit row (invoice-edit-v1). Money (sales-cents-v1): each line amount is round2(quantity x unitPrice), half away from zero (quantity and unitPrice: decimal strings, at most 4 places, either may be negative); tax is round2(taxable base x rate) once per rate, allocated to the taxable lines by largest remainder so line taxAmounts sum to the tax; on a document whose subtotal is above 0.00 a rate whose taxable base is below 0.00 taxes 0.00 (its lines tax 0.00; the negative lines still lower the total; Q-P20ag), while a document whose subtotal is 0.00 or less (a return) reverses its tax (Q-P20aj). a taxable line without taxRate takes the request company's default rate; rates are rounded to 4 places. Totals and amounts are stored at 4 places, exact to the cent. Golden cases: packages/shared/fixtures/invoice-golden.json. Lines (invoice-fields-v1): itemId (an item of the company) supplies the income account when accountId is omitted and the taxable flag when isTaxable is omitted; serviceDate YYYY-MM-DD. Header: poNumber, customerMessage (printed; memo stays internal), tagIds (header tags), hideZeroLines. Terms (invoice-terms-v1): paymentTerms is a code from GET /payment-terms (custom takes termsDays), omitted the client's default, else the company's; dueDate sent wins (stored as overridden), else computed. A customer, item or tag of another company is 400 VALIDATION_ERROR. Pricing (invoice-pricing-v1, item-kinds-sales-v1, price-levels-v1): quantity omitted is 1; unitPrice omitted takes the client's price level (a fixed level price for the item, else round2(item price x (1 + level percent / 100)) half away from zero), else the item's price, else 400 VALIDATION_ERROR. A discount item's line is -round2(group x discountPercent / 100) (discountPercent sent, else the item's) or -|unitPrice| (sent, else the item's amount), where the group is the signed sum of the lines since the last subtotal line (a discount right under a subtotal takes that subtotal's lines; stacked discounts under it compound); a percent of a group at or below 0.00 is 0.00; sending both is 400. Discounts are taxable unless isTaxable is false: a taxable discount reduces the taxable base. A subtotal item's line shows the sum of the lines since the previous subtotal, is not part of the totals, is never taxed and posts $0. Lines read back with discountPercent and unitPriceSource (input | item | price_level | price_level_percent | none). On PUT a line without unitPrice is priced again: send the stored unitPrice to keep it. A PUT on an invoice with discount or subtotal lines that sends no itemId on any line is 409 INVOICE_LINES_MISSING and nothing changes (a client that does not know items would drop them): send every non-A/R, non-tax line back, a discount as {itemId, discountPercent} or {itemId, unitPrice}, a subtotal as {itemId}. pricingLinesComplete: true (PUT, invoice-pricing-lines-v1) says the lines sent are every line the invoice keeps, so a discount or subtotal left out was removed on purpose and the check is skipped. Golden cases: packages/shared/fixtures/invoice-golden.json pricingCases. Billable costs (billable-costs-v1, U-128): a line {billableSourceLineId (GET /billable-costs sourceLineId), accountId (required: the income account the cost credits), markupPercent? (a percent, \"10\" = 10 %, 0-1000)} bills that cost whole, once, to its own customer (the invoice contactId); itemId, quantity and unitPrice come from the cost (400 BILLABLE_FIELDS_READONLY). costAmount = round2(cost), markupAmount = round2(costAmount x markupPercent / 100), none on a negative cost; amount = cost + markup, one visible line, rate = amount / quantity (unitPriceSource billable_cost); isTaxable defaults to true. Journal: a billable_cost line on accountId and, when the markup is not 0, a billable_markup line on the company billableMarkupAccountId (400 MARKUP_ACCOUNT_REQUIRED without one; kept on edit). PUT must re-send every cost the invoice bills or name it in releaseBillableSourceLineIds (409 BILLABLE_LINES_MISSING {sourceLineIds}); a void or delete through any route releases them. Errors: 409 BILLABLE_ALREADY_BILLED (details.conflicts [{sourceLineId, invoiceId?, invoiceNumber?}], named only within the company), 409 BILLABLE_COST_UNAVAILABLE (stale id, not billable, source void / deleted / of another company: reload), 400 BILLABLE_CONTACT_MISMATCH, 400 BILLABLE_DUPLICATE_LINE, 400 BILLABLE_INCOME_ACCOUNT_REQUIRED, 409 INVOICE_TOTAL_BELOW_PAID (an edit below the amount paid), 409 RETRY (deadlock: retry). GET returns billableCosts [{sourceLineId, sourceTransactionId, sourceTxnType, sourceNumber, costAmount, markupPercent, markupAmount, amount, displayRate, quantity, incomeAccountId, markupAccountId, costLineId, markupLineId, billed}]; lines carry lineRole and billableSourceLineId. Golden: invoice-golden.json billableCases.",
+        "description": "imports-historical-edit-v1: a transaction a history import posted (source import_historical) takes a header-only edit: the body sends it back as GET reads it (same date, contact, posting header fields and form lines; a line description left out = none) and only header fields (memo, number or reference, message, notes, layout, print-later) and tags (reporting only: line tagId and header tagIds are written) are written; its line amounts, tax rows, totals and applications stay as imported. Any other edit is 409 IMPORT_HISTORICAL_LOCKED {transactionId, changed[]} (409 INVENTORY_FROZEN_BEFORE {date} for one with inventory parts inside the freeze date); void and delete are unchanged. Response 200 {invoice, warnings} as committed (its updatedAt is the next expectedUpdatedAt). expectedUpdatedAt (invoice-edit-v1): mismatch 409 STALE (details.updatedAt), nothing changes. A void or paid invoice is 400; one of another company 404. Terms: an omitted paymentTerms keeps the invoice's; the due date is recomputed when the date or the terms change (unless dueDate is sent), else kept. Omitted poNumber, customerMessage, hideZeroLines, internalNotes, tagIds and printLater keep their values. A finance-charge invoice (finance-charges-v1) keeps its client: a contactId change is 409 FINANCE_CHARGE_CLIENT_CHANGE (\"Void it and assess again for the right client\"); amount and date edits are allowed. Any other invoice with a live payment or credit applied keeps its client too: 409 INVOICE_HAS_PAYMENTS {payments, credits} (invoice-client-guard-v1); unapply first. An edit down to exactly the amount paid makes the invoice paid. Inventory parts (inventory-costing-v1): bills, checks and card charges (expense) buy them at the line amount, vendor credits return them at the line amount, invoices, sales receipts and cash sales sell them at average cost, credit memos take them back (a line with returnOf {transactionId} of an invoice or sales receipt that sold the item: at that sale's cost; without it at the current average). A part line needs a quantity above 0; on a purchase document it posts to the part's inventory asset account (400 VALIDATION_ERROR otherwise); a line on an inventory asset account without a part is 400 INVENTORY_ACCOUNT_DIRECT outside journal entries; a client-sent lineRole cogs | inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; returnOf naming a sale from imported books (imports-historical-v1: it sold the item on its lines but moved no stock) is 409 INVENTORY_RETURN_IMPORTED {lineIndex, transactionId}: enter the return without returnOf; bulk recategorize of a document with a part line or a cogs/inventory_relief line is 409 INVENTORY_DOCUMENT; a return dated before its sale is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword or not; on or before the company's inventory freeze date (old or new date, imports-inventory-freeze-v1) 409 INVENTORY_FROZEN_BEFORE {date}, also any edit of an imported document with parts dated on or before it; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines [{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply's warnings[] carries {code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 (each sale while stock is already below 0 warns again; its own inflows never warn), or an earlier row whose on hand is below 0 and was 0 or more before it, or an earlier value-only adjustment that had stock and now sits at on hand 0 or below (create, edit, void, delete). Units of measure (units-of-measure-v1): an item line may take unitId, a unit of the item's unit set (GET /unit-sets; null or omitted = the base unit). quantity and unitPrice are in that unit and the amount stays round2(quantity x unitPrice); the engine stores baseQuantity = round4(quantity x factor), half away from zero, which stock, costing and reports use. A unit outside the item's set is 400 UNIT_NOT_IN_SET; unitId without itemId is 400 VALIDATION_ERROR; a quantity that is 0 in the base unit after rounding is 400 UNIT_QUANTITY_TOO_SMALL; 100,000,000 or more in the base unit is 400 VALIDATION_ERROR (details.field quantity). Lines come back with unitId and baseQuantity. An invoice dated on or before the closing date (for an edit, the old or the new date) needs closingPassword (or a staff overrideConfirmed): 423 TB_PERIOD_LOCKED, 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT; an allowed one writes a closing_date_override audit row (invoice-edit-v1). Money (sales-cents-v1): each line amount is round2(quantity x unitPrice), half away from zero (quantity and unitPrice: decimal strings, at most 4 places, either may be negative); tax is round2(taxable base x rate) once per rate, allocated to the taxable lines by largest remainder so line taxAmounts sum to the tax; on a document whose subtotal is above 0.00 a rate whose taxable base is below 0.00 taxes 0.00 (its lines tax 0.00; the negative lines still lower the total; Q-P20ag), while a document whose subtotal is 0.00 or less (a return) reverses its tax (Q-P20aj). a taxable line without taxRate takes the request company's default rate; rates are rounded to 4 places. Totals and amounts are stored at 4 places, exact to the cent. Golden cases: packages/shared/fixtures/invoice-golden.json. Lines (invoice-fields-v1): itemId (an item of the company) supplies the income account when accountId is omitted and the taxable flag when isTaxable is omitted; serviceDate YYYY-MM-DD. Header: poNumber, customerMessage (printed; memo stays internal), tagIds (header tags), hideZeroLines. Terms (invoice-terms-v1): paymentTerms is a code from GET /payment-terms (custom takes termsDays), omitted the client's default, else the company's; dueDate sent wins (stored as overridden), else computed. A customer, item or tag of another company is 400 VALIDATION_ERROR. Pricing (invoice-pricing-v1, item-kinds-sales-v1, price-levels-v1): quantity omitted is 1; unitPrice omitted takes the client's price level (a fixed level price for the item, else round2(item price x (1 + level percent / 100)) half away from zero), else the item's price, else 400 VALIDATION_ERROR. A discount item's line is -round2(group x discountPercent / 100) (discountPercent sent, else the item's) or -|unitPrice| (sent, else the item's amount), where the group is the signed sum of the lines since the last subtotal line (a discount right under a subtotal takes that subtotal's lines; stacked discounts under it compound); a percent of a group at or below 0.00 is 0.00; sending both is 400. Discounts are taxable unless isTaxable is false: a taxable discount reduces the taxable base. A subtotal item's line shows the sum of the lines since the previous subtotal, is not part of the totals, is never taxed and posts $0. Lines read back with discountPercent and unitPriceSource (input | item | price_level | price_level_percent | none). On PUT a line without unitPrice is priced again: send the stored unitPrice to keep it. A PUT on an invoice with discount or subtotal lines that sends no itemId on any line is 409 INVOICE_LINES_MISSING and nothing changes (a client that does not know items would drop them): send every non-A/R, non-tax line back, a discount as {itemId, discountPercent} or {itemId, unitPrice}, a subtotal as {itemId}. pricingLinesComplete: true (PUT, invoice-pricing-lines-v1) says the lines sent are every line the invoice keeps, so a discount or subtotal left out was removed on purpose and the check is skipped. Group items (item-groups-v1): a line may carry group {key 1-32767, role header | member}. The header names a group item (amount 0.00, unitPriceSource group, never taxed) with groupQuantity (above 0, at most 4 places; omitted 1) and printMembers (a snapshot; omitted, the item's default); its 1 to 50 members follow it under the same key (never a group, discount, subtotal or billable cost) and are priced like any other line. A discount right under a group takes the group amount. Preview and GET return each line's group and, on a header, groupQuantity, printMembers, groupAmount (the members' sum) and groupRate (groupAmount / groupQuantity, null unless exact to 4 places). A bad structure is 400 GROUP_INVALID {key, reason}. A PUT on a document with group lines that sends no line with group is 409 GROUP_LINES_MISSING {keys} and nothing changes, unless groupLinesComplete: true. Golden cases: packages/shared/fixtures/invoice-golden.json pricingCases. Billable costs (billable-costs-v1, U-128): a line {billableSourceLineId (GET /billable-costs sourceLineId), accountId (required: the income account the cost credits), markupPercent? (a percent, \"10\" = 10 %, 0-1000)} bills that cost whole, once, to its own customer (the invoice contactId); itemId, quantity and unitPrice come from the cost (400 BILLABLE_FIELDS_READONLY). costAmount = round2(cost), markupAmount = round2(costAmount x markupPercent / 100), none on a negative cost; amount = cost + markup, one visible line, rate = amount / quantity (unitPriceSource billable_cost); isTaxable defaults to true. Journal: a billable_cost line on accountId and, when the markup is not 0, a billable_markup line on the company billableMarkupAccountId (400 MARKUP_ACCOUNT_REQUIRED without one; kept on edit). PUT must re-send every cost the invoice bills or name it in releaseBillableSourceLineIds (409 BILLABLE_LINES_MISSING {sourceLineIds}); a void or delete through any route releases them. Errors: 409 BILLABLE_ALREADY_BILLED (details.conflicts [{sourceLineId, invoiceId?, invoiceNumber?}], named only within the company), 409 BILLABLE_COST_UNAVAILABLE (stale id, not billable, source void / deleted / of another company: reload), 400 BILLABLE_CONTACT_MISMATCH, 400 BILLABLE_DUPLICATE_LINE, 400 BILLABLE_INCOME_ACCOUNT_REQUIRED, 409 INVOICE_TOTAL_BELOW_PAID (an edit below the amount paid), 409 RETRY (deadlock: retry). GET returns billableCosts [{sourceLineId, sourceTransactionId, sourceTxnType, sourceNumber, costAmount, markupPercent, markupAmount, amount, displayRate, quantity, incomeAccountId, markupAccountId, costLineId, markupLineId, billed}]; lines carry lineRole and billableSourceLineId. Golden: invoice-golden.json billableCases.",
         "operationId": "put_api_v1_invoices_by_id",
         "parameters": [
           {
@@ -52315,6 +52475,9 @@
                   "expectedUpdatedAt": {
                     "format": "date-time",
                     "type": "string"
+                  },
+                  "groupLinesComplete": {
+                    "type": "boolean"
                   },
                   "hideZeroLines": {
                     "type": "boolean"
@@ -52374,6 +52537,32 @@
                           "minLength": 1,
                           "type": "string"
                         },
+                        "group": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "key": {
+                              "maximum": 32767,
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "role": {
+                              "enum": [
+                                "header",
+                                "member"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "role"
+                          ],
+                          "type": "object"
+                        },
+                        "groupQuantity": {
+                          "pattern": "^\\d{1,8}(\\.\\d{1,4})?$",
+                          "type": "string"
+                        },
                         "isTaxable": {
                           "type": "boolean"
                         },
@@ -52392,6 +52581,9 @@
                           "maxLength": 12,
                           "minLength": 1,
                           "type": "string"
+                        },
+                        "printMembers": {
+                          "type": "boolean"
                         },
                         "quantity": {
                           "minLength": 1,
@@ -53425,7 +53617,7 @@
     },
     "/api/v1/items": {
       "get": {
-        "description": "{data, total}. itemType filters by kind. Item kinds (item-kinds-sales-v1, item-types-v1): itemType service (default) | non_inventory | other_charge | discount | subtotal | inventory_part. A discount item takes discountPercent (0 < p <= 100, at most 4 places) or unitPrice (the amount off, 0 or more), not both, and is taxable unless isTaxable is false (a taxable discount reduces the taxable base); a subtotal item takes neither; other kinds take no discountPercent. Otherwise 400 VALIDATION_ERROR. Invoices price them per invoice-pricing-v1 (POST /invoices/preview). Purchase side on every kind (item-types-v1): purchaseDescription, purchaseCost (a string, 0 or more, at most 4 places), expenseAccountId, preferredVendorId (a vendor of the company). An inventory_part needs inventory on for the company (400 INVENTORY_OFF), assetAccountId (an active asset account, not bank or receivables) and cogsAccountId (an active cost of goods sold account), and may take reorderPoint (0 or more) and reorderQuantity (above 0), strings with at most 4 places; unitLabel (at most 10 characters) on any kind. Only parts take the asset / COGS accounts and reorder fields. A bad account or vendor is 400 VALIDATION_ERROR with details.field. Read-only on parts (null on other kinds): quantityOnHand (4 places), averageCost (6 places), assetValue (2 places), all strings. Units of measure (units-of-measure-v1): unitSetId (an active unit set of the company, GET /unit-sets), defaultPurchaseUnitId and defaultSaleUnitId (units of that set; null = the base unit), else 400 VALIDATION_ERROR; changing unitSetId while any transaction line names the item is 409 UNIT_IN_USE. Read-only unitPrices: null without a set, else [{unitId (null = base), name, abbreviation, factor, unitPrice = round4(unitPrice x factor)}], the default price of a line in each unit. Stock figures are in the base unit; unitLabel stays the display unit of an item without a set.",
+        "description": "{data, total}. itemType filters by kind. Item kinds (item-kinds-sales-v1, item-types-v1): itemType service (default) | non_inventory | other_charge | discount | subtotal | inventory_part. A discount item takes discountPercent (0 < p <= 100, at most 4 places) or unitPrice (the amount off, 0 or more), not both, and is taxable unless isTaxable is false (a taxable discount reduces the taxable base); a subtotal item takes neither; other kinds take no discountPercent. Otherwise 400 VALIDATION_ERROR. Invoices price them per invoice-pricing-v1 (POST /invoices/preview). Group items (item-groups-v1): itemType group takes no price or percent, and members [{itemId, quantity}] (1 to 50 service, non_inventory, other_charge or inventory_part items of the company, one level, quantity above 0 with at most 4 places; sent on PUT the list replaces) and printMembers (the default for a new sales line, true when omitted). Every item returns members ([] on other kinds) and printMembers (null on other kinds). Moving the kind to or from group while transaction lines name the item, or turning a member into a group, discount or subtotal, is 409 ITEM_IN_USE. Purchase side on every kind (item-types-v1): purchaseDescription, purchaseCost (a string, 0 or more, at most 4 places), expenseAccountId, preferredVendorId (a vendor of the company). An inventory_part needs inventory on for the company (400 INVENTORY_OFF), assetAccountId (an active asset account, not bank or receivables) and cogsAccountId (an active cost of goods sold account), and may take reorderPoint (0 or more) and reorderQuantity (above 0), strings with at most 4 places; unitLabel (at most 10 characters) on any kind. Only parts take the asset / COGS accounts and reorder fields. A bad account or vendor is 400 VALIDATION_ERROR with details.field. Read-only on parts (null on other kinds): quantityOnHand (4 places), averageCost (6 places), assetValue (2 places), all strings. Units of measure (units-of-measure-v1): unitSetId (an active unit set of the company, GET /unit-sets), defaultPurchaseUnitId and defaultSaleUnitId (units of that set; null = the base unit), else 400 VALIDATION_ERROR; changing unitSetId while any transaction line names the item is 409 UNIT_IN_USE. Read-only unitPrices: null without a set, else [{unitId (null = base), name, abbreviation, factor, unitPrice = round4(unitPrice x factor)}], the default price of a line in each unit. Stock figures are in the base unit; unitLabel stays the display unit of an item without a set.",
         "operationId": "get_api_v1_items",
         "parameters": [
           {
@@ -53447,7 +53639,8 @@
                 "other_charge",
                 "discount",
                 "subtotal",
-                "inventory_part"
+                "inventory_part",
+                "group"
               ],
               "type": "string"
             }
@@ -53538,7 +53731,7 @@
         "x-mcp-step": "none"
       },
       "post": {
-        "description": "Response 201 {item}. A name already used is 409. Item kinds (item-kinds-sales-v1, item-types-v1): itemType service (default) | non_inventory | other_charge | discount | subtotal | inventory_part. A discount item takes discountPercent (0 < p <= 100, at most 4 places) or unitPrice (the amount off, 0 or more), not both, and is taxable unless isTaxable is false (a taxable discount reduces the taxable base); a subtotal item takes neither; other kinds take no discountPercent. Otherwise 400 VALIDATION_ERROR. Invoices price them per invoice-pricing-v1 (POST /invoices/preview). Purchase side on every kind (item-types-v1): purchaseDescription, purchaseCost (a string, 0 or more, at most 4 places), expenseAccountId, preferredVendorId (a vendor of the company). An inventory_part needs inventory on for the company (400 INVENTORY_OFF), assetAccountId (an active asset account, not bank or receivables) and cogsAccountId (an active cost of goods sold account), and may take reorderPoint (0 or more) and reorderQuantity (above 0), strings with at most 4 places; unitLabel (at most 10 characters) on any kind. Only parts take the asset / COGS accounts and reorder fields. A bad account or vendor is 400 VALIDATION_ERROR with details.field. Read-only on parts (null on other kinds): quantityOnHand (4 places), averageCost (6 places), assetValue (2 places), all strings. Units of measure (units-of-measure-v1): unitSetId (an active unit set of the company, GET /unit-sets), defaultPurchaseUnitId and defaultSaleUnitId (units of that set; null = the base unit), else 400 VALIDATION_ERROR; changing unitSetId while any transaction line names the item is 409 UNIT_IN_USE. Read-only unitPrices: null without a set, else [{unitId (null = base), name, abbreviation, factor, unitPrice = round4(unitPrice x factor)}], the default price of a line in each unit. Stock figures are in the base unit; unitLabel stays the display unit of an item without a set.",
+        "description": "Response 201 {item}. A name already used is 409. Item kinds (item-kinds-sales-v1, item-types-v1): itemType service (default) | non_inventory | other_charge | discount | subtotal | inventory_part. A discount item takes discountPercent (0 < p <= 100, at most 4 places) or unitPrice (the amount off, 0 or more), not both, and is taxable unless isTaxable is false (a taxable discount reduces the taxable base); a subtotal item takes neither; other kinds take no discountPercent. Otherwise 400 VALIDATION_ERROR. Invoices price them per invoice-pricing-v1 (POST /invoices/preview). Group items (item-groups-v1): itemType group takes no price or percent, and members [{itemId, quantity}] (1 to 50 service, non_inventory, other_charge or inventory_part items of the company, one level, quantity above 0 with at most 4 places; sent on PUT the list replaces) and printMembers (the default for a new sales line, true when omitted). Every item returns members ([] on other kinds) and printMembers (null on other kinds). Moving the kind to or from group while transaction lines name the item, or turning a member into a group, discount or subtotal, is 409 ITEM_IN_USE. Purchase side on every kind (item-types-v1): purchaseDescription, purchaseCost (a string, 0 or more, at most 4 places), expenseAccountId, preferredVendorId (a vendor of the company). An inventory_part needs inventory on for the company (400 INVENTORY_OFF), assetAccountId (an active asset account, not bank or receivables) and cogsAccountId (an active cost of goods sold account), and may take reorderPoint (0 or more) and reorderQuantity (above 0), strings with at most 4 places; unitLabel (at most 10 characters) on any kind. Only parts take the asset / COGS accounts and reorder fields. A bad account or vendor is 400 VALIDATION_ERROR with details.field. Read-only on parts (null on other kinds): quantityOnHand (4 places), averageCost (6 places), assetValue (2 places), all strings. Units of measure (units-of-measure-v1): unitSetId (an active unit set of the company, GET /unit-sets), defaultPurchaseUnitId and defaultSaleUnitId (units of that set; null = the base unit), else 400 VALIDATION_ERROR; changing unitSetId while any transaction line names the item is 409 UNIT_IN_USE. Read-only unitPrices: null without a set, else [{unitId (null = base), name, abbreviation, factor, unitPrice = round4(unitPrice x factor)}], the default price of a line in each unit. Stock figures are in the base unit; unitLabel stays the display unit of an item without a set.",
         "operationId": "post_api_v1_items",
         "parameters": [
           {
@@ -53666,9 +53859,32 @@
                       "other_charge",
                       "discount",
                       "subtotal",
-                      "inventory_part"
+                      "inventory_part",
+                      "group"
                     ],
                     "type": "string"
+                  },
+                  "members": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "itemId": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "quantity": {
+                          "pattern": "^\\d{1,8}(\\.\\d{1,4})?$",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "itemId",
+                        "quantity"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 50,
+                    "type": "array"
                   },
                   "name": {
                     "maxLength": 255,
@@ -53710,6 +53926,9 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "printMembers": {
+                    "type": "boolean"
                   },
                   "purchaseCost": {
                     "anyOf": [
@@ -54024,7 +54243,7 @@
         "x-mcp-step": "none"
       },
       "put": {
-        "description": "Response {item}; omitted fields keep their values and the kind rules apply to the result. The row is locked; expectedUpdatedAt (updatedAt as last read) that no longer matches is 409 STALE (details.updatedAt). Moving the kind to or from inventory_part while posted transactions name the item is 409 ITEM_IN_USE; changing a part's assetAccountId once it has stock movements is 409 ITEM_HAS_INVENTORY; moving away from inventory_part clears the part-only fields. A name already used is 409. Item kinds (item-kinds-sales-v1, item-types-v1): itemType service (default) | non_inventory | other_charge | discount | subtotal | inventory_part. A discount item takes discountPercent (0 < p <= 100, at most 4 places) or unitPrice (the amount off, 0 or more), not both, and is taxable unless isTaxable is false (a taxable discount reduces the taxable base); a subtotal item takes neither; other kinds take no discountPercent. Otherwise 400 VALIDATION_ERROR. Invoices price them per invoice-pricing-v1 (POST /invoices/preview). Purchase side on every kind (item-types-v1): purchaseDescription, purchaseCost (a string, 0 or more, at most 4 places), expenseAccountId, preferredVendorId (a vendor of the company). An inventory_part needs inventory on for the company (400 INVENTORY_OFF), assetAccountId (an active asset account, not bank or receivables) and cogsAccountId (an active cost of goods sold account), and may take reorderPoint (0 or more) and reorderQuantity (above 0), strings with at most 4 places; unitLabel (at most 10 characters) on any kind. Only parts take the asset / COGS accounts and reorder fields. A bad account or vendor is 400 VALIDATION_ERROR with details.field. Read-only on parts (null on other kinds): quantityOnHand (4 places), averageCost (6 places), assetValue (2 places), all strings. Units of measure (units-of-measure-v1): unitSetId (an active unit set of the company, GET /unit-sets), defaultPurchaseUnitId and defaultSaleUnitId (units of that set; null = the base unit), else 400 VALIDATION_ERROR; changing unitSetId while any transaction line names the item is 409 UNIT_IN_USE. Read-only unitPrices: null without a set, else [{unitId (null = base), name, abbreviation, factor, unitPrice = round4(unitPrice x factor)}], the default price of a line in each unit. Stock figures are in the base unit; unitLabel stays the display unit of an item without a set.",
+        "description": "Response {item}; omitted fields keep their values and the kind rules apply to the result. The row is locked; expectedUpdatedAt (updatedAt as last read) that no longer matches is 409 STALE (details.updatedAt). Moving the kind to or from inventory_part while posted transactions name the item is 409 ITEM_IN_USE; changing a part's assetAccountId once it has stock movements is 409 ITEM_HAS_INVENTORY; moving away from inventory_part clears the part-only fields. A name already used is 409. Item kinds (item-kinds-sales-v1, item-types-v1): itemType service (default) | non_inventory | other_charge | discount | subtotal | inventory_part. A discount item takes discountPercent (0 < p <= 100, at most 4 places) or unitPrice (the amount off, 0 or more), not both, and is taxable unless isTaxable is false (a taxable discount reduces the taxable base); a subtotal item takes neither; other kinds take no discountPercent. Otherwise 400 VALIDATION_ERROR. Invoices price them per invoice-pricing-v1 (POST /invoices/preview). Group items (item-groups-v1): itemType group takes no price or percent, and members [{itemId, quantity}] (1 to 50 service, non_inventory, other_charge or inventory_part items of the company, one level, quantity above 0 with at most 4 places; sent on PUT the list replaces) and printMembers (the default for a new sales line, true when omitted). Every item returns members ([] on other kinds) and printMembers (null on other kinds). Moving the kind to or from group while transaction lines name the item, or turning a member into a group, discount or subtotal, is 409 ITEM_IN_USE. Purchase side on every kind (item-types-v1): purchaseDescription, purchaseCost (a string, 0 or more, at most 4 places), expenseAccountId, preferredVendorId (a vendor of the company). An inventory_part needs inventory on for the company (400 INVENTORY_OFF), assetAccountId (an active asset account, not bank or receivables) and cogsAccountId (an active cost of goods sold account), and may take reorderPoint (0 or more) and reorderQuantity (above 0), strings with at most 4 places; unitLabel (at most 10 characters) on any kind. Only parts take the asset / COGS accounts and reorder fields. A bad account or vendor is 400 VALIDATION_ERROR with details.field. Read-only on parts (null on other kinds): quantityOnHand (4 places), averageCost (6 places), assetValue (2 places), all strings. Units of measure (units-of-measure-v1): unitSetId (an active unit set of the company, GET /unit-sets), defaultPurchaseUnitId and defaultSaleUnitId (units of that set; null = the base unit), else 400 VALIDATION_ERROR; changing unitSetId while any transaction line names the item is 409 UNIT_IN_USE. Read-only unitPrices: null without a set, else [{unitId (null = base), name, abbreviation, factor, unitPrice = round4(unitPrice x factor)}], the default price of a line in each unit. Stock figures are in the base unit; unitLabel stays the display unit of an item without a set.",
         "operationId": "put_api_v1_items_by_id",
         "parameters": [
           {
@@ -54166,9 +54385,32 @@
                       "other_charge",
                       "discount",
                       "subtotal",
-                      "inventory_part"
+                      "inventory_part",
+                      "group"
                     ],
                     "type": "string"
+                  },
+                  "members": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "itemId": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "quantity": {
+                          "pattern": "^\\d{1,8}(\\.\\d{1,4})?$",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "itemId",
+                        "quantity"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 50,
+                    "type": "array"
                   },
                   "name": {
                     "maxLength": 255,
@@ -54185,6 +54427,9 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "printMembers": {
+                    "type": "boolean"
                   },
                   "purchaseCost": {
                     "anyOf": [
@@ -86346,6 +86591,9 @@
                     "format": "date-time",
                     "type": "string"
                   },
+                  "groupLinesComplete": {
+                    "type": "boolean"
+                  },
                   "hideZeroLines": {
                     "type": "boolean"
                   },
@@ -86401,6 +86649,32 @@
                           "minLength": 1,
                           "type": "string"
                         },
+                        "group": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "key": {
+                              "maximum": 32767,
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "role": {
+                              "enum": [
+                                "header",
+                                "member"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "role"
+                          ],
+                          "type": "object"
+                        },
+                        "groupQuantity": {
+                          "pattern": "^\\d{1,8}(\\.\\d{1,4})?$",
+                          "type": "string"
+                        },
                         "isTaxable": {
                           "type": "boolean"
                         },
@@ -86419,6 +86693,9 @@
                           "maxLength": 12,
                           "minLength": 1,
                           "type": "string"
+                        },
+                        "printMembers": {
+                          "type": "boolean"
                         },
                         "quantity": {
                           "minLength": 1,
@@ -86616,6 +86893,9 @@
                     "format": "date-time",
                     "type": "string"
                   },
+                  "groupLinesComplete": {
+                    "type": "boolean"
+                  },
                   "hideZeroLines": {
                     "type": "boolean"
                   },
@@ -86671,6 +86951,32 @@
                           "minLength": 1,
                           "type": "string"
                         },
+                        "group": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "key": {
+                              "maximum": 32767,
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "role": {
+                              "enum": [
+                                "header",
+                                "member"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "role"
+                          ],
+                          "type": "object"
+                        },
+                        "groupQuantity": {
+                          "pattern": "^\\d{1,8}(\\.\\d{1,4})?$",
+                          "type": "string"
+                        },
                         "isTaxable": {
                           "type": "boolean"
                         },
@@ -86689,6 +86995,9 @@
                           "maxLength": 12,
                           "minLength": 1,
                           "type": "string"
+                        },
+                        "printMembers": {
+                          "type": "boolean"
                         },
                         "quantity": {
                           "minLength": 1,
@@ -87074,6 +87383,9 @@
                     "format": "date-time",
                     "type": "string"
                   },
+                  "groupLinesComplete": {
+                    "type": "boolean"
+                  },
                   "hideZeroLines": {
                     "type": "boolean"
                   },
@@ -87129,6 +87441,32 @@
                           "minLength": 1,
                           "type": "string"
                         },
+                        "group": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "key": {
+                              "maximum": 32767,
+                              "minimum": 1,
+                              "type": "integer"
+                            },
+                            "role": {
+                              "enum": [
+                                "header",
+                                "member"
+                              ],
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "role"
+                          ],
+                          "type": "object"
+                        },
+                        "groupQuantity": {
+                          "pattern": "^\\d{1,8}(\\.\\d{1,4})?$",
+                          "type": "string"
+                        },
                         "isTaxable": {
                           "type": "boolean"
                         },
@@ -87147,6 +87485,9 @@
                           "maxLength": 12,
                           "minLength": 1,
                           "type": "string"
+                        },
+                        "printMembers": {
+                          "type": "boolean"
                         },
                         "quantity": {
                           "minLength": 1,
@@ -115975,7 +116316,7 @@
     },
     "/api/v1/transactions/{id}/dimensions": {
       "patch": {
-        "description": "U-342. Body {expectedUpdatedAt (required), tagIds?, lines: [{lineId, tagId?, customValues?}], overrideConfirmed?}; closingPassword as on any edit. Strict: any other field is 400. Writes only the given lines in place (ids from GET stay valid): tagId (null clears), customValues (the line's whole map, null clears; checked as a full edit). Nothing that posts changes (accounts, amounts, dates, contacts, lines, tax rows, applications, billable links, costing, reconciliation), so it works on paid, reconciled, deposited and inventory documents. Types: invoice, cash_sale, credit_memo, bill, vendor_credit, expense, journal_entry, deposit; any other is 400 DIMENSION_EDIT_UNSUPPORTED, an AJE 400 TB_AJE_ROUTE; customValues on a deposit and tagIds on a type whose header tags come from its lines (all but invoices, sales receipts, credit memos and printed checks) are 400 DIMENSION_EDIT_UNSUPPORTED. Editable lines: the form lines GET shows (not A/R, A/P, Sales Tax Payable, a deposit's or sales document's head, a check's pay-from, derived costing lines or void reversals) and an invoice's billed-cost lines; any other line id is 400 VALIDATION_ERROR. A billed cost's markup line follows its cost line; derived costing lines take the tag of their movement's first item line. tagIds replaces the header-only tags. A void transaction is 400; deleted or another company's is 404; stale 409 STALE. The closing date applies to the transaction's date (closing-date password, audited override; AI connections 423). Imported history (U-322): tags are written; customValues is 409 IMPORT_HISTORICAL_LOCKED {changed}. Needs the stored type's own permission. Audited (via dimension_edit, each changed line before and after). Response 200 {transaction}.",
+        "description": "U-342. Body {expectedUpdatedAt (required), tagIds?, lines: [{lineId, tagId?, customValues?}], overrideConfirmed?}; closingPassword, as on every edit. Strict, so every other field is 400. Writes only the given lines in place (ids from GET stay valid): tagId (null clears), customValues (the line's whole map, null clears; checked as a full edit). Nothing that posts changes (accounts, amounts, dates, contacts, lines, tax rows, applications, billable links, costing, reconciliation), so it works on paid, reconciled, deposited and inventory documents. Types: invoice, cash_sale, credit_memo, bill, vendor_credit, expense, journal_entry, deposit; any other is 400 DIMENSION_EDIT_UNSUPPORTED, an AJE 400 TB_AJE_ROUTE; customValues on a deposit and tagIds on a type whose header tags come from its lines (all but invoices, sales receipts, credit memos and printed checks) are 400 DIMENSION_EDIT_UNSUPPORTED. Editable lines: the form lines GET shows (not A/R, A/P, Sales Tax Payable, a deposit's or sales document's head, a check's pay-from, derived costing lines or void reversals) and an invoice's billed-cost lines; any other line id is 400 VALIDATION_ERROR. A billed cost's markup line follows its cost line; derived costing lines take the tag of their movement's first item line. tagIds replaces the header-only tags. A void transaction is 400; deleted or another company's is 404; stale 409 STALE. The closing date applies to the transaction's date (closing-date password, audited override; AI connections 423). Imported history (U-322): tags are written; customValues is 409 IMPORT_HISTORICAL_LOCKED {changed}. Needs the stored type's own permission. Audited (via dimension_edit, each changed line before and after). Response 200 {transaction}.",
         "operationId": "patch_api_v1_transactions_by_id_dimensions",
         "parameters": [
           {

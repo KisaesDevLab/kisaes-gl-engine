@@ -30,6 +30,11 @@ const salesDocHeader = {
   // PUT only (custom-fields-v1): true says the lines sent carry every custom
   // value the document keeps, so values left out were removed on purpose.
   customValuesComplete: z.boolean().optional(),
+  // PUT only (item-groups-v1, U-339): true says the lines sent are every line
+  // the document keeps, so a group left out was removed on purpose. Without
+  // it, a PUT that sends no group lines on a document with groups is 409
+  // GROUP_LINES_MISSING {keys} and nothing changes.
+  groupLinesComplete: z.boolean().optional(),
   // U-147: the document's sales tax (null = none) and useCurrentRates, as on invoices.
   ...salesTaxDocFields,
 };

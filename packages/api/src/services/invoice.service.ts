@@ -134,6 +134,10 @@ interface ResolvedInvoiceLine {
   serviceDate: string | null;
   /** Custom line values as sent (custom-fields-v1); the ledger checks them. */
   customValues?: Record<string, string | boolean | null> | null;
+  /** Group items (item-groups-v1): the line's group as sent; the header's quantity and print choice. */
+  group?: { key: number; role: 'header' | 'member' } | null;
+  groupQuantity?: string;
+  printMembers?: boolean;
   item: { id: string; type: SalesItemType; unitPrice: string | null; discountPercent: string | null } | null;
   /** A billable cost line (U-128): the cost it bills, filled in by resolveBillableLines. */
   bill: {
@@ -207,14 +211,17 @@ async function resolveInvoiceLines(
       quantity: l.quantity,
       unitPrice: l.unitPrice,
       discountPercent: l.discountPercent,
-      // A subtotal line is never taxed (U-129).
-      isTaxable: itemType === 'subtotal' ? false : l.isTaxable ?? (item ? item.isTaxable !== false : false),
+      // A subtotal line is never taxed (U-129), nor a group header (U-339).
+      isTaxable: itemType === 'subtotal' || itemType === 'group' ? false : l.isTaxable ?? (item ? item.isTaxable !== false : false),
       taxRate: l.taxRate,
       taxCodeId: l.taxCodeId ?? null,
       itemTaxCodeId: item?.taxCodeId ?? null,
       tagId: l.tagId,
       serviceDate: l.serviceDate ?? null,
       customValues: l.customValues,
+      group: l.group ?? null,
+      groupQuantity: l.groupQuantity,
+      printMembers: l.printMembers,
       item: item ? { id: item.id, type: itemType!, unitPrice: item.unitPrice, discountPercent: item.discountPercent } : null,
       bill: null,
     };
@@ -330,8 +337,8 @@ async function buildInvoiceJournal(
       }
       return [{
         accountId: l.accountId,
-        // A subtotal line's amount is shown only; it posts $0 (U-129).
-        ...side(c.itemType === 'subtotal' ? '0' : c.amount, 'credit'),
+        // A subtotal line's amount is shown only; it posts $0 (U-129), as a group header (U-339).
+        ...side(c.itemType === 'subtotal' || c.unitPriceSource === 'group' ? '0' : c.amount, 'credit'),
         description: l.description,
         itemId: l.itemId,
         ...(l.unitId ? { unitId: l.unitId } : {}),
@@ -350,6 +357,9 @@ async function buildInvoiceJournal(
         tagId: l.tagId,
         serviceDate: l.serviceDate,
         customValues: l.customValues,
+        // Group items (U-339): the group on every line of it; the header's quantity and print snapshot.
+        ...(l.group ? { group: l.group } : {}),
+        ...(l.group?.role === 'header' ? { groupQuantity: c.groupQuantity ?? '1', ...(l.printMembers !== undefined ? { printMembers: l.printMembers } : {}) } : {}),
       }];
     }),
   ];
@@ -554,6 +564,7 @@ export async function previewInvoice(
       taxAmount: c.taxAmount,
       // U-147: present on the sales tax path only (legacy-path previews are unchanged).
       ...(lines[i]!.taxCode ? { taxCode: lines[i]!.taxCode } : {}),
+      ...groupPreview(lines[i]!, c),
       ...(lines[i]!.bill?.figures ? billablePreview(lines[i]!.bill!, alreadyBilled) : {}),
     })),
     subtotal: computed.subtotal,
@@ -866,6 +877,7 @@ export async function updateInvoiceWithWarnings(
       balanceDue: balanceDue.toFixed(4),
       salesTaxId: tax.salesTaxId, salesTaxRates: tax.unit?.members ?? null,
       customValuesComplete: input.customValuesComplete,
+      groupLinesComplete: input.groupLinesComplete,
       lines: journal,
     }, userId, companyId, tx);
 
@@ -1068,6 +1080,31 @@ export async function voidInvoice(
 }
 
 /**
+ * A preview line's group fields (item-groups-v1): present only on a line in a
+ * group; the header adds groupQuantity, printMembers (as sent, else the
+ * item's default when posted: null here), groupAmount and groupRate.
+ */
+function groupPreview(l: ResolvedInvoiceLine, c: InvoiceComputeResult['lines'][number]) {
+  if (!l.group) return {};
+  if (l.group.role !== 'header') return { group: l.group };
+  return {
+    group: l.group, groupQuantity: c.groupQuantity ?? '1', printMembers: l.printMembers ?? null,
+    groupAmount: c.groupAmount ?? '0.00', groupRate: c.groupRate ?? null,
+  };
+}
+
+/**
+ * A stored line's group fields for a copy (item-groups-v1, review B3): the
+ * key and role on every line of a group, the header's quantity and print
+ * snapshot. A line of GET's shape (ledger withGroupView).
+ */
+export function groupFieldsOf(line: { group?: { key: number; role: 'header' | 'member' } | null; groupQuantity?: string | null; printMembers?: boolean | null }) {
+  if (!line.group) return {};
+  if (line.group.role !== 'header') return { group: line.group };
+  return { group: line.group, groupQuantity: line.groupQuantity ?? '1', printMembers: line.printMembers ?? true };
+}
+
+/**
  * A copy of a billed cost's lines is a plain line with no claim (U-128 S4):
  * the client would be billed again for the same cost, so the copy carries
  * this warning.
@@ -1106,6 +1143,8 @@ export async function duplicateInvoiceWithWarnings(tenantId: string, invoiceId: 
     discountPercent: line.discountPercent ?? null,
     // A billed cost's copy is a plain line: no lineRole, no billableSourceLineId (U-128 S4).
     unitPriceSource: line.unitPriceSource === 'billable_cost' ? 'input' : line.unitPriceSource ?? null,
+    // Group items (U-339): key, role and the header's quantity and print snapshot survive the copy.
+    ...groupFieldsOf(line),
   }));
 
   const invoice = await ledger.postTransaction(tenantId, {
@@ -1197,6 +1236,7 @@ export function salesDocumentPreviewLines(doc: Awaited<ReturnType<typeof compute
     taxRate: c.taxRate,
     taxAmount: c.taxAmount,
     ...(doc.lines[i]!.taxCode ? { taxCode: doc.lines[i]!.taxCode } : {}),
+    ...groupPreview(doc.lines[i]!, c),
   }));
 }
 
@@ -1230,7 +1270,7 @@ async function applyDocumentTax(
     salesTaxId: input.salesTaxId, useCurrentRates: input.useCurrentRates,
     lines: lines.map((l, i) => ({
       taxRate: input.lines[i]?.taxRate, taxCodeId: input.lines[i]?.taxCodeId ?? null, isTaxable: l.isTaxable,
-      itemTaxCodeId: l.itemTaxCodeId ?? null, isSubtotal: l.itemType === 'subtotal',
+      itemTaxCodeId: l.itemTaxCodeId ?? null, isSubtotal: l.itemType === 'subtotal' || l.itemType === 'group',
     })),
   }, existing);
   if (tax.codes) lines.forEach((l, i) => { l.taxCode = tax.codes![i]; l.isTaxable = tax.codes![i]!.taxable; });

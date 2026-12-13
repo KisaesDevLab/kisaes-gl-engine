@@ -12,6 +12,7 @@ import { db, type DbOrTx, type Tx } from '../db/index.js';
 import { transactionWithRetry } from '../db/transaction.js';
 import { transactions, journalLines, accounts, companies, contacts, reconciliations, reconciliationLines, bankFeedItems, transactionTags, items, tags } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
+import { assertGroupStructure, parseGroupQuantity, GROUP_TXN_TYPES } from '../utils/item-groups.js';
 import { isAgentPrincipal } from './principal-context.js';
 import { auditLog } from '../middleware/audit.js';
 import { env } from '../config/env.js';
@@ -623,6 +624,11 @@ interface PostTransactionInput {
   // transaction keeps. Without it, an edit whose lines send no customValues
   // keeps the stored values on matching lines (same account and amount).
   customValuesComplete?: boolean;
+  // Edit only (item-groups-v1): the lines sent are every line the document
+  // keeps. Without it, an edit whose lines carry no group on a document with
+  // group lines is 409 GROUP_LINES_MISSING (a client that doesn't know groups
+  // would strip them).
+  groupLinesComplete?: boolean;
   // Posted as part of another transaction (U-132): a returned_payment -> the
   // payment it returns; a bounce's bank fee -> the bounce. Create only.
   sourceTxnId?: string;
@@ -776,6 +782,103 @@ function headerAmounts(input: PostTransactionInput): Record<string, string | nul
 
 export { PostTransactionInput };
 
+/** Group item kinds and print defaults the gate read for a posting's lines (item-groups-v1). */
+type GroupItemInfo = ReadonlyMap<string, { itemType: string; printMembers: boolean | null }>;
+
+/**
+ * The group gate (item-groups-v1, U-339), run by postTransaction and
+ * updateTransaction for every new line set (re-review RS1: the legacy cash
+ * sale, duplicates and clones post here directly). Lines that name a group,
+ * discount or subtotal item are looked up (one query, only when a line names
+ * an item). A group item or a `group` on any type but invoice, sales receipt
+ * (cash_sale) or credit memo is 400 GROUP_NOT_ALLOWED (Q-P47e); a bad
+ * structure is 400 GROUP_INVALID {key, reason} (utils/item-groups.ts). A
+ * history import posts as given and skips it (Q-P47x: history is flat).
+ */
+async function assertGroupLines(
+  executor: DbOrTx, tenantId: string, txnType: string, lines: readonly JournalLineInput[],
+): Promise<GroupItemInfo> {
+  const itemIds = [...new Set(lines.map((l) => l.itemId).filter((v): v is string => !!v))];
+  const sentGroup = lines.some((l) => !!l.group || (l.groupQuantity ?? null) !== null || (l.printMembers ?? null) !== null);
+  if (itemIds.length === 0 && !sentGroup) return new Map();
+  const rows = itemIds.length === 0 ? [] : await executor.select({ id: items.id, itemType: items.itemType, printMembers: items.printMembers })
+    .from(items)
+    .where(and(eq(items.tenantId, tenantId), inArray(items.id, itemIds), inArray(items.itemType, ['group', 'discount', 'subtotal'])));
+  const info: GroupItemInfo = new Map(rows.map((r) => [r.id, { itemType: r.itemType, printMembers: r.printMembers }]));
+  const groupItem = rows.some((r) => r.itemType === 'group');
+  if (!sentGroup && !groupItem) return info;
+  if (!GROUP_TXN_TYPES.includes(txnType)) {
+    throw AppError.badRequest('Group items go on invoices, sales receipts and credit memos only.', 'GROUP_NOT_ALLOWED', { txnType });
+  }
+  assertGroupStructure(lines.map((l) => ({
+    itemType: l.itemId ? info.get(l.itemId)?.itemType ?? 'item' : null,
+    group: l.group ?? null,
+    billable: l.lineRole === 'billable_cost' || l.lineRole === 'billable_markup',
+    groupQuantity: l.group?.role === 'header' ? undefined : l.groupQuantity,
+    printMembers: l.group?.role === 'header' ? undefined : l.printMembers,
+  })));
+  for (const l of lines) if (l.group?.role === 'header') parseGroupQuantity(l.groupQuantity, l.group.key);
+  return info;
+}
+
+/**
+ * journal_lines group columns of a line (item-groups-v1), the one place they
+ * are written: unit_price_source is 'group' exactly when the line is a group
+ * header (journal_lines_group_header_ck ties the two), so no writer can store
+ * a header without its kind. A header's printMembers left out takes the
+ * group item's default (a snapshot); its quantity left out is 1.
+ */
+export function groupColumns(
+  line: Pick<JournalLineInput, 'group' | 'groupQuantity' | 'printMembers' | 'unitPriceSource' | 'itemId'>, info?: GroupItemInfo,
+) {
+  const g = line.group ?? null;
+  const source = line.unitPriceSource === 'group' ? null : line.unitPriceSource ?? null;
+  if (!g) return { groupKey: null, groupRole: null, groupQuantity: null, groupPrintMembers: null, unitPriceSource: source };
+  if (g.role === 'header') {
+    const printDefault = line.itemId ? info?.get(line.itemId)?.printMembers ?? true : true;
+    return {
+      groupKey: g.key, groupRole: 'header' as const,
+      groupQuantity: line.groupQuantity ? new Decimal(line.groupQuantity).toFixed(4) : '1.0000',
+      groupPrintMembers: line.printMembers ?? printDefault, unitPriceSource: 'group',
+    };
+  }
+  return { groupKey: g.key, groupRole: 'member' as const, groupQuantity: null, groupPrintMembers: null, unitPriceSource: source };
+}
+
+/**
+ * A document's lines as GET returns them (item-groups-v1): each line's
+ * `group` ({key, role} or null); a header adds groupQuantity, printMembers,
+ * groupAmount (the sum of its member amounts in the form's sense, 2 places;
+ * a credit memo's lines post reversed) and groupRate (groupAmount /
+ * groupQuantity when that ends within 4 places, else null). The raw group
+ * columns are not returned.
+ */
+export function withGroupView<T extends {
+  groupKey: number | null; groupRole: string | null; groupQuantity: string | null; groupPrintMembers: boolean | null;
+  debit: string | null; credit: string | null;
+}>(lines: readonly T[], txnType: string) {
+  const sign = txnType === 'credit_memo' ? -1 : 1;
+  const sums = new Map<number, InstanceType<typeof Decimal>>();
+  for (const l of lines) {
+    if (l.groupRole !== 'member' || l.groupKey === null) continue;
+    sums.set(l.groupKey, (sums.get(l.groupKey) ?? new Decimal(0)).plus(new Decimal(l.credit || '0').minus(l.debit || '0')));
+  }
+  return lines.map((l) => {
+    const { groupKey, groupRole, groupQuantity, groupPrintMembers, ...rest } = l;
+    if (groupRole === null || groupKey === null) return { ...rest, group: null };
+    const group = { key: groupKey, role: groupRole as 'header' | 'member' };
+    if (groupRole !== 'header') return { ...rest, group };
+    const amount = (sums.get(groupKey) ?? new Decimal(0)).times(sign).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    const qty = new Decimal(groupQuantity || '1');
+    const rate = amount.dividedBy(qty);
+    return {
+      ...rest, group, groupQuantity: groupQuantity ?? '1.0000', printMembers: groupPrintMembers ?? true,
+      groupAmount: (amount.isZero() ? new Decimal(0) : amount).toFixed(2),
+      groupRate: rate.decimalPlaces() <= 4 ? rate.toFixed(4) : null,
+    };
+  });
+}
+
 /** journal_lines.unit_id and base_quantity of a line (U-161): set only when the line names a unit (resolveLineUnits). */
 function unitColumns(line: { itemId?: string | null; unitId?: string | null; baseQuantity?: string | null }) {
   return line.unitId && line.itemId ? { unitId: line.unitId, baseQuantity: line.baseQuantity ?? null } : { unitId: null, baseQuantity: null };
@@ -864,6 +967,8 @@ export async function postTransaction(
     // Units of measure (U-161): each line naming a unit gets its base quantity (400 UNIT_NOT_IN_SET /
     // UNIT_QUANTITY_TOO_SMALL); the units are share-locked so their factors can't change before commit.
     await resolveLineUnits(tx, tenantId, input.lines);
+    // Group items (item-groups-v1): 400 GROUP_NOT_ALLOWED / GROUP_INVALID before anything is written.
+    const groupInfo = historical ? undefined : await assertGroupLines(tx, tenantId, input.txnType, input.lines);
     // U-276: a historical line may carry the source's derived role (cogs, inventory_relief: hidden from the form as
     // the costing walk's lines are) and an inventory part; it moves no stock, so the costing guards see it without
     // them (no lock, no movement) and only keep it off the inventory asset accounts.
@@ -977,7 +1082,7 @@ export async function postTransaction(
       contactId: line.contactId ?? null,
       serviceDate: line.serviceDate || null,
       discountPercent: line.discountPercent ?? null,
-      unitPriceSource: line.unitPriceSource ?? null,
+      ...groupColumns(line, groupInfo),
       ...billableColumns(line),
       ...settlementColumns(line),
       customValues: customValues[i] ?? null,
@@ -1901,9 +2006,26 @@ export async function updateTransaction(
     // customValuesComplete the lines sent are exact.
     const storedCustomLines = await tx.select({
       accountId: journalLines.accountId, debit: journalLines.debit, credit: journalLines.credit, cv: journalLines.customValues,
+      groupKey: journalLines.groupKey,
     }).from(journalLines)
       .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId), eq(journalLines.isVoidReversal, false)))
       .orderBy(journalLines.lineOrder, journalLines.id);
+    // Group items fail closed (item-groups-v1, review B4): the stored document
+    // has group lines and the lines sent carry none, so a client that doesn't
+    // know groups (MyBooks Online's web form, api-v2, an older MCP form, the
+    // legacy cash-sale payload) would strip them. 409 GROUP_LINES_MISSING
+    // {keys} and nothing changes, unless groupLinesComplete says the lines
+    // sent are all the document keeps. Every full edit comes through here,
+    // PUT /transactions/:id sent as another type included.
+    const storedGroupKeys = [...new Set(storedCustomLines.flatMap((l) => (l.groupKey !== null ? [l.groupKey] : [])))].sort((a, b) => a - b);
+    if (storedGroupKeys.length > 0 && input.groupLinesComplete !== true && !input.lines.some((l) => !!l.group)) {
+      throw AppError.conflict(
+        'This document has group lines this change leaves out. Reload it and send its group lines (group), or send groupLinesComplete: true.',
+        'GROUP_LINES_MISSING', { keys: storedGroupKeys },
+      );
+    }
+    // The new lines' groups (400 GROUP_NOT_ALLOWED / GROUP_INVALID), as on a new posting.
+    const groupInfo = await assertGroupLines(tx, tenantId, input.txnType ?? existing.txnType, input.lines);
     const storedCustomValues = storedCustomLines.map((r) => r.cv);
     const customValues = await customFieldsSvc.lineValues(tx, tenantId, companyId ?? existing.companyId, input.lines, storedCustomValues);
     if (input.customValuesComplete !== true && !input.lines.some((l) => l.customValues !== undefined)
@@ -2079,7 +2201,7 @@ export async function updateTransaction(
       // 1. Kept lines: update tag/description IN PLACE (no amount/account
       //    change, so reconciliation references stay untouched).
       for (const { lineId, input: inLine } of bsPairs) {
-        await tx.update(journalLines).set({ tagId: tagFor(inLine), description: inLine.description || null, ...settlementColumns(inLine), customValues: customValuesOf(inLine) })
+        await tx.update(journalLines).set({ tagId: tagFor(inLine), description: inLine.description || null, ...settlementColumns(inLine), customValues: customValuesOf(inLine), ...groupColumns(inLine, groupInfo) })
           .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.id, lineId)));
       }
       // 2. Replace the other lines: delete, reverse old balances, insert new,
@@ -2100,7 +2222,7 @@ export async function updateTransaction(
         lineOrder: bsPairs.length + i, contactId: line.contactId ?? null, tagId: tagFor(line),
         serviceDate: line.serviceDate || null,
         discountPercent: line.discountPercent ?? null,
-        unitPriceSource: line.unitPriceSource ?? null,
+        ...groupColumns(line, groupInfo),
         ...billableFor(line),
         ...settlementColumns(line),
         customValues: customValuesOf(line),
@@ -2213,7 +2335,7 @@ export async function updateTransaction(
       contactId: line.contactId ?? null,
       serviceDate: line.serviceDate || null,
       discountPercent: line.discountPercent ?? null,
-      unitPriceSource: line.unitPriceSource ?? null,
+      ...groupColumns(line, groupInfo),
       ...billableFor(line),
       ...settlementColumns(line),
       customValues: customValues[i] ?? null,
@@ -2535,6 +2657,11 @@ export async function getTransaction(tenantId: string, txnId: string, companyId?
     baseQuantity: journalLines.baseQuantity,
     // custom-fields-v1: the line's custom values (null = none).
     customValues: journalLines.customValues,
+    // item-groups-v1: shaped by withGroupView below.
+    groupKey: journalLines.groupKey,
+    groupRole: journalLines.groupRole,
+    groupQuantity: journalLines.groupQuantity,
+    groupPrintMembers: journalLines.groupPrintMembers,
   }).from(journalLines)
     .leftJoin(accounts, eq(journalLines.accountId, accounts.id))
     // Exclude the persisted void-reversal rows (rule 23) so the detail
@@ -2550,7 +2677,8 @@ export async function getTransaction(tenantId: string, txnId: string, companyId?
   // saves the document back sends only what it entered. They come back as
   // inventoryLines [{role, accountId, amount (debit positive), movementId}].
   const { lines: enteredLines, inventoryLines } = costing.splitDerived(allLines);
-  const rawLines = enteredLines;
+  // Group items (item-groups-v1): each line's group; headers with groupAmount and groupRate.
+  const rawLines = withGroupView(enteredLines, txn.txnType);
 
   // Billed cost lines (U-128): the invoice each is on (same company as the
   // source: a claim requires it).

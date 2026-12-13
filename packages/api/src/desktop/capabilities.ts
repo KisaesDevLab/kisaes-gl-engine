@@ -2768,4 +2768,17 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * (custom field ids remapped) and statement layouts.
    */
   'form-layouts-v2',
+  /**
+   * ClientLedger P47a (U-339; migration 0307_item_groups, additive + rollback; items_item_type_ck widened). Item kind
+   * group with members [{itemId, quantity}] (1 to 50 service, non_inventory, other_charge or inventory_part items, one
+   * level; the list replaces on PUT) and printMembers (the default). A line on an invoice, sales receipt or credit memo
+   * may carry group {key 1-32767, role header | member}; the header names the group item (a $0 line, unitPriceSource
+   * group, never taxed) with groupQuantity and printMembers (a snapshot; omitted: the item's default); members follow it
+   * under the same key and are priced like any other line; a discount right under a group takes groupAmount. Preview and GET
+   * return on each header groupAmount and groupRate (null unless exact to 4 places). A bad structure is 400 GROUP_INVALID
+   * {key, reason}; groups on any other type 400 GROUP_NOT_ALLOWED. Fail-closed: a full edit of a document with group
+   * lines that sends none is 409 GROUP_LINES_MISSING {keys} unless groupLinesComplete: true. A kind move to or from group
+   * while lines name the item, or a member becoming a group, discount or subtotal, is 409 ITEM_IN_USE. Copies keep groups.
+   */
+  'item-groups-v1',
 ];

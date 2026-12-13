@@ -14,7 +14,10 @@ export const items = pgTable('items', {
   unitPrice: decimal('unit_price', { precision: 19, scale: 4 }),
   // Sales item kind (U-39a, item-kinds-sales-v1, migration 0243).
   // inventory_part added by U-39b (item-types-v1, migration 0258).
-  itemType: varchar('item_type', { length: 20 }).$type<'service' | 'non_inventory' | 'other_charge' | 'discount' | 'subtotal' | 'inventory_part'>().notNull().default('service'),
+  // group added by U-339 (item-groups-v1, migration 0307).
+  itemType: varchar('item_type', { length: 20 }).$type<'service' | 'non_inventory' | 'other_charge' | 'discount' | 'subtotal' | 'inventory_part' | 'group'>().notNull().default('service'),
+  // A group item's default for new sales lines: print its members (true) or one line (false). NULL on other kinds.
+  printMembers: boolean('print_members'),
   // A discount item's percent off, 0 < p <= 100 (U-39a).
   discountPercent: decimal('discount_percent', { precision: 7, scale: 4 }),
   incomeAccountId: uuid('income_account_id').notNull(),
@@ -54,6 +57,26 @@ export const items = pgTable('items', {
   activeIdx: index('idx_items_active').on(table.tenantId, table.isActive),
   nameIdx: uniqueIndex('idx_items_tenant_name').on(table.tenantId, table.name),
   defaultTagIdx: index('idx_items_default_tag_id').on(table.defaultTagId),
+}));
+
+/**
+ * A group item's members (item-groups-v1, U-339, migration 0307), in
+ * `position` order: up to 50, one level, each with its quantity per one of
+ * the group. The group row's delete takes its members (CASCADE); an item
+ * that is a member can't be deleted (RESTRICT).
+ */
+export const itemGroupMembers = pgTable('item_group_members', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  tenantId: uuid('tenant_id').notNull(),
+  groupItemId: uuid('group_item_id').notNull(),
+  memberItemId: uuid('member_item_id').notNull(),
+  quantity: decimal('quantity', { precision: 12, scale: 4 }).notNull(),
+  position: integer('position').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+}, (table) => ({
+  groupIdx: uniqueIndex('idx_item_group_members_group_position').on(table.groupItemId, table.position),
+  memberIdx: index('idx_item_group_members_member').on(table.memberItemId),
+  tenantIdx: index('idx_item_group_members_tenant').on(table.tenantId),
 }));
 
 export const paymentApplications = pgTable('payment_applications', {

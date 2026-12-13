@@ -926,6 +926,7 @@ const ITEM_WRITE_ROUTES: Record<string, string> = {
   'POST /api/v1/invoices/preview': 'writes nothing', 'POST /api/v1/credit-memos/preview': 'writes nothing', 'POST /api/v1/sales-receipts/preview': 'writes nothing',
   'POST /api/v1/estimates': 'moves nothing (estimates store units)',
   'POST /api/v1/price-levels': 'moves nothing (prices)', 'PUT /api/v1/price-levels/{id}': 'moves nothing (prices)',
+  'POST /api/v1/items': 'moves nothing (group members, U-339)', 'PUT /api/v1/items/{id}': 'moves nothing (group members, U-339)',
   'POST /api/v1/plaid/link-token/update': 'not an item of the item list (a Plaid item)',
   'POST /api/v1/inventory/adjustments': 'costs (an inventory_adjustment through the ledger core)', 'PUT /api/v1/inventory/adjustments/{id}': 'costs',
   'POST /api/v1/inventory/counts': 'costs (one adjustment for the differences)',
