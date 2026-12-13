@@ -494,7 +494,9 @@ function linesSql(ctx: Ctx, s: RbSectionNode, from: string | null, to: string): 
       from: sql`FROM cb_lines cb JOIN transactions t ON t.id = cb.transaction_id AND t.tenant_id = ${tenantId}
         JOIN accounts a ON a.id = cb.account_id AND a.tenant_id = ${tenantId}`,
       // Hidden accounts (U-33) are left out at the outer join, never inside the cash allocation (it splits payments).
-      where: sql`${sourceCond(s, true, k)} AND ${filterSql(ctx, s, k, true)}${andVisible(ctx.hidden, sql`a.id`)}`,
+      // Group headers (item-groups-v1, review S8): $0 lines naming a group item, left out (no row, no count).
+      where: sql`${sourceCond(s, true, k)} AND ${filterSql(ctx, s, k, true)}${andVisible(ctx.hidden, sql`a.id`)}
+        AND NOT EXISTS (SELECT 1 FROM items gi WHERE gi.id = cb.item_id AND gi.tenant_id = ${tenantId} AND gi.item_type = 'group')`,
       k, cash,
     };
   }
@@ -503,7 +505,9 @@ function linesSql(ctx: Ctx, s: RbSectionNode, from: string | null, to: string): 
     from: sql`FROM journal_lines jl JOIN transactions t ON t.id = jl.transaction_id AND t.tenant_id = ${tenantId}
       JOIN accounts a ON a.id = jl.account_id AND a.tenant_id = ${tenantId}`,
     // U-302: a reinstated entry (U-301) shows once; its flagged lines net to zero by account.
+    // Group headers (item-groups-v1, review S8): left out by their role (no row, no count, no quantity).
     where: sql`jl.tenant_id = ${tenantId} AND t.status = 'posted' AND t.basis <> 'cash' AND jl.is_void_reversal = false
+      AND jl.group_role IS DISTINCT FROM 'header'
       AND t.company_id = ${companyId} AND ${adjustingCond(adj, 't.is_adjusting')}
       ${from ? sql`AND t.txn_date >= ${from}` : sql``} AND t.txn_date <= ${to}
       AND ${sourceCond(s, false, k)} AND ${filterSql(ctx, s, k, false)}${andVisible(ctx.hidden, sql`a.id`)}`,

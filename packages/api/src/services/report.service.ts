@@ -2615,6 +2615,8 @@ export async function buildSalesByItem(
         JOIN accounts a ON a.id = cb.account_id
         LEFT JOIN items i ON i.id = cb.item_id AND i.tenant_id = ${tenantId}
         WHERE a.tenant_id = ${tenantId} AND ${salesCashCond()} ${cbTag}
+          -- Group headers (item-groups-v1): $0 lines naming a group item; no row, no count.
+          AND (i.item_type IS NULL OR i.item_type <> 'group')
         GROUP BY cb.item_id, i.name
         ORDER BY total DESC
       `)
@@ -2634,6 +2636,8 @@ export async function buildSalesByItem(
       AND ${salesAccrualCond()}
       AND ${companyFilter(companyId)}
       AND ${adjustingCond(adjusting, 't.is_adjusting')}
+      -- Group headers (item-groups-v1, review S8): left out by their role; no row, no count.
+      AND jl.group_role IS DISTINCT FROM 'header'
       ${tagClause}
     GROUP BY jl.item_id, i.name
     ORDER BY total DESC

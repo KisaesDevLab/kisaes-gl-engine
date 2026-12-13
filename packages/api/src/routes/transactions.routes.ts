@@ -571,6 +571,7 @@ transactionsRouter.post('/:id/duplicate', apDocumentPermission('create'), async 
       txnType: original.txnType,
     });
   }
+  const { groupFieldsOf } = await import('../services/invoice.service.js');
   const lines = original.lines.map((l) => ({
     accountId: l.accountId,
     debit: l.debit,
@@ -585,6 +586,19 @@ transactionsRouter.post('/:id/duplicate', apDocumentPermission('create'), async 
     ...(l.quantity ? { quantity: l.quantity } : {}),
     ...(l.unitPrice ? { unitPrice: l.unitPrice } : {}),
     ...(l.unitId ? { unitId: l.unitId } : {}),
+    // The same line fields as the invoice duplicate (item-groups-v1, review B3):
+    // tax fields, tag, service date, price source and discount percent, and
+    // the group key, role, quantity and print snapshot. A billed cost's copy
+    // is a plain line (U-128 S4).
+    isTaxable: l.isTaxable ?? false,
+    ...(l.taxRate ? { taxRate: l.taxRate } : {}),
+    taxCodeId: l.taxCodeId ?? null,
+    ...(l.taxAmount ? { taxAmount: l.taxAmount } : {}),
+    tagId: l.tagId ?? null,
+    ...(l.serviceDate ? { serviceDate: l.serviceDate } : {}),
+    discountPercent: l.discountPercent ?? null,
+    unitPriceSource: l.unitPriceSource === 'billable_cost' ? 'input' : l.unitPriceSource ?? null,
+    ...groupFieldsOf(l),
   }));
 
   // The copy keeps the original's amounts as stored (server mode: stored-subcent.ts).

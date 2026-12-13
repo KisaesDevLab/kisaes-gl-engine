@@ -288,7 +288,11 @@ export function recurringInvoiceLines(lines: readonly StoredInvoiceLine[], arAcc
         isTaxable: l.isTaxable ?? false,
         ...(salesTax ? { taxCodeId: l.taxCodeId ?? null } : { taxRate: l.taxRate ?? '0' }),
         tagId: l.tagId ?? null,
+        // Group items (item-groups-v1, review B3): members keep their key.
+        ...(l.group ? { group: l.group } : {}),
       };
+      // A group header (read by its role, re-review RS1): its key, quantity and print snapshot; $0.
+      if (l.group?.role === 'header') return [{ ...base, ...invoiceService.groupFieldsOf(l) }];
       if (l.itemId && l.discountPercent) return [{ ...base, discountPercent: l.discountPercent }];
       if (l.itemId && l.unitPriceSource === 'none') return [base]; // a subtotal: shown only
       if (signed.isZero() && !l.itemId) return [];
@@ -427,6 +431,11 @@ export async function postLegacyClone(
       ...(l.itemId && l.quantity ? { quantity: l.quantity } : {}),
       ...(l.itemId && l.unitPrice ? { unitPrice: l.unitPrice } : {}),
         ...(l.itemId && l.unitId ? { unitId: l.unitId } : {}),
+      // As the invoice duplicate (re-review RS1): the price source and discount
+      // percent, and the group key, role, quantity and print snapshot (U-339).
+      unitPriceSource: l.unitPriceSource ?? null,
+      discountPercent: l.discountPercent ?? null,
+      ...invoiceService.groupFieldsOf(l),
     }));
 
     const input = {
