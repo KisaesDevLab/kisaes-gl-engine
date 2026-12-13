@@ -571,3 +571,33 @@ export const billableCostFiltersSchema = z.object({
   limit: z.coerce.number().int().min(1).max(500).optional(),
   offset: z.coerce.number().int().min(0).optional(),
 });
+
+// PATCH /transactions/:id/dimensions (U-342, transaction-dimensions-v1): the
+// dimension-only edit. Only tags and custom line values (projects with U-35)
+// change; amounts, accounts, dates, contacts and lines never do. Strict: any
+// other field is 400. expectedUpdatedAt is required (the route checks it
+// before the stale middleware takes it out); closingPassword is taken out of
+// the body by the closed-period middleware, overrideConfirmed stays.
+export const dimensionEditLineSchema = z.object({
+  lineId: z.string().uuid(),
+  tagId: z.string().uuid().nullable().optional(),
+  // The line's whole value map (replaces the stored one, as a full edit).
+  customValues: customValuesSchema.nullable().optional(),
+}).strict();
+
+export const dimensionEditSchema = z.object({
+  expectedUpdatedAt: z.string().datetime({ offset: true }).optional(),
+  // Header tags (sales documents and printed checks): replace the header-only tags; the line tags stay in the set.
+  tagIds: z.array(z.string().uuid()).max(50).optional(),
+  lines: z.array(dimensionEditLineSchema).max(MAX_LINES).default([]),
+  overrideConfirmed: z.boolean().optional(),
+}).strict().superRefine((v, ctx) => {
+  const seen = new Set<string>();
+  v.lines.forEach((l, i) => {
+    const id = l.lineId.toLowerCase();
+    if (seen.has(id)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lines', i, 'lineId'], message: 'A line is sent twice' });
+    seen.add(id);
+  });
+});
+
+export type DimensionEditInput = z.infer<typeof dimensionEditSchema>;

@@ -1075,6 +1075,11 @@ function chunks<T>(xs: readonly T[], n = BATCH): T[][] {
   return out;
 }
 
+/** The line with the lowest line_order (then id), or undefined. */
+function firstByOrder<T extends { lineOrder: number | null; id: string }>(lines: readonly T[]): T | undefined {
+  return [...lines].sort((a, b) => ((a.lineOrder ?? 0) - (b.lineOrder ?? 0)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
+}
+
 /**
  * Rewrites the derived lines of `movements` (S13: set-based, a constant
  * number of statements per 1,000 movements): the documents and their lines
@@ -1119,8 +1124,10 @@ async function reconcileLines(tx: Tx, tenantId: string, movements: readonly Move
     if (!part) throw AppError.internal('Costing: movement of an item that is not an inventory part');
     const all = linesOf.get(m.transactionId) ?? [];
     const existing = all.filter((l) => isDerivedRole(l.lineRole) && l.inventoryMovementId === m.id);
-    const itemLine = all.find((l) => l.inventoryMovementId === m.id && !isDerivedRole(l.lineRole))
-      ?? all.find((l) => l.itemId === m.itemId && !isDerivedRole(l.lineRole));
+    // One movement covers every line of the same part (specsFor): its item line is the one with the lowest
+    // line_order, so a re-walk never flips a derived line's tag (U-342, P47 RS5; dimension-edit.service uses the same rule).
+    const itemLine = firstByOrder(all.filter((l) => l.inventoryMovementId === m.id && !isDerivedRole(l.lineRole)))
+      ?? firstByOrder(all.filter((l) => l.itemId === m.itemId && !isDerivedRole(l.lineRole)));
     // An adjustment's quantity-only line names the adjustment account; everything else counters on the item's COGS account.
     const counter = ADJUST_TYPES.has(doc.txnType) && itemLine && itemLine.accountId !== part.assetAccountId ? itemLine.accountId : part.cogsAccountId!;
     const existingCounter = new Map<string, string>();
