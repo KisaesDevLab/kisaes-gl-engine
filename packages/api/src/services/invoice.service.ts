@@ -2,6 +2,7 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
+import * as projectsSvc from './projects.service.js';
 import { exemptionWarnings } from './tax-exemptions.service.js';
 import { eq, and, inArray } from 'drizzle-orm';
 import DecimalLib from 'decimal.js';
@@ -240,6 +241,12 @@ interface BillingContext {
   alsoLockTxnIds?: string[];
   /** Preview: report costs another invoice holds per line instead of refusing. */
   preview?: boolean;
+  /**
+   * projects-v1 (Q-P47ab): the invoice's project as it will be saved (an edit's
+   * kept project included). A cost with a project other than this one is 400
+   * PROJECT_MISMATCH; a cost with no project bills on any invoice of the customer.
+   */
+  projectId?: string | null;
 }
 
 /**
@@ -267,6 +274,10 @@ async function resolveBillableLines(
   for (const [i, l] of lines.entries()) {
     if (!l.bill) continue;
     const s = sources.get(l.bill.sourceLineId)!;
+    const costProject = (s.line as { projectId?: string | null }).projectId ?? null;
+    if (costProject && costProject !== (ctx.projectId ?? null)) {
+      throw projectsSvc.projectMismatch({ line: i, sourceLineId: l.bill.sourceLineId, projectId: costProject, invoiceProjectId: ctx.projectId ?? null, reason: 'billed_cost' });
+    }
     const cost = new Decimal(s.line.debit || '0').minus(s.line.credit || '0');
     const figures = billableFigures(cost.toFixed(4), s.line.quantity, l.bill.markupPercent, `lines[${i}]`);
     const ours = s.link && ctx.invoiceId !== null && s.link.invoiceId === ctx.invoiceId ? s.link : null;
@@ -624,7 +635,7 @@ export async function createInvoiceWithWarnings(
     // Billable costs (U-128): their sources are locked (id order) and
     // checked before anything posts; claimed in this transaction below.
     const { company, customer, computed, journal, claims, tax } = await prepareInvoice(tx, tenantId, input, companyId, {
-      invoiceId: null, lockTx: tx,
+      invoiceId: null, lockTx: tx, projectId: input.projectId ?? null,
     });
     const terms = resolveInvoiceTerms(input, customer, company);
     await invoiceTemplates.assertInvoiceLayout(tx, tenantId, input.layoutId, companyId);
@@ -657,6 +668,7 @@ export async function createInvoiceWithWarnings(
       status: 'posted',
       invoiceStatus: 'draft',
       salesTaxId: tax.salesTaxId, salesTaxRates: tax.unit?.members ?? null,
+      projectId: input.projectId ?? null, // projects-v1: stamped on every line by the ledger
       lines: journal,
     }, userId, companyId, tx);
     const header = {
@@ -834,6 +846,9 @@ export async function updateInvoiceWithWarnings(
     if (input.pricingLinesComplete !== true) await assertPricingLinesSent(tx, tenantId, invoiceId, input.lines);
     const { company, customer, computed, journal, claims, tax } = await prepareInvoice(tx, tenantId, input, scope, {
       invoiceId, lockTx: tx, alsoLockTxnIds: links.map((l) => l.sourceTransactionId),
+      // projects-v1: the project the edit keeps (left out: the stored one, dropped when the customer changes).
+      projectId: input.projectId !== undefined ? input.projectId
+        : (input.contactId || null) !== (existing.contactId || null) ? null : existing.projectId ?? null,
     });
     // The total can't drop below what was paid (U-128 S6).
     const paid = new Decimal(existing.amountPaid || '0');

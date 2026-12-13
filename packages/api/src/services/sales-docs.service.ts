@@ -488,6 +488,7 @@ export async function createCreditMemoDocument(tenantId: string, input: CreditMe
       contactId: input.contactId, memo: input.memo,
       subtotal: m4(doc.computed.subtotal), taxAmount: m4(doc.computed.taxTotal), total: m4(doc.computed.total),
       salesTaxId: doc.tax.salesTaxId, salesTaxRates: doc.tax.unit?.members ?? null,
+      projectId: input.projectId ?? null, // projects-v1: stamped on every line by the ledger
       lines: withReturnLinks(await salesDocumentJournal(tx, tenantId, doc, { reverse: true }), input.lines),
     } as ledger.PostTransactionInput, userId, companyId, tx);
     const [row] = await tx.select().from(transactions)
@@ -661,6 +662,7 @@ export async function createSalesReceipt(tenantId: string, input: SalesReceiptIn
       contactId: input.contactId ?? undefined, memo: input.memo, paymentMethod: input.paymentMethod, referenceNumber: input.refNo,
       subtotal: m4(doc.computed.subtotal), taxAmount: m4(doc.computed.taxTotal), total: m4(doc.computed.total),
       salesTaxId: doc.tax.salesTaxId, salesTaxRates: doc.tax.unit?.members ?? null,
+      projectId: input.projectId ?? null, // projects-v1: stamped on every line by the ledger
       lines: await salesDocumentJournal(tx, tenantId, doc, { headAccountId: dep.accountId }),
     } as ledger.PostTransactionInput, userId, companyId, tx);
     const [row] = await tx.select().from(transactions).where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, posted.id))).limit(1);

@@ -49,8 +49,9 @@ export interface BillableCostListFilters {
  * The company's unbilled costs: lines billable to a customer, not billed,
  * on a posted source (not a void reversal), of the request's company (or
  * of none). Sorted by source date, then line id. totalCount and
- * totalAmount (the sum of costAmount) are over every page. projectId is
- * accepted and ignored until projects-v1.
+ * totalAmount (the sum of costAmount) are over every page. projectId
+ * (projects-v1, Q-P47ab): a project's costs plus its customer's costs with no
+ * project; 'none' only costs with no project. Each item carries its projectId.
  */
 export async function listBillableCosts(tenantId: string, filters: BillableCostListFilters, companyId?: string) {
   const limit = Math.min(Math.max(filters.limit ?? 100, 1), 500);
@@ -59,7 +60,10 @@ export async function listBillableCosts(tenantId: string, filters: BillableCostL
     AND jl.billed_status = 'unbilled' AND jl.is_billable = true AND jl.is_void_reversal = false
     AND t.status = 'posted'
     ${companyId ? sql`AND (t.company_id = ${companyId} OR t.company_id IS NULL)` : sql``}
-    ${filters.contactId ? sql`AND jl.contact_id = ${filters.contactId}` : sql``}`;
+    ${filters.contactId ? sql`AND jl.contact_id = ${filters.contactId}` : sql``}
+    ${filters.projectId === 'none' ? sql`AND jl.project_id IS NULL`
+      : filters.projectId ? sql`AND (jl.project_id = ${filters.projectId} OR (jl.project_id IS NULL AND jl.contact_id =
+        (SELECT p.customer_id FROM projects p WHERE p.tenant_id = ${tenantId} AND p.id = ${filters.projectId})))` : sql``}`;
   const totals = await db.execute(sql`
     SELECT count(*)::int AS n, coalesce(sum(round(jl.debit - jl.credit, 2)), 0)::text AS amount
     FROM journal_lines jl JOIN transactions t ON t.tenant_id = jl.tenant_id AND t.id = jl.transaction_id
@@ -68,7 +72,7 @@ export async function listBillableCosts(tenantId: string, filters: BillableCostL
     SELECT jl.id AS source_line_id, jl.transaction_id, t.txn_type, t.txn_number, t.txn_date::text AS txn_date,
       v.display_name AS vendor_name, jl.description, jl.account_id, jl.item_id, jl.quantity::text AS quantity,
       jl.unit_price::text AS unit_price, (jl.debit - jl.credit)::text AS source_amount,
-      jl.contact_id, i.income_account_id
+      jl.contact_id, jl.project_id, i.income_account_id
     FROM journal_lines jl
     JOIN transactions t ON t.tenant_id = jl.tenant_id AND t.id = jl.transaction_id
     LEFT JOIN contacts v ON v.tenant_id = t.tenant_id AND v.id = t.contact_id
@@ -93,6 +97,7 @@ export async function listBillableCosts(tenantId: string, filters: BillableCostL
         sourceNumber: r['txn_number'] ?? null,
         sourceDate: r['txn_date']!,
         contactId: r['contact_id'] ?? null,
+        projectId: r['project_id'] ?? null,
         vendorName: r['vendor_name'] ?? null,
         description: r['description'] ?? null,
         expenseAccountId: r['account_id']!,

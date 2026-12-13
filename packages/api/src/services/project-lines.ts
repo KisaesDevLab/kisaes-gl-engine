@@ -29,6 +29,7 @@ import { and, eq, inArray, isNull } from 'drizzle-orm';
 import type { Tx } from '../db/index.js';
 import { billableCostLinks, transactions } from '../db/schema/index.js';
 import * as projectsSvc from './projects.service.js';
+import { isCopyingStoredDocument } from './stored-subcent.js';
 
 /** Types whose project is the header's, stamped on every line. */
 export const SALES_PROJECT_TYPES: readonly string[] = ['invoice', 'cash_sale', 'credit_memo'];
@@ -80,7 +81,7 @@ export async function applyProjects(
   if (!args.trusted) {
     for (const p of locked.values()) {
       if (p.isActive || args.kept?.has(p.id)) continue;
-      if (!args.copy) throw projectsSvc.projectInactive(p.id);
+      if (!args.copy && !isCopyingStoredDocument()) throw projectsSvc.projectInactive(p.id);
       warnings.push({ code: 'PROJECT_INACTIVE', projectId: p.id, message: 'This copy keeps a project that is now inactive.' });
     }
   }

@@ -617,11 +617,11 @@ export const bulkUpdateTransactionsSchema = z
 
 // Tag schemas moved to schemas/tags.ts
 
-// GET /billable-costs (U-128, billable-costs-v1). projectId is accepted and
-// ignored until projects-v1.
+// GET /billable-costs (U-128, billable-costs-v1). projectId (projects-v1): a
+// project's costs plus its customer's no-project costs; 'none' only no-project costs.
 export const billableCostFiltersSchema = z.object({
   contactId: z.string().uuid().optional(),
-  projectId: z.string().uuid().optional(),
+  projectId: z.union([z.string().uuid(), z.literal('none')]).optional(),
   limit: z.coerce.number().int().min(1).max(500).optional(),
   offset: z.coerce.number().int().min(0).optional(),
 });
