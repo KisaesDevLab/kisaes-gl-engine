@@ -680,6 +680,17 @@ export const SOFT_REFS: Record<string, SoftRefClass> = {
   // custom-fields-v1 (migration 0305). The values (contacts, items and journal_lines custom_values) are jsonb
   // keyed by custom_fields ids; the id map rewrites every uuid it knows, keys included (roundtrip-custom-fields.test.ts).
   'custom_fields.company_id': 'tenant-ref:companies',
+  // projects-v1 (U-35, migration 0308). customer_id, project_type_id and the project_id columns are RESTRICT FKs;
+  // the id map rewrites them like any tenant ref. An archive with projects is refused whole by an engine
+  // without U-35 (unknown table: ARCHIVE_TOO_NEW); one made before U-35 restores with NULL project columns.
+  'project_types.company_id': 'tenant-ref:companies',
+  'projects.company_id': 'tenant-ref:companies',
+  'projects.customer_id': 'tenant-ref:contacts',
+  'projects.project_type_id': 'tenant-ref:project_types',
+  'projects.import_batch_id': 'tenant-ref:import_batches',
+  'transactions.project_id': 'tenant-ref:projects',
+  'journal_lines.project_id': 'tenant-ref:projects',
+  'template_transaction_lines.project_id': 'tenant-ref:projects',
   'payment_applications.payment_id': 'tenant-ref:transactions',
   'payment_applications.invoice_id': 'tenant-ref:transactions',
   'payment_applications.company_id': 'tenant-ref:companies',
@@ -1144,7 +1155,7 @@ export const TRIGGERS: Record<string, TriggerClass> = {
   // (mybooks.desktop = on) and the archive import turns that off, so restored stamps are the archive's.
   ...Object.fromEntries([
     'transactions', 'accounts', 'contacts', 'items', 'tags', 'tag_groups',
-    'companies', 'recurring_schedules', 'invoice_templates', 'permission_templates', 'conditional_rules', 'document_drafts', 'vendor_layout_templates', 'tenants', 'sales_tax_agencies', 'sales_tax_codes', 'sales_tax_items', 'contact_tax_exemptions', 'daily_sales_entries', 'daily_sales_templates', 'je_templates', 'unit_sets', 'price_levels', 'custom_fields',
+    'companies', 'recurring_schedules', 'invoice_templates', 'permission_templates', 'conditional_rules', 'document_drafts', 'vendor_layout_templates', 'tenants', 'sales_tax_agencies', 'sales_tax_codes', 'sales_tax_items', 'contact_tax_exemptions', 'daily_sales_entries', 'daily_sales_templates', 'je_templates', 'unit_sets', 'price_levels', 'custom_fields', 'projects', 'project_types',
   ].flatMap((t) => [[`${t}.mybooks_stamp`, 'fires-ok'], [`${t}.mybooks_stamp_ins`, 'fires-ok']])) as Record<string, TriggerClass>,
   ...Object.fromEntries([
     'journal_lines', 'transaction_tags', 'payment_applications', 'bill_payment_applications',
@@ -1152,7 +1163,7 @@ export const TRIGGERS: Record<string, TriggerClass> = {
     'daily_sales_entry_values', 'daily_sales_template_lines', 'je_template_lines', 'unit_set_units', 'price_level_items', 'item_group_members',
   ].map((t) => [`${t}.mybooks_stamp_child`, 'fires-ok'])) as Record<string, TriggerClass>,
   // U-294 (migration 0289): change-feed rows, desktop connections only; the archive import turns them off.
-  ...Object.fromEntries(['transactions','accounts','contacts','items','tags','tag_groups','companies','recurring_schedules','invoice_templates','permission_templates','conditional_rules','document_drafts','vendor_layout_templates','tenants','sales_tax_agencies','sales_tax_codes','sales_tax_items','contact_tax_exemptions','daily_sales_entries','daily_sales_templates','je_templates','unit_sets','price_levels','custom_fields'].map((t) => [`${t}.mybooks_feed`, 'delete-side-effect:change_feed'])) as Record<string, TriggerClass>,
+  ...Object.fromEntries(['transactions','accounts','contacts','items','tags','tag_groups','companies','recurring_schedules','invoice_templates','permission_templates','conditional_rules','document_drafts','vendor_layout_templates','tenants','sales_tax_agencies','sales_tax_codes','sales_tax_items','contact_tax_exemptions','daily_sales_entries','daily_sales_templates','je_templates','unit_sets','price_levels','custom_fields','projects','project_types'].map((t) => [`${t}.mybooks_feed`, 'delete-side-effect:change_feed'])) as Record<string, TriggerClass>,
   'share_session_audit.share_session_audit_append_only': 'delete-guard:mybooks.share_audit_retention',
   'tax_est_snapshots.trg_tax_est_snapshots_immutable': 'insert-safe',
 };

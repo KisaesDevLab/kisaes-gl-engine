@@ -53,6 +53,8 @@ export const STAMP_HEADERS: Readonly<Record<string, readonly string[]>> = {
   price_levels: [],
   // 0305 (custom-fields-v1)
   custom_fields: [],
+  projects: [],
+  project_types: [],
 };
 
 export const STAMP_CHILDREN: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> = {
