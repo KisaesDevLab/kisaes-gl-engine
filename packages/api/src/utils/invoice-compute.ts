@@ -35,6 +35,17 @@
  *               previous subtotal; shown only: it is not part of the
  *               document subtotal, the taxable base or the total, and is
  *               never taxed. quantity / unitPrice are ignored.
+ *   group       (item-groups-v1, U-339) a header line naming a group item
+ *               (amount 0.00, price source 'group', never taxed, not part of
+ *               the subtotal, the taxable base or the total) followed by its
+ *               members, ordinary priced lines under the same key
+ *               (utils/item-groups.ts checks the structure). groupAmount =
+ *               the sum of the member amounts; groupRate = groupAmount /
+ *               groupQuantity when that ends within 4 places, else null.
+ *               After the last member a discount right under the group takes
+ *               groupAmount as a discount right under a subtotal takes the
+ *               subtotal (stacked discounts compound); the running group is
+ *               not reset, so a later subtotal still covers the members.
  *   tax, total  the U-122 rule (sales-compute.ts computeSalesTotals); a
  *               rate's taxable base below 0.00 taxes 0.00 when the document
  *               subtotal is above 0.00 (Q-P20ag); a wholly negative document
@@ -43,6 +54,7 @@
 
 import DecimalLib from 'decimal.js';
 import { AppError } from './errors.js';
+import { assertGroupStructure, parseGroupQuantity, type LineGroup } from './item-groups.js';
 import {
   computeSalesTotals, parseSalesQuantity, parseSalesUnitPrice, salesLineAmount, type SalesDocumentResult, type SalesTaxUnit,
 } from './sales-compute.js';
@@ -51,9 +63,9 @@ const BaseDecimal = DecimalLib.default || DecimalLib;
 const Decimal = BaseDecimal.clone({ precision: 40, rounding: BaseDecimal.ROUND_HALF_UP });
 type DecimalValue = InstanceType<typeof Decimal>;
 
-// inventory_part (U-39b) prices like any other item kind.
-export type SalesItemType = 'service' | 'non_inventory' | 'other_charge' | 'discount' | 'subtotal' | 'inventory_part';
-export type UnitPriceSource = 'input' | 'item' | 'price_level' | 'price_level_percent' | 'none' | 'billable_cost';
+// inventory_part (U-39b) prices like any other item kind; group (U-339) is a $0 header line.
+export type SalesItemType = 'service' | 'non_inventory' | 'other_charge' | 'discount' | 'subtotal' | 'inventory_part' | 'group';
+export type UnitPriceSource = 'input' | 'item' | 'price_level' | 'price_level_percent' | 'none' | 'billable_cost' | 'group';
 
 /**
  * A billable cost's figures on an invoice (U-128, billable-costs-v1; golden
@@ -133,6 +145,10 @@ export interface InvoiceComputeLineInput {
    * rate) are the figures' own.
    */
   billable?: BillableFigures | null;
+  /** Group items (item-groups-v1, U-339): the line's group, and on the header its quantity and print choice. */
+  group?: LineGroup | null;
+  groupQuantity?: unknown;
+  printMembers?: unknown;
 }
 
 export interface InvoiceComputeLine {
@@ -150,6 +166,15 @@ export interface InvoiceComputeLine {
   isTaxable: boolean;
   taxRate: string;
   taxAmount: string;
+  /**
+   * A group header only (item-groups-v1): the group quantity (4 places at
+   * most, as sent), groupAmount = the sum of its member amounts (2 places,
+   * exact) and groupRate = groupAmount / groupQuantity when that ends within
+   * 4 places, else null.
+   */
+  groupQuantity?: string;
+  groupAmount?: string;
+  groupRate?: string | null;
 }
 
 export interface InvoiceComputeResult extends Omit<SalesDocumentResult, 'lines'> {
@@ -225,9 +250,44 @@ export function computeInvoice(
   let group = zero;
   let lastSubtotal: DecimalValue | null = null;
 
+  // Group items (item-groups-v1): the structure first (400 GROUP_INVALID).
+  assertGroupStructure(lines.map((l) => ({
+    itemType: l.item?.type ?? null, group: l.group ?? null, billable: !!l.billable,
+    groupQuantity: l.group?.role === 'header' ? undefined : l.groupQuantity,
+    printMembers: l.group?.role === 'header' ? undefined : l.printMembers,
+  })));
+  // The open group: its header's place in `out` and the sum of its members so far.
+  let openGroup: { key: number; index: number; quantity: string; sum: DecimalValue } | null = null;
+  // After a group's last member, a discount right under it takes the group
+  // amount (lastSubtotal = groupAmount); the running group is not reset, so a
+  // later subtotal still covers the members.
+  const closeGroup = () => {
+    if (!openGroup) return;
+    const header = out[openGroup.index]!;
+    const amount = openGroup.sum.isZero() ? zero : openGroup.sum;
+    header.groupAmount = amount.toFixed(2);
+    const rate = amount.dividedBy(openGroup.quantity);
+    header.groupRate = rate.decimalPlaces() <= 4 ? rate.toFixed(4) : null;
+    lastSubtotal = amount;
+    openGroup = null;
+  };
+
   lines.forEach((l, i) => {
     const field = `lines[${i}]`;
     const type = l.item?.type ?? null;
+    if (openGroup && !(l.group?.role === 'member' && l.group.key === openGroup.key)) closeGroup();
+
+    // A group header (U-339): a $0 line of its own kind, never taxed; its
+    // members follow it and are priced like any line.
+    if (l.group?.role === 'header') {
+      const quantity = parseGroupQuantity(l.groupQuantity, l.group.key);
+      out.push({
+        itemType: type, quantity: null, unitPrice: null, unitPriceSource: 'group', discountPercent: null,
+        amount: '0.00', isTaxable: false, groupQuantity: quantity,
+      });
+      openGroup = { key: l.group.key, index: out.length - 1, quantity, sum: zero };
+      return;
+    }
 
     // A billable cost: a fixed amount in the group like any money line, so a
     // discount after it covers it at its full amount, markup included.
@@ -302,10 +362,12 @@ export function computeInvoice(
     });
     group = group.plus(amount);
     lastSubtotal = null;
+    if (openGroup) openGroup.sum = openGroup.sum.plus(amount);
   });
+  closeGroup();
 
   const totals = computeSalesTotals(out.map((o, i) => (
-    o.itemType === 'subtotal'
+    o.itemType === 'subtotal' || o.unitPriceSource === 'group'
       ? { amount: '0.00', isTaxable: false }
       : { amount: o.amount, isTaxable: o.isTaxable, taxRate: lines[i]!.taxRate })), opts.defaultTaxRate, opts.salesTax);
 
