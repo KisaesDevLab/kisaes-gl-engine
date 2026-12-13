@@ -2150,6 +2150,13 @@
       "when": 1796542360000,
       "tag": "0306_form_layouts",
       "breakpoints": true
+    },
+    {
+      "idx": 307,
+      "version": "7",
+      "when": 1796542420000,
+      "tag": "0307_item_groups",
+      "breakpoints": true
     }
   ]
 }

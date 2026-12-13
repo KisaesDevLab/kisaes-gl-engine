@@ -214,6 +214,12 @@ export const salesTaxDocFields = {
   useCurrentRates: z.boolean().optional(),
 };
 
+export const groupLineSchema = z.object({
+  key: z.number().int().min(1).max(32767),
+  role: z.enum(['header', 'member']),
+}).strict();
+export const groupQuantitySchema = z.string().trim().regex(/^\d{1,8}(\.\d{1,4})?$/, 'A quantity above 0 with at most 4 decimal places');
+
 export const invoiceLineFields = {
   accountId: z.string().uuid().optional(),
   itemId: z.string().uuid().nullable().optional(),
@@ -246,6 +252,14 @@ export const invoiceLineFields = {
   // by field id (a line is written as sent; left out on every line of an edit
   // without customValuesComplete, stored values stay on matching lines).
   customValues: customValuesSchema.optional(),
+  // Group items (item-groups-v1, U-339): the line's group. The header names an
+  // item of kind group and carries groupQuantity (above 0, at most 4 places;
+  // omitted 1) and printMembers (a snapshot; omitted, the item's default);
+  // its members follow it under the same key. Rules: invoice-golden.json
+  // pricingRules.group; a bad structure is 400 GROUP_INVALID {key, reason}.
+  group: groupLineSchema.optional(),
+  groupQuantity: groupQuantitySchema.optional(),
+  printMembers: z.boolean().optional(),
 };
 const hasAccountOrItem = (l: { accountId?: string; itemId?: string | null; billableSourceLineId?: string }) => !!l.accountId || !!l.itemId || !!l.billableSourceLineId;
 const needsAccountOrItem = () => ({ message: 'Each line needs an accountId or an itemId', path: ['accountId'] });
@@ -276,6 +290,11 @@ export const createCashSaleSchema = z.object({
   // Waiting to be printed (U-113, GET /forms/print-queue). Create: default false;
   // edit: absent keeps it.
   printLater: z.boolean().optional(),
+  // PUT only (item-groups-v1, U-339): true says the lines sent are every line
+  // the document keeps, so a group left out was removed on purpose. Without
+  // it, a PUT that sends no group lines on a document with groups is 409
+  // GROUP_LINES_MISSING {keys} and nothing changes.
+  groupLinesComplete: z.boolean().optional(),
 });
 
 export const createInvoiceSchema = z.object({
@@ -329,6 +348,11 @@ export const createInvoiceSchema = z.object({
   // PUT only (custom-fields-v1): true says the lines sent carry every custom
   // value the document keeps, so values left out were removed on purpose.
   customValuesComplete: z.boolean().optional(),
+  // PUT only (item-groups-v1, U-339): true says the lines sent are every line
+  // the document keeps, so a group left out was removed on purpose. Without
+  // it, a PUT that sends no group lines on a document with groups is 409
+  // GROUP_LINES_MISSING {keys} and nothing changes.
+  groupLinesComplete: z.boolean().optional(),
   ...salesTaxDocFields,
 });
 

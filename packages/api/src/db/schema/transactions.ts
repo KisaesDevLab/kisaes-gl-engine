@@ -2,7 +2,7 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
-import { pgTable, uuid, varchar, text, decimal, boolean, date, timestamp, integer, index, uniqueIndex, check, jsonb } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, varchar, text, decimal, boolean, date, timestamp, integer, smallint, index, uniqueIndex, check, jsonb } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
 export const transactions = pgTable('transactions', {
@@ -230,6 +230,15 @@ export const journalLines = pgTable('journal_lines', {
   // Custom field values (custom-fields-v1, migration 0305): keyed by custom_fields.id;
   // numbers and dates as strings, yes/no as booleans. NULL = none.
   customValues: jsonb('custom_values').$type<Record<string, string | boolean>>(),
+  // Group items (item-groups-v1, migration 0307): the line's group on a sales
+  // form. The key is data on every line of the group (no line id link); the
+  // header ('header', unit_price_source 'group', tied by
+  // journal_lines_group_header_ck) also holds the group quantity and the
+  // printMembers snapshot. NULL on every other line.
+  groupKey: smallint('group_key'),
+  groupRole: varchar('group_role', { length: 10 }).$type<'header' | 'member'>(),
+  groupQuantity: decimal('group_quantity', { precision: 18, scale: 4 }),
+  groupPrintMembers: boolean('group_print_members'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({
   transactionIdx: index('idx_jl_transaction').on(table.transactionId),

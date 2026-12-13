@@ -241,6 +241,15 @@ export interface JournalLineInput {
   // id. undefined = not sent; persisted on journal_lines.custom_values after
   // the ledger checks it against the company's line fields.
   customValues?: Record<string, string | boolean | null> | null;
+  // Group items (item-groups-v1, U-339): the line's group on an invoice,
+  // sales receipt or credit memo; the header also carries groupQuantity and
+  // printMembers. Persisted on journal_lines.group_key / group_role /
+  // group_quantity / group_print_members; a header line is stored with
+  // unit_price_source 'group'. The ledger checks the structure (400
+  // GROUP_INVALID) and refuses groups on other types (400 GROUP_NOT_ALLOWED).
+  group?: { key: number; role: 'header' | 'member' } | null;
+  groupQuantity?: string | null;
+  printMembers?: boolean | null;
 }
 
 export interface CreateJournalEntryInput {
@@ -382,6 +391,8 @@ export interface CreateCashSaleInput {
   warnOnly?: boolean;
   /** Waiting to be printed (U-113). */
   printLater?: boolean;
+  /** PUT only (item-groups-v1): the lines sent are every line the sale keeps, groups included. */
+  groupLinesComplete?: boolean;
 }
 
 export interface CreateInvoiceInput {
@@ -417,6 +428,10 @@ export interface CreateInvoiceInput {
     taxCodeId?: string | null;
     /** Custom line fields (custom-fields-v1): the line's value map keyed by field id. */
     customValues?: Record<string, string | boolean | null> | null;
+    /** Group items (item-groups-v1): the line's group; the header also takes groupQuantity and printMembers. */
+    group?: { key: number; role: 'header' | 'member' };
+    groupQuantity?: string;
+    printMembers?: boolean;
   }>;
   /** The document's sales tax item or group (U-147); null = none; omitted = the client's, else the company's default. */
   salesTaxId?: string | null;
@@ -448,6 +463,8 @@ export interface CreateInvoiceInput {
   pricingLinesComplete?: boolean;
   /** PUT only (custom-fields-v1): the lines sent carry every custom value the document keeps. */
   customValuesComplete?: boolean;
+  /** PUT only (item-groups-v1): the lines sent are every line the document keeps, groups included (else 409 GROUP_LINES_MISSING). */
+  groupLinesComplete?: boolean;
 }
 
 export interface RecordPaymentInput {

@@ -674,6 +674,9 @@ export const SOFT_REFS: Record<string, SoftRefClass> = {
   'price_levels.company_id': 'tenant-ref:companies',
   'price_level_items.price_level_id': 'tenant-ref:price_levels',
   'price_level_items.item_id': 'tenant-ref:items',
+  // U-339 (item-groups-v1, migration 0307): a group item's members.
+  'item_group_members.group_item_id': 'tenant-ref:items',
+  'item_group_members.member_item_id': 'tenant-ref:items',
   // custom-fields-v1 (migration 0305). The values (contacts, items and journal_lines custom_values) are jsonb
   // keyed by custom_fields ids; the id map rewrites every uuid it knows, keys included (roundtrip-custom-fields.test.ts).
   'custom_fields.company_id': 'tenant-ref:companies',
@@ -1146,7 +1149,7 @@ export const TRIGGERS: Record<string, TriggerClass> = {
   ...Object.fromEntries([
     'journal_lines', 'transaction_tags', 'payment_applications', 'bill_payment_applications',
     'vendor_credit_applications', 'deposit_lines', 'attachments',
-    'daily_sales_entry_values', 'daily_sales_template_lines', 'je_template_lines', 'unit_set_units', 'price_level_items',
+    'daily_sales_entry_values', 'daily_sales_template_lines', 'je_template_lines', 'unit_set_units', 'price_level_items', 'item_group_members',
   ].map((t) => [`${t}.mybooks_stamp_child`, 'fires-ok'])) as Record<string, TriggerClass>,
   // U-294 (migration 0289): change-feed rows, desktop connections only; the archive import turns them off.
   ...Object.fromEntries(['transactions','accounts','contacts','items','tags','tag_groups','companies','recurring_schedules','invoice_templates','permission_templates','conditional_rules','document_drafts','vendor_layout_templates','tenants','sales_tax_agencies','sales_tax_codes','sales_tax_items','contact_tax_exemptions','daily_sales_entries','daily_sales_templates','je_templates','unit_sets','price_levels','custom_fields'].map((t) => [`${t}.mybooks_feed`, 'delete-side-effect:change_feed'])) as Record<string, TriggerClass>,

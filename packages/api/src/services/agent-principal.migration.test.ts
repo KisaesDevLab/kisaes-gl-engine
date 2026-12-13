@@ -50,7 +50,7 @@ describe('migration 0292 agent principals', () => {
     expect(fwd).not.toMatch(/drop\s+(table|column)/i);
     const journal = JSON.parse(readFileSync(path.join(MIGRATIONS, 'meta', '_journal.json'), 'utf8')) as { entries: Array<{ idx: number; tag: string }> };
     expect(journal.entries.find((e) => e.tag === '0292_agent_principal')?.idx).toBe(292);
-    expect(WIDENED_CHECKS['users.users_user_type_check']).toEqual({ widenedIn: 293 });
+    expect(WIDENED_CHECKS['users.users_user_type_check']).toEqual([{ widenedIn: 293 }]);
   });
 
   it('the rollback turns agents off and restores the old CHECK; the forward migration re-applies', async () => {

@@ -170,7 +170,8 @@
     "default_purchase_unit_id",
     "default_sale_unit_id",
     "import_batch_id",
-    "custom_values"
+    "custom_values",
+    "print_members"
   ],
   "tags": [
     "id",
