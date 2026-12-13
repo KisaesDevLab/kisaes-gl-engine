@@ -71,6 +71,12 @@ const pricingRules = 'Pricing (invoice-pricing-v1, item-kinds-sales-v1, price-le
   + 'know items would drop them): send every non-A/R, non-tax line back, a discount as {itemId, discountPercent} or {itemId, unitPrice}, a subtotal as {itemId}. '
   + 'pricingLinesComplete: true (PUT, invoice-pricing-lines-v1) says the lines sent are every line the invoice keeps, so a discount or subtotal left out was '
   + 'removed on purpose and the check is skipped. '
+  + 'Group items (item-groups-v1): a line may carry group {key 1-32767, role header | member}. The header names a group item (amount 0.00, unitPriceSource group, '
+  + 'never taxed) with groupQuantity (above 0, at most 4 places; omitted 1) and printMembers (a snapshot; omitted, the item\'s default); its 1 to 50 members '
+  + 'follow it under the same key (never a group, discount, subtotal or billable cost) and are priced as any line. A discount right under a group takes the '
+  + 'group amount. Preview and GET return each line\'s group and, on a header, groupQuantity, printMembers, groupAmount (the members\' sum) and groupRate '
+  + '(groupAmount / groupQuantity, null unless exact to 4 places). A bad structure is 400 GROUP_INVALID {key, reason}. A PUT on a document with group lines '
+  + 'that sends no line with group is 409 GROUP_LINES_MISSING {keys} and nothing changes, unless groupLinesComplete: true. '
   + 'Golden cases: packages/shared/fixtures/invoice-golden.json pricingCases.';
 
 const billableRules = 'Billable costs (billable-costs-v1, U-128): a line {billableSourceLineId (GET /billable-costs sourceLineId), accountId (required: the income account the cost credits), '
