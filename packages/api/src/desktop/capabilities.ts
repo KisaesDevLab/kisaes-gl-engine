@@ -2774,7 +2774,7 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * level; the list replaces on PUT) and printMembers (the default). A line on an invoice, sales receipt or credit memo
    * may carry group {key 1-32767, role header | member}; the header names the group item (a $0 line, unitPriceSource
    * group, never taxed) with groupQuantity and printMembers (a snapshot; omitted: the item's default); members follow it
-   * under the same key and are priced as any line; a discount right under a group takes groupAmount. Preview and GET
+   * under the same key and are priced like any other line; a discount right under a group takes groupAmount. Preview and GET
    * return on each header groupAmount and groupRate (null unless exact to 4 places). A bad structure is 400 GROUP_INVALID
    * {key, reason}; groups on any other type 400 GROUP_NOT_ALLOWED. Fail-closed: a full edit of a document with group
    * lines that sends none is 409 GROUP_LINES_MISSING {keys} unless groupLinesComplete: true. A kind move to or from group

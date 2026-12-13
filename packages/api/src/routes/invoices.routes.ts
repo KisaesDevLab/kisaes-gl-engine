@@ -73,7 +73,7 @@ const pricingRules = 'Pricing (invoice-pricing-v1, item-kinds-sales-v1, price-le
   + 'removed on purpose and the check is skipped. '
   + 'Group items (item-groups-v1): a line may carry group {key 1-32767, role header | member}. The header names a group item (amount 0.00, unitPriceSource group, '
   + 'never taxed) with groupQuantity (above 0, at most 4 places; omitted 1) and printMembers (a snapshot; omitted, the item\'s default); its 1 to 50 members '
-  + 'follow it under the same key (never a group, discount, subtotal or billable cost) and are priced as any line. A discount right under a group takes the '
+  + 'follow it under the same key (never a group, discount, subtotal or billable cost) and are priced like any other line. A discount right under a group takes the '
   + 'group amount. Preview and GET return each line\'s group and, on a header, groupQuantity, printMembers, groupAmount (the members\' sum) and groupRate '
   + '(groupAmount / groupQuantity, null unless exact to 4 places). A bad structure is 400 GROUP_INVALID {key, reason}. A PUT on a document with group lines '
   + 'that sends no line with group is 409 GROUP_LINES_MISSING {keys} and nothing changes, unless groupLinesComplete: true. '
