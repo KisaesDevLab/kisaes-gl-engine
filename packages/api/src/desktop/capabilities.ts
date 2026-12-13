@@ -2741,14 +2741,16 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * ({key | customFieldId, shown, label (30), widthTenthsMm}), showShipTo, logoPosition right | center | left | none, accentColor,
    * font sans | serif (IBM Plex), nudge {xTenthsMm, yTenthsMm} (±127, never off the sheet). Money columns (amount, openAmount,
    * balance) and required header details always print; at most 8 columns and 5 header details print; widths in tenths of a mm,
-   * money no narrower than standard; 400 FORM_DESIGN_INVALID {problems: [{path, code, message}]}. Custom fields are kept by id
-   * (archived or unknown ones don't print). A design is kept in step with columns / showShipTo / showPoNumber / showTerms /
+   * money no narrower than standard; 400 FORM_DESIGN_INVALID {problems: [{path, code, message}]}. Custom fields by id: a header
+   * detail names a customer field, a column a line field shown on that form (else CUSTOM_FIELD_WRONG_SCOPE); an id that isn't the
+   * company's is CUSTOM_FIELD_UNKNOWN unless the stored design already had it (deleted since: kept, not printed); archived ones
+   * are kept, don't print and don't count toward the limits. Unknown keys are 400 (clients drop keys they don't know). A design is kept in step with columns / showShipTo / showPoNumber / showTerms /
    * accentColor both ways, so older clients read and write what prints. layoutId: invoices take invoice layouts; sales receipts
    * and credit memos their own form's or (as before) an invoice layout; POST /customer-statement-runs takes layoutId (a statement
    * layout; null = the statement default), stored per statement and returned as layoutId. Any other is 400
    * INVOICE_LAYOUT_WRONG_FORM. A document without its own layout prints with its form's default, else the invoice default. New
    * sales receipts and credit memos take the client's default invoice layout only while the company has no layout of their form.
-   * The engine's invoice and sales receipt PDF honours the design (title, details, columns, order, labels, font family, nudge;
+   * The engine's invoice and sales receipt PDF honours the design (title, details, columns, order, labels, custom field values, font family, nudge;
    * it prints no logo, as before); credit memos and statements are printed by the client. Tenant archives and transfer files carry form types, designs
    * (custom field ids remapped) and statement layouts.
    */

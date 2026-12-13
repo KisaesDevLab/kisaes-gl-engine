@@ -21,9 +21,10 @@ import crypto from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
-  contacts, customerStatements, customerStatementRuns, customerStatementSendEvents, invoiceTemplates,
+  contacts, customerStatements, customerStatementRuns, customerStatementSendEvents, customFields, invoiceTemplates,
 } from '../db/schema/index.js';
-import { checkFormDesign, type FormDesign, type FormLayoutType } from '@kis-books/shared';
+import * as customFieldsService from '../services/custom-fields.service.js';
+import { checkFormDesign, type FormDesign, type FormDesignFieldDef, type FormLayoutType } from '@kis-books/shared';
 import { companyRouter } from './company.routes.js';
 import { invoicesRouter } from './invoices.routes.js';
 import { salesReceiptsRouter } from './sales-receipts.routes.js';
@@ -42,6 +43,7 @@ beforeEach(async () => {
     await db.delete(customerStatements).where(eq(customerStatements.tenantId, tid));
     await db.delete(customerStatementRuns).where(eq(customerStatementRuns.tenantId, tid));
     await db.delete(invoiceTemplates).where(eq(invoiceTemplates.tenantId, tid));
+    await db.delete(customFields).where(eq(customFields.tenantId, tid));
   }];
   await h.start([
     ['/api/v1/company', companyRouter], ['/api/v1/invoices', invoicesRouter],
@@ -86,7 +88,7 @@ describe('form-layouts-v2 (U-340): design checks', () => {
     expect(DESKTOP_CAPABILITIES).toContain('form-layouts-v2');
   });
 
-  it('accepts the desktop standard design of every form, and a custom field it does not know', () => {
+  it('accepts the desktop standard design of every form, and (without definitions) any custom field id', () => {
     for (const f of ['invoice', 'sales_receipt', 'credit_memo', 'statement'] as const) expect(codes(f, desktopStandard(f))).toEqual([]);
     const d = desktopStandard('invoice');
     d.columns!.splice(4, 0, { customFieldId: crypto.randomUUID(), shown: true, label: 'Lot', widthTenthsMm: null });
@@ -119,9 +121,21 @@ describe('form-layouts-v2 (U-340): design checks', () => {
     many.columns!.find((x) => x.key === 'item')!.shown = true;
     for (let i = 0; i < 3; i++) many.columns!.push({ customFieldId: crypto.randomUUID(), shown: true, label: null, widthTenthsMm: null });
     expect(codes('invoice', many)).toEqual(['TOO_MANY']);
-    // A field not live on this form doesn't count.
-    const live = new Set([many.columns![6]!.customFieldId!]);
-    expect(checkFormDesign('invoice', many, { liveCustomFields: live }).map((p) => p.code)).toEqual([]);
+    // Only active fields shown on this form count (archived ones are kept and don't print).
+    const ids = many.columns!.filter((x) => x.customFieldId).map((x) => x.customFieldId!);
+    const defs = new Map<string, FormDesignFieldDef>(ids.map((id, i) => [id, { appliesTo: 'line', lineForms: null, isArchived: i > 0 }]));
+    expect(checkFormDesign('invoice', many, { customFields: defs }).map((p) => p.code)).toEqual([]);
+    defs.set(ids[1]!, { appliesTo: 'line', lineForms: null, isArchived: false });
+    expect(checkFormDesign('invoice', many, { customFields: defs }).map((p) => p.code)).toEqual(['TOO_MANY']);
+    // A line field not shown on this form, a customer field as a column, an unknown id.
+    defs.set(ids[1]!, { appliesTo: 'line', lineForms: ['bill'], isArchived: false });
+    defs.set(ids[2]!, { appliesTo: 'customer', lineForms: null, isArchived: false });
+    defs.delete(ids[0]!);
+    expect(checkFormDesign('invoice', many, { customFields: defs }).map((p) => p.code))
+      .toEqual(['CUSTOM_FIELD_UNKNOWN', 'CUSTOM_FIELD_WRONG_SCOPE', 'CUSTOM_FIELD_WRONG_SCOPE']);
+    // An id the stored design already had (a field deleted since) is kept.
+    expect(checkFormDesign('invoice', many, { customFields: defs, keepUnknown: new Set([ids[0]!]) }).map((p) => p.code))
+      .toEqual(['CUSTOM_FIELD_WRONG_SCOPE', 'CUSTOM_FIELD_WRONG_SCOPE']);
     const details = desktopStandard('invoice');
     details.headerFields!.push({ customFieldId: crypto.randomUUID(), shown: true, label: null });
     expect(codes('invoice', details)).toEqual(['TOO_MANY']);
@@ -333,5 +347,114 @@ describe('form-layouts-v2 (U-340): the engine PDF', () => {
     expect(html).toContain('<h2>Paid in full</h2>');
     expect(html).toContain('Paid by: Check');
     expect(html).toContain('Ref. No.: 1042');
+  });
+});
+
+describe('form-layouts-v2 (U-340): custom fields (custom-fields-v1)', () => {
+  const field = async (input: Record<string, unknown>, companyId = c.companyId, tenantId = c.tenantId) =>
+    (await customFieldsService.create(tenantId, input as never, undefined, companyId)).id;
+  const archive = (id: string, on = true) => db.update(customFields).set({ isArchived: on }).where(eq(customFields.id, id));
+  const problems = (r: { json: any }) => (r.json?.error?.details?.problems ?? r.json?.details?.problems ?? []).map((p: any) => p.code);
+
+  it('checks each id against the company’s fields: it exists, belongs to the company and is the right kind', async () => {
+    const [std] = await list();
+    const lineAll = await field({ appliesTo: 'line', name: 'Lot', kind: 'text' });
+    const lineBill = await field({ appliesTo: 'line', name: 'Bill only', kind: 'text', lineForms: ['bill'] });
+    const cust = await field({ appliesTo: 'customer', name: 'Gate code', kind: 'text' });
+    const vend = await field({ appliesTo: 'vendor', name: 'Vendor no', kind: 'text' });
+    const other = await h.company();
+    const foreign = await field({ appliesTo: 'line', name: 'Theirs', kind: 'text' }, other.companyId, other.tenantId);
+
+    const ok = desktopStandard('invoice');
+    ok.columns!.splice(4, 0, { customFieldId: lineAll, shown: true, label: null, widthTenthsMm: null });
+    ok.headerFields!.splice(1, 0, { customFieldId: cust, shown: true, label: 'Gate' });
+    ok.headerFields!.find((x) => x.key === 'poNumber')!.shown = false;
+    const saved = await put(std.id, { design: ok });
+    expect(saved.status, JSON.stringify(saved.json)).toBe(200);
+
+    const bad = (mut: (d: FormDesign) => void) => { const d = structuredClone(ok); mut(d); return put(std.id, { design: d }); };
+    const unknown = await bad((d) => d.columns!.push({ customFieldId: crypto.randomUUID(), shown: false, label: null, widthTenthsMm: null }));
+    expect(unknown.status).toBe(400);
+    expect(problems(unknown)).toEqual(['CUSTOM_FIELD_UNKNOWN']);
+    const theirs = await bad((d) => d.columns!.push({ customFieldId: foreign, shown: false, label: null, widthTenthsMm: null }));
+    expect(problems(theirs)).toEqual(['CUSTOM_FIELD_UNKNOWN']);
+    const scope = await bad((d) => {
+      d.columns!.push({ customFieldId: lineBill, shown: false, label: null, widthTenthsMm: null });
+      d.columns!.push({ customFieldId: cust, shown: false, label: null, widthTenthsMm: null });
+      d.headerFields!.push({ customFieldId: vend, shown: false, label: null });
+      d.headerFields!.push({ customFieldId: lineAll, shown: false, label: null });
+    });
+    expect(problems(scope).sort()).toEqual(['CUSTOM_FIELD_WRONG_SCOPE', 'CUSTOM_FIELD_WRONG_SCOPE', 'CUSTOM_FIELD_WRONG_SCOPE', 'CUSTOM_FIELD_WRONG_SCOPE']);
+    // A new layout is checked the same way.
+    // The engine is strict: a key it doesn't know is 400 (the desktop drops keys it doesn't know before saving, b-R2/b-R3).
+    const extraKey = await bad((d) => { (d as Record<string, unknown>)['futureKey'] = 1; (d.columns![0] as Record<string, unknown>)['tint'] = 'x'; });
+    expect(extraKey.status).toBe(400);
+    expect(problems(extraKey).every((p: string) => p === 'SHAPE')).toBe(true);
+    const created = await create({ name: 'Unknown field', design: { version: 1, columns: [{ customFieldId: crypto.randomUUID() }] } });
+    expect(problems(created)).toEqual(['CUSTOM_FIELD_UNKNOWN']);
+    // A field deleted after the design was saved is kept: the stored design saves again.
+    await db.delete(customFields).where(eq(customFields.id, lineAll));
+    expect((await put(std.id, { design: ok })).status).toBe(200);
+  });
+
+  it('counts only active fields toward the 8-column and 5-detail limits', async () => {
+    const [std] = await list();
+    const ids = [await field({ appliesTo: 'line', name: 'A', kind: 'text' }), await field({ appliesTo: 'line', name: 'B', kind: 'text' }),
+      await field({ appliesTo: 'line', name: 'C', kind: 'text' })];
+    const d = desktopStandard('invoice');
+    d.columns!.find((x) => x.key === 'item')!.shown = true;
+    for (const id of ids) d.columns!.push({ customFieldId: id, shown: true, label: null, widthTenthsMm: null });
+    expect(problems(await put(std.id, { design: d }))).toEqual(['TOO_MANY']);
+    await archive(ids[1]!);
+    await archive(ids[2]!);
+    expect((await put(std.id, { design: d })).status).toBe(200);
+    const custs = [await field({ appliesTo: 'customer', name: 'X', kind: 'text' })];
+    const hd = desktopStandard('invoice');
+    for (const id of custs) hd.headerFields!.push({ customFieldId: id, shown: true, label: null });
+    expect(problems(await put(std.id, { design: hd }))).toEqual(['TOO_MANY']);
+    await archive(custs[0]!);
+    expect((await put(std.id, { design: hd })).status).toBe(200);
+  });
+
+  it('the PDF prints custom field values, and skips fields archived, deleted or rescoped since', async () => {
+    const [std] = await list();
+    const site = await field({ appliesTo: 'line', name: 'Job site', kind: 'text', lineForms: ['invoice'] });
+    const hours = await field({ appliesTo: 'line', name: 'Hours', kind: 'number' });
+    const signed = await field({ appliesTo: 'line', name: 'Signed', kind: 'yes_no' });
+    const gate = await field({ appliesTo: 'customer', name: 'Gate code', kind: 'text' });
+    await db.update(contacts).set({ customValues: { [gate]: '4411 <b>' } }).where(eq(contacts.id, c.customer));
+    const design = desktopStandard('invoice');
+    design.columns = [
+      { key: 'description', shown: true, label: null, widthTenthsMm: null },
+      { customFieldId: site, shown: true, label: null, widthTenthsMm: null },
+      { customFieldId: hours, shown: true, label: 'Hrs', widthTenthsMm: null },
+      { customFieldId: signed, shown: true, label: null, widthTenthsMm: null },
+      { key: 'amount', shown: true, label: null, widthTenthsMm: null },
+    ];
+    design.headerFields = [{ key: 'number', shown: true, label: null }, { key: 'date', shown: true, label: null },
+      { customFieldId: gate, shown: true, label: 'Gate' }];
+    const saved = await put(std.id, { design });
+    expect(saved.status, JSON.stringify(saved.json)).toBe(200);
+    const inv = await call('POST', '/api/v1/invoices', c.token, { txnDate: '2026-11-04', contactId: c.customer, lines: [
+      { ...line(), customValues: { [site]: 'North lot', [hours]: '1234.5000', [signed]: true } },
+    ] });
+    expect(inv.status, JSON.stringify(inv.json)).toBe(201);
+    const id = inv.json.invoice.id;
+    let html = await pdfService.getInvoiceHtml(c.tenantId, id);
+    const heads = () => [...html.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map((m) => m[1]);
+    expect(heads()).toEqual(['Description', 'Job site', 'Hrs', 'Signed', 'Amount']);
+    expect(html).toContain('>North lot</td>');
+    expect(html).toContain('>1234.5000</td>');
+    expect(html).not.toContain('$1,234');
+    expect(html).toContain('>Yes</td>');
+    expect(html).toContain('Gate: 4411 &lt;b&gt;');
+
+    // Archived, deleted and rescoped fields print nothing and never fail the PDF.
+    await archive(hours);
+    await db.delete(customFields).where(eq(customFields.id, gate));
+    await db.update(customFields).set({ lineForms: ['bill'] }).where(eq(customFields.id, site));
+    html = await pdfService.getInvoiceHtml(c.tenantId, id);
+    expect(heads()).toEqual(['Description', 'Signed', 'Amount']);
+    expect(html).not.toContain('Gate:');
   });
 });

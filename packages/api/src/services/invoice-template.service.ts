@@ -2,13 +2,13 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
-import { eq, and, isNull, ne, asc, desc, inArray, sql } from 'drizzle-orm';
+import { eq, and, isNull, ne, or, asc, desc, inArray, sql } from 'drizzle-orm';
 import { db, type DbOrTx, type Tx } from '../db/index.js';
-import { invoiceTemplates, transactions } from '../db/schema/index.js';
+import { invoiceTemplates, transactions, customFields } from '../db/schema/index.js';
 import { DEFAULT_LAYOUT_COLUMNS, type InvoiceLayoutColumns } from '../db/schema/templates.js';
 import {
-  checkFormDesign, formDesignSchema, FORM_LAYOUT_TYPES,
-  type FormDesign, type FormLayoutType,
+  checkFormDesign, formDesignSchema, formDesignCustomFieldIds, FORM_LAYOUT_TYPES,
+  type FormDesign, type FormDesignFieldDef, type FormLayoutType,
 } from '@kis-books/shared';
 import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
@@ -328,11 +328,45 @@ export function normalizeDesign(design: FormDesign): FormDesign {
   };
 }
 
+/** A custom field as a design uses it (custom-fields-v1): its definition plus name and kind for printing. */
+export type DesignField = FormDesignFieldDef & { id: string; name: string; kind: string };
+
+/**
+ * The company's custom fields a design names, by lower-case id. A field of
+ * another company is left out (as custom-fields.service scopes them: the
+ * company's own, or tenant-wide ones with no company).
+ */
+export async function designFields(
+  executor: DbOrTx, tenantId: string, companyId: string | null | undefined, design: FormDesign | null | undefined,
+): Promise<Map<string, DesignField>> {
+  const ids = [...new Set(formDesignCustomFieldIds(design))];
+  const out = new Map<string, DesignField>();
+  if (ids.length === 0) return out;
+  const rows = await executor.select().from(customFields).where(and(
+    eq(customFields.tenantId, tenantId),
+    inArray(customFields.id, ids),
+    companyId ? or(eq(customFields.companyId, companyId), isNull(customFields.companyId)) : isNull(customFields.companyId),
+  ));
+  for (const r of rows) {
+    out.set(r.id.toLowerCase(), {
+      id: r.id, name: r.name, kind: r.kind, appliesTo: r.appliesTo, lineForms: r.lineForms ?? null, isArchived: r.isArchived,
+    });
+  }
+  return out;
+}
+
 /**
  * Throws 400 FORM_DESIGN_INVALID {problems: [{path, code, message}]} when the
- * design can't be saved for the form type (shared checkFormDesign).
+ * design can't be saved for the form type (shared checkFormDesign). Custom
+ * fields are checked against the company's custom_fields: each must exist
+ * (CUSTOM_FIELD_UNKNOWN; an id the stored design already had is kept, as its
+ * field may have been deleted since) and be the right kind for its place
+ * (CUSTOM_FIELD_WRONG_SCOPE). Only active ones count toward the limits.
  */
-export function assertDesign(formType: FormLayoutType, design: FormDesign | null | undefined): FormDesign | null | undefined {
+export async function assertDesign(
+  executor: DbOrTx, tenantId: string, companyId: string, formType: FormLayoutType,
+  design: FormDesign | null | undefined, stored?: FormDesign | null,
+): Promise<FormDesign | null | undefined> {
   if (design === undefined || design === null) return design;
   const parsed = formDesignSchema.safeParse(design);
   if (!parsed.success) {
@@ -340,7 +374,10 @@ export function assertDesign(formType: FormLayoutType, design: FormDesign | null
       problems: parsed.error.issues.map((i) => ({ path: i.path, code: 'SHAPE', message: i.message })),
     });
   }
-  const problems = checkFormDesign(formType, parsed.data);
+  const fields = await designFields(executor, tenantId, companyId, parsed.data);
+  const problems = checkFormDesign(formType, parsed.data, {
+    customFields: fields, keepUnknown: new Set(formDesignCustomFieldIds(stored)),
+  });
   if (problems.length > 0) {
     throw AppError.badRequest(problems[0]!.message, 'FORM_DESIGN_INVALID', { problems });
   }
@@ -500,8 +537,8 @@ function footerOverridesOf(input: InvoiceLayoutInput['footerOverrides']): Record
  */
 export async function createLayout(tenantId: string, companyId: string, input: InvoiceLayoutInput & { name: string }, userId?: string) {
   const formType = input.formType ?? 'invoice';
-  const design = assertDesign(formType, input.design);
   const row = await db.transaction(async (tx) => {
+    const design = await assertDesign(tx, tenantId, companyId, formType, input.design);
     await lockCompanyLayouts(tx, tenantId, companyId);
     const base = await ensureCompanyDefault(tx, tenantId, companyId, userId, formType);
     await assertNameFree(tx, tenantId, companyId, formType, input.name);
@@ -544,7 +581,7 @@ export async function updateLayout(
     const before = await loadLayout(tx, tenantId, companyId, id);
     ledger.assertNotStale(before, input.expectedUpdatedAt, 'This invoice layout');
     const formType = (before.formType ?? 'invoice') as FormLayoutType;
-    const sentDesign = assertDesign(formType, input.design);
+    const sentDesign = await assertDesign(tx, tenantId, companyId, formType, input.design, before.design);
     if (input.name !== undefined && input.name.toLowerCase() !== before.name.toLowerCase()) {
       await assertNameFree(tx, tenantId, companyId, formType, input.name, id);
     }

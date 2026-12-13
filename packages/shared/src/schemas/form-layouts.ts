@@ -59,7 +59,7 @@ const label = z.string().max(200).nullable().optional()
 
 const customFieldId = z.string().uuid()
   .describe('a custom field definition id (custom-fields-v1): line fields as columns, customer fields as header details. '
-    + 'An archived or unknown field is kept and doesn’t print');
+    + 'It must be a field of the company (a field deleted after the design was saved is kept); an archived or deleted field doesn’t print');
 
 export const formHeaderEntrySchema = z.object({
   key: z.enum(FORM_HEADER_KEYS).optional(),
@@ -177,24 +177,60 @@ export interface FormDesignProblem {
 
 const trimmedLength = (s: string | null | undefined) => (s ?? '').trim().length;
 
+/** What the design check needs to know of a custom field (custom-fields-v1). */
+export interface FormDesignFieldDef {
+  appliesTo: string;
+  /** Line fields: the forms that show it (null = every line form). */
+  lineForms: readonly string[] | null;
+  isArchived: boolean;
+}
+
+/** A custom field prints as a header detail: a customer field. */
+export function fieldFitsHeader(def: FormDesignFieldDef): boolean {
+  return def.appliesTo === 'customer';
+}
+
+/** A custom field prints as a column of this form: a line field shown on the form's lines. */
+export function fieldFitsColumn(def: FormDesignFieldDef, form: FormLayoutType): boolean {
+  return form !== 'statement' && def.appliesTo === 'line' && (def.lineForms == null || def.lineForms.includes(form));
+}
+
 /**
- * Every problem that stops a design being saved for a form type. It is no
- * stricter than ClientLedger's own check: custom fields are checked for
- * shape only (an archived or deleted field is kept and doesn't print), and a
- * missing built-in entry is fine (required ones print anyway).
- * `liveCustomFields`, when given, is the set of custom field ids that print
- * on this form (live, right kind); others don't count toward the limits.
- * `wrongScope` lists custom fields that exist but are the wrong kind of
- * field for where the design puts them.
+ * Every problem that stops a design being saved for a form type. A missing
+ * built-in entry is fine (required ones print anyway).
+ *
+ * Custom fields: with `customFields` (the company's definitions by
+ * lower-case id), a header detail must name a customer field and a column a
+ * line field shown on this form (else CUSTOM_FIELD_WRONG_SCOPE), and an id
+ * that isn't one of them is CUSTOM_FIELD_UNKNOWN unless it is in
+ * `keepUnknown` (ids the stored design already had: a field deleted since is
+ * kept and doesn't print). Only active fields of the right kind count toward
+ * the column and header limits, as they are the ones that print (archived
+ * ones are kept). Without `customFields`, ids are checked for shape only and
+ * all of them count.
  */
 export function checkFormDesign(
   form: FormLayoutType,
   design: FormDesign,
-  opts: { liveCustomFields?: ReadonlySet<string>; wrongScope?: ReadonlySet<string> } = {},
+  opts: { customFields?: ReadonlyMap<string, FormDesignFieldDef>; keepUnknown?: ReadonlySet<string> } = {},
 ): FormDesignProblem[] {
   const out: FormDesignProblem[] = [];
   const add = (path: (string | number)[], code: string, message: string) => out.push({ path, code, message });
-  const live = (id: string) => !opts.liveCustomFields || opts.liveCustomFields.has(id.toLowerCase());
+  const defs = opts.customFields;
+  /** Checks a placed custom field; returns whether it prints (and so counts). */
+  const placed = (id: string, path: (string | number)[], fits: (d: FormDesignFieldDef) => boolean, wrong: string): boolean => {
+    if (!defs) return true;
+    const def = defs.get(id.toLowerCase());
+    if (!def) {
+      if (!opts.keepUnknown?.has(id.toLowerCase())) add(path, 'CUSTOM_FIELD_UNKNOWN', 'This custom field doesn’t exist in this company');
+      return false;
+    }
+    if (!fits(def)) {
+      add(path, 'CUSTOM_FIELD_WRONG_SCOPE', wrong);
+      return false;
+    }
+    return !def.isArchived;
+  };
 
   if (trimmedLength(design.title) > FORM_TITLE_MAX) add(['title'], 'TITLE_TOO_LONG', `The title can be at most ${FORM_TITLE_MAX} characters`);
 
@@ -216,9 +252,9 @@ export function checkFormDesign(
       else if (!shown && headerRequired(h.key, form)) add(['headerFields', i, 'shown'], 'REQUIRED', `${h.key} always prints`);
       if (shown || headerRequired(h.key, form)) headerShown += 1;
     } else {
-      if (opts.wrongScope?.has(h.customFieldId!.toLowerCase())) {
-        add(['headerFields', i, 'customFieldId'], 'CUSTOM_FIELD_WRONG_SCOPE', 'A header detail can show a customer custom field only');
-      } else if (shown && live(h.customFieldId!)) headerShown += 1;
+      const prints = placed(h.customFieldId!, ['headerFields', i, 'customFieldId'], fieldFitsHeader,
+        'A header detail can show a customer custom field only');
+      if (shown && prints) headerShown += 1;
     }
   });
   // Required details a design leaves out still print.
@@ -260,14 +296,16 @@ export function checkFormDesign(
       }
       cols.push({ key: c.key, shown: shown || !columnCanHide(c.key), width });
     } else {
-      if (form === 'statement' || opts.wrongScope?.has(c.customFieldId!.toLowerCase())) {
-        add(['columns', i, 'customFieldId'], 'CUSTOM_FIELD_WRONG_SCOPE', 'A column can show a line custom field of this form only');
+      const wrong = 'A column can show a line custom field of this form only';
+      if (form === 'statement') {
+        add(['columns', i, 'customFieldId'], 'CUSTOM_FIELD_WRONG_SCOPE', wrong);
         return;
       }
+      const prints = placed(c.customFieldId!, ['columns', i, 'customFieldId'], (d) => fieldFitsColumn(d, form), wrong);
       if (width !== null && width < minColumnWidth('custom', 'lines')) {
         add(['columns', i, 'widthTenthsMm'], 'WIDTH_OUT_OF_RANGE', `A column can’t be narrower than ${minColumnWidth('custom', 'lines')} tenths of a millimetre`);
       }
-      if (shown && live(c.customFieldId!)) cols.push({ key: 'custom', shown: true, width });
+      if (shown && prints) cols.push({ key: 'custom', shown: true, width });
     }
   });
   // Required columns a design leaves out still print.

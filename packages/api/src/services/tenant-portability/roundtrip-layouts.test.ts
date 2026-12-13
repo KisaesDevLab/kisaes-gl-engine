@@ -20,6 +20,7 @@ import * as authService from '../auth.service.js';
 import * as invoiceService from '../invoice.service.js';
 import * as layouts from '../invoice-template.service.js';
 import * as statements from '../customer-statement.service.js';
+import * as customFieldsService from '../custom-fields.service.js';
 import { ArchiveReader } from './archive-reader.js';
 import { runExport, type ExportResult } from './export.service.js';
 import { runImport } from './import.service.js';
@@ -34,6 +35,9 @@ const createdUsers: string[] = [];
 let tenantId = '';
 let callerId = '';
 let archive: ExportResult;
+let companyIdBefore = '';
+let lineFieldId = '';
+let customerFieldId = '';
 
 async function q<T = Record<string, unknown>>(text: string, params: unknown[] = []): Promise<T[]> {
   const r = await db.execute(sql.raw(text.replace(/\$(\d+)/g, (_m, n) => {
@@ -78,6 +82,7 @@ beforeAll(async () => {
 
   const [company] = await db.select().from(companies).where(eq(companies.tenantId, tenantId)).limit(1);
   const companyId = company!.id;
+  companyIdBefore = companyId;
   const revenue = (await db.query.accounts.findFirst({ where: and(eq(accounts.tenantId, tenantId), eq(accounts.accountType, 'revenue')) }))!.id;
   const [customer] = await db.insert(contacts).values({ tenantId, companyId, contactType: 'customer', displayName: 'Hartley Residence' }).returning();
 
@@ -96,6 +101,18 @@ beforeAll(async () => {
   });
   await layouts.setDefaultLayout(tenantId, companyId, st.id);
   await statements.createStatementRun(tenantId, companyId, { asOf: '2026-10-31', contactIds: [customer!.id], layoutId: st.id });
+  // U-340 + U-338: a sales receipt layout that prints a line field as a column and a customer field as a header detail.
+  lineFieldId = (await customFieldsService.create(tenantId, { appliesTo: 'line', name: 'Job site', kind: 'text', lineForms: ['sales_receipt'] }, undefined, companyId)).id;
+  customerFieldId = (await customFieldsService.create(tenantId, { appliesTo: 'customer', name: 'Gate code', kind: 'text' }, undefined, companyId)).id;
+  await layouts.listLayouts(tenantId, companyId, undefined, { formType: 'sales_receipt' });
+  await layouts.createLayout(tenantId, companyId, {
+    name: 'With fields', formType: 'sales_receipt',
+    design: {
+      version: 1,
+      headerFields: [{ key: 'number' }, { key: 'date' }, { customFieldId: customerFieldId, label: 'Gate' }],
+      columns: [{ key: 'description' }, { customFieldId: lineFieldId }, { key: 'amount' }],
+    },
+  });
   archive = await runExport(tenantId, callerId, { passphrase: PASS, host: { app: 'ClientLedger', kind: 'backup' } });
 }, 180_000);
 
@@ -121,6 +138,12 @@ async function formShape(tid: string) {
   const rows = await q<Record<string, unknown>>(`
     SELECT name, form_type AS f, is_default AS d, design FROM invoice_templates
     WHERE tenant_id = $1 AND company_id IS NOT NULL ORDER BY form_type, name`, [tid]);
+  // Custom field ids in a design are replaced by the field's name (they are remapped on import).
+  const names = new Map((await q<{ id: string; name: string }>(`SELECT id, name FROM custom_fields WHERE tenant_id = $1`, [tid]))
+    .map((r) => [r.id.toLowerCase(), r.name]));
+  const byName = (d: unknown) => (d === null ? null : JSON.parse(JSON.stringify(d), (k, v) => (
+    k === 'customFieldId' && typeof v === 'string' ? `field:${names.get(v.toLowerCase()) ?? 'MISSING'}` : v)));
+  for (const r of rows) r['design'] = byName(r['design']);
   const runs = await q<Record<string, unknown>>(`
     SELECT s.number AS n, l.name AS layout, l.form_type AS f FROM customer_statements s
     JOIN invoice_templates l ON l.tenant_id = s.tenant_id AND l.id = s.layout_id
@@ -158,10 +181,32 @@ describe('invoice layouts in tenant archives (U-130)', () => {
     const formsBefore = await formShape(tenantId);
     expect(formsBefore.rows.map((r) => [r['f'], r['name'], r['d']])).toEqual([
       ['invoice', 'Service with dates', false], ['invoice', 'Standard', true],
+      ['sales_receipt', 'Standard', true], ['sales_receipt', 'With fields', false],
       ['statement', 'Short statement', true], ['statement', 'Standard', false],
     ]);
-    expect((formsBefore.rows[2]!['design'] as Record<string, unknown>)['title']).toBe('Account summary');
+    expect((formsBefore.rows[4]!['design'] as Record<string, unknown>)['title']).toBe('Account summary');
     expect(formsBefore.runs.map((r) => [r['layout'], r['f']])).toEqual([['Short statement', 'statement']]);
     expect(await formShape(imported.tenantId)).toEqual(formsBefore);
+
+    // U-340 + U-338: the design's custom field ids are the imported fields' ids (new ids, looked up by name).
+    const [newCompany] = await db.select().from(companies).where(eq(companies.tenantId, imported.tenantId)).limit(1);
+    const fieldsAfter = await q<{ id: string; name: string }>(`SELECT id, name FROM custom_fields WHERE tenant_id = $1`, [imported.tenantId]);
+    const newLine = fieldsAfter.find((r) => r.name === 'Job site')!.id;
+    const newCustomer = fieldsAfter.find((r) => r.name === 'Gate code')!.id;
+    expect(newLine).not.toBe(lineFieldId);
+    expect(newCustomer).not.toBe(customerFieldId);
+    const list = await layouts.listLayouts(imported.tenantId, newCompany!.id, undefined, { formType: 'sales_receipt' });
+    const withFields = (list as unknown as Array<{ id: string; name: string; design: Record<string, unknown> | null; updatedAt: unknown }>)
+      .find((l) => l.name === 'With fields')!;
+    const design = withFields.design as { headerFields: Array<{ customFieldId?: string }>; columns: Array<{ customFieldId?: string }> };
+    expect(design.headerFields[2]!.customFieldId).toBe(newCustomer.toLowerCase());
+    expect(design.columns[1]!.customFieldId).toBe(newLine.toLowerCase());
+    // The imported design passes the custom-field checks in the imported company; the old ids don't.
+    await expect(layouts.updateLayout(imported.tenantId, newCompany!.id, withFields.id, { design: withFields.design as never }))
+      .resolves.toBeTruthy();
+    const stale = JSON.parse(JSON.stringify(withFields.design).replace(newLine.toLowerCase(), lineFieldId));
+    await expect(layouts.updateLayout(imported.tenantId, newCompany!.id, withFields.id, { design: stale }))
+      .rejects.toMatchObject({ code: 'FORM_DESIGN_INVALID' });
+    expect(companyIdBefore).not.toBe(newCompany!.id);
   }, 600_000);
 });
