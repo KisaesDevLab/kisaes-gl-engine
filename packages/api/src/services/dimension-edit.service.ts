@@ -7,8 +7,10 @@
  * dimension-only edit, PATCH /transactions/:id/dimensions. It changes only
  * reporting dimensions of a posted document, in place: line tags, the header
  * tags of documents that keep their own (sales documents, printed checks) and
- * line custom values (custom-fields-v1). Projects join with U-35. Nothing
- * that posts changes: no account, amount, date, contact, line, tax row,
+ * line custom values (custom-fields-v1) and projects (projects-v1, U-35):
+ * a sales document's header project, rewritten on every line, and other
+ * documents' line projects. Nothing that posts changes: no account, amount,
+ * date, line, tax row,
  * application, billable link, costing walk or reconciliation line, and no
  * re-post. So it also works on paid, reconciled, deposited and inventory
  * documents, in a closed inventory period too (Q-P47y, Q-P47aj).
@@ -19,8 +21,17 @@
  * override, audited; 423 for AI connections; the import fence).
  *
  * Imported history (U-322, Q-P47p, RS9): tags are written as the header-only
- * PUT writes them; customValues on any line is 409 IMPORT_HISTORICAL_LOCKED
- * and nothing is written.
+ * PUT writes them; customValues on any line, or a projectId on the header or
+ * any line, is 409 IMPORT_HISTORICAL_LOCKED and nothing is written.
+ *
+ * Projects (§2.4 Dimension edit, RS6): the named projects are share-locked
+ * after the transaction row, in id order, and their customer and active flag
+ * read from the locked rows. A project newly put on a line must be active
+ * (400 PROJECT_INACTIVE); a line with no contact takes the project's customer
+ * (journal_lines.contact_id, audited before and after); another contact is
+ * 400 PROJECT_CUSTOMER_MISMATCH. A billed cost that has a project must match
+ * its invoice's project, whichever side is edited (400 PROJECT_MISMATCH); a
+ * cost with no project stays allowed (Q-P47ab).
  *
  * Lines: the editable set is the type's form lines as the readers show them
  * (historical-edit storedFormLines), plus an invoice's billed-cost lines. A
@@ -45,6 +56,8 @@ import { guardInPlaceEdit, type FormKind } from './imports/historical-edit.js';
 import { IMPORT_HISTORICAL_LOCKED, IMPORT_HISTORICAL_LOCKED_MESSAGE, isHistorical } from './imports/historical-lock.js';
 import { checkExpectedStamp } from './stale-context.js';
 import { isDerivedRole } from './inventory-costing.service.js';
+import * as projectsSvc from './projects.service.js';
+import { assertBilledLineProjects } from './project-lines.js';
 
 export const DIMENSION_EDIT_UNSUPPORTED = 'DIMENSION_EDIT_UNSUPPORTED';
 
@@ -69,6 +82,7 @@ const SALES_TYPES = new Set(['invoice', 'cash_sale', 'credit_memo']);
 interface StoredLine {
   id: string; lineOrder: number; lineRole: string | null; systemTag: string | null; tagId: string | null;
   customValues: CustomValues | null; inventoryMovementId: string | null; billableSourceLineId: string | null;
+  projectId: string | null; contactId: string | null; billedStatus: string | null;
 }
 
 type TxnRow = typeof transactions.$inferSelect;
@@ -77,7 +91,8 @@ type TxnRow = typeof transactions.$inferSelect;
 async function storedLines(tx: Tx, tenantId: string, txnId: string): Promise<StoredLine[]> {
   const res = await tx.execute(sql`
     SELECT jl.id::text AS id, COALESCE(jl.line_order, 0) AS line_order, jl.line_role, a.system_tag, jl.tag_id::text AS tag_id,
-      jl.custom_values, jl.inventory_movement_id::text AS inventory_movement_id, jl.billable_source_line_id::text AS billable_source_line_id
+      jl.custom_values, jl.inventory_movement_id::text AS inventory_movement_id, jl.billable_source_line_id::text AS billable_source_line_id,
+      jl.project_id::text AS project_id, jl.contact_id::text AS contact_id, jl.billed_status
     FROM journal_lines jl JOIN accounts a ON a.id = jl.account_id AND a.tenant_id = jl.tenant_id
     WHERE jl.tenant_id = ${tenantId} AND jl.transaction_id = ${txnId} AND jl.is_void_reversal = false
     ORDER BY jl.line_order, jl.id`);
@@ -90,6 +105,9 @@ async function storedLines(tx: Tx, tenantId: string, txnId: string): Promise<Sto
     customValues: (r['custom_values'] as CustomValues | null) ?? null,
     inventoryMovementId: (r['inventory_movement_id'] as string | null) ?? null,
     billableSourceLineId: (r['billable_source_line_id'] as string | null) ?? null,
+    projectId: (r['project_id'] as string | null) ?? null,
+    contactId: (r['contact_id'] as string | null) ?? null,
+    billedStatus: (r['billed_status'] as string | null) ?? null,
   }));
 }
 
@@ -183,10 +201,30 @@ async function applyDimensions(tx: Tx, tenantId: string, row: TxnRow, input: Dim
     }
   });
 
-  // Imported history (Q-P47p, RS9): tags as today; values stay as imported.
-  if (sentValues && isHistorical(row)) {
-    const changed = input.lines.flatMap((l, i) => (l.customValues !== undefined ? [`lines.${i}.customValues`] : []));
+  const salesDoc = SALES_TYPES.has(row.txnType);
+  const sentLineProjects = input.lines.some((l) => l.projectId !== undefined);
+  // Imported history (Q-P47p, RS9): tags as today; values and projects stay as imported.
+  if ((sentValues || sentLineProjects || input.projectId !== undefined) && isHistorical(row)) {
+    const changed = [
+      ...(input.projectId !== undefined ? ['projectId'] : []),
+      ...input.lines.flatMap((l, i) => [
+        ...(l.customValues !== undefined ? [`lines.${i}.customValues`] : []),
+        ...(l.projectId !== undefined ? [`lines.${i}.projectId`] : []),
+      ]),
+    ];
     throw AppError.conflict(IMPORT_HISTORICAL_LOCKED_MESSAGE, IMPORT_HISTORICAL_LOCKED, { transactionId: row.id, changed });
+  }
+  // A sales document's project is its header's (Q-P47ah); other documents carry it per line.
+  if (input.projectId !== undefined && !salesDoc) {
+    throw unsupported(`A ${row.txnType} takes its projects on its lines`, { txnType: row.txnType, field: 'projectId' });
+  }
+  if (salesDoc) {
+    const header = input.projectId !== undefined ? input.projectId : row.projectId ?? null;
+    input.lines.forEach((l, i) => {
+      if (l.projectId !== undefined && (l.projectId ?? null) !== header) {
+        throw projectsSvc.projectMismatch({ path: `lines.${i}.projectId`, projectId: l.projectId, documentProjectId: header });
+      }
+    });
   }
 
   await assertTagsInScope(tx, tenantId, row.companyId, [...input.lines.map((l) => l.tagId), ...(input.tagIds ?? [])]);
@@ -195,39 +233,107 @@ async function applyDimensions(tx: Tx, tenantId: string, row: TxnRow, input: Dim
 
   await guardInPlaceEdit(tx, tenantId, row);
 
-  // The new tag and values of each line written.
-  const next = new Map<string, { tagId: string | null; customValues: CustomValues | null }>();
+  // Projects (RS6): the project each line ends with. A sales document's
+  // header project goes on every live line (A/R and tax included); other
+  // documents' lines take the project sent, else keep theirs.
+  const headerProject = salesDoc ? (input.projectId !== undefined ? input.projectId : row.projectId ?? null) : null;
+  const projectOf = new Map<string, string | null>();
+  if (salesDoc && input.projectId !== undefined) for (const l of all) projectOf.set(l.id, headerProject);
+  if (!salesDoc) {
+    input.lines.forEach((l) => { if (l.projectId !== undefined) projectOf.set(l.lineId.toLowerCase(), l.projectId ?? null); });
+  }
+  const contactOf = new Map<string, string>();
+  if (projectOf.size > 0) {
+    const locked = await projectsSvc.lockProjects(tx, tenantId, row.companyId, [...projectOf.values()]);
+    const had = new Set([row.projectId, ...all.map((l) => l.projectId)].filter((v): v is string => !!v));
+    for (const p of locked.values()) if (!p.isActive && !had.has(p.id)) throw projectsSvc.projectInactive(p.id);
+    if (salesDoc && headerProject) {
+      const p = locked.get(headerProject)!;
+      if ((row.contactId ?? null) !== p.customerId) throw projectsSvc.projectCustomerMismatch({ projectId: headerProject, contactId: row.contactId });
+      // A billed cost on this invoice that has a project must match it (either side, Q-P47ab).
+      const costs = all.filter((l) => l.lineRole === 'billable_cost' && l.billableSourceLineId).map((l) => l.billableSourceLineId!);
+      if (costs.length > 0) {
+        const src = await tx.select({ id: journalLines.id, projectId: journalLines.projectId }).from(journalLines)
+          .where(and(eq(journalLines.tenantId, tenantId), inArray(journalLines.id, costs)));
+        const off = src.find((c) => c.projectId && c.projectId !== headerProject);
+        if (off) throw projectsSvc.projectMismatch({ sourceLineId: off.id, projectId: off.projectId, invoiceProjectId: headerProject, reason: 'billed_cost' });
+      }
+    } else if (salesDoc && input.projectId === null) {
+      const costs = all.filter((l) => l.lineRole === 'billable_cost' && l.billableSourceLineId).map((l) => l.billableSourceLineId!);
+      if (costs.length > 0) {
+        const src = await tx.select({ id: journalLines.id, projectId: journalLines.projectId }).from(journalLines)
+          .where(and(eq(journalLines.tenantId, tenantId), inArray(journalLines.id, costs)));
+        const off = src.find((c) => c.projectId);
+        if (off) throw projectsSvc.projectMismatch({ sourceLineId: off.id, projectId: off.projectId, invoiceProjectId: null, reason: 'billed_cost' });
+      }
+    }
+    if (!salesDoc) {
+      for (const [id, pid] of projectOf) {
+        if (!pid) continue;
+        const st = all.find((l) => l.id === id)!;
+        const p = locked.get(pid)!;
+        if (!st.contactId) contactOf.set(id, p.customerId);
+        else if (st.contactId !== p.customerId) throw projectsSvc.projectCustomerMismatch({ lineId: id, projectId: pid, contactId: st.contactId });
+      }
+      await assertBilledLineProjects(tx, tenantId, [...projectOf].flatMap(([id, pid]) => {
+        const st = all.find((l) => l.id === id)!;
+        return st.billedStatus === 'billed' ? [{ lineId: id, projectId: pid }] : [];
+      }));
+    }
+  }
+
+  // The new tag, values, project and filled contact of each line written.
+  type Next = { tagId: string | null; customValues: CustomValues | null; projectId: string | null; contactId: string | null };
+  const next = new Map<string, Next>();
+  const changed = (n: Next, st: StoredLine) => n.tagId !== st.tagId || !sameMap(n.customValues, st.customValues)
+    || n.projectId !== st.projectId || n.contactId !== st.contactId;
   input.lines.forEach((l, i) => {
     const st = editable.get(l.lineId.toLowerCase())!;
     const tagId = l.tagId === undefined ? st.tagId : (l.tagId?.toLowerCase() ?? null);
     const v = values[i];
     const customValues = v === undefined ? st.customValues : v;
-    if (tagId !== st.tagId || !sameMap(customValues, st.customValues)) next.set(st.id, { tagId, customValues });
+    const projectId = projectOf.has(st.id) ? projectOf.get(st.id)! : st.projectId;
+    const n = { tagId, customValues, projectId, contactId: contactOf.get(st.id) ?? st.contactId };
+    if (changed(n, st)) next.set(st.id, n);
     // A billed cost's markup line follows its cost line (one visible line, Q-P20w).
     if (st.lineRole === 'billable_cost' && st.billableSourceLineId) {
       for (const mk of all.filter((x) => x.lineRole === 'billable_markup' && x.billableSourceLineId === st.billableSourceLineId)) {
-        if (tagId !== mk.tagId || !sameMap(customValues, mk.customValues)) next.set(mk.id, { tagId, customValues });
+        const m = { tagId, customValues, projectId: projectOf.has(mk.id) ? projectOf.get(mk.id)! : projectId, contactId: mk.contactId };
+        if (changed(m, mk)) next.set(mk.id, m);
       }
     }
   });
-  // Derived costing lines: the tag of their movement's item line with the lowest line_order (RS5).
+  // A sales document's header project on every other live line (A/R, tax, derived).
+  for (const [id, pid] of projectOf) {
+    if (next.has(id)) continue;
+    const st = all.find((l) => l.id === id)!;
+    if (st.projectId !== pid) next.set(id, { tagId: st.tagId, customValues: st.customValues, projectId: pid, contactId: st.contactId });
+  }
+  // Derived costing lines: the tag and project of their movement's item line with the lowest line_order (RS5).
   const tagAfter = (l: StoredLine) => next.get(l.id)?.tagId ?? l.tagId;
+  const projectAfter = (l: StoredLine) => (next.has(l.id) ? next.get(l.id)!.projectId : l.projectId);
   const movements = new Set(all.filter((l) => isDerivedRole(l.lineRole) && l.inventoryMovementId).map((l) => l.inventoryMovementId!));
   for (const m of movements) {
     const item = all.find((l) => l.inventoryMovementId === m && !isDerivedRole(l.lineRole)); // all is in line order
     if (!item || !next.has(item.id)) continue;
     const tagId = tagAfter(item);
+    const projectId = projectAfter(item);
     for (const d of all.filter((l) => l.inventoryMovementId === m && isDerivedRole(l.lineRole))) {
-      if (d.tagId !== tagId) next.set(d.id, { tagId, customValues: d.customValues });
+      if (d.tagId !== tagId || d.projectId !== projectId) next.set(d.id, { tagId, customValues: d.customValues, projectId, contactId: d.contactId });
     }
   }
 
   const lineTagsChanged = [...next.entries()].some(([id, n]) => n.tagId !== all.find((l) => l.id === id)!.tagId);
-  if (next.size === 0 && input.tagIds === undefined) return;
+  const headerProjectChanged = salesDoc && input.projectId !== undefined && headerProject !== (row.projectId ?? null);
+  if (next.size === 0 && input.tagIds === undefined && !headerProjectChanged) return;
 
   for (const [id, n] of next) {
-    await tx.update(journalLines).set({ tagId: n.tagId, customValues: n.customValues })
+    await tx.update(journalLines).set({ tagId: n.tagId, customValues: n.customValues, projectId: n.projectId, contactId: n.contactId })
       .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, row.id), eq(journalLines.id, id)));
+  }
+  if (headerProjectChanged) {
+    await tx.update(transactions).set({ projectId: headerProject })
+      .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, row.id)));
   }
 
   // Header tags: the tags sent (else the header-only tags kept) plus, with split-level tags, the lines' tags.
@@ -249,11 +355,13 @@ async function applyDimensions(tx: Tx, tenantId: string, row: TxnRow, input: Dim
 
   const changedLines = [...next.keys()].map((id) => all.find((l) => l.id === id)!);
   await auditLog(tenantId, 'update', 'transaction', row.id, {
-    lines: changedLines.map((l) => ({ lineId: l.id, tagId: l.tagId, customValues: l.customValues })),
+    lines: changedLines.map((l) => ({ lineId: l.id, tagId: l.tagId, customValues: l.customValues, projectId: l.projectId, contactId: l.contactId })),
     tagIds: headerBefore,
+    ...(salesDoc ? { projectId: row.projectId ?? null } : {}),
   }, {
     lines: changedLines.map((l) => ({ lineId: l.id, ...next.get(l.id)! })),
     tagIds: headerAfter,
+    ...(salesDoc ? { projectId: headerProject } : {}),
     via: 'dimension_edit',
   }, userId, tx);
 }

@@ -637,12 +637,16 @@ export const dimensionEditLineSchema = z.object({
   tagId: z.string().uuid().nullable().optional(),
   // The line's whole value map (replaces the stored one, as a full edit).
   customValues: customValuesSchema.nullable().optional(),
+  // projects-v1: the line's project (null = none); other than sales documents.
+  projectId: z.string().uuid().nullable().optional(),
 }).strict();
 
 export const dimensionEditSchema = z.object({
   expectedUpdatedAt: z.string().datetime({ offset: true }).optional(),
   // Header tags (sales documents and printed checks): replace the header-only tags; the line tags stay in the set.
   tagIds: z.array(z.string().uuid()).max(50).optional(),
+  // projects-v1: a sales document's project (null = none), rewritten on every line.
+  projectId: z.string().uuid().nullable().optional(),
   lines: z.array(dimensionEditLineSchema).max(MAX_LINES).default([]),
   overrideConfirmed: z.boolean().optional(),
 }).strict().superRefine((v, ctx) => {
