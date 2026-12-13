@@ -126,6 +126,7 @@ describe('form-layouts-v2 (U-340): design checks', () => {
     const defs = new Map<string, FormDesignFieldDef>(ids.map((id, i) => [id, { appliesTo: 'line', lineForms: null, isArchived: i > 0 }]));
     expect(checkFormDesign('invoice', many, { customFields: defs }).map((p) => p.code)).toEqual([]);
     defs.set(ids[1]!, { appliesTo: 'line', lineForms: null, isArchived: false });
+    defs.set(ids[2]!, { appliesTo: 'line', lineForms: null, isArchived: false });
     expect(checkFormDesign('invoice', many, { customFields: defs }).map((p) => p.code)).toEqual(['TOO_MANY']);
     // A line field not shown on this form, a customer field as a column, an unknown id.
     defs.set(ids[1]!, { appliesTo: 'line', lineForms: ['bill'], isArchived: false });

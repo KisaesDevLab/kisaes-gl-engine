@@ -62,14 +62,14 @@ const ALL = { formType: true, design: true, statementLayout: true, perForm: true
 const NONE = { formType: false, design: false, statementLayout: false, perForm: false };
 
 describe('migration 0306 form layouts', () => {
-  it('is listed after 0304 and its forward file drops only the index it rebuilds', () => {
+  it('is listed after 0305 and its forward file drops only the index it rebuilds', () => {
     const fwd = readFileSync(path.join(MIGRATIONS, FORWARD), 'utf8');
     expect(fwd).not.toMatch(/drop\s+(table|column|constraint)/i);
     expect([...fwd.matchAll(/drop\s+index[^;]*/gi)].map((m) => m[0])).toEqual(['DROP INDEX IF EXISTS uq_invoice_templates_company_default']);
     const journal = JSON.parse(readFileSync(path.join(MIGRATIONS, 'meta', '_journal.json'), 'utf8')) as { entries: Array<{ idx: number; tag: string; when: number }> };
     const entry = journal.entries.find((e) => e.tag === '0306_form_layouts');
-    expect(entry?.idx).toBe(305);
-    expect(entry!.when).toBeGreaterThan(journal.entries.find((e) => e.idx === 304)!.when);
+    expect(entry?.idx).toBe(306);
+    expect(entry!.when).toBeGreaterThan(journal.entries.find((e) => e.idx === 305)!.when);
   });
 
   it('one default per company and form type', async () => {
