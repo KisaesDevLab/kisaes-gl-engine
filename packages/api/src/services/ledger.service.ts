@@ -10,7 +10,7 @@ import { AMOUNT_SUBCENT, AMOUNT_SUBCENT_MESSAGE, CURRENCY_DECIMALS, hasSubCent }
 import { isCopyingStoredDocument, keepsStoredSubCent } from './stored-subcent.js';
 import { db, type DbOrTx, type Tx } from '../db/index.js';
 import { transactionWithRetry } from '../db/transaction.js';
-import { transactions, journalLines, accounts, companies, contacts, reconciliations, reconciliationLines, bankFeedItems, transactionTags, items, tags } from '../db/schema/index.js';
+import { transactions, journalLines, accounts, companies, contacts, reconciliations, reconciliationLines, bankFeedItems, transactionTags, items, tags, projects } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import { assertGroupStructure, parseGroupQuantity, GROUP_TXN_TYPES } from '../utils/item-groups.js';
 import { isAgentPrincipal } from './principal-context.js';
@@ -3321,6 +3321,16 @@ export async function bulkUpdateTransactions(
       // reporting only; they post nothing).
       if (isHistorical(txn) && (setCategoryAccountId !== undefined || moveToAccountId !== undefined || setPayeeContactId !== undefined)) {
         skipped.push({ id: txnId, reason: 'import_historical' }); continue;
+      }
+      // A sale in a project keeps its project's customer (projects-v1, PB2,
+      // Q-P47ak): a payee change to anyone else is skipped and nothing on it
+      // changes (clearing the project would move its income to "No project"
+      // from what looks like a rename). The project is read under the row
+      // lock, after the transaction (posting-lock order).
+      if (setPayeeContactId !== undefined && txn.projectId) {
+        const [p] = await tx.select({ customerId: projects.customerId }).from(projects)
+          .where(and(eq(projects.tenantId, tenantId), eq(projects.id, txn.projectId))).for('share').limit(1);
+        if (!p || p.customerId !== setPayeeContactId) { skipped.push({ id: txnId, reason: 'project' }); continue; }
       }
       // A payment linked to a sales tax agency (U-150): a category or source
       // move could take its Sales Tax Payable line away from its paid lines.
