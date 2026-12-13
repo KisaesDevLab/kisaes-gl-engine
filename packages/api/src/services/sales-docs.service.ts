@@ -135,6 +135,17 @@ export interface SalesDocumentLineRecord {
   /** U-161: the unit quantity and unitPrice are in (null = base) and the quantity in base units (null without a unit). */
   unitId: string | null;
   baseQuantity: string | null;
+  /**
+   * Group items (item-groups-v1): the line's group ({key, role}) or null; a
+   * header adds groupQuantity, printMembers, groupAmount (its members' amounts,
+   * 2 places) and groupRate (null when groupAmount / groupQuantity doesn't end
+   * within 4 places).
+   */
+  group: { key: number; role: 'header' | 'member' } | null;
+  groupQuantity?: string;
+  printMembers?: boolean;
+  groupAmount?: string;
+  groupRate?: string | null;
 }
 
 /** Derived costing lines of a document (U-157 B3): never in `lines`. */
@@ -157,7 +168,8 @@ async function documentLines(executor: DbOrTx, tenantId: string, row: TxnRow, si
     SELECT jl.account_id, jl.item_id, jl.description, jl.quantity::text AS quantity, jl.unit_price::text AS unit_price,
       (jl.credit - jl.debit)::text AS net, jl.is_taxable, jl.tax_rate::text AS tax_rate, jl.tax_amount::text AS tax_amount, jl.tax_code_id,
       jl.tag_id, to_char(jl.service_date, 'YYYY-MM-DD') AS service_date, jl.line_order, a.system_tag, m.source_transaction_id AS return_of,
-      jl.unit_id, jl.base_quantity::text AS base_quantity
+      jl.unit_id, jl.base_quantity::text AS base_quantity,
+      jl.group_key, jl.group_role, jl.group_quantity::text AS group_quantity, jl.group_print_members
     FROM journal_lines jl JOIN accounts a ON a.id = jl.account_id AND a.tenant_id = jl.tenant_id
     LEFT JOIN inventory_movements m ON m.id = jl.inventory_movement_id AND m.tenant_id = jl.tenant_id
     WHERE jl.tenant_id = ${tenantId} AND jl.transaction_id = ${row.id} AND jl.is_void_reversal = false
@@ -167,7 +179,8 @@ async function documentLines(executor: DbOrTx, tenantId: string, row: TxnRow, si
   const rows = res.rows as Array<Record<string, unknown>>;
   const codes = await salesTaxSvc.codesById(executor, tenantId, rows.map((r) => r['tax_code_id'] as string | null));
   // The head line (A/R or the deposit account) is the first; the Sales Tax line is tagged.
-  return rows.slice(1).filter((r) => r['system_tag'] !== 'sales_tax_payable').map((r) => ({
+  const formRows = rows.slice(1).filter((r) => r['system_tag'] !== 'sales_tax_payable');
+  const out: SalesDocumentLineRecord[] = formRows.map((r) => ({
     accountId: String(r['account_id']),
     itemId: (r['item_id'] as string | null) ?? null,
     description: (r['description'] as string | null) ?? null,
@@ -183,7 +196,21 @@ async function documentLines(executor: DbOrTx, tenantId: string, row: TxnRow, si
     returnOf: r['return_of'] ? { transactionId: String(r['return_of']) } : null,
     unitId: (r['unit_id'] as string | null) ?? null,
     baseQuantity: r['base_quantity'] == null ? null : new Decimal(String(r['base_quantity'])).toFixed(4),
+    group: r['group_role'] ? { key: Number(r['group_key']), role: r['group_role'] as 'header' | 'member' } : null,
   }));
+  // Group items (item-groups-v1): each header's figures from its members, in the form's sense.
+  out.forEach((l, i) => {
+    if (l.group?.role !== 'header') return;
+    const key = l.group.key;
+    const amount = out.reduce((s, m) => (m.group?.role === 'member' && m.group.key === key ? s.plus(m.amount) : s), new Decimal(0));
+    const qty = String(formRows[i]!['group_quantity'] ?? '1');
+    const rate = amount.dividedBy(qty);
+    l.groupQuantity = new Decimal(qty).toFixed(4);
+    l.printMembers = formRows[i]!['group_print_members'] !== false;
+    l.groupAmount = m2(amount);
+    l.groupRate = rate.decimalPlaces() <= 4 ? rate.toFixed(4) : null;
+  });
+  return out;
 }
 
 export interface CreditMemoRecord {
@@ -539,6 +566,7 @@ export async function updateCreditMemoDocument(tenantId: string, id: string, inp
     }
     await ledger.updateTransaction(tenantId, id, {
       customValuesComplete: input.customValuesComplete, // custom-fields-v1
+      groupLinesComplete: input.groupLinesComplete, // item-groups-v1
       txnType: 'credit_memo', txnDate: input.txnDate, contactId: input.contactId, memo: input.memo,
       ...(newNumber ? { txnNumber: newNumber } : {}),
       subtotal: m4(doc.computed.subtotal), taxAmount: m4(doc.computed.taxTotal), total: m4(doc.computed.total),
@@ -672,6 +700,7 @@ export async function updateSalesReceipt(tenantId: string, id: string, input: Sa
     }
     await ledger.updateTransaction(tenantId, id, {
       customValuesComplete: input.customValuesComplete, // custom-fields-v1
+      groupLinesComplete: input.groupLinesComplete, // item-groups-v1
       txnType: 'cash_sale', txnDate: input.txnDate, contactId: input.contactId ?? undefined, memo: input.memo,
       paymentMethod: input.paymentMethod, referenceNumber: input.refNo,
       ...(newNumber ? { txnNumber: newNumber } : {}),
