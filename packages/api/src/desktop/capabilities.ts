@@ -2744,6 +2744,7 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * costing re-walk. Response 200 {transaction}.
    */
   'transaction-dimensions-v1',
+  /**
    * ClientLedger P47b (U-340; migration 0306_form_layouts, additive + rollback). Layouts per form type: invoice_templates.form_type
    * (invoice | sales_receipt | credit_memo | statement; existing rows invoice) with one default per company and form type.
    * GET /company/invoice-layouts?formType= (default invoice; a form without layouts gets its "Standard" default, a copy of the
