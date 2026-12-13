@@ -107,12 +107,17 @@ async function keepReturnLinks(executor: DbOrTx, tenantId: string, id: string, l
 
 /** Header fields stored after the post (as an invoice stores them). */
 async function writeHeader(tx: Tx, tenantId: string, row: TxnRow, input: CreditMemoInput | SalesReceiptInput, customer: { id: string } | null) {
-  await invoiceTemplates.assertInvoiceLayout(tx, tenantId, input.layoutId, row.companyId, row.layoutId);
+  const formType = invoiceTemplates.formTypeOfTxn(row.txnType) ?? 'sales_receipt';
+  await invoiceTemplates.assertInvoiceLayout(tx, tenantId, input.layoutId, row.companyId, row.layoutId, formType);
+  // U-340: the client's default invoice layout applies only while the company
+  // has no layout of this form; after that the form's own default prints.
+  const clientLayout = async () => (customer && !(await invoiceTemplates.hasLayoutsOf(tx, tenantId, row.companyId, formType))
+    ? invoiceTemplates.clientDefaultLayoutId(tx, tenantId, customer as never, row.companyId) : null);
   const header = {
     customerMessage: input.customerMessage ?? row.customerMessage ?? null,
     hideZeroLines: input.hideZeroLines ?? row.hideZeroLines ?? false,
     layoutId: input.layoutId !== undefined ? input.layoutId
-      : row.layoutId ?? (customer ? await invoiceTemplates.clientDefaultLayoutId(tx, tenantId, customer as never, row.companyId) : null),
+      : row.layoutId ?? (await clientLayout()),
   };
   await tx.update(transactions).set(header).where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, row.id)));
   await writeSalesDocumentTags(tx, tenantId, row.id, row.companyId, input.tagIds);
@@ -339,7 +344,10 @@ async function historicalSalesDocEdit(
       companyId, excludeId: row.id, warnOnly: input.warnOnly === true, executor: tx,
     });
   }
-  if (input.layoutId !== undefined) await invoiceTemplates.assertInvoiceLayout(tx, tenantId, input.layoutId, row.companyId, row.layoutId);
+  if (input.layoutId !== undefined) {
+    await invoiceTemplates.assertInvoiceLayout(tx, tenantId, input.layoutId, row.companyId, row.layoutId,
+      invoiceTemplates.formTypeOfTxn(row.txnType) ?? 'sales_receipt');
+  }
   await historicalEdit.applyHeaderEdit(tx, tenantId, row, {
     // As a full edit: a memo left out clears it; the other fields left out keep theirs.
     memo: input.memo || null,

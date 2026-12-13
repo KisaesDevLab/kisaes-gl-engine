@@ -10,6 +10,10 @@ const Decimal = DecimalLib.default || DecimalLib;
 import { db } from '../db/index.js';
 import { companies, contacts, transactions, journalLines, accounts, items } from '../db/schema/index.js';
 import type { InvoiceLayoutColumns } from '../db/schema/templates.js';
+import {
+  columnCanHide, fieldFitsColumn, fieldFitsHeader, headerFitsForm, headerRequired, standardColumnWidth,
+  type FormColumnKey, type FormDesign, type FormHeaderKey,
+} from '@kis-books/shared';
 import { AppError } from '../utils/errors.js';
 import * as invoiceTemplateService from './invoice-template.service.js';
 import { isDerivedRole } from './inventory-costing.service.js';
@@ -60,6 +64,8 @@ interface InvoicePdfData {
     /** U-130: printed when the layout shows those columns. */
     serviceDate?: string | null;
     itemName?: string | null;
+    /** U-340: the line's custom field values (custom-fields-v1), printed in a design's custom columns. */
+    customValues?: Record<string, string | boolean> | null;
   }>;
   /** The line columns the invoice's layout prints (U-130); the amount always prints. */
   columns: InvoiceLayoutColumns;
@@ -68,6 +74,20 @@ interface InvoicePdfData {
   showTerms: boolean;
   showPoNumber: boolean;
   documentType: 'Invoice' | 'Sales Receipt';
+  /**
+   * U-340 (form-layouts-v2): the layout's design. NULL prints the form as
+   * before; a design sets the title, the header details and the columns
+   * (order, labels, hidden), the font family and the nudge. The logo
+   * position is the client's (this PDF prints no logo, as before).
+   */
+  design: FormDesign | null;
+  formType: 'invoice' | 'sales_receipt';
+  /** Sales receipts: printed as header details when the design shows them. */
+  paymentMethod: string | null;
+  referenceNumber: string | null;
+  /** U-340: the custom fields the design names (by lower-case id) and the customer's values. */
+  designFields: ReadonlyMap<string, invoiceTemplateService.DesignField>;
+  customerValues: Record<string, string | boolean> | null;
 }
 
 async function gatherInvoiceData(tenantId: string, invoiceId: string): Promise<InvoicePdfData> {
@@ -85,7 +105,8 @@ async function gatherInvoiceData(tenantId: string, invoiceId: string): Promise<I
   // Invoice Template). Falls back to the built-in defaults when none is set.
   // U-111: the invoice's company template (legacy tenant-wide fallback).
   // U-130: the invoice's own layout (layoutId), else the company default.
-  const template = await invoiceTemplateService.layoutForInvoice(tenantId, txn);
+  const formType = txn.txnType === 'cash_sale' ? 'sales_receipt' as const : 'invoice' as const;
+  const template = await invoiceTemplateService.layoutForDocument(tenantId, txn, formType);
   const columns = invoiceTemplateService.layoutColumns(template);
   const itemNames = new Map<string, string>();
   const itemName = async (itemId: string | null) => {
@@ -98,11 +119,15 @@ async function gatherInvoiceData(tenantId: string, invoiceId: string): Promise<I
   };
 
   let customer = { displayName: 'Customer', billingLine1: null as string | null, billingCity: null as string | null, billingState: null as string | null, billingZip: null as string | null, email: null as string | null };
+  let customerValues: Record<string, string | boolean> | null = null;
   if (txn.contactId) {
     const c = await db.query.contacts.findFirst({
       where: and(eq(contacts.tenantId, tenantId), eq(contacts.id, txn.contactId)),
     });
-    if (c) customer = c;
+    if (c) {
+      customer = c;
+      customerValues = c.customValues ?? null;
+    }
   }
 
   const lines = (await db.select().from(journalLines)
@@ -160,6 +185,7 @@ async function gatherInvoiceData(tenantId: string, invoiceId: string): Promise<I
         discountPercent: null,
         serviceDate: line.serviceDate,
         itemName: await itemName(line.itemId),
+        customValues: line.customValues ?? null,
       };
       billableRows.set(line.billableSourceLineId, { row, qty });
       revenueLines.push(row);
@@ -183,6 +209,7 @@ async function gatherInvoiceData(tenantId: string, invoiceId: string): Promise<I
       discountPercent: line.discountPercent,
       serviceDate: isSubtotal ? null : line.serviceDate,
       itemName: isSubtotal ? null : await itemName(line.itemId),
+      customValues: isSubtotal ? null : line.customValues ?? null,
     });
   }
   // hideZeroLines covers a billable cost too (review nit 11), once its
@@ -226,8 +253,132 @@ async function gatherInvoiceData(tenantId: string, invoiceId: string): Promise<I
     showTerms: template?.showTerms ?? true,
     showPoNumber: template?.showPoNumber ?? false,
     documentType: txn.txnType === 'cash_sale' ? 'Sales Receipt' : 'Invoice',
+    design: template?.design ?? null,
+    formType,
+    paymentMethod: txn.paymentMethod ?? null,
+    referenceNumber: txn.referenceNumber ?? null,
+    designFields: template?.design
+      ? await invoiceTemplateService.designFields(db, tenantId, txn.companyId, template.design)
+      : new Map(),
+    customerValues,
   };
 }
+
+// ─── Designed forms (U-340, form-layouts-v2) ───────────────────────
+
+type PdfLine = InvoicePdfData['lines'][number];
+
+const STANDARD_HEADER: Record<'invoice' | 'sales_receipt', FormHeaderKey[]> = {
+  invoice: ['number', 'date', 'dueDate', 'terms', 'poNumber'],
+  sales_receipt: ['number', 'date', 'paymentMethod', 'reference'],
+};
+const STANDARD_COLUMNS: FormColumnKey[] = ['item', 'description', 'serviceDate', 'quantity', 'rate', 'amount'];
+const COLUMN_LABELS: Partial<Record<FormColumnKey, string>> = {
+  item: 'Item', description: 'Description', serviceDate: 'Service Date', quantity: 'Qty', rate: 'Rate', amount: 'Amount',
+};
+const HEADER_LABELS: Partial<Record<FormHeaderKey, string>> = {
+  date: 'Date', dueDate: 'Due Date', terms: 'Terms', poNumber: 'P.O. No.', paymentMethod: 'Payment Method', reference: 'Ref. No.',
+};
+
+type DesignField = invoiceTemplateService.DesignField;
+export type DesignedHeaderEntry =
+  | { key: FormHeaderKey; label: string | null }
+  | { key: 'custom'; field: DesignField; label: string | null };
+export type DesignedColumn =
+  | { key: FormColumnKey; label: string | null; widthTenthsMm: number | null }
+  | { key: 'custom'; field: DesignField; label: string | null; widthTenthsMm: number | null };
+
+/**
+ * The header details a design prints, in order, with their labels. A custom
+ * field prints when it is an active customer field (`fields`, by lower-case
+ * id); others (archived, deleted, the wrong kind) are skipped quietly, the
+ * same rule that counts them toward the limits.
+ */
+export function designedHeader(
+  design: FormDesign, form: 'invoice' | 'sales_receipt', fields: ReadonlyMap<string, DesignField> = new Map(),
+): DesignedHeaderEntry[] {
+  type E = { key: FormHeaderKey | 'custom'; field?: DesignField; shown: boolean; label: string | null };
+  const entries: E[] = design.headerFields
+    ? design.headerFields.flatMap((h): E[] => {
+      if (h.key) return headerFitsForm(h.key, form) ? [{ key: h.key, shown: h.shown !== false || headerRequired(h.key, form), label: h.label ?? null }] : [];
+      const field = h.customFieldId ? fields.get(h.customFieldId.toLowerCase()) : undefined;
+      return field && fieldFitsHeader(field) && !field.isArchived ? [{ key: 'custom', field, shown: h.shown !== false, label: h.label ?? null }] : [];
+    })
+    : STANDARD_HEADER[form].map((key) => ({ key, shown: true, label: null }));
+  for (const key of STANDARD_HEADER[form]) {
+    if (headerRequired(key, form) && !entries.some((e) => e.key === key)) entries.push({ key, shown: true, label: null });
+  }
+  const seen = new Set<string>();
+  return entries
+    .filter((e) => { const id = e.field ? `cf:${e.field.id}` : e.key; return e.shown && !seen.has(id) && !!seen.add(id); })
+    .map((e) => (e.field ? { key: 'custom' as const, field: e.field, label: e.label } : { key: e.key as FormHeaderKey, label: e.label }));
+}
+
+/**
+ * The columns a design prints, in order (money always; Description when Item
+ * and Description are both off). A custom field prints when it is an active
+ * line field shown on this form; others are skipped quietly.
+ */
+export function designedColumns(
+  design: FormDesign, columns: InvoiceLayoutColumns, anyServiceDate: boolean,
+  fields: ReadonlyMap<string, DesignField> = new Map(), form: 'invoice' | 'sales_receipt' = 'invoice',
+): DesignedColumn[] {
+  type E = { key: FormColumnKey | 'custom'; field?: DesignField; shown: boolean; label: string | null; width: number | null };
+  const entries: E[] = design.columns
+    ? design.columns.flatMap((c): E[] => {
+      if (c.key) {
+        return (STANDARD_COLUMNS as string[]).includes(c.key)
+          ? [{ key: c.key, shown: c.shown !== false || !columnCanHide(c.key), label: c.label ?? null, width: c.widthTenthsMm ?? null }] : [];
+      }
+      const field = c.customFieldId ? fields.get(c.customFieldId.toLowerCase()) : undefined;
+      return field && fieldFitsColumn(field, form) && !field.isArchived
+        ? [{ key: 'custom', field, shown: c.shown !== false, label: c.label ?? null, width: c.widthTenthsMm ?? null }] : [];
+    })
+    : STANDARD_COLUMNS.map((key) => ({
+      key, shown: key === 'amount' || columns[key as keyof InvoiceLayoutColumns] === true, label: null, width: null as number | null,
+    }));
+  if (!entries.some((e) => e.key === 'amount')) entries.push({ key: 'amount', shown: true, label: null, width: null });
+  if (!entries.some((e) => (e.key === 'item' || e.key === 'description') && e.shown)) {
+    const d = entries.find((e) => e.key === 'description');
+    if (d) d.shown = true;
+    else entries.unshift({ key: 'description', shown: true, label: null, width: null });
+  }
+  const seen = new Set<string>();
+  return entries
+    .filter((e) => {
+      const id = e.field ? `cf:${e.field.id}` : e.key;
+      return e.shown && (e.key !== 'serviceDate' || anyServiceDate) && !seen.has(id) && !!seen.add(id);
+    })
+    .map((e): DesignedColumn => (e.field
+      ? { key: 'custom', field: e.field, label: e.label, widthTenthsMm: e.width ?? standardColumnWidth('custom', 'lines') }
+      : {
+        key: e.key as FormColumnKey, label: e.label,
+        widthTenthsMm: e.key === 'description' ? null : (e.width ?? standardColumnWidth(e.key as FormColumnKey, 'lines')),
+      }));
+}
+
+/** A custom field value as printed: yes/no fields as Yes or No; numbers, dates and text as stored (never as money). */
+export function customValueText(field: DesignField, values: Record<string, string | boolean> | null | undefined): string {
+  if (!values) return '';
+  const v = values[field.id] ?? values[field.id.toLowerCase()];
+  if (v === undefined || v === null) return '';
+  if (typeof v === 'boolean') return v ? 'Yes' : 'No';
+  return String(v);
+}
+
+function designedCell(key: FormColumnKey, l: PdfLine, showsItem: boolean, showsDescription: boolean): string {
+  switch (key) {
+    case 'serviceDate': return esc(l.serviceDate);
+    case 'item': return esc(l.itemName || (showsDescription ? '' : l.description || l.accountName));
+    case 'description': return esc(l.description || (showsItem && l.itemName ? '' : l.accountName));
+    case 'quantity': return l.kind === 'subtotal' || l.kind === 'discount_percent' ? '' : esc(l.quantity || '1');
+    case 'rate': return l.kind === 'subtotal' ? '' : l.kind === 'discount_percent'
+      ? `${esc(new Decimal(l.discountPercent || '0').toString())}%` : `$${fmt(l.unitPrice)}`;
+    case 'amount': return `$${fmt(l.amount)}`;
+    default: return '';
+  }
+}
+
 
 function fmt(val: string | null | undefined): string {
   return parseFloat(val || '0').toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -239,14 +390,15 @@ function esc(text: string | null | undefined): string {
 }
 
 function renderInvoiceHtml(data: InvoicePdfData): string {
-  const { company: co, customer: cu, invoice: inv, lines, columns, accentColor, footerText, showTerms, showPoNumber, documentType } = data;
+  const { company: co, customer: cu, invoice: inv, lines, columns, footerText, showTerms, showPoNumber, documentType, design } = data;
+  const accentColor = design?.accentColor || data.accentColor;
 
   // The line columns of the invoice's layout (U-130). Amount always prints.
   // With neither item nor description shown, the description column stays
   // so every line is named; a line with no description names its account.
   const cell = 'padding:8px;border-bottom:1px solid #e5e7eb';
   const showDescription = columns.description || !columns.item;
-  const headers = [
+  let headers = [
     columns.serviceDate ? '<th style="width:80px">Service Date</th>' : '',
     columns.item ? '<th>Item</th>' : '',
     showDescription ? '<th>Description</th>' : '',
@@ -254,7 +406,7 @@ function renderInvoiceHtml(data: InvoicePdfData): string {
     columns.rate ? '<th style="text-align:right;width:90px">Rate</th>' : '',
     '<th style="text-align:right;width:90px">Amount</th>',
   ].join('');
-  const lineRows = lines.map((l) => `
+  let lineRows = lines.map((l) => `
     <tr>
       ${columns.serviceDate ? `<td style="${cell}">${esc(l.serviceDate)}</td>` : ''}
       ${columns.item ? `<td style="${cell}">${esc(l.itemName || (showDescription ? '' : l.description || l.accountName))}</td>` : ''}
@@ -264,6 +416,55 @@ function renderInvoiceHtml(data: InvoicePdfData): string {
       <td style="${cell};text-align:right">$${fmt(l.amount)}</td>
     </tr>
   `).join('');
+
+  // U-340: a designed form. Its columns, order, labels and hidden details;
+  // amounts and totals always print.
+  let title: string = documentType;
+  let details = '';
+  let fontFamily = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif";
+  let pageExtra = '';
+  if (design) {
+    title = design.title || documentType;
+    const cols = designedColumns(design, columns, lines.some((l) => !!l.serviceDate), data.designFields, data.formType);
+    const showsItem = cols.some((c) => c.key === 'item');
+    const showsDescription = cols.some((c) => c.key === 'description');
+    const align = (k: FormColumnKey | 'custom') => (k === 'quantity' ? 'center' : k === 'rate' || k === 'amount' ? 'right' : 'left');
+    headers = cols.map((c) => `<th style="text-align:${align(c.key)}${c.widthTenthsMm ? `;width:${c.widthTenthsMm / 10}mm` : ''}">`
+      + `${esc(c.label ?? (c.key === 'custom' ? c.field.name : COLUMN_LABELS[c.key] ?? c.key))}</th>`).join('');
+    lineRows = lines.map((l) => `
+    <tr>${cols.map((c) => `<td style="${cell};text-align:${align(c.key)}">${c.key === 'custom'
+      ? esc(customValueText(c.field, l.customValues))
+      : designedCell(c.key, l, showsItem, showsDescription)}</td>`).join('')}</tr>
+  `).join('');
+    const value = (k: FormHeaderKey): string | null => {
+      switch (k) {
+        case 'date': return inv.txnDate;
+        case 'dueDate': return inv.dueDate;
+        case 'terms': return inv.paymentTerms ? inv.paymentTerms.replace(/_/g, ' ').replace(/\b\w/g, (ch: string) => ch.toUpperCase()) : null;
+        case 'poNumber': return inv.poNumber;
+        case 'paymentMethod': return data.paymentMethod ? data.paymentMethod.replace(/_/g, ' ').replace(/\b\w/g, (ch: string) => ch.toUpperCase()) : null;
+        case 'reference': return data.referenceNumber;
+        default: return null;
+      }
+    };
+    details = designedHeader(design, data.formType, data.designFields).map((e) => {
+      if (e.key === 'custom') {
+        const v = customValueText(e.field, data.customerValues);
+        return v ? `<div class="detail">${esc(e.label ?? e.field.name)}: ${esc(v)}</div>` : '';
+      }
+      const { key, label } = e;
+      if (key === 'number') {
+        return inv.txnNumber ? `<div class="detail"><strong>${esc(label ?? `${title} #`)}${label ? ' ' : ''}${esc(inv.txnNumber)}</strong></div>` : '';
+      }
+      const v = value(key);
+      return v ? `<div class="detail">${esc(label ?? HEADER_LABELS[key] ?? key)}: ${esc(v)}</div>` : '';
+    }).join('\n    ');
+    if (design.font === 'serif') fontFamily = "'IBM Plex Serif',Georgia,'Times New Roman',serif";
+    else fontFamily = "'IBM Plex Sans','Segoe UI',Roboto,Helvetica,Arial,sans-serif";
+    const nx = design.nudge?.xTenthsMm ?? 0;
+    const ny = design.nudge?.yTenthsMm ?? 0;
+    if (nx !== 0 || ny !== 0) pageExtra = `;transform:translate(${nx / 10}mm,${ny / 10}mm)`;
+  }
 
   // Layout designed for #9 double-window envelope:
   // Upper window: ~0.5" from left, ~0.5" from top, 3.5"×1" — company return address
@@ -280,8 +481,8 @@ function renderInvoiceHtml(data: InvoicePdfData): string {
   return `<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"><style>
-  body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;margin:0;padding:0;color:#111827;font-size:13px;line-height:1.4}
-  .page{padding:0.5in}
+  body{font-family:${fontFamily};margin:0;padding:0;color:#111827;font-size:13px;line-height:1.4}
+  .page{padding:0.5in${pageExtra}}
 
   /* Return address block — positioned for upper envelope window */
   .return-address{height:0.875in;width:3.5in;padding:0;font-size:11px;line-height:1.35}
@@ -328,12 +529,12 @@ function renderInvoiceHtml(data: InvoicePdfData): string {
        --no-sandbox and network access, so stored XSS here would let a
        malicious invoice-data value exfiltrate the document during render. -->
   <div class="invoice-header">
-    <h2>${esc(documentType)}</h2>
-    ${inv.txnNumber ? `<div class="detail"><strong>${esc(documentType)} #${esc(inv.txnNumber)}</strong></div>` : ''}
+    <h2>${esc(title)}</h2>
+    ${design ? details : `${inv.txnNumber ? `<div class="detail"><strong>${esc(documentType)} #${esc(inv.txnNumber)}</strong></div>` : ''}
     <div class="detail">Date: ${esc(inv.txnDate)}</div>
     ${inv.dueDate ? `<div class="detail">Due Date: ${esc(inv.dueDate)}</div>` : ''}
     ${showTerms && inv.paymentTerms ? `<div class="detail">Terms: ${esc(termsLabel)}</div>` : ''}
-    ${showPoNumber && inv.poNumber ? `<div class="detail">P.O. No.: ${esc(inv.poNumber)}</div>` : ''}
+    ${showPoNumber && inv.poNumber ? `<div class="detail">P.O. No.: ${esc(inv.poNumber)}</div>` : ''}`}
   </div>
 
   <!-- Return address — upper envelope window -->
@@ -381,7 +582,7 @@ function renderInvoiceHtml(data: InvoicePdfData): string {
         <tr>
           <td style="width:50%">
             <strong>${esc(co.businessName)}</strong><br>
-            ${inv.txnNumber ? `${esc(documentType)} #${esc(inv.txnNumber)}` : ''}
+            ${inv.txnNumber ? `${esc(design ? title : documentType)} #${esc(inv.txnNumber)}` : ''}
           </td>
           <td style="text-align:right">
             <strong>Amount Due: $${fmt(parseFloat(inv.amountPaid) > 0 ? inv.balanceDue : inv.total)}</strong><br>
