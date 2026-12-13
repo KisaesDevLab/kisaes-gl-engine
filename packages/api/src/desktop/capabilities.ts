@@ -2731,4 +2731,17 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * references (deleted = missing). Tenant archives and transfer files carry definitions and values with remapped ids.
    */
   'custom-fields-v1',
+  /**
+   * ClientLedger P47a (U-342; no migration). PATCH /transactions/:id/dimensions {expectedUpdatedAt (required), tagIds?,
+   * lines: [{lineId, tagId?, customValues?}], overrideConfirmed?} (strict): changes only line tags, header-only tags
+   * (invoices, sales receipts, credit memos, printed checks) and custom line values, in place, so it works on paid,
+   * reconciled, deposited and inventory documents (Q-P47y, Q-P47aj). Never an account, amount, date, contact or line.
+   * Types invoice, cash_sale, credit_memo, bill, vendor_credit, expense, journal_entry, deposit (tags only); others 400
+   * DIMENSION_EDIT_UNSUPPORTED, AJE 400 TB_AJE_ROUTE; a line outside the form lines GET shows (plus an invoice's billed
+   * costs; markups follow their cost) 400. Closing date of the document's date with the password; stale 409 STALE;
+   * imported history: tags written, customValues 409 IMPORT_HISTORICAL_LOCKED. Permission of the stored type. Audited
+   * (via dimension_edit). Derived costing lines take the tag of their movement's lowest line_order item line, also on a
+   * costing re-walk. Response 200 {transaction}.
+   */
+  'transaction-dimensions-v1',
 ];

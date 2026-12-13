@@ -114525,6 +114525,172 @@
         "x-mcp-step": "none"
       }
     },
+    "/api/v1/transactions/{id}/dimensions": {
+      "patch": {
+        "description": "U-342. Body {expectedUpdatedAt (required), tagIds?, lines: [{lineId, tagId?, customValues?}], overrideConfirmed?}; closingPassword as on any edit. Strict: any other field is 400. Writes only the given lines in place (ids from GET stay valid): tagId (null clears), customValues (the line's whole map, null clears; checked as a full edit). Nothing that posts changes (accounts, amounts, dates, contacts, lines, tax rows, applications, billable links, costing, reconciliation), so it works on paid, reconciled, deposited and inventory documents. Types: invoice, cash_sale, credit_memo, bill, vendor_credit, expense, journal_entry, deposit; any other is 400 DIMENSION_EDIT_UNSUPPORTED, an AJE 400 TB_AJE_ROUTE; customValues on a deposit and tagIds on a type whose header tags come from its lines (all but invoices, sales receipts, credit memos and printed checks) are 400 DIMENSION_EDIT_UNSUPPORTED. Editable lines: the form lines GET shows (not A/R, A/P, Sales Tax Payable, a deposit's or sales document's head, a check's pay-from, derived costing lines or void reversals) and an invoice's billed-cost lines; any other line id is 400 VALIDATION_ERROR. A billed cost's markup line follows its cost line; derived costing lines take the tag of their movement's first item line. tagIds replaces the header-only tags. A void transaction is 400; deleted or another company's is 404; stale 409 STALE. The closing date applies to the transaction's date (closing-date password, audited override; AI connections 423). Imported history (U-322): tags are written; customValues is 409 IMPORT_HISTORICAL_LOCKED {changed}. Needs the stored type's own permission. Audited (via dimension_edit, each changed line before and after). Response 200 {transaction}.",
+        "operationId": "patch_api_v1_transactions_by_id_dimensions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expectedUpdatedAt": {
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  "lines": {
+                    "default": [],
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "customValues": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": {
+                                "anyOf": [
+                                  {
+                                    "maxLength": 255,
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "boolean"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "propertyNames": {
+                                "format": "uuid"
+                              },
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "lineId": {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        "tagId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "lineId"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 500,
+                    "type": "array"
+                  },
+                  "overrideConfirmed": {
+                    "type": "boolean"
+                  },
+                  "tagIds": {
+                    "items": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "maxItems": 50,
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "transaction": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "source": {
+                          "description": "where the transaction came from: import_historical for a history import, null when entered here",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "source"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "transaction"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Change only the tags and custom line values of a transaction (transaction-dimensions-v1)",
+        "tags": [
+          "transactions"
+        ],
+        "x-idempotency": true,
+        "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
+        "x-stale": "stale(updatedAt)",
+        "x-stamp": "expectedUpdatedAt"
+      }
+    },
     "/api/v1/transactions/{id}/duplicate": {
       "post": {
         "operationId": "post_api_v1_transactions_by_id_duplicate",
