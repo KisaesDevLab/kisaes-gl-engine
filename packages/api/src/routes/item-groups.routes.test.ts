@@ -235,11 +235,15 @@ describe('golden group cases through the routes', () => {
 
   it('a group on any other type is 400 GROUP_NOT_ALLOWED; the legacy cash sale sends no groups (GROUP_INVALID)', async () => {
     const k = await kit();
-    const je = await req('POST', '/transactions', {
-      txnType: 'journal_entry', txnDate: '2026-11-03',
-      lines: [{ accountId: c.roles['expense'], debit: '10.00', credit: '0', itemId: k.group.id }, { accountId: c.roles['checking'], debit: '0', credit: '10.00' }],
-    });
-    expect([je.status, je.json['error']?.code], JSON.stringify(je.json)).toEqual([400, 'GROUP_NOT_ALLOWED']);
+    // Every writer posts through the ledger, so the gate holds for any type and route.
+    for (const txnType of ['expense', 'bill', 'journal_entry'] as const) {
+      for (const line of [{ itemId: k.group.id }, { itemId: k.labor.id, group: { key: 1, role: 'member' as const } }]) {
+        await expect(ledger.postTransaction(c.tenantId, {
+          txnType, txnDate: '2026-11-03',
+          lines: [{ accountId: c.roles['expense']!, debit: '10.00', credit: '0', ...line }, { accountId: c.roles['checking']!, debit: '0', credit: '10.00' }],
+        } as never, c.userId, c.companyId)).rejects.toMatchObject({ code: 'GROUP_NOT_ALLOWED' });
+      }
+    }
     const cash = await req('POST', '/transactions', {
       txnType: 'cash_sale', txnDate: '2026-11-03', contactId: c.customer, depositToAccountId: c.roles['payments_clearing'],
       lines: [{ accountId: c.roles['sales'], itemId: k.group.id, quantity: '1', unitPrice: '0' }],
@@ -318,6 +322,22 @@ describe('copies, print, reports and void', () => {
     expect(html2).not.toContain('Mulch');
     expect(html2).toContain('$178.00');
     expect(html2).toContain('$356.00');
+
+    // Back-to-back groups, both orders: each expanded group's total follows its own members.
+    const second = (print: boolean, desc: string) => [
+      { ...k.lines[0]!, group: { key: 2, role: 'header' }, groupQuantity: '1', printMembers: print, description: desc },
+      { ...k.lines[2]!, group: { key: 2, role: 'member' }, description: 'Bark' },
+    ];
+    const order = (html: string, words: string[]) => words.map((w) => html.indexOf(w));
+    const both = await getInvoiceHtml(c.tenantId, (await post('invoice', [...k.lines, ...second(true, 'Fall kit')]))['id']);
+    const at = order(both, ['Spring kit', 'Labor', 'Mulch', 'Total Spring kit', 'Fall kit', 'Bark', 'Total Fall kit']);
+    expect(at.every((x) => x >= 0), String(at)).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    const mixed = await getInvoiceHtml(c.tenantId, (await post('invoice', [...k.lines, ...second(false, 'Fall kit')]))['id']);
+    const at2 = order(mixed, ['Labor', 'Mulch', 'Total Spring kit', 'Fall kit']);
+    expect(at2.every((x) => x >= 0), String(at2)).toBe(true);
+    expect([...at2].sort((a, b) => a - b)).toEqual(at2);
+    expect(mixed).not.toContain('Bark');
   });
 
   it('Sales by Item leaves the header out; a void keeps the CHECK', async () => {
@@ -327,6 +347,12 @@ describe('copies, print, reports and void', () => {
     const ids = (report.data as Array<Record<string, unknown>>).map((r) => r['item_id']);
     expect(ids).toContain(k.labor.id);
     expect(ids).not.toContain(k.group.id);
+    // Cash basis: a paid sales receipt, the same rows.
+    await post('sales_receipt', k.lines);
+    const cash = await buildSalesByItem(c.tenantId, '2026-11-01', '2026-11-30', c.companyId, null, 'cash');
+    const cashIds = (cash.data as Array<Record<string, unknown>>).map((r) => r['item_id']);
+    expect(cashIds).toContain(k.labor.id);
+    expect(cashIds).not.toContain(k.group.id);
 
     const v = await req('POST', `/invoices/${inv['id']}/void`, { reason: 'test' });
     expect(v.status, JSON.stringify(v.json)).toBe(200);

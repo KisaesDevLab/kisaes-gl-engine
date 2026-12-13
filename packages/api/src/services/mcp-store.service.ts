@@ -787,7 +787,8 @@ async function documentLinesOf(tx: Tx, tenantId: string, rows: Array<Record<stri
 const BEFORE_READERS: ReadonlyArray<readonly [string, BeforeReader]> = [
   ['accounts/', { table: 'accounts' }],
   ['contacts/', { table: 'contacts' }],
-  ['items/', { table: 'items' }],
+  // A group item's members (item-groups-v1, U-339) when the edit sends members.
+  ['items/', { table: 'items', lines: { table: 'item_group_members', fk: 'groupItemId', keys: ['members'], order: 'position' } }],
   ['price-levels/', { table: 'price_levels', lines: { table: 'price_level_items', fk: 'priceLevelId', keys: ['items', 'prices', 'lines'] } }],
   ['unit-sets/', { table: 'unit_sets', lines: { table: 'unit_set_units', fk: 'unitSetId', keys: ['units', 'lines'] } }],
   ['tags/transactions/', { table: 'transactions', lines: { table: 'transaction_tags', fk: 'transactionId', keys: ['tagIds'], pluck: 'tagId' } }],

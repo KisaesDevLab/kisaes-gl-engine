@@ -223,6 +223,8 @@ async function gatherInvoiceData(tenantId: string, invoiceId: string): Promise<I
     // groupAmount; the members are not printed. hideZeroLines never drops a
     // header or a group total row.
     if (line.groupRole === 'header' && line.groupKey !== null) {
+      // The group before this one closes first (back-to-back groups).
+      flushGroupTotal();
       const g = groupFigures.get(line.groupKey)!;
       const base = {
         description: line.description, accountName: 'Group', discountPercent: null, serviceDate: line.serviceDate,
