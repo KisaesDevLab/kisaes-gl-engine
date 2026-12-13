@@ -241,6 +241,11 @@ export interface JournalLineInput {
   // id. undefined = not sent; persisted on journal_lines.custom_values after
   // the ledger checks it against the company's line fields.
   customValues?: Record<string, string | boolean | null> | null;
+  // Projects (projects-v1, U-35): the line's project. undefined = not sent
+  // (an edit whose lines all leave it out keeps the stored projects on the
+  // lines that match); null = none. A sales document's lines take its header
+  // project. Persisted on journal_lines.project_id.
+  projectId?: string | null;
   // Group items (item-groups-v1, U-339): the line's group on an invoice,
   // sales receipt or credit memo; the header also carries groupQuantity and
   // printMembers. Persisted on journal_lines.group_key / group_role /
