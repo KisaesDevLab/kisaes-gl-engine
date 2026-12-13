@@ -19,12 +19,14 @@ import { fileURLToPath } from 'node:url';
 import { and, eq } from 'drizzle-orm';
 import DecimalLib from 'decimal.js';
 import { db } from '../db/index.js';
-import { companies, items, itemGroupMembers, journalLines, auditLog } from '../db/schema/index.js';
+import { companies, contacts, items, itemGroupMembers, journalLines, auditLog, priceLevels, priceLevelItems } from '../db/schema/index.js';
 import { invoicesRouter } from './invoices.routes.js';
 import { itemsRouter } from './items.routes.js';
 import { creditMemosRouter } from './credit-memos.routes.js';
 import { salesReceiptsRouter } from './sales-receipts.routes.js';
 import { transactionsRouter } from './transactions.routes.js';
+import { priceLevelsRouter } from './price-levels.routes.js';
+import { contactsRouter } from './contacts.routes.js';
 import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
 import { getInvoiceHtml } from '../services/pdf.service.js';
 import { buildSalesByItem } from '../services/report.service.js';
@@ -43,6 +45,7 @@ interface GLine {
 }
 interface GCase {
   name: string; docType: 'invoice' | 'credit_memo' | 'sales_receipt'; defaultTaxRate: string; lines: GLine[];
+  priceLevel?: { percent: string; itemPrices: Record<string, string> };
   expect: { lines: Array<Record<string, string | null>>; subtotal: string; taxTotal: string; total: string };
 }
 const golden = JSON.parse(readFileSync(path.resolve(here, '../../../shared/fixtures/invoice-golden.json'), 'utf8')) as {
@@ -59,10 +62,14 @@ let n = 0;
 beforeEach(async () => {
   h.extraCleanup = [async (tid) => {
     await db.delete(itemGroupMembers).where(eq(itemGroupMembers.tenantId, tid));
+    await db.update(contacts).set({ priceLevelId: null }).where(eq(contacts.tenantId, tid));
+    await db.delete(priceLevelItems).where(eq(priceLevelItems.tenantId, tid));
+    await db.delete(priceLevels).where(eq(priceLevels.tenantId, tid));
   }];
   await h.start([
     ['/api/v1/invoices', invoicesRouter], ['/api/v1/items', itemsRouter], ['/api/v1/credit-memos', creditMemosRouter],
     ['/api/v1/sales-receipts', salesReceiptsRouter], ['/api/v1/transactions', transactionsRouter],
+    ['/api/v1/price-levels', priceLevelsRouter], ['/api/v1/contacts', contactsRouter],
   ]);
   c = await h.company('0');
   c.roles['sales_tax_payable'] = await getOrCreateSystemAccount(c.tenantId, 'sales_tax_payable', c.companyId);
@@ -84,9 +91,10 @@ async function caseItems(lines: GLine[]) {
   }
   for (const [i, l] of lines.entries()) {
     if (!l.item || made.has(l.item.id) || l.item.type !== 'group') continue;
-    const member = lines.slice(i + 1).find((m) => m.item && m.item.type !== 'group' && made.has(m.item.id))
-      ?? lines.find((m) => m.item && made.has(m.item.id) && ['service', 'non_inventory'].includes(m.item.type));
-    made.set(l.item.id, (await makeItem({ name: l.item.id, itemType: 'group', members: [{ itemId: made.get(member!.item!.id), quantity: '1' }] })).id);
+    const member = lines.slice(i + 1).find((m) => m.item && ['service', 'non_inventory'].includes(m.item.type) && made.has(m.item.id));
+    // A case with no plain item (the nested-group error) still needs a member for its group item.
+    const memberId = member ? made.get(member.item!.id)! : (await makeItem({ name: 'filler', itemType: 'service', unitPrice: '1.00' })).id;
+    made.set(l.item.id, (await makeItem({ name: l.item.id, itemType: 'group', members: [{ itemId: memberId, quantity: '1' }] })).id);
   }
   return made;
 }
@@ -199,6 +207,14 @@ describe('golden group cases through the routes', () => {
   it.each(golden.groupCases)('$docType: $name', async (gc) => {
     await db.update(companies).set({ defaultSalesTaxRate: gc.defaultTaxRate }).where(eq(companies.id, c.companyId));
     const made = await caseItems(gc.lines);
+    if (gc.priceLevel) {
+      const lvl = await req('POST', '/price-levels', {
+        name: `L-${++n}`, percent: gc.priceLevel.percent,
+        itemPrices: Object.entries(gc.priceLevel.itemPrices).map(([id, unitPrice]) => ({ itemId: made.get(id), unitPrice })),
+      });
+      expect(lvl.status, JSON.stringify(lvl.json)).toBe(201);
+      expect((await req('PUT', `/contacts/${c.customer}`, { priceLevelId: lvl.json['priceLevel'].id })).status).toBe(200);
+    }
     const lines = wireLines(gc.lines, made);
     if (gc.docType === 'invoice') {
       const pv = await req('POST', '/invoices/preview', docBody('invoice', lines));
@@ -291,8 +307,9 @@ describe('copies, print, reports and void', () => {
 
     const dup = await req('POST', `/invoices/${inv['id']}/duplicate`);
     expect(dup.status, JSON.stringify(dup.json)).toBe(201);
-    expect(want(dup.json['invoice'])).toEqual(want(inv));
-    expect(dup.json['invoice'].total).toBe(inv['total']);
+    const dupDoc = await getDoc('invoice', dup.json['invoice'].id);
+    expect(want(dupDoc)).toEqual(want(inv));
+    expect(dupDoc['total']).toBe(inv['total']);
 
     const tdup = await req('POST', `/transactions/${inv['id']}/duplicate`);
     expect(tdup.status, JSON.stringify(tdup.json)).toBe(201);
