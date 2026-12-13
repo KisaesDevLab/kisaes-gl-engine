@@ -2,7 +2,7 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 //
-// U-340: migration 0305 adds invoice_templates.form_type and design,
+// U-340: migration 0306 adds invoice_templates.form_type and design,
 // customer_statements.layout_id, and rebuilds the one-default index per
 // company and form type (form-layouts-v2). The rollback archives the other
 // forms' layouts, restores the one-default-per-company index and drops the
@@ -18,8 +18,8 @@ import { sql } from 'drizzle-orm';
 import { db, type Tx } from '../db/index.js';
 
 const MIGRATIONS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'db', 'migrations');
-const FORWARD = '0305_form_layouts.sql';
-const ROLLBACK = '0305_form_layouts.rollback.sql';
+const FORWARD = '0306_form_layouts.sql';
+const ROLLBACK = '0306_form_layouts.rollback.sql';
 
 async function run(tx: Tx, file: string): Promise<void> {
   const text = readFileSync(path.join(MIGRATIONS, file), 'utf8');
@@ -61,13 +61,13 @@ async function added(tx: Tx) {
 const ALL = { formType: true, design: true, statementLayout: true, perForm: true };
 const NONE = { formType: false, design: false, statementLayout: false, perForm: false };
 
-describe('migration 0305 form layouts', () => {
+describe('migration 0306 form layouts', () => {
   it('is listed after 0304 and its forward file drops only the index it rebuilds', () => {
     const fwd = readFileSync(path.join(MIGRATIONS, FORWARD), 'utf8');
     expect(fwd).not.toMatch(/drop\s+(table|column|constraint)/i);
     expect([...fwd.matchAll(/drop\s+index[^;]*/gi)].map((m) => m[0])).toEqual(['DROP INDEX IF EXISTS uq_invoice_templates_company_default']);
     const journal = JSON.parse(readFileSync(path.join(MIGRATIONS, 'meta', '_journal.json'), 'utf8')) as { entries: Array<{ idx: number; tag: string; when: number }> };
-    const entry = journal.entries.find((e) => e.tag === '0305_form_layouts');
+    const entry = journal.entries.find((e) => e.tag === '0306_form_layouts');
     expect(entry?.idx).toBe(305);
     expect(entry!.when).toBeGreaterThan(journal.entries.find((e) => e.idx === 304)!.when);
   });

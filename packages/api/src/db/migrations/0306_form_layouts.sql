@@ -20,7 +20,7 @@
 --    like transactions.invoice_layout_id.
 --
 -- Additive; idempotent. Ordering: after 0304. Rollback:
--- 0305_form_layouts.rollback.sql.
+-- 0306_form_layouts.rollback.sql.
 
 ALTER TABLE invoice_templates ADD COLUMN IF NOT EXISTS form_type varchar(20) NOT NULL DEFAULT 'invoice';
 --> statement-breakpoint

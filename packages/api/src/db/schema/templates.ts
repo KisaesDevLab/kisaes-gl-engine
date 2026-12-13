@@ -52,8 +52,8 @@ export const invoiceTemplates = pgTable('invoice_templates', {
   // that use them. The default can't be archived.
   isArchived: boolean('is_archived').notNull().default(false),
   // Which kind of form the layout prints (U-340 form-layouts-v2, migration
-  // 0305): invoice, sales_receipt, credit_memo or statement. One default per
-  // company and form type (uq_invoice_templates_company_default, migration 0305).
+  // 0306): invoice, sales_receipt, credit_memo or statement. One default per
+  // company and form type (uq_invoice_templates_company_default, migration 0306).
   formType: varchar('form_type', { length: 20 }).$type<FormLayoutType>().notNull().default('invoice'),
   // The form design (U-340, shared FormDesign v1); NULL prints the standard
   // form from lineColumns and the show* options, as before. A design is kept

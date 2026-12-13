@@ -2,7 +2,7 @@
 -- Licensed under the PolyForm Internal Use License 1.0.0.
 -- See LICENSE and NOTICE.md for terms.
 --
--- Rollback for 0305 (form layouts v2, U-340). The code that reads the columns
+-- Rollback for 0306 (form layouts v2, U-340). The code that reads the columns
 -- must be rolled back with it. LOST: every design (title, order, labels,
 -- header details, logo position, font, nudge; invoice layouts keep their
 -- U-130 columns, accent and the show-terms / show-P.O. / ship-to options,

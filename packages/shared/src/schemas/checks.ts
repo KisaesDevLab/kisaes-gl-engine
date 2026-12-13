@@ -3,6 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import { z } from 'zod';
+import { customValuesSchema } from './custom-fields.js';
 import { currencyAmountIssue } from '../utils/currency-amount.js';
 import { CHECK_LAYOUT_VALUES } from '../types/checks.js';
 
@@ -45,8 +46,13 @@ export const writeCheckSchema = z.object({
     unitPrice: z.string().min(1).nullable().optional(),
     // The unit quantity and unitPrice are in (U-161, units-of-measure-v1): a unit of the item's set; null = the base unit.
     unitId: z.string().uuid().nullable().optional(),
+    // Custom line fields (custom-fields-v1): the line's whole value map, keyed by field id.
+    customValues: customValuesSchema.optional(),
   })).min(1),
   tagIds: z.array(z.string().uuid()).optional(),
+  // PUT only (custom-fields-v1): true says the lines sent carry every custom
+  // value the document keeps, so values left out were removed on purpose.
+  customValuesComplete: z.boolean().optional(),
   // Client-generated id the form's attachments were uploaded against while
   // the check was still a draft; the route relinks them once it has a real
   // transaction id (same contract as POST /transactions).

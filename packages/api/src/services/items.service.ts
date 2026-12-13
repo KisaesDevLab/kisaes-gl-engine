@@ -5,6 +5,7 @@
 import { eq, and, ilike, count, asc, desc, sql, isNull, or, type SQL } from 'drizzle-orm';
 import type { CreateItemInput, UpdateItemInput, ItemFilters } from '@kis-books/shared';
 import { db, type DbOrTx, type Tx } from '../db/index.js';
+import * as customFieldsSvc from './custom-fields.service.js';
 import * as salesTaxSvc from './sales-tax.service.js';
 import * as inventory from './inventory.service.js';
 import * as units from './units.service.js';
@@ -175,7 +176,10 @@ export async function create(tenantId: string, input: CreateItemInput, userId?: 
     if (opening && input.itemType !== 'inventory_part') {
       throw AppError.badRequest('Only an inventory item takes opening stock', 'VALIDATION_ERROR', { field: 'opening' });
     }
-    const [item] = await tx.insert(items).values({ tenantId, ...fields }).returning();
+    // Custom fields (custom-fields-v1): item fields only.
+    const customValues = await customFieldsSvc.recordValues(tx, tenantId, companyId ?? (input as { companyId?: string | null }).companyId,
+      { kind: 'item' }, fields.customValues, null);
+    const [item] = await tx.insert(items).values({ tenantId, ...fields, customValues: customValues ?? null }).returning();
     if (!item) throw AppError.internal('Failed to create item');
     await recordIdempotentEntity(tx, 'item', item.id);
     await auditLog(tenantId, 'create', 'item', item.id, null, item, userId, tx);
@@ -258,6 +262,11 @@ export async function update(tenantId: string, id: string, input: UpdateItemInpu
       if (set[f] !== undefined && set[f] !== existing[f]) refs[f] = set[f];
     }
     await assertItemRefs(tx, tenantId, companyId ?? existing.companyId, refs);
+    // Custom fields (custom-fields-v1): keys sent set or clear, the rest are kept.
+    if (changes.customValues !== undefined) {
+      set['customValues'] = await customFieldsSvc.recordValues(tx, tenantId, companyId ?? existing.companyId,
+        { kind: 'item' }, changes.customValues, existing.customValues);
+    }
     const taxCodeId = (changes as { taxCodeId?: string | null }).taxCodeId;
     if (taxCodeId && taxCodeId !== existing.taxCodeId) await salesTaxSvc.assertTaxRefs(tx, tenantId, existing.companyId ?? null, { taxCodeId });
     const [updated] = await tx.update(items).set({ ...set, updatedAt: new Date() })

@@ -188,8 +188,8 @@ describe('customer-statement-send-v1 (U-140)', () => {
     // Later migrations that change these tables, so the shared test database stays at the current schema
     // (0295: the Outbox origin / action_id columns, A11 security review 2).
     await run_('0295_outbox_origin.sql');
-    // 0305 (U-340): the statement layout column.
-    await run_('0305_form_layouts.sql');
+    // 0306 (U-340): the statement layout column.
+    await run_('0306_form_layouts.sql');
     const back = await db.execute(sql`SELECT to_regclass('public.customer_statements') AS t`);
     expect((back.rows[0] as { t: string | null }).t).not.toBeNull();
   });

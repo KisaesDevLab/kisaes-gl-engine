@@ -32,7 +32,7 @@ export const customerStatements = pgTable('customer_statements', {
   asOf: date('as_of').notNull(),
   amountDue: decimal('amount_due', { precision: 19, scale: 4 }).notNull(),
   snapshot: jsonb('snapshot').notNull(),
-  // The statement layout the run chose (U-340, migration 0305); NULL = the
+  // The statement layout the run chose (U-340, migration 0306); NULL = the
   // company's statement default. Soft reference to invoice_templates.
   layoutId: uuid('layout_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
