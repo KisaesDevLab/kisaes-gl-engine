@@ -100,7 +100,7 @@ async function money(txnId: string) {
     header: t,
     lines: lines.rows,
     tax: await q(sql`SELECT * FROM transaction_tax_lines WHERE tenant_id = ${c.tenantId} ORDER BY id`),
-    movements: await q(sql`SELECT id::text, item_id::text, quantity::text, unit_cost::text, total_cost::text, voided FROM inventory_movements WHERE tenant_id = ${c.tenantId} ORDER BY id`),
+    movements: await q(sql`SELECT * FROM inventory_movements WHERE tenant_id = ${c.tenantId} ORDER BY id`),
     apps: await q(sql`SELECT payment_id::text, invoice_id::text, amount::text FROM payment_applications WHERE tenant_id = ${c.tenantId} ORDER BY id`),
     links: await q(sql`SELECT * FROM billable_cost_links WHERE tenant_id = ${c.tenantId} ORDER BY id`),
     recon: await q(sql`SELECT rl.journal_line_id::text, rl.is_cleared FROM reconciliation_lines rl JOIN reconciliations r ON r.id = rl.reconciliation_id WHERE r.tenant_id = ${c.tenantId} ORDER BY rl.id`),
