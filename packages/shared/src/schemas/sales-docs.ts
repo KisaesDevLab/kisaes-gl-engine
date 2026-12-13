@@ -30,6 +30,13 @@ const salesDocHeader = {
   // PUT only (custom-fields-v1): true says the lines sent carry every custom
   // value the document keeps, so values left out were removed on purpose.
   customValuesComplete: z.boolean().optional(),
+  // PUT only (projects-v1): true says the lines sent carry every project the
+  // document keeps (exact). Without it, an edit whose lines send no projectId
+  // keeps the stored projects on matching lines.
+  projectsComplete: z.boolean().optional(),
+  // projects-v1: the document's project (a project of its customer), stamped on every line;
+  // null = none; left out on an edit keeps the stored one (dropped, audited, when the customer changes).
+  projectId: z.string().uuid().nullable().optional(),
   // PUT only (item-groups-v1, U-339): true says the lines sent are every line
   // the document keeps, so a group left out was removed on purpose. Without
   // it, a PUT that sends no group lines on a document with groups is 409

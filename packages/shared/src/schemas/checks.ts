@@ -4,6 +4,7 @@
 
 import { z } from 'zod';
 import { customValuesSchema } from './custom-fields.js';
+import { lineProjectIdSchema } from './projects.js';
 import { currencyAmountIssue } from '../utils/currency-amount.js';
 import { CHECK_LAYOUT_VALUES } from '../types/checks.js';
 
@@ -48,11 +49,16 @@ export const writeCheckSchema = z.object({
     unitId: z.string().uuid().nullable().optional(),
     // Custom line fields (custom-fields-v1): the line's whole value map, keyed by field id.
     customValues: customValuesSchema.optional(),
+    projectId: lineProjectIdSchema, // projects-v1
   })).min(1),
   tagIds: z.array(z.string().uuid()).optional(),
   // PUT only (custom-fields-v1): true says the lines sent carry every custom
   // value the document keeps, so values left out were removed on purpose.
   customValuesComplete: z.boolean().optional(),
+  // PUT only (projects-v1): true says the lines sent carry every project the
+  // document keeps (exact). Without it, an edit whose lines send no projectId
+  // keeps the stored projects on matching lines.
+  projectsComplete: z.boolean().optional(),
   // Client-generated id the form's attachments were uploaded against while
   // the check was still a draft; the route relinks them once it has a real
   // transaction id (same contract as POST /transactions).

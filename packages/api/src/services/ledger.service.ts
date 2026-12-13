@@ -953,9 +953,10 @@ export async function postTransaction(
   opts: {
     historical?: boolean; inventoryAsGiven?: boolean;
     deferBalances?: (lines: ReadonlyArray<{ accountId: string; debit?: string; credit?: string }>) => void;
-    // projects-v1 (Q-P47af): a copy of a stored document (recurring, duplicate)
-    // keeps its projects even when one is now inactive, with a warning.
-    projectsCopy?: boolean;
+    // A copy of a stored document (recurring, duplicate; projects-v1 RS3): it
+    // keeps its projects even when one is now inactive, with a warning
+    // (Q-P47af), and its line custom values even when a field was archived.
+    copy?: boolean;
   } = {},
 ) {
   const historical = opts.historical === true;
@@ -1012,7 +1013,7 @@ export async function postTransaction(
     // and active flag read from the locked rows; a sales document's header project on every line.
     const projectInfo = await applyProjects(tx, tenantId, companyId ?? null, {
       salesDoc: SALES_PROJECT_TYPES.includes(input.txnType), contactId: input.contactId, headerProjectId: input.projectId,
-      lines: input.lines, copy: opts.projectsCopy === true, trusted: historical,
+      lines: input.lines, copy: opts.copy === true, trusted: historical,
     });
     // Group items (item-groups-v1): 400 GROUP_NOT_ALLOWED / GROUP_INVALID before anything is written.
     const groupInfo = historical ? undefined : await assertGroupLines(tx, tenantId, input.txnType, input.lines);
@@ -1107,7 +1108,8 @@ export async function postTransaction(
     // Custom line values (custom-fields-v1): line fields of the company, checked and normalized.
     // U-276: a history import writes what it staged.
     const customValues = historical ? input.lines.map((l) => (l.customValues as customFieldsSvc.CustomValues | null | undefined) ?? null)
-      : await customFieldsSvc.lineValues(tx, tenantId, companyId, input.lines);
+      : await customFieldsSvc.lineValues(tx, tenantId, companyId, input.lines,
+        opts.copy === true ? input.lines.map((l) => (l.customValues as customFieldsSvc.CustomValues | null | undefined) ?? null) : []);
 
     // Insert journal lines
     const lineValues = input.lines.map((line, i) => ({
@@ -2779,6 +2781,7 @@ export async function getTransaction(tenantId: string, txnId: string, companyId?
     baseQuantity: journalLines.baseQuantity,
     // custom-fields-v1: the line's custom values (null = none).
     customValues: journalLines.customValues,
+    projectId: journalLines.projectId,
     // item-groups-v1: shaped by withGroupView below.
     groupKey: journalLines.groupKey,
     groupRole: journalLines.groupRole,

@@ -272,6 +272,8 @@ export interface CreateJournalEntryInput {
   lines: JournalLineInput[];
   /** PUT only (custom-fields-v1): the lines sent carry every custom value the document keeps. */
   customValuesComplete?: boolean;
+  /** PUT only (projects-v1): the lines sent carry every project the document keeps. */
+  projectsComplete?: boolean;
 }
 
 export interface ExpenseLineItem {
@@ -290,6 +292,8 @@ export interface ExpenseLineItem {
   unitPrice?: string | null;
   /** Custom line fields (custom-fields-v1). */
   customValues?: Record<string, string | boolean | null> | null;
+  /** projects-v1: the line's project (null = none; left out keeps stored projects on an edit). */
+  projectId?: string | null;
 }
 
 export interface CreateExpenseInput {
@@ -307,6 +311,8 @@ export interface CreateExpenseInput {
   tags?: string[];
   /** PUT only (custom-fields-v1): the lines sent carry every custom value the document keeps. */
   customValuesComplete?: boolean;
+  /** PUT only (projects-v1): the lines sent carry every project the document keeps. */
+  projectsComplete?: boolean;
 }
 
 export interface CreateTransferInput {
@@ -329,12 +335,16 @@ export interface CreateDepositInput {
     contactId?: string | null;
     // The item this line deposits (U-52) or the vendor credit it refunds (U-54).
     sourceTransactionId?: string;
+    /** projects-v1: the line's project (null = none; left out keeps stored projects on an edit). */
+    projectId?: string | null;
   }>;
   memo?: string;
   // Cash kept back from the deposit (U-53).
   cashBack?: { accountId: string; amount: string; memo?: string } | null;
   // Every line amount an exact decimal string (the desktop app sends it).
   strictAmounts?: boolean;
+  /** PUT only (projects-v1): the lines sent carry every project the deposit keeps. */
+  projectsComplete?: boolean;
 }
 
 export interface BulkUpdateTransactionsInput {
@@ -404,6 +414,8 @@ export interface CreateInvoiceInput {
   txnDate: string;
   dueDate?: string;
   contactId: string;
+  /** projects-v1: the invoice's project (null = none; left out on an edit keeps the stored one). */
+  projectId?: string | null;
   /** A PAYMENT_TERMS code (U-125); omitted: the client's, else the company's. */
   paymentTerms?: string;
   /** Net days for custom terms (U-125). */
@@ -433,6 +445,8 @@ export interface CreateInvoiceInput {
     taxCodeId?: string | null;
     /** Custom line fields (custom-fields-v1): the line's value map keyed by field id. */
     customValues?: Record<string, string | boolean | null> | null;
+    /** projects-v1: the line's project (null = none; left out keeps stored projects on an edit). */
+    projectId?: string | null;
     /** Group items (item-groups-v1): the line's group; the header also takes groupQuantity and printMembers. */
     group?: { key: number; role: 'header' | 'member' };
     groupQuantity?: string;
@@ -468,6 +482,8 @@ export interface CreateInvoiceInput {
   pricingLinesComplete?: boolean;
   /** PUT only (custom-fields-v1): the lines sent carry every custom value the document keeps. */
   customValuesComplete?: boolean;
+  /** PUT only (projects-v1): the lines sent carry every project the document keeps. */
+  projectsComplete?: boolean;
   /** PUT only (item-groups-v1): the lines sent are every line the document keeps, groups included (else 409 GROUP_LINES_MISSING). */
   groupLinesComplete?: boolean;
 }

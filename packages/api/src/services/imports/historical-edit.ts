@@ -72,6 +72,7 @@ export interface StoredFormLine {
   description: string | null; tagId: string | null; taxCodeId: string | null; isTaxable: boolean; contactId: string | null;
   serviceDate: string | null; unitId: string | null; sourceTransactionId: string | null; taxRate: string | null;
   customValues: CustomValues | null;
+  projectId: string | null;
 }
 
 /**
@@ -99,6 +100,8 @@ export interface SentLine {
   taxRate?: string | null;
   /** Custom line values (custom-fields-v1): sent, they must be the stored ones (locked, Q-P47p). */
   customValues?: Record<string, string | boolean | null> | null;
+  /** The line's project (projects-v1): sent, it must be the stored one (locked like amounts, Q-P47p); undefined is unchanged. */
+  projectId?: string | null;
   /** Fields an imported line never has (discount percent, billable cost, markup, billable flag, return link). A value in any of them is a change. */
   extras?: Record<string, unknown>;
 }
@@ -113,7 +116,7 @@ async function postedRows(tx: Tx, tenantId: string, txnId: string): Promise<Arra
     SELECT jl.id::text AS id, jl.account_id, a.system_tag, jl.debit::text AS debit, jl.credit::text AS credit, jl.item_id,
       jl.quantity::text AS quantity, jl.unit_price::text AS unit_price, jl.description, jl.tag_id, jl.tax_code_id,
       jl.is_taxable, jl.contact_id, to_char(jl.service_date, 'YYYY-MM-DD') AS service_date, jl.unit_id,
-      jl.source_transaction_id, jl.line_role, jl.tax_rate::text AS tax_rate, jl.custom_values
+      jl.source_transaction_id, jl.line_role, jl.tax_rate::text AS tax_rate, jl.custom_values, jl.project_id
     FROM journal_lines jl JOIN accounts a ON a.id = jl.account_id AND a.tenant_id = jl.tenant_id
     WHERE jl.tenant_id = ${tenantId} AND jl.transaction_id = ${txnId} AND jl.is_void_reversal = false
     ORDER BY jl.line_order, jl.id`);
@@ -166,6 +169,7 @@ export async function storedFormLines(tx: Tx, tenantId: string, txnId: string, k
     sourceTransactionId: (r['source_transaction_id'] as string | null) ?? null,
     taxRate: (r['tax_rate'] as string | null) ?? null,
     customValues: (r['custom_values'] as CustomValues | null) ?? null,
+    projectId: (r['project_id'] as string | null) ?? null,
   }));
 }
 
@@ -227,6 +231,7 @@ export function lineChanges(kind: FormKind, sent: readonly SentLine[], stored: r
     if (s.sourceTransactionId !== undefined && (s.sourceTransactionId ?? null) !== st.sourceTransactionId) at('sourceTransactionId');
     if (s.taxRate !== undefined && s.taxRate !== null && !sameDec(s.taxRate, st.taxRate ?? '0')) at('taxRate');
     if (s.customValues !== undefined && canonSent(s.customValues) !== canon(st.customValues)) at('customValues');
+    if (s.projectId !== undefined && (s.projectId ?? null) !== st.projectId) at('projectId');
     for (const [k, v] of Object.entries(s.extras ?? {})) {
       if (v !== undefined && v !== null && v !== false && !(Array.isArray(v) && v.length === 0)) at(k);
     }

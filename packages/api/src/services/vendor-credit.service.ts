@@ -74,6 +74,7 @@ function creditJournal(apAccountId: string, input: CreateVendorCreditInput, buil
       unitId: l.unitId ?? undefined,
       contactId: l.contactId,
       customValues: l.customValues,
+      projectId: l.projectId, // projects-v1: as sent
     })),
   ];
 }
@@ -179,6 +180,7 @@ export async function updateVendorCredit(tenantId: string, creditId: string, inp
       total: built.total.toFixed(4),
       balanceDue: built.total.toFixed(4),
       customValuesComplete: input.customValuesComplete,
+      projectsComplete: input.projectsComplete,
       lines: creditJournal(apAccountId, input, built),
     }, userId, companyId, tx, { apDocumentEdit: true });
 

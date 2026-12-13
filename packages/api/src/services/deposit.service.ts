@@ -123,6 +123,7 @@ export function planDeposit(input: CreateDepositInput): DepositPlan {
       description: line.description,
       tagId: line.tagId,
       contactId: line.contactId,
+      projectId: line.projectId, // projects-v1: as sent (undefined and null pass through)
       ...(line.sourceTransactionId ? { sourceTransactionId: line.sourceTransactionId } : {}),
     };
   });
@@ -160,6 +161,7 @@ export function planDeposit(input: CreateDepositInput): DepositPlan {
       txnDate: input.txnDate,
       memo: input.memo,
       total: totalStr,
+      projectsComplete: input.projectsComplete, // projects-v1 (edit only)
       lines: [
         { accountId: input.depositToAccountId, debit: totalStr, credit: '0' },
         ...lines,
@@ -454,7 +456,7 @@ async function historicalDepositEdit(tx: Tx, tenantId: string, txnId: string, in
   historicalEdit.checkStamp(row!);
   const lineEdit = await historicalEdit.formLines(tx, tenantId, txnId, 'deposit', input.lines.map((l) => ({
     accountId: l.accountId, amount: l.amount, description: l.description, tagId: l.tagId, contactId: l.contactId,
-    sourceTransactionId: l.sourceTransactionId,
+    sourceTransactionId: l.sourceTransactionId, projectId: l.projectId,
   })));
   await historicalEdit.assertHeaderOnly(tx, tenantId, txnId, [
     ...historicalEdit.headerChanges([

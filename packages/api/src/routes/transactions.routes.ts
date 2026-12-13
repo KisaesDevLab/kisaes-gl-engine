@@ -599,6 +599,9 @@ transactionsRouter.post('/:id/duplicate', apDocumentPermission('create'), async 
     discountPercent: l.discountPercent ?? null,
     unitPriceSource: l.unitPriceSource === 'billable_cost' ? 'input' : l.unitPriceSource ?? null,
     ...groupFieldsOf(l),
+    // projects-v1 (RS3): the line's project and custom values come along.
+    projectId: l.projectId ?? null,
+    customValues: l.customValues ?? null,
   }));
 
   // The copy keeps the original's amounts as stored (server mode: stored-subcent.ts).
@@ -610,8 +613,10 @@ transactionsRouter.post('/:id/duplicate', apDocumentPermission('create'), async 
     total: original.total || undefined,
     // A duplicated adjusting entry is still adjusting (U-60).
     isAdjusting: original.isAdjusting === true,
+    // A sales document's project comes along (RS3); an inactive one posts with a warning (Q-P47af).
+    projectId: original.projectId ?? null,
     lines,
-  }, req.userId, req.companyId));
+  }, req.userId, req.companyId, undefined, { copy: true }));
 
   // A billed cost's lines are copied as plain lines (U-128 S4): warnings says so.
   const { billableCopyWarnings } = await import('../services/invoice.service.js');

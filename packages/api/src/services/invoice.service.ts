@@ -134,6 +134,8 @@ interface ResolvedInvoiceLine {
   serviceDate: string | null;
   /** Custom line values as sent (custom-fields-v1); the ledger checks them. */
   customValues?: Record<string, string | boolean | null> | null;
+  /** projects-v1: the line's project as sent; the ledger stamps the header project (400 PROJECT_MISMATCH when it differs). */
+  projectId?: string | null;
   /** Group items (item-groups-v1): the line's group as sent; the header's quantity and print choice. */
   group?: { key: number; role: 'header' | 'member' } | null;
   groupQuantity?: string;
@@ -191,7 +193,7 @@ async function resolveInvoiceLines(
       return {
         accountId: l.accountId, itemId: null, itemType: null, description: l.description,
         isTaxable: l.isTaxable ?? true, taxRate: l.taxRate, taxCodeId: l.taxCodeId ?? null, tagId: l.tagId, serviceDate: l.serviceDate ?? null,
-        customValues: l.customValues, item: null, bill: { sourceLineId: l.billableSourceLineId, markupPercent: l.markupPercent },
+        customValues: l.customValues, projectId: l.projectId, item: null, bill: { sourceLineId: l.billableSourceLineId, markupPercent: l.markupPercent },
       };
     }
     const item = l.itemId ? byId.get(l.itemId) : undefined;
@@ -219,6 +221,7 @@ async function resolveInvoiceLines(
       tagId: l.tagId,
       serviceDate: l.serviceDate ?? null,
       customValues: l.customValues,
+      projectId: l.projectId,
       group: l.group ?? null,
       groupQuantity: l.groupQuantity,
       printMembers: l.printMembers,
@@ -323,6 +326,7 @@ async function buildInvoiceJournal(
           description: l.description, isTaxable: c.isTaxable, taxRate: c.taxRate, taxCodeId: l.taxCode?.id ?? null, tagId: l.tagId,
           serviceDate: l.serviceDate, unitPriceSource: 'billable_cost', billableSourceLineId: l.bill.sourceLineId,
           customValues: l.customValues,
+          projectId: l.projectId,
         };
         const costLine = {
           accountId: l.accountId, ...side(f.costAmount, 'credit'), ...common,
@@ -357,6 +361,7 @@ async function buildInvoiceJournal(
         tagId: l.tagId,
         serviceDate: l.serviceDate,
         customValues: l.customValues,
+        projectId: l.projectId,
         // Group items (U-339): the group on every line of it; the header's quantity and print snapshot.
         ...(l.group ? { group: l.group } : {}),
         ...(l.group?.role === 'header' ? { groupQuantity: c.groupQuantity ?? '1', ...(l.printMembers !== undefined ? { printMembers: l.printMembers } : {}) } : {}),
@@ -718,13 +723,15 @@ async function historicalInvoiceEdit(
   const lineEdit = await historicalEdit.formLines(tx, tenantId, existing.id, 'invoice', input.lines.map((l) => ({
     accountId: l.accountId, itemId: l.itemId, quantity: l.quantity, unitPrice: l.unitPrice, description: l.description,
     tagId: l.tagId, taxCodeId: l.taxCodeId, isTaxable: l.isTaxable, serviceDate: l.serviceDate, unitId: l.unitId, taxRate: l.taxRate,
-    customValues: l.customValues,
+    customValues: l.customValues, projectId: l.projectId,
     extras: { discountPercent: l.discountPercent, billableSourceLineId: l.billableSourceLineId, markupPercent: l.markupPercent },
   })));
   const changes = [
     ...historicalEdit.headerChanges([
       ['txnDate', input.txnDate, existing.txnDate],
       ['contactId', input.contactId, existing.contactId],
+      // projects-v1: an imported invoice's project is locked like its amounts (Q-P47p); left out is unchanged.
+      ['projectId', input.projectId, existing.projectId ?? null, 'exact'],
       ['dueDate', input.dueDate, existing.dueDate],
       ['paymentTerms', input.paymentTerms, existing.paymentTerms],
       ['termsDays', input.termsDays, existing.termsDays, 'dec'],
@@ -877,6 +884,8 @@ export async function updateInvoiceWithWarnings(
       balanceDue: balanceDue.toFixed(4),
       salesTaxId: tax.salesTaxId, salesTaxRates: tax.unit?.members ?? null,
       customValuesComplete: input.customValuesComplete,
+      projectsComplete: input.projectsComplete,
+      projectId: input.projectId, // projects-v1: undefined keeps the stored project (ledger keep rule)
       groupLinesComplete: input.groupLinesComplete,
       lines: journal,
     }, userId, companyId, tx);
@@ -1145,6 +1154,8 @@ export async function duplicateInvoiceWithWarnings(tenantId: string, invoiceId: 
     unitPriceSource: line.unitPriceSource === 'billable_cost' ? 'input' : line.unitPriceSource ?? null,
     // Group items (U-339): key, role and the header's quantity and print snapshot survive the copy.
     ...groupFieldsOf(line),
+    // projects-v1 (RS3): the line's custom values come along; the header project is stamped on every line.
+    customValues: (line as { customValues?: Record<string, string | boolean> | null }).customValues ?? null,
   }));
 
   const invoice = await ledger.postTransaction(tenantId, {
@@ -1161,8 +1172,10 @@ export async function duplicateInvoiceWithWarnings(tenantId: string, invoiceId: 
     invoiceStatus: 'draft',
     // The copy keeps the original's sales tax (U-147): rows by its items.
     salesTaxId: original.salesTaxId ?? null,
+    // projects-v1 (RS3): the copy keeps the project; an inactive one posts with a warning (Q-P47af).
+    projectId: original.projectId ?? null,
     lines,
-  }, userId, companyId);
+  }, userId, companyId, undefined, { copy: true });
   // The copy prints with the original's layout (U-130), unless it is archived.
   const copyLayoutId = await invoiceTemplates.clientDefaultLayoutId(db, tenantId, { defaultInvoiceLayoutId: original.layoutId }, invoice.companyId);
   if (copyLayoutId) {
