@@ -25,7 +25,8 @@ export type RbSource = (typeof RB_SOURCES)[number];
 /** Sources shown greyed out in v1, with the reason (not accepted by the schema). */
 export const RB_UNAVAILABLE_SOURCES = [
   { key: 'inventory', reason: 'Inventory movements are not available in the Report Builder yet.' },
-  { key: 'project', reason: 'Projects are not available yet.' },
+  // project-reports-v1: projects are a group-by and filter of the line sources, not a source of their own.
+  { key: 'project', reason: 'Group or filter another source by project.' },
 ] as const;
 
 export const RB_MEASURES = [
@@ -45,6 +46,8 @@ export const RB_GROUP_KEYS = [
   'cleared', 'due_status', 'aging_bucket',
   // custom-fields-v1: a custom field's value (customFieldId names the field).
   'custom_field',
+  // project-reports-v1 (U-341): the line's project ("No project" for none), on both bases.
+  'project',
 ] as const;
 export type RbGroupKey = (typeof RB_GROUP_KEYS)[number];
 
@@ -52,6 +55,8 @@ export const RB_FILTER_FIELDS = [
   'account', 'account_type', 'contact', 'item', 'tag', 'txn_type', 'cleared', 'due_status', 'aging_bucket', 'amount',
   // custom-fields-v1: `in` / `not_in` take `values` (the stored text: numbers as entered, yes/no as true / false); `is_none`: no value.
   'custom_field',
+  // project-reports-v1 (U-341): `in` / `not_in` take project `ids`; `is_none`: no project.
+  'project',
 ] as const;
 export type RbFilterField = (typeof RB_FILTER_FIELDS)[number];
 
@@ -59,11 +64,11 @@ export const RB_FILTER_OPS = ['in', 'not_in', 'is_none', 'gte', 'lte'] as const;
 export type RbFilterOp = (typeof RB_FILTER_OPS)[number];
 
 /** Filter fields whose `in` / `not_in` take entity ids (`ids`), and the table they name. */
-export const RB_ID_FILTER_FIELDS = { account: 'accounts', contact: 'contacts', item: 'items', tag: 'tags' } as const;
+export const RB_ID_FILTER_FIELDS = { account: 'accounts', contact: 'contacts', item: 'items', tag: 'tags', project: 'projects' } as const;
 /** Filter fields whose `in` / `not_in` take enumeration values (`values`). */
 export const RB_VALUE_FILTER_FIELDS = ['account_type', 'txn_type', 'cleared', 'due_status', 'aging_bucket'] as const;
 /** Filter fields that may be empty on a line (`is_none`: no contact, no item, untagged). */
-export const RB_NULLABLE_FILTER_FIELDS = ['contact', 'item', 'tag', 'custom_field'] as const;
+export const RB_NULLABLE_FILTER_FIELDS = ['contact', 'item', 'tag', 'custom_field', 'project'] as const;
 /** The one scalar filter: `gte` / `lte` with `value` a decimal string. */
 export const RB_SCALAR_FILTER_FIELDS = ['amount'] as const;
 
@@ -131,8 +136,9 @@ export interface RbSourceInfo {
 
 const LINE_FIELDS = ['date', 'txn_type', 'number', 'contact', 'memo', 'description', 'account', 'item', 'tag', 'debit', 'credit', 'amount', 'service_date'] as const;
 // custom_field (custom-fields-v1): a line field (accrual only: NOT_ON_CASH), or a customer, vendor or item field of the line's name or item.
-const LINE_GROUPS = ['account', 'account_type', 'contact', 'item', 'txn_type', 'tag', 'month', 'quarter', 'year', 'custom_field'] as const;
-const LINE_FILTERS = ['account', 'account_type', 'contact', 'item', 'tag', 'txn_type', 'amount', 'custom_field'] as const;
+// project (project-reports-v1): the line's project on both bases (cash: the source line's project).
+const LINE_GROUPS = ['account', 'account_type', 'contact', 'item', 'txn_type', 'tag', 'month', 'quarter', 'year', 'custom_field', 'project'] as const;
+const LINE_FILTERS = ['account', 'account_type', 'contact', 'item', 'tag', 'txn_type', 'amount', 'custom_field', 'project'] as const;
 const OPEN_FIELDS = ['date', 'txn_type', 'number', 'contact', 'memo', 'due_date', 'days_past_due', 'aging_bucket', 'open_balance', 'original_amount'] as const;
 // On open items a tag is a document filter only ("the document has a line with the tag"); group by tag is not offered (Q-A07c).
 const OPEN_FILTERS = ['contact', 'tag', 'txn_type', 'due_status', 'aging_bucket'] as const;

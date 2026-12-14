@@ -2802,4 +2802,14 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * no-project costs; projectId=none only no-project costs. The dimension edit takes projectId and lines[].projectId.
    */
   'projects-v1',
+  /**
+   * ClientLedger P47c (U-341, no migration). GET /reports/project-profitability?start_date&end_date&basis: income, COGS,
+   * gross profit, expenses and net per project plus "No project", from the same lines as the Profit and Loss on either basis
+   * (the cash-basis ledger now carries each source line's project: payment shares of invoice and bill lines, held and costing
+   * lines keep theirs; balance-sheet offsets have none), so totals equal the P&L; payment discounts, write-offs and bad debt
+   * are under "No project" (footnote, Q-P47ad). GET /reports/unbilled-costs?as_of_date: billable costs dated on or before
+   * the date that no posted invoice dated on or before it bills, by customer then project (Q-P47ac; invoices right). Both in
+   * the report-pack catalog. Report Builder: group by and filter on `project` (ids; is_none = "No project"), both bases.
+   */
+  'project-reports-v1',
 ];

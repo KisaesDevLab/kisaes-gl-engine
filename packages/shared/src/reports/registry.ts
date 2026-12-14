@@ -152,6 +152,26 @@ export const REPORT_CATALOG: ReportDef[] = [
     orientation: 'portrait',
     options: { tagFilter: true },
   },
+  // project-reports-v1 (U-341): Project Profitability on the pack's basis;
+  // Unbilled Costs as of the pack's end date.
+  {
+    id: 'project-profitability',
+    label: 'Project Profitability',
+    group: 'Projects',
+    endpoint: 'project-profitability',
+    temporal: 'date-range',
+    orientation: 'landscape',
+    options: { basis: true },
+  },
+  {
+    id: 'unbilled-costs',
+    label: 'Unbilled Costs',
+    group: 'Projects',
+    endpoint: 'unbilled-costs',
+    temporal: 'as-of',
+    orientation: 'landscape',
+    options: {},
+  },
   {
     id: 'transaction-list',
     label: 'Transaction List',

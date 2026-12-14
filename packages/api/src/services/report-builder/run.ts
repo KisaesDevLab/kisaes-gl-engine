@@ -283,20 +283,21 @@ function sectionsOf(nodes: RbNode[]): RbSectionNode[] {
 // ── Line sources: SQL ──────────────────────────────────────────────
 
 interface LineCols {
-  date: string; d: string; c: string; contact: string; docContact: string; item: string; tag: string; lineId: string; vkey: string;
+  date: string; d: string; c: string; contact: string; docContact: string; item: string; tag: string; project: string; lineId: string; vkey: string;
   rawType: string; txnType: string; memo: string; desc: string; qty: string; price: string; svc: string; number: SQL; created: string;
   txnId: string; due: string;
 }
 
 const ACCRUAL: LineCols = {
   date: 't.txn_date', d: 'jl.debit', c: 'jl.credit', contact: 'COALESCE(jl.contact_id, t.contact_id)', docContact: 't.contact_id',
-  item: 'jl.item_id', tag: 'jl.tag_id', lineId: 'jl.id', vkey: 'jl.id::text', rawType: 't.txn_type',
+  item: 'jl.item_id', tag: 'jl.tag_id', project: 'jl.project_id', lineId: 'jl.id', vkey: 'jl.id::text', rawType: 't.txn_type',
   txnType: "CASE WHEN t.txn_type = 'expense' AND t.is_check THEN 'check' ELSE t.txn_type END", memo: 't.memo', desc: 'jl.description',
   qty: 'jl.quantity', price: 'jl.unit_price', svc: 'jl.service_date', number: docNumberSql('t'), created: 't.created_at', txnId: 't.id', due: 't.due_date',
 };
 const CASH: LineCols = {
   date: 'cb.txn_date', d: 'cb.debit', c: 'cb.credit', contact: 'COALESCE(cb.line_contact_id, cb.txn_contact_id)', docContact: 'cb.txn_contact_id',
-  item: 'cb.item_id', tag: 'cb.tag_id', lineId: 'cb.line_id', vkey: 'cb.vkey', rawType: 'cb.txn_type',
+  // project-reports-v1: the cash ledger carries each source line's project.
+  item: 'cb.item_id', tag: 'cb.tag_id', project: 'cb.project_id', lineId: 'cb.line_id', vkey: 'cb.vkey', rawType: 'cb.txn_type',
   txnType: "CASE WHEN cb.txn_type = 'expense' AND t.is_check THEN 'check' ELSE cb.txn_type END", memo: 'cb.memo', desc: 'cb.description',
   qty: 'NULL::numeric', price: 'NULL::numeric', svc: 'NULL::date', number: sql.raw('cb.txn_number'), created: 't.created_at', txnId: 'cb.transaction_id', due: 't.due_date',
 };
@@ -377,6 +378,7 @@ function filterCol(ctx: Ctx, s: RbSectionNode, f: RbFilter, k: LineCols, cash = 
     case 'contact': return raw(s.source === 'tax' ? k.docContact : k.contact);
     case 'item': return raw(k.item);
     case 'tag': return raw(k.tag);
+    case 'project': return raw(k.project);
     case 'txn_type': return raw(k.txnType);
     case 'cleared': return clearedExpr(ctx.v.tenantId, k.lineId);
     default: return sql`NULL`;
@@ -417,6 +419,7 @@ function keyExpr(ctx: Ctx, s: RbSectionNode, level: number, k: LineCols, cash: b
     case 'account_type': return sql`a.account_type::text`;
     case 'contact': return sql`(${raw(s.source === 'tax' ? k.docContact : k.contact)})::text`;
     case 'item': return sql`(${raw(k.item)})::text`;
+    case 'project': return sql`(${raw(k.project)})::text`;
     case 'txn_type': return raw(k.txnType);
     case 'tag': return sql`(${tagInGroupKey(ctx.v.tenantId, g.tagGroupId!, k.tag)})::text`;
     case 'month': return sql`to_char(date_trunc('month', ${date}), 'YYYY-MM-DD')`;
@@ -779,7 +782,7 @@ const linePairs = (pairs: Array<Dec | null>) => pairs.map((x) => (x === null || 
 
 // ── Names ──────────────────────────────────────────────────────────
 
-async function namesFor(ctx: Ctx, kind: 'account' | 'contact' | 'item' | 'tag', ids: string[]): Promise<Map<string, { name: string; sort: string }>> {
+async function namesFor(ctx: Ctx, kind: 'account' | 'contact' | 'item' | 'tag' | 'project', ids: string[]): Promise<Map<string, { name: string; sort: string }>> {
   const m = new Map<string, { name: string; sort: string }>();
   // A hidden account (U-33) never gets a name.
   const real = ids.filter((x) => /^[0-9a-f-]{36}$/i.test(x) && !(kind === 'account' && ctx.hidden.includes(x.toLowerCase())));
@@ -791,21 +794,25 @@ async function namesFor(ctx: Ctx, kind: 'account' | 'contact' | 'item' | 'tag', 
       ? sql`SELECT id::text AS id, display_name AS name, '' AS n FROM contacts WHERE tenant_id = ${t} AND id IN (${uuids(real)})`
       : kind === 'item'
         ? sql`SELECT id::text AS id, name, '' AS n FROM items WHERE tenant_id = ${t} AND id IN (${uuids(real)})`
-        : sql`SELECT id::text AS id, name, COALESCE(tag_number, '') AS n FROM tags WHERE tenant_id = ${t} AND id IN (${uuids(real)})`;
+        : kind === 'project'
+          // project-reports-v1: "Customer: Project", sorted by customer then project.
+          ? sql`SELECT p.id::text AS id, COALESCE(c.display_name || ': ', '') || p.name AS name, '' AS n FROM projects p
+              LEFT JOIN contacts c ON c.id = p.customer_id AND c.tenant_id = p.tenant_id WHERE p.tenant_id = ${t} AND p.id IN (${uuids(real)})`
+          : sql`SELECT id::text AS id, name, COALESCE(tag_number, '') AS n FROM tags WHERE tenant_id = ${t} AND id IN (${uuids(real)})`;
   for (const r of (await ctx.exec.execute(q)).rows as Array<{ id: string; name: string; n: string }>) {
     m.set(r.id, { name: r.n && kind === 'account' ? `${r.n} ${r.name}` : r.name, sort: `${r.n}\u0000${r.name.toLowerCase()}` });
   }
   return m;
 }
 
-const NONE_CAPTION: Record<string, string> = { contact: 'No name', item: 'No item', tag: 'No tag', account: 'No account', custom_field: 'No value' };
+const NONE_CAPTION: Record<string, string> = { contact: 'No name', item: 'No item', tag: 'No tag', account: 'No account', custom_field: 'No value', project: 'No project' };
 const TYPE_LABEL = (t: string) => (t === 'check' ? 'Check' : (TXN_TYPE_LABELS as Record<string, string>)[t] ?? t);
 const TITLE = (s: string) => s.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
 
 function keyCaption(key: string, value: string | null, names: Map<string, { name: string; sort: string }>): { caption: string; sort: string } {
   if (value === null) return { caption: NONE_CAPTION[key] ?? 'None', sort: '￿' };
   switch (key) {
-    case 'account': case 'contact': case 'item': case 'tag': { const n = names.get(value); return { caption: n?.name ?? '(deleted)', sort: n?.sort ?? value }; }
+    case 'account': case 'contact': case 'item': case 'tag': case 'project': { const n = names.get(value); return { caption: n?.name ?? '(deleted)', sort: n?.sort ?? value }; }
     case 'txn_type': return { caption: TYPE_LABEL(value), sort: TYPE_LABEL(value).toLowerCase() };
     case 'month': return { caption: `${MONTHS[Number(value.slice(5, 7)) - 1]} ${value.slice(0, 4)}`, sort: value };
     case 'quarter': return { caption: `Quarter from ${fmtDay(value)}`, sort: value };
@@ -990,7 +997,7 @@ async function assemble(ctx: Ctx, req: RunRequest): Promise<{ columns: RunColumn
   };
 
   // Names for every group-by value.
-  const ids: Record<'account' | 'contact' | 'item' | 'tag', Set<string>> = { account: new Set(), contact: new Set(), item: new Set(), tag: new Set() };
+  const ids: Record<'account' | 'contact' | 'item' | 'tag' | 'project', Set<string>> = { account: new Set(), contact: new Set(), item: new Set(), tag: new Set(), project: new Set() };
   const collect = (t: Tree, s: RbSectionNode, level: number) => {
     for (const c of t.children.values()) {
       const key = s.groupBy[level]!.key;

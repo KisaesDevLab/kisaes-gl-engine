@@ -319,7 +319,9 @@ function centAllocated(src: SQL) {
       NULL::uuid AS line_id,
       -- U-119: the virtual line's key, unique within its transaction (the
       -- Report Builder's keyset): one settlement, one document line, one group.
-      a.alloc_key || ':' || a.src_line_id::text || ':' || a.grp::text AS vkey
+      a.alloc_key || ':' || a.src_line_id::text || ':' || a.grp::text AS vkey,
+      -- U-341: the source line's project, carried only (never in a partition or the plug order).
+      a.project_id
     FROM (
       SELECT s.*, s.x + CASE WHEN s.plug_rank = 1 THEN s.target - SUM(s.x) OVER (PARTITION BY s.alloc_key, s.grp) ELSE 0::numeric END AS amt
       FROM (
@@ -569,6 +571,8 @@ export function cashBasisLinesWith(
         t.contact_id AS txn_contact_id, jl.contact_id AS line_contact_id,
         jl.description, jl.item_id, jl.line_order,
         jl.debit::numeric AS debit, jl.credit::numeric AS credit, jl.id AS line_id,
+        -- U-341 (project-reports-v1): the line's own project.
+        jl.project_id,
         cmr.id AS refund_memo_id, vcr.id AS refund_credit_id, arp.applied AS ar_applied, bp.applied AS ap_applied,
         -- Q-SPF3: how much of this (payment or bounce) line is write-off
         -- (or its bad-debt tax) and leaves the cash ledger.
@@ -648,7 +652,10 @@ export function cashBasisLinesWith(
         -- and virtual lines below), for the cleared lens and drill ids.
         r.line_id,
         -- U-119: every branch carries vkey, unique within its transaction.
-        r.line_id::text AS vkey
+        r.line_id::text AS vkey,
+        -- U-341 (project-reports-v1): every branch carries project_id last, taken
+        -- from the source line; balance-sheet offsets (3e held, 2b) carry NULL.
+        r.project_id
       FROM cb_r2 r CROSS JOIN cb_ur ur
 
       UNION ALL
@@ -659,7 +666,7 @@ export function cashBasisLinesWith(
         t.id, t.txn_date, t.txn_type, ${docNumberSql('t')} AS txn_number, t.memo,
         t.contact_id, h.ctl_contact,
         NULL::text, NULL::uuid, 0,
-        GREATEST(-h.net, 0), GREATEST(h.net, 0), NULL::uuid, 'held:' || h.ctl_acc::text
+        GREATEST(-h.net, 0), GREATEST(h.net, 0), NULL::uuid, 'held:' || h.ctl_acc::text, NULL::uuid
       FROM (SELECT transaction_id, ctl_acc, ctl_contact, SUM(net) AS net FROM cb_held GROUP BY transaction_id, ctl_acc, ctl_contact) h
       JOIN transactions t ON t.id = h.transaction_id AND t.tenant_id = ${tenantId}
       WHERE t.status = 'posted' AND t.basis <> 'accrual'
@@ -682,7 +689,7 @@ export function cashBasisLinesWith(
         COALESCE(ml.line_role IN (${CASH_DERIVED_ROLES}), false) AS grp,
         COALESCE(ma.system_tag = 'sales_tax_payable', false) AS is_tax,
         ml.debit::numeric - ml.credit::numeric AS net, ml.debit::numeric >= ml.credit::numeric AS side_debit,
-        run.p_k, run.p_prev, m.total::numeric AS doc_total
+        run.p_k, run.p_prev, m.total::numeric AS doc_total, ml.project_id
       FROM transactions pay
       JOIN cb_mr_run run ON run.refund_id = pay.id
       JOIN transactions m ON m.id = pay.source_payment_id AND m.tenant_id = ${tenantId}
@@ -714,7 +721,7 @@ export function cashBasisLinesWith(
         COALESCE(vl.line_role IN (${CASH_DERIVED_ROLES}), false) AS grp,
         COALESCE(va.system_tag = 'sales_tax_payable', false) AS is_tax,
         vl.debit::numeric - vl.credit::numeric AS net, vl.debit::numeric >= vl.credit::numeric AS side_debit,
-        run.p_k, run.p_prev, vc.total::numeric AS doc_total
+        run.p_k, run.p_prev, vc.total::numeric AS doc_total, vl.project_id
       FROM cb_vr_set u
       JOIN cb_vr_run run ON run.use_id = u.use_id
       JOIN transactions dep ON dep.id = u.txn_id AND dep.tenant_id = ${tenantId} AND dep.status = 'posted'
@@ -736,7 +743,7 @@ export function cashBasisLinesWith(
         pay.id, app.rec_date, pay.txn_type, ${docNumberSql('pay')} AS txn_number, pay.memo,
         pay.contact_id, pay.contact_id,
         NULL::text, NULL::uuid, 0,
-        app.amount, 0::numeric, NULL::uuid, '2b:' || app.app_id::text
+        app.amount, 0::numeric, NULL::uuid, '2b:' || app.app_id::text, NULL::uuid
       FROM ar_apps app
       JOIN transactions pay ON pay.id = app.payment_id AND pay.tenant_id = ${tenantId}
         AND pay.status = 'posted' AND ${dateCondApp} AND ${companyPay} AND ${adjustingCond(adjusting, 'pay.is_adjusting')}
@@ -768,7 +775,8 @@ export function cashBasisLinesWith(
         COALESCE(ia.system_tag = 'sales_tax_payable', false) AS is_tax,
         il.debit::numeric - il.credit::numeric AS net, il.debit::numeric >= il.credit::numeric AS side_debit,
         app.cash_k AS p_k, app.cash_prev AS p_prev,
-        CASE WHEN inv.txn_type = 'journal_entry' THEN jb.ar ELSE inv.total::numeric END AS doc_total
+        CASE WHEN inv.txn_type = 'journal_entry' THEN jb.ar ELSE inv.total::numeric END AS doc_total,
+        il.project_id
       FROM cb_ar_run app
       JOIN transactions pay ON pay.id = app.payment_id AND pay.tenant_id = ${tenantId}
         AND pay.status = 'posted' AND ${dateCondApp} AND ${companyPay} AND ${adjustingCond(adjusting, 'pay.is_adjusting')}
@@ -794,7 +802,7 @@ export function cashBasisLinesWith(
         t.id AS transaction_id, t.txn_date, t.txn_type, ${docNumberSql('t')} AS txn_number, t.memo,
         t.contact_id AS txn_contact_id, zl.contact_id AS line_contact_id,
         zl.description, zl.item_id, zl.line_order,
-        zl.debit::numeric AS debit, zl.credit::numeric AS credit, zl.id AS line_id, zl.id::text AS vkey
+        zl.debit::numeric AS debit, zl.credit::numeric AS credit, zl.id AS line_id, zl.id::text AS vkey, zl.project_id
       FROM transactions t
       JOIN journal_lines zl ON zl.transaction_id = t.id AND zl.tenant_id = ${tenantId}
         AND zl.is_void_reversal = false AND zl.line_role IN (${CASH_DERIVED_ROLES})
@@ -821,7 +829,8 @@ export function cashBasisLinesWith(
         COALESCE(bl.line_role IN (${CASH_DERIVED_ROLES}), false) AS grp,
         COALESCE(ba.system_tag = 'sales_tax_payable', false) AS is_tax,
         bl.debit::numeric - bl.credit::numeric AS net, bl.debit::numeric >= bl.credit::numeric AS side_debit,
-        run.p_k, run.p_prev, CASE WHEN bill.txn_type = 'journal_entry' THEN jb.ap ELSE bill.total::numeric END AS doc_total
+        run.p_k, run.p_prev, CASE WHEN bill.txn_type = 'journal_entry' THEN jb.ap ELSE bill.total::numeric END AS doc_total,
+        bl.project_id
       FROM cb_ap_set app
       JOIN cb_ap_run run ON run.app_id = app.id
       JOIN transactions pay ON pay.id = app.payment_id AND pay.tenant_id = ${tenantId}
@@ -1251,6 +1260,169 @@ export async function buildProfitAndLoss(
           };
         })()
       : {}),
+  };
+}
+
+// ─── PROJECT PROFITABILITY (U-341, project-reports-v1) ───────────
+
+/** The footnote every Project Profitability response carries (Q-P47ad, Q-P47al). */
+export const PROJECT_PROFITABILITY_FOOTNOTE =
+  'Payment discounts, write-offs and bad debt are under "No project": they are entered on the payment, not on the '
+  + 'project\'s invoice. A credit memo of one project applied to an invoice of another stays with its own project on '
+  + 'accrual basis; on cash basis the invoice\'s project shows the cash received for it.';
+
+export interface ProjectProfitabilityRow {
+  /** null: the "No project" row. */
+  projectId: string | null;
+  projectName: string | null;
+  customerId: string | null;
+  customerName: string | null;
+  status: string | null;
+  /** Revenue plus other revenue. */
+  incomeExact: string;
+  cogsExact: string;
+  /** Income less cost of goods sold. */
+  grossProfitExact: string;
+  /** Expenses plus other expenses. */
+  expensesExact: string;
+  /** Gross profit less expenses; the rows' nets add up to the P&L's net income. */
+  netExact: string;
+}
+
+export interface ProjectProfitabilityResult {
+  title: string;
+  startDate: string;
+  endDate: string;
+  basis: Basis;
+  /** Projects with any line in the range, by customer then project name. */
+  projects: ProjectProfitabilityRow[];
+  noProject: ProjectProfitabilityRow;
+  /** Every row added up: equal to the Profit and Loss of the same range and basis. */
+  totals: Omit<ProjectProfitabilityRow, 'projectId' | 'projectName' | 'customerId' | 'customerName' | 'status'>;
+  footnote: string;
+  hiddenNotice?: true;
+}
+
+/**
+ * Project Profitability (U-341): income, cost of goods sold, expenses and net
+ * per project, plus "No project", over exactly the lines the Profit and Loss
+ * reads on the same basis (accrual: the posted journal; cash: the cash-basis
+ * virtual ledger, whose lines carry their source line's project). Hidden
+ * accounts (U-33) are left out as the P&L leaves them out, so the rows add up
+ * to the P&L's net income on both bases. Payment discounts, write-offs and bad
+ * debt post on the payment, which has no project, so they are under "No
+ * project" (Q-P47ad, the footnote).
+ */
+export async function buildProjectProfitability(
+  tenantId: string,
+  startDate: string,
+  endDate: string,
+  basis: Basis = 'accrual',
+  companyId: string | null = null,
+): Promise<ProjectProfitabilityResult> {
+  const companyCond = companyId ? sql`company_id = ${companyId}` : sql`TRUE`;
+  const hidden = await hiddenAccountIds();
+  const visible = andVisible(hidden, sql`a.id`);
+  const plTypes = sql`a.account_type IN ('revenue', 'cogs', 'expense', 'other_revenue', 'other_expense')`;
+
+  const rows = basis === 'cash'
+    ? await executeCashBasis(sql`
+        WITH ${cashBasisLinesWith(tenantId, startDate, endDate, companyId)}
+        SELECT jl.project_id::text AS project_id, a.account_type,
+          COALESCE(SUM(jl.debit), 0) AS total_debit, COALESCE(SUM(jl.credit), 0) AS total_credit
+        FROM accounts a
+        JOIN cb_lines jl ON jl.account_id = a.id
+        WHERE a.tenant_id = ${tenantId} AND ${plTypes}${visible}
+        GROUP BY jl.project_id, a.account_type
+      `)
+    : await db.execute(sql`
+        SELECT jl.project_id::text AS project_id, a.account_type,
+          COALESCE(SUM(jl.debit), 0) AS total_debit, COALESCE(SUM(jl.credit), 0) AS total_credit
+        FROM accounts a
+        JOIN journal_lines jl ON jl.account_id = a.id AND jl.tenant_id = ${tenantId}
+          AND jl.transaction_id IN (
+            SELECT id FROM transactions WHERE tenant_id = ${tenantId} AND status = 'posted'
+            AND basis <> 'cash'
+            AND txn_date >= ${startDate} AND txn_date <= ${endDate}
+            AND ${companyCond}
+          )
+        WHERE a.tenant_id = ${tenantId} AND ${plTypes}${visible}
+        GROUP BY jl.project_id, a.account_type
+      `);
+
+  type D = InstanceType<typeof Decimal>;
+  type Acc = { income: D; cogs: D; expenses: D };
+  const zero = (): Acc => ({ income: new Decimal(0), cogs: new Decimal(0), expenses: new Decimal(0) });
+  const byProject = new Map<string | null, Acc>();
+  for (const r of rows.rows as Array<{ project_id: string | null; account_type: string; total_debit: string; total_credit: string }>) {
+    const key = r.project_id ?? null;
+    const acc = byProject.get(key) ?? zero();
+    const cr = new Decimal(r.total_credit || 0).minus(r.total_debit || 0);
+    const dr = cr.negated();
+    switch (r.account_type) {
+      case 'revenue': case 'other_revenue': acc.income = acc.income.plus(cr); break;
+      case 'cogs': acc.cogs = acc.cogs.plus(dr); break;
+      default: acc.expenses = acc.expenses.plus(dr); break;
+    }
+    byProject.set(key, acc);
+  }
+
+  const ids = [...byProject.keys()].filter((k): k is string => k !== null);
+  const info = new Map<string, { name: string; customerId: string; customerName: string | null; status: string }>();
+  if (ids.length > 0) {
+    const r = await db.execute(sql`
+      SELECT p.id::text AS id, p.name, p.customer_id::text AS customer_id, c.display_name AS customer_name, p.status
+      FROM projects p LEFT JOIN contacts c ON c.id = p.customer_id AND c.tenant_id = p.tenant_id
+      WHERE p.tenant_id = ${tenantId} AND p.id IN (${sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)})`);
+    for (const p of r.rows as Array<{ id: string; name: string; customer_id: string; customer_name: string | null; status: string }>) {
+      info.set(p.id, { name: p.name, customerId: p.customer_id, customerName: p.customer_name, status: p.status });
+    }
+  }
+
+  const figures = (a: Acc) => {
+    const gross = a.income.minus(a.cogs);
+    return {
+      incomeExact: exactStr(a.income),
+      cogsExact: exactStr(a.cogs),
+      grossProfitExact: exactStr(gross),
+      expensesExact: exactStr(a.expenses),
+      netExact: exactStr(gross.minus(a.expenses)),
+    };
+  };
+  const isZero = (a: Acc) => a.income.isZero() && a.cogs.isZero() && a.expenses.isZero();
+
+  const projects: ProjectProfitabilityRow[] = [];
+  for (const id of ids) {
+    const a = byProject.get(id)!;
+    if (isZero(a)) continue;
+    const p = info.get(id);
+    projects.push({
+      projectId: id, projectName: p?.name ?? null, customerId: p?.customerId ?? null,
+      customerName: p?.customerName ?? null, status: p?.status ?? null, ...figures(a),
+    });
+  }
+  const lc = (s: string | null) => (s ?? '').toLowerCase();
+  projects.sort((x, y) => lc(x.customerName).localeCompare(lc(y.customerName))
+    || lc(x.projectName).localeCompare(lc(y.projectName)) || x.projectId!.localeCompare(y.projectId!));
+
+  const total = zero();
+  for (const a of byProject.values()) {
+    total.income = total.income.plus(a.income);
+    total.cogs = total.cogs.plus(a.cogs);
+    total.expenses = total.expenses.plus(a.expenses);
+  }
+
+  return {
+    title: 'Project Profitability' + basisTitleSuffix(basis),
+    startDate, endDate, basis,
+    projects,
+    noProject: {
+      projectId: null, projectName: null, customerId: null, customerName: null, status: null,
+      ...figures(byProject.get(null) ?? zero()),
+    },
+    totals: figures(total),
+    footnote: PROJECT_PROFITABILITY_FOOTNOTE,
+    ...(hidden.length > 0 ? { hiddenNotice: true as const } : {}),
   };
 }
 

@@ -79539,7 +79539,8 @@
                                               "due_status",
                                               "aging_bucket",
                                               "amount",
-                                              "custom_field"
+                                              "custom_field",
+                                              "project"
                                             ],
                                             "type": "string"
                                           },
@@ -79606,7 +79607,8 @@
                                               "cleared",
                                               "due_status",
                                               "aging_bucket",
-                                              "custom_field"
+                                              "custom_field",
+                                              "project"
                                             ],
                                             "type": "string"
                                           },
@@ -80511,7 +80513,8 @@
                                               "due_status",
                                               "aging_bucket",
                                               "amount",
-                                              "custom_field"
+                                              "custom_field",
+                                              "project"
                                             ],
                                             "type": "string"
                                           },
@@ -80578,7 +80581,8 @@
                                               "cleared",
                                               "due_status",
                                               "aging_bucket",
-                                              "custom_field"
+                                              "custom_field",
+                                              "project"
                                             ],
                                             "type": "string"
                                           },
@@ -85513,6 +85517,316 @@
         "x-mcp-step": "none"
       }
     },
+    "/api/v1/reports/project-profitability": {
+      "get": {
+        "description": "Income, cost of goods sold, gross profit, expenses and net per project for start_date..end_date (default: this year to today) on basis accrual (default) or cash, plus a \"No project\" row. Built from exactly the lines the Profit and Loss reads on the same basis (cash: the cash-basis ledger, where each payment's share of an invoice or bill line keeps that line's project, and held and costing lines keep their own), so totals equal the P&L: totals.incomeExact = totalRevenue + totalOtherRevenue, totals.expensesExact = totalExpenses + totalOtherExpenses, totals.netExact = netIncome. Hidden accounts (U-33) are left out as on the P&L (hiddenNotice). Payment discounts, write-offs and bad debt post on the payment, which has no project, so they are under \"No project\"; footnote says so (also printed under the CSV and PDF). projects[]: projects with any amount in the range, by customer then name. Needs reports and financial_reports read. scope=consolidated: every company.",
+        "operationId": "get_api_v1_reports_project_profitability",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "start_date",
+            "required": false,
+            "schema": {
+              "description": "YYYY-MM-DD",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "end_date",
+            "required": false,
+            "schema": {
+              "description": "YYYY-MM-DD",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "basis",
+            "required": false,
+            "schema": {
+              "enum": [
+                "accrual",
+                "cash"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "description": "json (default), csv or pdf",
+              "enum": [
+                "json",
+                "csv",
+                "pdf"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "basis": {
+                      "enum": [
+                        "accrual",
+                        "cash"
+                      ],
+                      "type": "string"
+                    },
+                    "endDate": {
+                      "type": "string"
+                    },
+                    "footnote": {
+                      "type": "string"
+                    },
+                    "hiddenNotice": {
+                      "const": true,
+                      "type": "boolean"
+                    },
+                    "noProject": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "cogsExact": {
+                          "description": "cost of goods sold (debit - credit)",
+                          "type": "string"
+                        },
+                        "customerId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "customerName": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "expensesExact": {
+                          "description": "expenses plus other expenses (debit - credit)",
+                          "type": "string"
+                        },
+                        "grossProfitExact": {
+                          "description": "income - cogs",
+                          "type": "string"
+                        },
+                        "incomeExact": {
+                          "description": "revenue plus other revenue (credit - debit), decimal string",
+                          "type": "string"
+                        },
+                        "netExact": {
+                          "description": "grossProfit - expenses",
+                          "type": "string"
+                        },
+                        "projectId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "projectName": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "incomeExact",
+                        "cogsExact",
+                        "grossProfitExact",
+                        "expensesExact",
+                        "netExact",
+                        "projectId",
+                        "projectName",
+                        "customerId",
+                        "customerName",
+                        "status"
+                      ],
+                      "type": "object"
+                    },
+                    "projects": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "cogsExact": {
+                            "description": "cost of goods sold (debit - credit)",
+                            "type": "string"
+                          },
+                          "customerId": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "customerName": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "expensesExact": {
+                            "description": "expenses plus other expenses (debit - credit)",
+                            "type": "string"
+                          },
+                          "grossProfitExact": {
+                            "description": "income - cogs",
+                            "type": "string"
+                          },
+                          "incomeExact": {
+                            "description": "revenue plus other revenue (credit - debit), decimal string",
+                            "type": "string"
+                          },
+                          "netExact": {
+                            "description": "grossProfit - expenses",
+                            "type": "string"
+                          },
+                          "projectId": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "projectName": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "status": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "incomeExact",
+                          "cogsExact",
+                          "grossProfitExact",
+                          "expensesExact",
+                          "netExact",
+                          "projectId",
+                          "projectName",
+                          "customerId",
+                          "customerName",
+                          "status"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "startDate": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "totals": {
+                      "additionalProperties": true,
+                      "properties": {
+                        "cogsExact": {
+                          "description": "cost of goods sold (debit - credit)",
+                          "type": "string"
+                        },
+                        "expensesExact": {
+                          "description": "expenses plus other expenses (debit - credit)",
+                          "type": "string"
+                        },
+                        "grossProfitExact": {
+                          "description": "income - cogs",
+                          "type": "string"
+                        },
+                        "incomeExact": {
+                          "description": "revenue plus other revenue (credit - debit), decimal string",
+                          "type": "string"
+                        },
+                        "netExact": {
+                          "description": "grossProfit - expenses",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "incomeExact",
+                        "cogsExact",
+                        "grossProfitExact",
+                        "expensesExact",
+                        "netExact"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "required": [
+                    "title",
+                    "startDate",
+                    "endDate",
+                    "basis",
+                    "projects",
+                    "noProject",
+                    "totals",
+                    "footnote"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Project Profitability (project-reports-v1)",
+        "tags": [
+          "reports"
+        ],
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
+      }
+    },
     "/api/v1/reports/reconciliation-detail": {
       "get": {
         "operationId": "get_api_v1_reports_reconciliation_detail",
@@ -87023,6 +87337,219 @@
           }
         ],
         "summary": "Trial Balance",
+        "tags": [
+          "reports"
+        ],
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
+      }
+    },
+    "/api/v1/reports/unbilled-costs": {
+      "get": {
+        "description": "The costs marked billable to a customer (check, expense, card charge or bill lines with isBillable) on a posted source dated on or before as_of_date (default today) that no posted invoice dated on or before as_of_date bills (Q-P47ac). It reads today's billing links, so a cost billed and later released counts as unbilled at earlier dates too. customers[] (by name, \"no customer\" last) → projects[] (\"No project\", projectId null, last) → rows[], with totalExact subtotals (2 places) and a grand totalExact. Costs on hidden accounts (U-33) are left out (hiddenNotice). Company: the request's (and company-less sources). Needs reports and invoices read, like GET /billable-costs.",
+        "operationId": "get_api_v1_reports_unbilled_costs",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "as_of_date",
+            "required": false,
+            "schema": {
+              "description": "YYYY-MM-DD",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "description": "json (default), csv or pdf",
+              "enum": [
+                "json",
+                "csv",
+                "pdf"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "asOfDate": {
+                      "type": "string"
+                    },
+                    "customers": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "customerId": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "customerName": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "projects": {
+                            "items": {
+                              "additionalProperties": true,
+                              "properties": {
+                                "projectId": {
+                                  "anyOf": [
+                                    {
+                                      "format": "uuid",
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "projectName": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "rows": {
+                                  "items": {
+                                    "additionalProperties": true,
+                                    "properties": {
+                                      "costAmountExact": {
+                                        "description": "round2(debit - credit), half away from zero",
+                                        "type": "string"
+                                      },
+                                      "description": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "expenseAccountId": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "sourceDate": {
+                                        "type": "string"
+                                      },
+                                      "sourceLineId": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "sourceNumber": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "sourceTransactionId": {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      "sourceTxnType": {
+                                        "type": "string"
+                                      },
+                                      "vendorName": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "sourceLineId",
+                                      "sourceTransactionId",
+                                      "sourceTxnType",
+                                      "sourceNumber",
+                                      "sourceDate",
+                                      "vendorName",
+                                      "description",
+                                      "expenseAccountId",
+                                      "costAmountExact"
+                                    ],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "totalExact": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "projectId",
+                                "projectName",
+                                "totalExact",
+                                "rows"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          "totalExact": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "customerId",
+                          "customerName",
+                          "totalExact",
+                          "projects"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "hiddenNotice": {
+                      "const": true,
+                      "type": "boolean"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "totalExact": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "title",
+                    "asOfDate",
+                    "totalExact",
+                    "customers"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Unbilled Costs as of a date (project-reports-v1)",
         "tags": [
           "reports"
         ],
