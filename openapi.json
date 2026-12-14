@@ -77826,8 +77826,6 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
-        "x-mcp": "create",
-        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -77971,8 +77969,6 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
-        "x-mcp": "edit",
-        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)",
         "x-stamp": "expectedUpdatedAt"
       }
@@ -78188,8 +78184,6 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
-        "x-mcp": "create",
-        "x-mcp-step": "ledger",
         "x-stale": "create"
       }
     },
@@ -78385,8 +78379,6 @@
         ],
         "x-idempotency": true,
         "x-lan": "workstation",
-        "x-mcp": "edit",
-        "x-mcp-step": "ledger",
         "x-stale": "stale(updatedAt)",
         "x-stamp": "expectedUpdatedAt"
       }
