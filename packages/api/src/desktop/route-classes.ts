@@ -605,11 +605,9 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   ['POST /api/v1/unit-sets', CR, 'ledger'], ['PUT /api/v1/unit-sets/{id}', ED, 'ledger'],
   // Custom field definitions: read only (adding or changing them is company setup); values ride on contacts, items and lines.
   ['GET /api/v1/custom-fields', RD, 'none'], ['GET /api/v1/custom-fields/{id}', RD, 'none'],
-  // Projects (projects-v1, contacts right).
+  // Projects (projects-v1, contacts right): read only.
   ['GET /api/v1/projects', RD, 'none'], ['GET /api/v1/projects/{id}', RD, 'none'],
-  ['POST /api/v1/projects', CR, 'ledger'], ['PUT /api/v1/projects/{id}', ED, 'ledger'],
   ['GET /api/v1/project-types', RD, 'none'], ['GET /api/v1/project-types/{id}', RD, 'none'],
-  ['POST /api/v1/project-types', CR, 'ledger'], ['PUT /api/v1/project-types/{id}', ED, 'ledger'],
   ['GET /api/v1/payment-terms', RD, 'none'],
   // Tags.
   ['GET /api/v1/tags', RD, 'none'], ['GET /api/v1/tags/{id}', RD, 'none'], ['GET /api/v1/tags/{id}/usage', RD, 'none'],
@@ -962,7 +960,9 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   'POST /api/v1/document-numbers/claim': 'a claim records no entity for the U-300 step ledger; revisit with U-300',
   'DELETE /api/v1/tags/*': 'deletes the tag (Lists: inactivate only)', 'DELETE /api/v1/price-levels/*': 'deletes the level (Lists: inactivate only)',
   'DELETE /api/v1/unit-sets/*': 'deletes the set (Lists: inactivate only)',
-  'DELETE /api/v1/projects/*': 'deletes the project (Lists: inactivate only)', 'DELETE /api/v1/project-types/*': 'deletes the type (Lists: inactivate only)',
+  // projects-v1: read only for agents in this release (like custom fields); the desktop forms set line projects.
+  'WRITE /api/v1/projects': 'projects are read only for agents', 'WRITE /api/v1/projects/*': 'projects are read only for agents',
+  'WRITE /api/v1/project-types': 'project types are read only for agents', 'WRITE /api/v1/project-types/*': 'project types are read only for agents',
   'WRITE /api/v1/custom-fields': 'custom fields are company setup', 'WRITE /api/v1/custom-fields/*': 'custom fields are company setup', 'DELETE /api/v1/daily-sales/entries/*': 'daily sales: void only',
   'DELETE /api/v1/practice/conditional-rules/*': 'bank rules: no delete in the tool matrix',
   '* /api/v1/dashboard/**': 'not an MCP tool (reports are)', 'GET /api/v1/changes': 'the whole-file change feed (desktop host)',
