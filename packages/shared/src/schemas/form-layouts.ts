@@ -9,7 +9,9 @@ import { z } from 'zod';
 // customer statement. Its design says how: the title, which header details
 // and line columns print, in what order and under what names, line and
 // customer custom fields by definition id, the logo position, the accent,
-// the font (IBM Plex Sans or Serif) and a printer nudge.
+// the font (IBM Plex Sans or Serif) and a printer nudge. U-340a
+// (form-layouts-project-v1): invoices, sales receipts and credit memos may
+// also show the header detail `project`, the document's header project.
 //
 // Options plus a preview, never free placement. Amounts and totals always
 // print: a money column can't be hidden or made narrower than its standard
@@ -45,6 +47,8 @@ export type FormColumnKey = (typeof FORM_COLUMN_KEYS)[number];
 
 export const FORM_HEADER_KEYS = [
   'number', 'date', 'dueDate', 'terms', 'poNumber', 'paymentMethod', 'reference', 'statementDate', 'previousBalance', 'amountDue',
+  // U-340a (form-layouts-project-v1): the document's header project (projects-v1).
+  'project',
 ] as const;
 export type FormHeaderKey = (typeof FORM_HEADER_KEYS)[number];
 
@@ -121,6 +125,7 @@ export function headerFitsForm(key: FormHeaderKey, form: FormLayoutType): boolea
     case 'date': return form !== 'statement';
     case 'dueDate': case 'terms': case 'poNumber': return form === 'invoice';
     case 'paymentMethod': case 'reference': return form === 'sales_receipt';
+    case 'project': return form !== 'statement';
     default: return form === 'statement';
   }
 }

@@ -2812,4 +2812,12 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * the report-pack catalog. Report Builder: group by and filter on `project` (ids; is_none = "No project"), both bases.
    */
   'project-reports-v1',
+  /**
+   * ClientLedger P47c (U-340a, no migration). Form designs (form-layouts-v2) take the header detail key `project` on
+   * invoices, sales receipts and credit memos (statements 400 FORM_DESIGN_INVALID NOT_FOR_FORM); it is never required and
+   * counts toward the 5 printed details like any other. The engine's invoice and sales receipt PDF prints it as
+   * "Project: <name>" (or its label) from the document's header projectId (projects-v1), the name alone as the customer
+   * prints; no project, no detail. Clients without this capability must not send the key (unknown keys are 400).
+   */
+  'form-layouts-project-v1',
 ];
