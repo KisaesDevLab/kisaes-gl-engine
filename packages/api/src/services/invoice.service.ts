@@ -509,6 +509,18 @@ async function prepareInvoice(
   return { company, customer, computed, journal, claims, tax };
 }
 
+/**
+ * projects-v1: the project an invoice edit keeps: the one sent, else the
+ * stored one, dropped when the customer changes. PUT and its preview.
+ */
+function editProjectId(
+  input: { projectId?: string | null; contactId?: string | null },
+  existing: { projectId?: string | null; contactId?: string | null },
+): string | null {
+  if (input.projectId !== undefined) return input.projectId;
+  return (input.contactId || null) !== (existing.contactId || null) ? null : existing.projectId ?? null;
+}
+
 /** A billable line's preview fields (U-128): its figures, and an error when another invoice holds the cost. */
 function billablePreview(
   bill: NonNullable<ResolvedInvoiceLine['bill']>,
@@ -554,6 +566,8 @@ export async function previewInvoice(
   // another invoice holds is reported on its line (error), not refused.
   const { company, customer, lines, priceLevel, computed, alreadyBilled, tax } = await computeInvoiceFigures(db, tenantId, input, scope, {
     invoiceId: existing?.id ?? null, preview: true,
+    // projects-v1: the project POST / PUT would save, so a cost of it previews as it saves (U-35a).
+    projectId: existing ? editProjectId(input, existing) : input.projectId ?? null,
   });
   const paymentTerms = input.paymentTerms ?? existing?.paymentTerms ?? undefined;
   const termsDays = input.termsDays ?? (input.paymentTerms === undefined ? existing?.termsDays ?? undefined : undefined);
@@ -846,9 +860,7 @@ export async function updateInvoiceWithWarnings(
     if (input.pricingLinesComplete !== true) await assertPricingLinesSent(tx, tenantId, invoiceId, input.lines);
     const { company, customer, computed, journal, claims, tax } = await prepareInvoice(tx, tenantId, input, scope, {
       invoiceId, lockTx: tx, alsoLockTxnIds: links.map((l) => l.sourceTransactionId),
-      // projects-v1: the project the edit keeps (left out: the stored one, dropped when the customer changes).
-      projectId: input.projectId !== undefined ? input.projectId
-        : (input.contactId || null) !== (existing.contactId || null) ? null : existing.projectId ?? null,
+      projectId: editProjectId(input, existing),
     });
     // The total can't drop below what was paid (U-128 S6).
     const paid = new Decimal(existing.amountPaid || '0');
