@@ -26,6 +26,7 @@ import { creditMemosRouter } from './credit-memos.routes.js';
 import * as ledger from '../services/ledger.service.js';
 import { reinstateTransaction } from '../services/txn-reinstate.service.js';
 import { postLegacyClone } from '../services/recurring.service.js';
+import { copyingStoredDocument } from '../services/stored-subcent.js';
 import { Harness, type Co, key } from './receivables.test-support.js';
 
 type Body = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -165,7 +166,8 @@ describe('recurring copies', () => {
     ] });
     expect(je.status, JSON.stringify(je.json)).toBe(201);
     expect((await call('PUT', `/projects/${q}`, { isActive: false })).status).toBe(200);
-    const jeCopy = await postLegacyClone(c.tenantId, { id: crypto.randomUUID(), templateTransactionId: idOf(je.json), nextOccurrence: '2026-05-04' });
+    // The recurring runner posts a legacy clone as a copy of a stored document (occurrences.service).
+    const jeCopy = await copyingStoredDocument(() => postLegacyClone(c.tenantId, { id: crypto.randomUUID(), templateTransactionId: idOf(je.json), nextOccurrence: '2026-05-04' }));
     const jeLinesAfter = await formLines((jeCopy as { id: string }).id);
     expect(jeLinesAfter.find((l) => l.accountId === c.roles['expense'])!.projectId).toBe(q);
   });
