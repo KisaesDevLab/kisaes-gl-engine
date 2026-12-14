@@ -219,7 +219,7 @@ export const builderDefinitionSchema: z.ZodType<BuilderDefinition> = z.object({
 export interface RbIssue { path: string; code: RbErrorCode; message: string }
 
 /** The entity tables a builder definition can name. */
-export type RbRefKind = 'accounts' | 'contacts' | 'items' | 'tags' | 'tagGroups' | 'customFields';
+export type RbRefKind = 'accounts' | 'contacts' | 'items' | 'tags' | 'tagGroups' | 'customFields' | 'projects';
 export type RbRefs = Array<{ kind: RbRefKind; path: string; ids: string[] }>;
 
 export interface RbWalkEntry { node: RbNode; path: string; depth: number; ancestors: string[] }
