@@ -2123,6 +2123,13 @@ export async function updateTransaction(
     const keptProjects = new Set([existing.projectId, ...storedProjectLines.map((l) => l.projectId)].filter((v): v is string => !!v));
     const exactProjects = input.projectsComplete === true || input.lines.some((l) => l.projectId !== undefined);
     const salesProjectDoc = SALES_PROJECT_TYPES.includes(input.txnType ?? existing.txnType) || !!existing.projectId;
+    // A document in a project keeps its customer when the edit sends no
+    // header name (PUT /transactions/:id sent as a journal entry, whose body
+    // has none): the project is kept with it (PB1 step 2). Only documents
+    // with a project, so no edit that existed before projects changes.
+    if (salesProjectDoc && existing.projectId && input.projectId === undefined && input.contactId === undefined) {
+      input.contactId = existing.contactId ?? undefined;
+    }
     let headerProjectId = input.projectId;
     let droppedProjects: Array<{ projectId: string; accountId: string; debit: string | null; credit: string | null }> = [];
     let dropReason = 'lines_sent_without_projects';

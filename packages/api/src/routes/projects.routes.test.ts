@@ -237,9 +237,7 @@ describe('the keep rule (PB1)', () => {
     expect(audits.map((a) => a['reason'])).toEqual(['customer_changed']);
   });
 
-  // The journal entry body has no header name, so this edit clears the invoice's customer (as it always has): the
-  // project goes with it, audited as a customer change, and the save is never refused.
-  it('PUT /transactions/:id sent as a journal entry against an invoice in a project drops it with the customer, never refuses', async () => {
+  it('PUT /transactions/:id sent as a journal entry against an invoice in a project keeps its customer and project', async () => {
     const p = await project('Windows');
     const inv = await call('POST', '/invoices', invoiceBody({ projectId: p }));
     const id = String(inv.json['invoice'].id);
@@ -249,10 +247,10 @@ describe('the keep rule (PB1)', () => {
       lines: stored.map((l) => ({ accountId: l.accountId, debit: l.debit, credit: l.credit, contactId: l.contactId ?? c.customer })),
     });
     expect(r.status, JSON.stringify(r.json)).toBe(200);
-    expect((await header(id)).contactId).toBeNull();
-    expect((await header(id)).projectId).toBeNull();
-    expect((await linesOf(id)).every((l) => l.projectId === null)).toBe(true);
-    expect((await dropAudits(id)).map((a) => a['reason'])).toEqual(['customer_changed']);
+    expect((await header(id)).contactId).toBe(c.customer);
+    expect((await header(id)).projectId).toBe(p);
+    expect((await linesOf(id)).every((l) => l.projectId === p)).toBe(true);
+    expect(await dropAudits(id)).toEqual([]);
   });
 });
 
@@ -272,15 +270,15 @@ describe('imported documents (Q-P47p)', () => {
 });
 
 describe('billed costs', () => {
+  const expenseBody = (amount: string, projectId?: string | null) => ({
+    txnType: 'expense', txnDate: '2026-01-04', payFromAccountId: c.roles['checking'],
+    lines: [{ expenseAccountId: c.roles['expense'], amount, contactId: c.customer, isBillable: true, ...(projectId !== undefined ? { projectId } : {}) }],
+  });
   async function cost(projectId: string | null, amount = '50.00') {
-    const txn = await ledger.postTransaction(c.tenantId, {
-      txnType: 'expense', txnDate: '2026-01-04', total: amount,
-      lines: [
-        { accountId: c.roles['expense']!, debit: amount, credit: '0', contactId: c.customer, isBillable: true, projectId },
-        { accountId: c.roles['checking']!, debit: '0', credit: amount },
-      ],
-    } as never, undefined, c.companyId);
-    return { txnId: txn.id, lineId: txn.lines.find((l) => l.isBillable)!.id };
+    const r = await call('POST', '/transactions', expenseBody(amount, projectId));
+    expect(r.status, JSON.stringify(r.json)).toBe(201);
+    const txnId = String(r.json['transaction'].id);
+    return { txnId, lineId: (await linesOf(txnId)).find((l) => l.isBillable)!.id };
   }
 
   it('filters by project, refuses a cost of another project on the invoice, and guards the cost edit (PB3)', async () => {
@@ -303,20 +301,17 @@ describe('billed costs', () => {
     expect(inv.status, JSON.stringify(inv.json)).toBe(201);
 
     // The billed cost's own edit: moving it to Q is refused, to no project saves.
-    const expenseLines = (projectId?: string | null) => [
-      { accountId: c.roles['expense']!, debit: '50.00', credit: '0', contactId: c.customer, isBillable: true, ...(projectId !== undefined ? { projectId } : {}) },
-      { accountId: c.roles['checking']!, debit: '0', credit: '50.00' },
-    ];
-    const put = (projectId?: string | null) => call('PUT', `/transactions/${inP.txnId}`, { txnType: 'expense', txnDate: '2026-01-04', total: '50.00', lines: expenseLines(projectId) });
+    const put = (projectId?: string | null) => call('PUT', `/transactions/${inP.txnId}`, expenseBody('50.00', projectId));
     const moved = await put(q);
     expect(err(moved), JSON.stringify(moved.json)).toEqual([400, 'PROJECT_MISMATCH']);
-    expect((await linesOf(inP.txnId))[0]!.projectId).toBe(p);
+    const billedLine = async () => (await linesOf(inP.txnId)).find((l) => l.isBillable)!;
+    expect((await billedLine()).projectId).toBe(p);
     const older = await put();
     expect(older.status, JSON.stringify(older.json)).toBe(200);
-    expect((await linesOf(inP.txnId))[0]!.projectId).toBe(p);
+    expect((await billedLine()).projectId).toBe(p);
     const none = await put(null);
     expect(none.status, JSON.stringify(none.json)).toBe(200);
-    expect((await linesOf(inP.txnId))[0]!.projectId).toBeNull();
+    expect((await billedLine()).projectId).toBeNull();
   });
 });
 
