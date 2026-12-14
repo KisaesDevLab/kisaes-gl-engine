@@ -313,6 +313,36 @@ describe('billed costs', () => {
     expect(none.status, JSON.stringify(none.json)).toBe(200);
     expect((await billedLine()).projectId).toBeNull();
   });
+
+  it('the invoice preview takes the document\'s project: it answers as the save does (U-35a)', async () => {
+    const p = await project('Deck');
+    const q = await project('Shed');
+    const inP = await cost(p);
+    const inQ = await cost(q, '30.00');
+    const bill = (lineId: string) => ({ billableSourceLineId: lineId, accountId: c.roles['income'], isTaxable: false });
+    const body = { contactId: c.customer, txnDate: '2026-01-10', projectId: p, lines: [bill(inP.lineId)] };
+
+    // New invoice: a cost of the header project previews (it was 400 before), and the figures equal the save's.
+    const pv = await call('POST', '/invoices/preview', body);
+    expect(pv.status, JSON.stringify(pv.json)).toBe(200);
+    const other = await call('POST', '/invoices/preview', { ...body, lines: [bill(inQ.lineId)] });
+    expect(err(other), JSON.stringify(other.json)).toEqual([400, 'PROJECT_MISMATCH']);
+    const inv = await call('POST', '/invoices', body);
+    expect(inv.status, JSON.stringify(inv.json)).toBe(201);
+    const saved = inv.json['invoice'] ?? inv.json['transaction'] ?? inv.json;
+    expect(Number(pv.json['total'])).toBe(Number(saved['total']));
+    expect(pv.json['lines'].map((l: Body) => l['amount'])).toEqual(['50.00']);
+
+    // Edit preview: the stored project is kept when the body leaves it out; cleared, the cost is refused as PUT refuses it.
+    const invoiceId = String(saved['id']);
+    const noProject: Body = { ...body };
+    delete noProject['projectId'];
+    const kept = await call('POST', '/invoices/preview', { ...noProject, invoiceId });
+    expect(kept.status, JSON.stringify(kept.json)).toBe(200);
+    expect(kept.json['total']).toBe(pv.json['total']);
+    const cleared = await call('POST', '/invoices/preview', { ...body, projectId: null, invoiceId });
+    expect(err(cleared), JSON.stringify(cleared.json)).toEqual([400, 'PROJECT_MISMATCH']);
+  });
 });
 
 describe('bulk payee change (PB2)', () => {
