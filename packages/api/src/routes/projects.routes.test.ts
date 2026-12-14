@@ -90,9 +90,10 @@ const invoiceBody = (extra: Body = {}, lineExtra: Body = {}) => ({
   ...extra,
 });
 
-const jeLines = (p1?: string | null, p2?: string | null, amount = '25.00') => [
-  { accountId: c.roles['expense'], debit: amount, credit: '0', ...(p1 !== undefined ? { projectId: p1 } : {}) },
-  { accountId: c.roles['expense'], debit: '5.00', credit: '0', ...(p2 !== undefined ? { projectId: p2 } : {}) },
+// The expense lines name the customer (as a client reading them back sends them); withContact false leaves it to the project.
+const jeLines = (p1?: string | null, p2?: string | null, amount = '25.00', withContact = true) => [
+  { accountId: c.roles['expense'], debit: amount, credit: '0', ...(withContact ? { contactId: c.customer } : {}), ...(p1 !== undefined ? { projectId: p1 } : {}) },
+  { accountId: c.roles['expense'], debit: '5.00', credit: '0', ...(withContact ? { contactId: c.customer } : {}), ...(p2 !== undefined ? { projectId: p2 } : {}) },
   { accountId: c.roles['checking'], debit: '0', credit: (Number(amount) + 5).toFixed(2) },
 ];
 
@@ -139,13 +140,13 @@ describe('projects and project types', () => {
 describe('the project on lines', () => {
   it('fills the line contact from the project, refuses another customer, an inactive project and another company', async () => {
     const p = await project('Deck');
-    const je = await call('POST', '/transactions', { txnType: 'journal_entry', txnDate: '2026-03-02', lines: jeLines(p, null) });
+    const je = await call('POST', '/transactions', { txnType: 'journal_entry', txnDate: '2026-03-02', lines: jeLines(p, null, '25.00', false) });
     expect(je.status, JSON.stringify(je.json)).toBe(201);
     const lines = await linesOf(String(je.json['transaction'].id));
     expect([lines[0]!.projectId, lines[0]!.contactId]).toEqual([p, c.customer]);
     expect(lines[1]!.projectId).toBeNull();
 
-    const wrong = jeLines(p, null);
+    const wrong = jeLines(p, null, '25.00', false);
     (wrong[0] as Body)['contactId'] = c.other;
     expect(err(await call('POST', '/transactions', { txnType: 'journal_entry', txnDate: '2026-03-02', lines: wrong })))
       .toEqual([400, 'PROJECT_CUSTOMER_MISMATCH']);
@@ -236,18 +237,22 @@ describe('the keep rule (PB1)', () => {
     expect(audits.map((a) => a['reason'])).toEqual(['customer_changed']);
   });
 
-  it('PUT /transactions/:id sent as a journal entry against an invoice in a project keeps the header project', async () => {
+  // The journal entry body has no header name, so this edit clears the invoice's customer (as it always has): the
+  // project goes with it, audited as a customer change, and the save is never refused.
+  it('PUT /transactions/:id sent as a journal entry against an invoice in a project drops it with the customer, never refuses', async () => {
     const p = await project('Windows');
     const inv = await call('POST', '/invoices', invoiceBody({ projectId: p }));
     const id = String(inv.json['invoice'].id);
     const stored = await linesOf(id);
     const r = await call('PUT', `/transactions/${id}`, {
       txnType: 'journal_entry', txnDate: '2026-03-01', contactId: c.customer,
-      lines: stored.map((l) => ({ accountId: l.accountId, debit: l.debit, credit: l.credit, contactId: l.contactId })),
+      lines: stored.map((l) => ({ accountId: l.accountId, debit: l.debit, credit: l.credit, contactId: l.contactId ?? c.customer })),
     });
     expect(r.status, JSON.stringify(r.json)).toBe(200);
-    expect((await header(id)).projectId).toBe(p);
-    expect((await linesOf(id)).every((l) => l.projectId === p)).toBe(true);
+    expect((await header(id)).contactId).toBeNull();
+    expect((await header(id)).projectId).toBeNull();
+    expect((await linesOf(id)).every((l) => l.projectId === null)).toBe(true);
+    expect((await dropAudits(id)).map((a) => a['reason'])).toEqual(['customer_changed']);
   });
 });
 
@@ -292,8 +297,8 @@ describe('billed costs', () => {
     expect(await ids('')).toEqual([inP.lineId, inQ.lineId, loose.lineId].sort());
 
     const bill = (lineId: string) => ({ billableSourceLineId: lineId, accountId: c.roles['income'], isTaxable: false });
-    expect(err(await call('POST', '/invoices', { contactId: c.customer, txnDate: '2026-01-10', projectId: p, lines: [bill(inQ.lineId)] })))
-      .toEqual([400, 'PROJECT_MISMATCH']);
+    const mismatch = await call('POST', '/invoices', { contactId: c.customer, txnDate: '2026-01-10', projectId: p, lines: [bill(inQ.lineId)] });
+    expect(err(mismatch), JSON.stringify(mismatch.json)).toEqual([400, 'PROJECT_MISMATCH']);
     const inv = await call('POST', '/invoices', { contactId: c.customer, txnDate: '2026-01-10', projectId: p, lines: [bill(inP.lineId), bill(loose.lineId)] });
     expect(inv.status, JSON.stringify(inv.json)).toBe(201);
 
@@ -303,7 +308,8 @@ describe('billed costs', () => {
       { accountId: c.roles['checking']!, debit: '0', credit: '50.00' },
     ];
     const put = (projectId?: string | null) => call('PUT', `/transactions/${inP.txnId}`, { txnType: 'expense', txnDate: '2026-01-04', total: '50.00', lines: expenseLines(projectId) });
-    expect(err(await put(q))).toEqual([400, 'PROJECT_MISMATCH']);
+    const moved = await put(q);
+    expect(err(moved), JSON.stringify(moved.json)).toEqual([400, 'PROJECT_MISMATCH']);
     expect((await linesOf(inP.txnId))[0]!.projectId).toBe(p);
     const older = await put();
     expect(older.status, JSON.stringify(older.json)).toBe(200);
@@ -346,7 +352,7 @@ describe('dimension edit with projects', () => {
   it('sets a project on a journal entry line, fills the contact, refuses another customer and an inactive new project', async () => {
     const p = await project('Driveway');
     const asleep = await project('Pond', c.customer, { isActive: false });
-    const je = await call('POST', '/transactions', { txnType: 'journal_entry', txnDate: '2026-03-06', lines: jeLines(null, null) });
+    const je = await call('POST', '/transactions', { txnType: 'journal_entry', txnDate: '2026-03-06', lines: jeLines(null, null, '25.00', false) });
     const id = String(je.json['transaction'].id);
     const [first, second] = await linesOf(id);
     const patch = async (body: Body) => {
@@ -383,7 +389,7 @@ describe('contact merge', () => {
     const kept = await project('Kitchen', c.other);
     await project('Kitchen');
     const moved = await project('Porch', c.other);
-    const je = await call('POST', '/transactions', { txnType: 'journal_entry', txnDate: '2026-03-08', lines: jeLines(kept, null) });
+    const je = await call('POST', '/transactions', { txnType: 'journal_entry', txnDate: '2026-03-08', lines: jeLines(kept, null, '25.00', false) });
     expect(je.status, JSON.stringify(je.json)).toBe(201);
     const result = await contactsService.merge(c.tenantId, c.other, c.customer, c.userId);
     expect(contactsService.mergeMoved(result)).toMatchObject({ projects: 2, projectsRenamed: 1 });

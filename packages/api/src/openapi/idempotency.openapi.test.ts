@@ -141,6 +141,9 @@ export const IDEMPOTENCY_MCP_STEP_LEDGER_V1_ROUTES = [
   'put /api/v1/practice/conditional-rules/{id}',
   'put /api/v1/price-levels/{id}',
   'put /api/v1/custom-fields/{id}',
+  // projects-v1 (U-35).
+  'post /api/v1/projects', 'put /api/v1/projects/{id}',
+  'post /api/v1/project-types', 'put /api/v1/project-types/{id}',
   'put /api/v1/tags/transactions/{id}',
   'put /api/v1/tags/{id}',
   'put /api/v1/unit-sets/{id}',

@@ -20630,6 +20630,17 @@
                             }
                           ]
                         },
+                        "projectId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "quantity": {
                           "anyOf": [
                             {
@@ -20820,6 +20831,9 @@
                       "custom"
                     ],
                     "type": "string"
+                  },
+                  "projectsComplete": {
+                    "type": "boolean"
                   },
                   "termsDays": {
                     "maximum": 3650,
@@ -21343,7 +21357,7 @@
     },
     "/api/v1/billable-costs": {
       "get": {
-        "description": "The costs marked billable to a customer (check, expense, card charge or bill lines with isBillable and a line customer) that no invoice bills yet: posted sources of the request's company (or of none), contactId = the line customer, sorted by source date, then source, then line order. Needs only the invoices permission (Q-P20ai: whoever bills a customer sees the vendor names, descriptions and amounts of the costs to bill). totalCount and totalAmount (the sum of costAmount, 2 places) are over every page. defaultMarkupPercent: the client's (contactId) suggested markup percent, or null. suggestedIncomeAccountId: the cost item's income account (source \"item\"), else null; a suggestion the client sends back as the invoice line's accountId. projectId is accepted and ignored until projects-v1. Bill a cost with an invoice line {billableSourceLineId, accountId, markupPercent?} on POST / PUT /invoices.",
+        "description": "The costs marked billable to a customer (check, expense, card charge or bill lines with isBillable and a line customer) that no invoice bills yet: posted sources of the request's company (or of none), contactId = the line customer, sorted by source date, then source, then line order. Needs only the invoices permission (Q-P20ai: whoever bills a customer sees the vendor names, descriptions and amounts of the costs to bill). totalCount and totalAmount (the sum of costAmount, 2 places) are over every page. defaultMarkupPercent: the client's (contactId) suggested markup percent, or null. suggestedIncomeAccountId: the cost item's income account (source \"item\"), else null; a suggestion the client sends back as the invoice line's accountId. projectId (projects-v1): a project's costs plus its customer's costs with no project; projectId=none only costs with no project; each item has its projectId. A cost with a project bills only on an invoice of that project (400 PROJECT_MISMATCH). Bill a cost with an invoice line {billableSourceLineId, accountId, markupPercent?} on POST / PUT /invoices.",
         "operationId": "get_api_v1_billable_costs",
         "parameters": [
           {
@@ -21360,8 +21374,16 @@
             "name": "projectId",
             "required": false,
             "schema": {
-              "format": "uuid",
-              "type": "string"
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "const": "none",
+                  "type": "string"
+                }
+              ]
             }
           },
           {
@@ -21427,6 +21449,17 @@
                             "type": "string"
                           },
                           "itemId": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "projectId": {
                             "anyOf": [
                               {
                                 "format": "uuid",
@@ -21511,6 +21544,7 @@
                           "sourceNumber",
                           "sourceDate",
                           "contactId",
+                          "projectId",
                           "vendorName",
                           "description",
                           "expenseAccountId",
@@ -21849,6 +21883,17 @@
                             }
                           ]
                         },
+                        "projectId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "quantity": {
                           "anyOf": [
                             {
@@ -21924,6 +21969,9 @@
                       "custom"
                     ],
                     "type": "string"
+                  },
+                  "projectsComplete": {
+                    "type": "boolean"
                   },
                   "termsDays": {
                     "maximum": 3650,
@@ -22690,6 +22738,17 @@
                             }
                           ]
                         },
+                        "projectId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "quantity": {
                           "anyOf": [
                             {
@@ -22754,6 +22813,9 @@
                   "paymentTerms": {
                     "maxLength": 50,
                     "type": "string"
+                  },
+                  "projectsComplete": {
+                    "type": "boolean"
                   },
                   "termsDays": {
                     "maximum": 3650,
@@ -24815,6 +24877,17 @@
                             }
                           ]
                         },
+                        "projectId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "quantity": {
                           "anyOf": [
                             {
@@ -24888,6 +24961,9 @@
                   "printedMemo": {
                     "maxLength": 255,
                     "type": "string"
+                  },
+                  "projectsComplete": {
+                    "type": "boolean"
                   },
                   "tagIds": {
                     "items": {
@@ -26070,6 +26146,17 @@
                             }
                           ]
                         },
+                        "projectId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "quantity": {
                           "anyOf": [
                             {
@@ -26149,6 +26236,9 @@
                   "printedMemo": {
                     "maxLength": 255,
                     "type": "string"
+                  },
+                  "projectsComplete": {
+                    "type": "boolean"
                   },
                   "tagIds": {
                     "items": {
@@ -32528,7 +32618,7 @@
     },
     "/api/v1/contacts/merge": {
       "post": {
-        "description": "report-refs-v1: saved reports (memorized, builder and standard) of every company that can see the kept contact now name it instead of the duplicate (version + 1), in the same transaction; the merge audit row counts them (after.moved.reportDefinitions, reportDefinitionsSkipped).",
+        "description": "report-refs-v1: saved reports (memorized, builder and standard) of every company that can see the kept contact now name it instead of the duplicate (version + 1), in the same transaction; the merge audit row counts them (after.moved.reportDefinitions, reportDefinitionsSkipped). projects-v1: the duplicate's projects move to the kept contact (renamed \"Name (2)\", \"Name (3)\" ... on a clash); response moved {projects, projectsRenamed}.",
         "operationId": "post_api_v1_contacts_merge",
         "requestBody": {
           "content": {
@@ -33362,6 +33452,17 @@
                         "printMembers": {
                           "type": "boolean"
                         },
+                        "projectId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "quantity": {
                           "minLength": 1,
                           "type": "string"
@@ -33454,6 +33555,20 @@
                     "type": "boolean"
                   },
                   "printLater": {
+                    "type": "boolean"
+                  },
+                  "projectId": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "projectsComplete": {
                     "type": "boolean"
                   },
                   "salesTaxId": {
@@ -33686,6 +33801,17 @@
                         "printMembers": {
                           "type": "boolean"
                         },
+                        "projectId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "quantity": {
                           "minLength": 1,
                           "type": "string"
@@ -33775,6 +33901,20 @@
                     "type": "string"
                   },
                   "printLater": {
+                    "type": "boolean"
+                  },
+                  "projectId": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "projectsComplete": {
                     "type": "boolean"
                   },
                   "salesTaxId": {
@@ -34177,6 +34317,17 @@
                         "printMembers": {
                           "type": "boolean"
                         },
+                        "projectId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "quantity": {
                           "minLength": 1,
                           "type": "string"
@@ -34269,6 +34420,20 @@
                     "type": "boolean"
                   },
                   "printLater": {
+                    "type": "boolean"
+                  },
+                  "projectId": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "projectsComplete": {
                     "type": "boolean"
                   },
                   "salesTaxId": {
@@ -38484,6 +38649,17 @@
                                         }
                                       ]
                                     },
+                                    "projectId": {
+                                      "anyOf": [
+                                        {
+                                          "format": "uuid",
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
                                     "quantity": {
                                       "anyOf": [
                                         {
@@ -38556,6 +38732,9 @@
                                   "custom"
                                 ],
                                 "type": "string"
+                              },
+                              "projectsComplete": {
+                                "type": "boolean"
                               },
                               "termsDays": {
                                 "maximum": 3650,
@@ -38669,6 +38848,17 @@
                                         }
                                       ]
                                     },
+                                    "projectId": {
+                                      "anyOf": [
+                                        {
+                                          "format": "uuid",
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
                                     "quantity": {
                                       "anyOf": [
                                         {
@@ -38729,6 +38919,9 @@
                               "payFromAccountId": {
                                 "format": "uuid",
                                 "type": "string"
+                              },
+                              "projectsComplete": {
+                                "type": "boolean"
                               },
                               "tags": {
                                 "items": {
@@ -38843,6 +39036,17 @@
                                         }
                                       ]
                                     },
+                                    "projectId": {
+                                      "anyOf": [
+                                        {
+                                          "format": "uuid",
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
                                     "quantity": {
                                       "anyOf": [
                                         {
@@ -38903,6 +39107,9 @@
                               "payFromAccountId": {
                                 "format": "uuid",
                                 "type": "string"
+                              },
+                              "projectsComplete": {
+                                "type": "boolean"
                               },
                               "tags": {
                                 "items": {
@@ -39022,6 +39229,17 @@
                                         }
                                       ]
                                     },
+                                    "projectId": {
+                                      "anyOf": [
+                                        {
+                                          "format": "uuid",
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
                                     "quantity": {
                                       "anyOf": [
                                         {
@@ -39095,6 +39313,9 @@
                               "printedMemo": {
                                 "maxLength": 255,
                                 "type": "string"
+                              },
+                              "projectsComplete": {
+                                "type": "boolean"
                               },
                               "tagIds": {
                                 "items": {
@@ -51783,6 +52004,17 @@
                         "printMembers": {
                           "type": "boolean"
                         },
+                        "projectId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "quantity": {
                           "minLength": 1,
                           "type": "string"
@@ -51865,6 +52097,20 @@
                     "type": "boolean"
                   },
                   "printLater": {
+                    "type": "boolean"
+                  },
+                  "projectId": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "projectsComplete": {
                     "type": "boolean"
                   },
                   "releaseBillableSourceLineIds": {
@@ -52090,6 +52336,17 @@
                         "printMembers": {
                           "type": "boolean"
                         },
+                        "projectId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "quantity": {
                           "minLength": 1,
                           "type": "string"
@@ -52169,6 +52426,20 @@
                     "type": "boolean"
                   },
                   "printLater": {
+                    "type": "boolean"
+                  },
+                  "projectId": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "projectsComplete": {
                     "type": "boolean"
                   },
                   "releaseBillableSourceLineIds": {
@@ -52585,6 +52856,17 @@
                         "printMembers": {
                           "type": "boolean"
                         },
+                        "projectId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "quantity": {
                           "minLength": 1,
                           "type": "string"
@@ -52667,6 +52949,20 @@
                     "type": "boolean"
                   },
                   "printLater": {
+                    "type": "boolean"
+                  },
+                  "projectId": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "projectsComplete": {
                     "type": "boolean"
                   },
                   "releaseBillableSourceLineIds": {
@@ -77435,6 +77731,666 @@
         "x-stamp": "expectedUpdatedAt"
       }
     },
+    "/api/v1/project-types": {
+      "get": {
+        "description": "projects-v1: {data: [{id, name, sortOrder, isActive, companyId, createdAt, updatedAt}]} by sortOrder and name; inactive types only with includeInactive=true.",
+        "operationId": "get_api_v1_project_types",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "includeInactive",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "List project types",
+        "tags": [
+          "project-types"
+        ],
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
+      },
+      "post": {
+        "description": "projects-v1: response 201 {projectType: {id, name, sortOrder, isActive, companyId, createdAt, updatedAt}}. A name already used (case-insensitive) is 409 PROJECT_TYPE_NAME_IN_USE.",
+        "operationId": "post_api_v1_project_types",
+        "parameters": [
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "name": {
+                    "maxLength": 60,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "sortOrder": {
+                    "maximum": 1000,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Create a project type",
+        "tags": [
+          "project-types"
+        ],
+        "x-idempotency": true,
+        "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
+        "x-stale": "create"
+      }
+    },
+    "/api/v1/project-types/{id}": {
+      "delete": {
+        "description": "projects-v1: deletes a type no project uses; 409 PROJECT_TYPE_IN_USE otherwise (make it inactive instead). Response {message}.",
+        "operationId": "delete_api_v1_project_types_by_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Delete a project type",
+        "tags": [
+          "project-types"
+        ],
+        "x-lan": "workstation",
+        "x-stale": "stale(updatedAt)",
+        "x-stamp": "expectedUpdatedAt"
+      },
+      "get": {
+        "description": "projects-v1: {projectType: {id, name, sortOrder, isActive, companyId, createdAt, updatedAt}}; another company's is 404.",
+        "operationId": "get_api_v1_project_types_by_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Get a project type",
+        "tags": [
+          "project-types"
+        ],
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
+      },
+      "put": {
+        "description": "projects-v1: omitted fields keep their values. Response {projectType}. Errors as create; 404 for another company's.",
+        "operationId": "put_api_v1_project_types_by_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "isActive": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "maxLength": 60,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "sortOrder": {
+                    "maximum": 1000,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Edit a project type",
+        "tags": [
+          "project-types"
+        ],
+        "x-idempotency": true,
+        "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
+        "x-stale": "stale(updatedAt)",
+        "x-stamp": "expectedUpdatedAt"
+      }
+    },
+    "/api/v1/projects": {
+      "get": {
+        "description": "projects-v1: {data: [{id, customerId, name, status (not_started | in_progress | on_hold | done), projectTypeId (or null), startDate, endDate (YYYY-MM-DD or null), description, isActive, importBatchId (the history import that made it, or null), companyId, createdAt, updatedAt}], total} by name; inactive projects only with includeInactive=true. Filters: customerId, status, projectTypeId, search (name contains). A name is unique per customer (case-insensitive; 409 PROJECT_NAME_IN_USE). Sales documents (invoice, sales receipt, credit memo) carry one projectId in the header, stamped on every line; other documents carry lines[].projectId on lines that name a customer. An inactive project is refused on new entries (400 PROJECT_INACTIVE); an edit or copy that keeps it is allowed.",
+        "operationId": "get_api_v1_projects",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "customerId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "enum": [
+                "not_started",
+                "in_progress",
+                "on_hold",
+                "done"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "projectTypeId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "includeInactive",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "List projects",
+        "tags": [
+          "projects"
+        ],
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
+      },
+      "post": {
+        "description": "projects-v1: response 201 {project: {id, customerId, name, status (not_started | in_progress | on_hold | done), projectTypeId (or null), startDate, endDate (YYYY-MM-DD or null), description, isActive, importBatchId (the history import that made it, or null), companyId, createdAt, updatedAt}}. customerId must be a customer of this company (400). status defaults to in_progress. A name is unique per customer (case-insensitive; 409 PROJECT_NAME_IN_USE). Sales documents (invoice, sales receipt, credit memo) carry one projectId in the header, stamped on every line; other documents carry lines[].projectId on lines that name a customer. An inactive project is refused on new entries (400 PROJECT_INACTIVE); an edit or copy that keeps it is allowed.",
+        "operationId": "post_api_v1_projects",
+        "parameters": [
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "customerId": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "description": {
+                    "anyOf": [
+                      {
+                        "maxLength": 2000,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "endDate": {
+                    "anyOf": [
+                      {
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "isActive": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "projectTypeId": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "startDate": {
+                    "anyOf": [
+                      {
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "status": {
+                    "enum": [
+                      "not_started",
+                      "in_progress",
+                      "on_hold",
+                      "done"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "customerId",
+                  "name"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Create a project",
+        "tags": [
+          "projects"
+        ],
+        "x-idempotency": true,
+        "x-lan": "workstation",
+        "x-mcp": "create",
+        "x-mcp-step": "ledger",
+        "x-stale": "create"
+      }
+    },
+    "/api/v1/projects/{id}": {
+      "delete": {
+        "description": "projects-v1: deletes a project nothing names; 409 PROJECT_IN_USE when a transaction, line or template does (make it inactive instead). A saved report naming a deleted project shows it as missing. Response {message}.",
+        "operationId": "delete_api_v1_projects_by_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Delete a project",
+        "tags": [
+          "projects"
+        ],
+        "x-lan": "workstation",
+        "x-stale": "stale(updatedAt)",
+        "x-stamp": "expectedUpdatedAt"
+      },
+      "get": {
+        "description": "projects-v1: {project: {id, customerId, name, status (not_started | in_progress | on_hold | done), projectTypeId (or null), startDate, endDate (YYYY-MM-DD or null), description, isActive, importBatchId (the history import that made it, or null), companyId, createdAt, updatedAt}}; another company's is 404.",
+        "operationId": "get_api_v1_projects_by_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Get a project",
+        "tags": [
+          "projects"
+        ],
+        "x-lan": "workstation",
+        "x-mcp": "read",
+        "x-mcp-step": "none"
+      },
+      "put": {
+        "description": "projects-v1: omitted fields keep their values. A new customerId moves the project, only while no transaction, line or template names it (409 PROJECT_IN_USE: merge the customers instead). isActive false hides it from new entries; entries that have it keep it. Response {project}. A name is unique per customer (case-insensitive; 409 PROJECT_NAME_IN_USE). Sales documents (invoice, sales receipt, credit memo) carry one projectId in the header, stamped on every line; other documents carry lines[].projectId on lines that name a customer. An inactive project is refused on new entries (400 PROJECT_INACTIVE); an edit or copy that keeps it is allowed.",
+        "operationId": "put_api_v1_projects_by_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "idempotency-v1: 16-64 characters of [A-Za-z0-9_-] (a UUID). A retry with the same key and request replays the stored result (header Idempotent-Replayed: true); another request with the key is 422 IDEMPOTENCY_KEY_REUSED; a request still running with the key is 409 IDEMPOTENCY_IN_PROGRESS (Retry-After: 1). Kept 24 hours.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{16,64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "customerId": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "description": {
+                    "anyOf": [
+                      {
+                        "maxLength": 2000,
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "endDate": {
+                    "anyOf": [
+                      {
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "isActive": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "projectTypeId": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "startDate": {
+                    "anyOf": [
+                      {
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "status": {
+                    "enum": [
+                      "not_started",
+                      "in_progress",
+                      "on_hold",
+                      "done"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Edit a project",
+        "tags": [
+          "projects"
+        ],
+        "x-idempotency": true,
+        "x-lan": "workstation",
+        "x-mcp": "edit",
+        "x-mcp-step": "ledger",
+        "x-stale": "stale(updatedAt)",
+        "x-stamp": "expectedUpdatedAt"
+      }
+    },
     "/api/v1/public/invoices/{token}": {
       "get": {
         "operationId": "get_api_v1_public_invoices_by_token",
@@ -79125,6 +80081,10 @@
                                 ],
                                 "type": "string"
                               },
+                              "customerName": {
+                                "maxLength": 255,
+                                "type": "string"
+                              },
                               "fiscalYear": {
                                 "maximum": 9999,
                                 "minimum": 1900,
@@ -79138,7 +80098,8 @@
                                   "tag",
                                   "tagGroup",
                                   "budget",
-                                  "customField"
+                                  "customField",
+                                  "project"
                                 ],
                                 "type": "string"
                               },
@@ -86697,6 +87658,17 @@
                         "printMembers": {
                           "type": "boolean"
                         },
+                        "projectId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "quantity": {
                           "minLength": 1,
                           "type": "string"
@@ -86779,6 +87751,20 @@
                     "type": "string"
                   },
                   "printLater": {
+                    "type": "boolean"
+                  },
+                  "projectId": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "projectsComplete": {
                     "type": "boolean"
                   },
                   "refNo": {
@@ -86999,6 +87985,17 @@
                         "printMembers": {
                           "type": "boolean"
                         },
+                        "projectId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "quantity": {
                           "minLength": 1,
                           "type": "string"
@@ -87078,6 +88075,20 @@
                     "type": "string"
                   },
                   "printLater": {
+                    "type": "boolean"
+                  },
+                  "projectId": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "projectsComplete": {
                     "type": "boolean"
                   },
                   "refNo": {
@@ -87489,6 +88500,17 @@
                         "printMembers": {
                           "type": "boolean"
                         },
+                        "projectId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "quantity": {
                           "minLength": 1,
                           "type": "string"
@@ -87571,6 +88593,20 @@
                     "type": "string"
                   },
                   "printLater": {
+                    "type": "boolean"
+                  },
+                  "projectId": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "projectsComplete": {
                     "type": "boolean"
                   },
                   "refNo": {
@@ -96609,6 +97645,17 @@
                           "default": false,
                           "type": "boolean"
                         },
+                        "projectId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "quantity": {
                           "type": "string"
                         },
@@ -96649,6 +97696,9 @@
                   },
                   "memo": {
                     "type": "string"
+                  },
+                  "projectsComplete": {
+                    "type": "boolean"
                   },
                   "reverseOn": {
                     "anyOf": [
@@ -96792,6 +97842,17 @@
                           "default": false,
                           "type": "boolean"
                         },
+                        "projectId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "quantity": {
                           "type": "string"
                         },
@@ -96832,6 +97893,9 @@
                   },
                   "memo": {
                     "type": "string"
+                  },
+                  "projectsComplete": {
+                    "type": "boolean"
                   },
                   "reverseOn": {
                     "anyOf": [
@@ -114951,6 +116015,17 @@
                             "description": {
                               "type": "string"
                             },
+                            "projectId": {
+                              "anyOf": [
+                                {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
                             "sourceTransactionId": {
                               "format": "uuid",
                               "type": "string"
@@ -114979,6 +116054,9 @@
                       },
                       "memo": {
                         "type": "string"
+                      },
+                      "projectsComplete": {
+                        "type": "boolean"
                       },
                       "strictAmounts": {
                         "type": "boolean"
@@ -115121,6 +116199,17 @@
                                 }
                               ]
                             },
+                            "projectId": {
+                              "anyOf": [
+                                {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
                             "quantity": {
                               "anyOf": [
                                 {
@@ -115181,6 +116270,9 @@
                       "payFromAccountId": {
                         "format": "uuid",
                         "type": "string"
+                      },
+                      "projectsComplete": {
+                        "type": "boolean"
                       },
                       "tags": {
                         "items": {
@@ -115285,6 +116377,17 @@
                               "default": false,
                               "type": "boolean"
                             },
+                            "projectId": {
+                              "anyOf": [
+                                {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
                             "quantity": {
                               "type": "string"
                             },
@@ -115325,6 +116428,9 @@
                       },
                       "memo": {
                         "type": "string"
+                      },
+                      "projectsComplete": {
+                        "type": "boolean"
                       },
                       "reverseOn": {
                         "anyOf": [
@@ -115843,6 +116949,17 @@
                             "description": {
                               "type": "string"
                             },
+                            "projectId": {
+                              "anyOf": [
+                                {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
                             "sourceTransactionId": {
                               "format": "uuid",
                               "type": "string"
@@ -115871,6 +116988,9 @@
                       },
                       "memo": {
                         "type": "string"
+                      },
+                      "projectsComplete": {
+                        "type": "boolean"
                       },
                       "strictAmounts": {
                         "type": "boolean"
@@ -116013,6 +117133,17 @@
                                 }
                               ]
                             },
+                            "projectId": {
+                              "anyOf": [
+                                {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
                             "quantity": {
                               "anyOf": [
                                 {
@@ -116073,6 +117204,9 @@
                       "payFromAccountId": {
                         "format": "uuid",
                         "type": "string"
+                      },
+                      "projectsComplete": {
+                        "type": "boolean"
                       },
                       "tags": {
                         "items": {
@@ -116177,6 +117311,17 @@
                               "default": false,
                               "type": "boolean"
                             },
+                            "projectId": {
+                              "anyOf": [
+                                {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
                             "quantity": {
                               "type": "string"
                             },
@@ -116217,6 +117362,9 @@
                       },
                       "memo": {
                         "type": "string"
+                      },
+                      "projectsComplete": {
+                        "type": "boolean"
                       },
                       "reverseOn": {
                         "anyOf": [
@@ -116316,7 +117464,7 @@
     },
     "/api/v1/transactions/{id}/dimensions": {
       "patch": {
-        "description": "U-342. Body {expectedUpdatedAt (required), tagIds?, lines: [{lineId, tagId?, customValues?}], overrideConfirmed?}; closingPassword, as on every edit. Strict, so every other field is 400. Writes only the given lines in place (ids from GET stay valid): tagId (null clears), customValues (the line's whole map, null clears; checked as a full edit). Nothing that posts changes (accounts, amounts, dates, contacts, lines, tax rows, applications, billable links, costing, reconciliation), so it works on paid, reconciled, deposited and inventory documents. Types: invoice, cash_sale, credit_memo, bill, vendor_credit, expense, journal_entry, deposit; any other is 400 DIMENSION_EDIT_UNSUPPORTED, an AJE 400 TB_AJE_ROUTE; customValues on a deposit and tagIds on a type whose header tags come from its lines (all but invoices, sales receipts, credit memos and printed checks) are 400 DIMENSION_EDIT_UNSUPPORTED. Editable lines: the form lines GET shows (not A/R, A/P, Sales Tax Payable, a deposit's or sales document's head, a check's pay-from, derived costing lines or void reversals) and an invoice's billed-cost lines; any other line id is 400 VALIDATION_ERROR. A billed cost's markup line follows its cost line; derived costing lines take the tag of their movement's first item line. tagIds replaces the header-only tags. A void transaction is 400; deleted or another company's is 404; stale 409 STALE. The closing date applies to the transaction's date (closing-date password, audited override; AI connections 423). Imported history (U-322): tags are written; customValues is 409 IMPORT_HISTORICAL_LOCKED {changed}. Needs the stored type's own permission. Audited (via dimension_edit, each changed line before and after). Response 200 {transaction}.",
+        "description": "U-342. Body {expectedUpdatedAt (required), tagIds?, projectId?, lines: [{lineId, tagId?, customValues?, projectId?}], overrideConfirmed?}; closingPassword, as on every edit. Strict, so every other field is 400. Writes only the given lines in place (ids from GET stay valid): tagId (null clears), customValues (the line's whole map, null clears; checked as a full edit). Nothing that posts changes (accounts, amounts, dates, contacts, lines, tax rows, applications, billable links, costing, reconciliation), so it works on paid, reconciled, deposited and inventory documents. Types: invoice, cash_sale, credit_memo, bill, vendor_credit, expense, journal_entry, deposit; any other is 400 DIMENSION_EDIT_UNSUPPORTED, an AJE 400 TB_AJE_ROUTE; customValues on a deposit and tagIds on a type whose header tags come from its lines (all but invoices, sales receipts, credit memos and printed checks) are 400 DIMENSION_EDIT_UNSUPPORTED. Editable lines: the form lines GET shows (not A/R, A/P, Sales Tax Payable, a deposit's or sales document's head, a check's pay-from, derived costing lines or void reversals) and an invoice's billed-cost lines; any other line id is 400 VALIDATION_ERROR. A billed cost's markup line follows its cost line; derived costing lines take the tag of their movement's first item line. tagIds replaces the header-only tags. A void transaction is 400; deleted or another company's is 404; stale 409 STALE. The closing date applies to the transaction's date (closing-date password, audited override; AI connections 423). projects-v1: projectId (a sales document's project, null clears; written on every line) and lines[].projectId (other types; a line with no contact takes the project's customer, another contact is 400 PROJECT_CUSTOMER_MISMATCH; a newly chosen inactive project 400 PROJECT_INACTIVE; a billed cost whose project differs from its invoice's 400 PROJECT_MISMATCH, none stays allowed); derived costing lines follow their item line's project. Imported history (U-322): tags are written; customValues or a projectId is 409 IMPORT_HISTORICAL_LOCKED {changed}. Needs the stored type's own permission. Audited (via dimension_edit, each changed line before and after). Response 200 {transaction}.",
         "operationId": "patch_api_v1_transactions_by_id_dimensions",
         "parameters": [
           {
@@ -116385,6 +117533,17 @@
                           "format": "uuid",
                           "type": "string"
                         },
+                        "projectId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "tagId": {
                           "anyOf": [
                             {
@@ -116407,6 +117566,17 @@
                   },
                   "overrideConfirmed": {
                     "type": "boolean"
+                  },
+                  "projectId": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   },
                   "tagIds": {
                     "items": {
@@ -117614,6 +118784,17 @@
                             }
                           ]
                         },
+                        "projectId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "quantity": {
                           "anyOf": [
                             {
@@ -117673,6 +118854,9 @@
                     "type": "string"
                   },
                   "overrideConfirmed": {
+                    "type": "boolean"
+                  },
+                  "projectsComplete": {
                     "type": "boolean"
                   },
                   "txnDate": {
@@ -117931,6 +119115,17 @@
                             }
                           ]
                         },
+                        "projectId": {
+                          "anyOf": [
+                            {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "quantity": {
                           "anyOf": [
                             {
@@ -117990,6 +119185,9 @@
                     "type": "string"
                   },
                   "overrideConfirmed": {
+                    "type": "boolean"
+                  },
+                  "projectsComplete": {
                     "type": "boolean"
                   },
                   "txnDate": {
