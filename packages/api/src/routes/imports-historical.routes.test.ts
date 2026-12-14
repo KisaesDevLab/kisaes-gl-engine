@@ -20,6 +20,7 @@ import { Decimal } from 'decimal.js';
 import { db } from '../db/index.js';
 import {
   companies, importBatches, importRows, importSessions, transactions, journalLines, accounts, contacts, items, tags, salesTaxCodes,
+  projects,
 } from '../db/schema/index.js';
 import { importsRouter } from './imports.routes.js';
 import { importStageJson } from '../middleware/import-stage-body.js';
@@ -320,6 +321,8 @@ function controlTb(p: Pkg, ids: Map<string, string>, asOf: string, group: Map<st
 /** A failed commit left no row of the batch, no transaction and no external id. */
 async function expectNothingLeft(batchId: string) {
   expect(await stamped(c, batchId)).toEqual({ accounts: 0, contacts: 0, transactions: 0, tags: 0 });
+  // projects-v1 (U-35, RS8): the batch's projects go with it.
+  expect(await db.select({ id: projects.id }).from(projects).where(eq(projects.tenantId, c.tenantId))).toEqual([]);
   const n = await db.select({ id: transactions.id }).from(transactions).where(eq(transactions.companyId, c.companyId));
   expect(n).toEqual([]);
   const ext = await db.execute(sql`SELECT count(*)::int AS n FROM import_external_ids WHERE tenant_id = ${c.tenantId}`);
@@ -379,6 +382,12 @@ describe('historical posting of a staged package (U-276)', () => {
     const c1 = id('C1');
     const c2 = id('C2');
     expect(id('J1')).toBe(c1);
+    // projects-v1 (U-35): the job is a project under its customer; its invoice and its journal line carry it.
+    const jobs = await db.select().from(projects).where(and(eq(projects.tenantId, c.tenantId), eq(projects.customerId, c1)));
+    expect(jobs.map((j) => j.name)).toEqual(['Kitchen']);
+    expect((await db.select().from(transactions).where(eq(transactions.id, id('INV2'))))[0]!.projectId).toBe(jobs[0]!.id);
+    expect((await db.select().from(journalLines).where(and(eq(journalLines.transactionId, id('JE2')), eq(journalLines.projectId, jobs[0]!.id))))
+      .map((l) => l.contactId)).toEqual([c1]);
     const ar23 = await arByCustomer('2023-12-31');
     expect([ar23.by.get(c1)?.toFixed(2), ar23.by.get(c2)?.toFixed(2) ?? '0.00']).toEqual(['15.00', '0.00']);
     const ar24 = await arByCustomer('2024-12-31');

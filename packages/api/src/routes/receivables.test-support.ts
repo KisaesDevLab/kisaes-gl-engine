@@ -23,7 +23,7 @@ import { db } from '../db/index.js';
 import {
   tenants, users, userTenantAccess, sessions, companies, accounts, auditLog, transactions, journalLines,
   contacts, items, tags, transactionTags, userPermissions, idempotencyKeys, paymentApplications, documentSendEvents,
-  depositLines,
+  depositLines, projects, projectTypes,
 } from '../db/schema/index.js';
 import { errorHandler } from '../middleware/error-handler.js';
 import * as authService from '../services/auth.service.js';
@@ -105,6 +105,8 @@ export class Harness {
     await db.delete(auditLog).where(eq(auditLog.tenantId, tid));
     await db.delete(journalLines).where(eq(journalLines.tenantId, tid));
     await db.delete(transactions).where(eq(transactions.tenantId, tid));
+    await db.delete(projects).where(eq(projects.tenantId, tid));
+    await db.delete(projectTypes).where(eq(projectTypes.tenantId, tid));
     await db.delete(items).where(eq(items.tenantId, tid));
     await db.delete(tags).where(eq(tags.tenantId, tid));
     await db.delete(contacts).where(eq(contacts.tenantId, tid));

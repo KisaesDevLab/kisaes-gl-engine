@@ -188,10 +188,12 @@ reportBuilderRouter.delete('/definitions/:id', describe({
 // ── Transfer (report files) ────────────────────────────────────────
 
 const transferReference = z.object({
-  kind: z.enum(['account', 'contact', 'item', 'tag', 'tagGroup', 'budget', 'customField']),
+  kind: z.enum(['account', 'contact', 'item', 'tag', 'tagGroup', 'budget', 'customField', 'project']),
   name: z.string().max(255).optional(),
   // customField (custom-fields-v1): what the field applies to; matched with the name.
   appliesTo: z.enum(['customer', 'vendor', 'item', 'line']).optional(),
+  // project (projects-v1): the project's customer; matched with the name.
+  customerName: z.string().max(255).optional(),
   number: z.string().max(20).optional(),
   accountType: z.string().max(40).optional(),
   contactType: z.enum(['customer', 'vendor', 'both']).optional(),

@@ -41,10 +41,14 @@ export interface WriteCheckInput {
     unitPrice?: string | null;
     /** Custom line fields (custom-fields-v1): the line's value map keyed by field id. */
     customValues?: Record<string, string | boolean | null> | null;
+    /** projects-v1: the line's project (null = none; left out keeps stored projects on an edit). */
+    projectId?: string | null;
   }>;
   tagIds?: string[];
   /** PUT only (custom-fields-v1): the lines sent carry every custom value the document keeps. */
   customValuesComplete?: boolean;
+  /** PUT only (projects-v1): the lines sent carry every project the document keeps. */
+  projectsComplete?: boolean;
   /** Draft id the form's attachments were uploaded against, relinked to the
    *  created check by POST /checks. */
   draftAttachmentId?: string;

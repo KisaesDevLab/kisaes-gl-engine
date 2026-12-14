@@ -2781,4 +2781,25 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * while lines name the item, or a member becoming a group, discount or subtotal, is 409 ITEM_IN_USE. Copies keep groups.
    */
   'item-groups-v1',
+  /**
+   * ClientLedger P47c (U-35; migration 0308_projects, additive + rollback). Projects under customers:
+   * /projects {customerId, name (unique per customer), status not_started | in_progress | on_hold | done, projectTypeId,
+   * startDate, endDate, description, isActive} and the company list /project-types, under the contacts right. Sales documents
+   * (invoice, sales receipt, credit memo) carry one header projectId, stamped on every line (a differing line projectId is 400
+   * PROJECT_MISMATCH); other documents (bill, vendor credit, check, card charge, deposit, journal entry, AJE) take
+   * lines[].projectId on lines that name a customer. A project line with no contact takes the project's customer; another
+   * customer is 400 PROJECT_CUSTOMER_MISMATCH. A new inactive project is 400 PROJECT_INACTIVE; edits and copies that keep it
+   * pass. Keep rule (owner, as custom values): an edit that sends no projectId on any line (and no projectsComplete: true)
+   * keeps the stored projects: a sales document keeps its header project on every line (dropped, audited, when the customer
+   * changes); other documents pair billed lines first, then lines with the same account, debit, credit, contact and item, in
+   * line order; unpaired stored projects are dropped with one audit row naming them (droppedProjects). An explicit null, or
+   * projectsComplete: true, is exact. A billed cost whose new project differs from its invoice's is 400 PROJECT_MISMATCH (no
+   * project stays allowed). Derived COGS lines take the project of their part's lowest-line_order item line. A used project
+   * can't be deleted or moved to another customer (409 PROJECT_IN_USE); a customer merge moves the source's projects
+   * (renamed "Name (2)" on a clash, result moved.projects). Imported history keeps its projects (409
+   * IMPORT_HISTORICAL_LOCKED on a change). A bulk payee change or bank-feed rename that would move a sale off its
+   * project's customer skips that document (reason 'project'). /billable-costs?projectId=P lists P's and the customer's
+   * no-project costs; projectId=none only no-project costs. The dimension edit takes projectId and lines[].projectId.
+   */
+  'projects-v1',
 ];

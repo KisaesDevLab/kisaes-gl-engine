@@ -46,7 +46,7 @@ import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import { db } from '../db/index.js';
 import {
-  accounts, budgets, contacts, customFields, items, reportDefinitionGroups, reportDefinitions, tagGroups, tags, type ReportDefinitionKind,
+  accounts, budgets, contacts, customFields, items, projects, reportDefinitionGroups, reportDefinitions, tagGroups, tags, type ReportDefinitionKind,
 } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import { auditLogMany } from '../middleware/audit.js';
@@ -68,6 +68,8 @@ export interface TransferReference {
   fiscalYear?: number;
   /** customField (custom-fields-v1): what the field applies to. */
   appliesTo?: 'customer' | 'vendor' | 'item' | 'line';
+  /** project (projects-v1): the customer the project belongs to; matched with the name. */
+  customerName?: string;
   missing?: true;
 }
 
@@ -156,6 +158,14 @@ export async function describeRows(tenantId: string, companyId: string, kind: Re
       }
       break;
     }
+    case 'project': {
+      // projects-v1: a project by name and its customer (a project name is unique per customer).
+      const rows = await db.select({ id: projects.id, name: projects.name, customer: contacts.displayName }).from(projects)
+        .innerJoin(contacts, and(eq(contacts.id, projects.customerId), eq(contacts.tenantId, tenantId)))
+        .where(and(inCompany(projects, tenantId, companyId), inArray(projects.id, ids)));
+      for (const r of rows) out.set(r.id, { id: r.id, label: `${r.customer}: ${r.name}`, ref: { kind, name: r.name, customerName: r.customer } });
+      break;
+    }
     case 'budget': {
       const rows = await db.select({ id: budgets.id, name: budgets.name, fy: budgets.fiscalYear }).from(budgets)
         .where(and(inCompany(budgets, tenantId, companyId), inArray(budgets.id, ids)));
@@ -222,6 +232,16 @@ async function matches(tenantId: string, companyId: string, ref: TransferReferen
         .where(and(inCompany(customFields, tenantId, companyId), sql`lower(trim(${customFields.name})) = ${norm(name)}`,
           ref.appliesTo ? eq(customFields.appliesTo, ref.appliesTo) : sql`TRUE`))
         .orderBy(customFields.isArchived, customFields.id).limit(lim));
+      return { exact, byName: exact };
+    }
+    case 'project': {
+      // projects-v1: by name and customer; without a customer name, every project of that name is a candidate.
+      const customer = ref.customerName?.trim();
+      const exact = ids(await db.select({ id: projects.id }).from(projects)
+        .innerJoin(contacts, and(eq(contacts.id, projects.customerId), eq(contacts.tenantId, tenantId)))
+        .where(and(inCompany(projects, tenantId, companyId), sql`lower(trim(${projects.name})) = ${norm(name)}`,
+          customer ? sql`lower(trim(${contacts.displayName})) = ${norm(customer)}` : sql`TRUE`))
+        .orderBy(projects.id).limit(lim));
       return { exact, byName: exact };
     }
     case 'budget': {
@@ -335,7 +355,7 @@ function fileInvalid(message: string, path: string, code?: string): AppError {
   return AppError.badRequest(message, 'DEFINITION_INVALID', code ? { path, code } : { path });
 }
 
-const KIND_TABLE: Record<RefKind, string> = { account: 'accounts', contact: 'contacts', item: 'items', tag: 'tags', tagGroup: 'tagGroups', budget: 'budgets', customField: 'customFields' };
+const KIND_TABLE: Record<RefKind, string> = { account: 'accounts', contact: 'contacts', item: 'items', tag: 'tags', tagGroup: 'tagGroups', budget: 'budgets', customField: 'customFields', project: 'projects' };
 
 export async function previewImport(tenantId: string, companyId: string, viewer: Viewer, input: PreviewInput): Promise<{ reports: PreviewReport[] }> {
   const choices = input.choices ?? {};

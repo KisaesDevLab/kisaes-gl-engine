@@ -221,10 +221,11 @@ describe('dimension-only edit (transaction-dimensions-v1, U-342)', () => {
 
     const audit = await auditRows(d.inv);
     expect(audit).toHaveLength(1);
-    expect((audit[0]!.beforeData as Body)['lines']).toEqual(expect.arrayContaining([{ lineId: d.item.id, tagId: null, customValues: null }]));
+    expect((audit[0]!.beforeData as Body)['lines']).toEqual(expect.arrayContaining([expect.objectContaining({ lineId: d.item.id, tagId: null, customValues: null })]));
     expect((audit[0]!.afterData as Body)['lines']).toEqual(expect.arrayContaining([
-      { lineId: d.item.id, tagId: t1, customValues: { [field]: 'J-100' } },
-      { lineId: d.markup.id, tagId: t2, customValues: { [field]: 'J-200' } },
+      // projects-v1 (U-35): the line's project and name are in the row too.
+      expect.objectContaining({ lineId: d.item.id, tagId: t1, customValues: { [field]: 'J-100' }, projectId: null }),
+      expect.objectContaining({ lineId: d.markup.id, tagId: t2, customValues: { [field]: 'J-200' }, projectId: null }),
     ]));
     // The closing-date override is audited too.
     const overrides = await db.select().from(auditLog).where(and(eq(auditLog.tenantId, c.tenantId), eq(auditLog.entityId, d.inv)));

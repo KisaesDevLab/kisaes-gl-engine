@@ -1153,7 +1153,9 @@ async function reconcileLines(tx: Tx, tenantId: string, movements: readonly Move
       const maxOrder = nextOrder.get(m.transactionId) ?? all.reduce((mx, l) => Math.max(mx, l.lineOrder ?? 0), 0);
       want.forEach((l, i) => toInsert.push({
         tenantId, companyId: doc.companyId, transactionId: m.transactionId, accountId: l.accountId, debit: l.debit, credit: l.credit,
-        lineRole: l.role, inventoryMovementId: m.id, tagId: itemLine?.tagId ?? null, lineOrder: maxOrder + 1 + i,
+        lineRole: l.role, inventoryMovementId: m.id, tagId: itemLine?.tagId ?? null,
+        // projects-v1: the item line's project, by the same lowest-line_order rule as the tag.
+        projectId: itemLine?.projectId ?? null, lineOrder: maxOrder + 1 + i,
       }));
       nextOrder.set(m.transactionId, maxOrder + want.length);
       for (const l of want) add(l.accountId, d(l.debit).minus(d(l.credit)));

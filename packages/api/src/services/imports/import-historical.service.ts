@@ -55,7 +55,7 @@ import {
 } from '@kis-books/shared';
 import type { DbOrTx, Tx } from '../../db/index.js';
 import {
-  accounts, companies, contacts, items, tags, tagGroups, transactions, importRows, paymentApplications, billPaymentApplications,
+  accounts, companies, contacts, items, tags, tagGroups, transactions, importRows, projects, paymentApplications, billPaymentApplications,
   vendorCreditApplications, depositLines, salesTaxAgencies, salesTaxItems, salesTaxGroupMembers, salesTaxCodes,
   salesTaxPaymentLines, inventoryMovements, reconciliations, reconciliationLines,
 } from '../../db/schema/index.js';
@@ -448,6 +448,8 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   const tagIds = new Map<string, string>();
   const terms = new Map<string, TermsRef>();
   const contactIds = new Map<string, string>();
+  // projects-v1 (U-35, review S10): a staged job's project (job source id -> project id).
+  const projectIds = new Map<string, string>();
   const names = new Set<string>();
   const taxItems = new Map<string, TaxItemRef>();
   const taxCodes = new Map<string, string>();
@@ -742,6 +744,23 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
           contactIds.set(r.sourceId, id);
           externalIds.push({ sourceType: r.sourceType, sourceId: r.sourceId, entityKind: 'contact', entityId: id });
           bump('jobsFolded');
+          // projects-v1 (U-35, review S10): the job is also a project under its customer, named with its path
+          // below the customer ("Job", a sub-job "Job:Sub"). One already there by name (a re-import, or the
+          // owner's) is reused; a new one is stamped with the batch, so the undo removes it (RS8).
+          const full = r.name.trim();
+          const projectName = (full.includes(':') ? full.slice(full.indexOf(':') + 1) : full).trim().slice(0, 100) || full.slice(0, 100);
+          const [hit] = await tx.select({ id: projects.id }).from(projects)
+            .where(and(eq(projects.tenantId, tenantId), eq(projects.customerId, id), sql`lower(${projects.name}) = ${projectName.toLowerCase()}`)).limit(1);
+          if (hit) {
+            projectIds.set(r.sourceId, hit.id);
+            bump('projectsMatched');
+          } else {
+            const [ins] = await tx.insert(projects).values({
+              tenantId, companyId, customerId: id, name: projectName, isActive: r.active !== false, importBatchId: batchId,
+            }).returning({ id: projects.id });
+            projectIds.set(r.sourceId, ins!.id);
+            bump('projectsCreated');
+          }
           break;
         }
         case 'name':
@@ -1096,6 +1115,8 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
         value: {
           accountId, debit: amt.isPositive() ? amt.toFixed() : '0', credit: amt.isNegative() ? amt.negated().toFixed() : '0',
           description: l.description ?? null, contactId, tagId: l.tagRef ? need(tagIds, l.tagRef, at, `lines.${k}.tagRef`) : null,
+          // projects-v1: a line naming a job carries its project (sales documents take the header's).
+          ...(!SALES_TYPES.has(r.type) && contactId && l.contactRef && projectIds.has(l.contactRef) ? { projectId: projectIds.get(l.contactRef)! } : {}),
           ...(itemId ? { itemId, ...(l.qty !== undefined ? { quantity: l.qty } : {}), ...(l.rate !== undefined ? { unitPrice: l.rate } : {}) } : {}),
           taxCodeId: l.taxCodeRef ? need(taxCodes, l.taxCodeRef, at, `lines.${k}.taxCodeRef`) : null,
           isTaxable: l.taxable === true,
@@ -1220,6 +1241,8 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     const txn = await postTransaction(tenantId, {
       txnType: r.type, txnDate: r.date, txnNumber: r.number ?? null, dueDate: header.dueDate ?? null,
       status: r.voided ? 'void' : 'posted', contactId: headerContact, memo: r.memo ?? null,
+      // projects-v1: a sales document whose customer is a job is in that job's project (stamped on every line, cogs pair included).
+      ...(SALES_TYPES.has(r.type) && r.contactRef && projectIds.has(r.contactRef) ? { projectId: projectIds.get(r.contactRef)! } : {}),
       internalNotes: typed ? null : `Imported ${r.origType} (${note ?? 'posted as a journal entry'}).`,
       paymentTerms: t?.name ?? null, termsDays: t?.dueDays ?? null,
       vendorInvoiceNumber: header.vendorInvoiceNumber ?? null, salesTaxId: taxIdAfter ? null : salesTaxId,

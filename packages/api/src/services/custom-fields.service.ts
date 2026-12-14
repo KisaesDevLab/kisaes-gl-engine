@@ -350,3 +350,48 @@ export function carryLineValues(
   stored.forEach((s, i) => { if (!taken.has(i) && s.cv) droppedValues += Object.keys(s.cv).length; });
   return { values, droppedValues };
 }
+
+/**
+ * The line projects an edit keeps when its lines send no projectId (projects-v1
+ * keep rule, the owner's custom-values rule applied to projects; projects
+ * re-check PB1). Other than sales documents only (they take the header
+ * project). `stored` is the transaction's form lines in line order: no void
+ * reversals and no derived costing roles, so derived lines are never paired
+ * or counted as dropped. Two passes:
+ *  (a) a billed line keeps the project of the stored line whose id
+ *      planBillableColumns carries over to it (`billedCarry`: sent index →
+ *      stored line id), so a billed cost never takes an identical unbilled
+ *      line's project (PB3);
+ *  (b) each other sent line takes the project of the first unused stored
+ *      line, in line order, with the same account, debit, credit, contact and
+ *      item, so a line whose customer changed never carries another
+ *      customer's project.
+ * Returns one entry per sent line and the stored projects no line took.
+ */
+export function carryLineProjects(
+  stored: ReadonlyArray<{ id: string; accountId: string; debit: string | null; credit: string | null; contactId: string | null; itemId: string | null; projectId: string | null }>,
+  sent: ReadonlyArray<{ accountId: string; debit?: string | null; credit?: string | null; contactId?: string | null; itemId?: string | null }>,
+  billedCarry: ReadonlyMap<number, string> = new Map(),
+): { projects: Array<string | null>; dropped: Array<{ projectId: string; accountId: string; debit: string | null; credit: string | null }> } {
+  const taken = new Set<number>();
+  const projects: Array<string | null> = sent.map(() => null);
+  billedCarry.forEach((storedId, i) => {
+    const idx = stored.findIndex((s) => s.id === storedId);
+    if (idx < 0) return;
+    taken.add(idx);
+    projects[i] = stored[idx]!.projectId;
+  });
+  const same = (a: string | null | undefined, b: string | null | undefined) => (a ?? '').toLowerCase() === (b ?? '').toLowerCase();
+  sent.forEach((l, i) => {
+    if (billedCarry.has(i)) return;
+    const idx = stored.findIndex((s, j) => !taken.has(j) && s.projectId !== null
+      && same(s.accountId, l.accountId) && sameAmount(s.debit, l.debit) && sameAmount(s.credit, l.credit)
+      && same(s.contactId, l.contactId) && same(s.itemId, l.itemId));
+    if (idx < 0) return;
+    taken.add(idx);
+    projects[i] = stored[idx]!.projectId;
+  });
+  const dropped = stored.flatMap((s, j) => (!taken.has(j) && s.projectId
+    ? [{ projectId: s.projectId, accountId: s.accountId, debit: s.debit, credit: s.credit }] : []));
+  return { projects, dropped };
+}

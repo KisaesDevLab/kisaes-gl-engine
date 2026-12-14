@@ -346,7 +346,7 @@ async function historicalSalesDocEdit(
   const lineEdit = await historicalEdit.formLines(tx, tenantId, row.id, kind, input.lines.map((l) => ({
     accountId: l.accountId, itemId: l.itemId, quantity: l.quantity, unitPrice: l.unitPrice, description: l.description,
     tagId: l.tagId, taxCodeId: l.taxCodeId, isTaxable: l.isTaxable, serviceDate: l.serviceDate, unitId: l.unitId, taxRate: l.taxRate,
-    customValues: l.customValues,
+    customValues: l.customValues, projectId: l.projectId,
     extras: {
       discountPercent: l.discountPercent, billableSourceLineId: l.billableSourceLineId, markupPercent: l.markupPercent,
       returnOf: 'returnOf' in l ? (l as { returnOf?: unknown }).returnOf : undefined,
@@ -357,6 +357,8 @@ async function historicalSalesDocEdit(
       ['txnDate', input.txnDate, row.txnDate],
       // A receipt's client left out is none, as a full edit reads it.
       ['contactId', receipt ? receipt.contactId ?? null : input.contactId, row.contactId],
+      // projects-v1: an imported document's project is locked like its amounts (Q-P47p); left out is unchanged.
+      ['projectId', input.projectId, row.projectId ?? null, 'exact'],
       ['salesTaxId', input.salesTaxId, await historicalEdit.effectiveSalesTaxId(tx, tenantId, row)],
       ['useCurrentRates', input.useCurrentRates === true ? true : undefined, false, 'exact'],
       ['depositToAccountId', receipt?.depositToAccountId, receipt ? await headAccount(tx, tenantId, row.id) : null],
@@ -486,6 +488,7 @@ export async function createCreditMemoDocument(tenantId: string, input: CreditMe
       contactId: input.contactId, memo: input.memo,
       subtotal: m4(doc.computed.subtotal), taxAmount: m4(doc.computed.taxTotal), total: m4(doc.computed.total),
       salesTaxId: doc.tax.salesTaxId, salesTaxRates: doc.tax.unit?.members ?? null,
+      projectId: input.projectId ?? null, // projects-v1: stamped on every line by the ledger
       lines: withReturnLinks(await salesDocumentJournal(tx, tenantId, doc, { reverse: true }), input.lines),
     } as ledger.PostTransactionInput, userId, companyId, tx);
     const [row] = await tx.select().from(transactions)
@@ -566,6 +569,7 @@ export async function updateCreditMemoDocument(tenantId: string, id: string, inp
     }
     await ledger.updateTransaction(tenantId, id, {
       customValuesComplete: input.customValuesComplete, // custom-fields-v1
+      projectsComplete: input.projectsComplete, projectId: input.projectId, // projects-v1: undefined keeps (ledger keep rule)
       groupLinesComplete: input.groupLinesComplete, // item-groups-v1
       txnType: 'credit_memo', txnDate: input.txnDate, contactId: input.contactId, memo: input.memo,
       ...(newNumber ? { txnNumber: newNumber } : {}),
@@ -658,6 +662,7 @@ export async function createSalesReceipt(tenantId: string, input: SalesReceiptIn
       contactId: input.contactId ?? undefined, memo: input.memo, paymentMethod: input.paymentMethod, referenceNumber: input.refNo,
       subtotal: m4(doc.computed.subtotal), taxAmount: m4(doc.computed.taxTotal), total: m4(doc.computed.total),
       salesTaxId: doc.tax.salesTaxId, salesTaxRates: doc.tax.unit?.members ?? null,
+      projectId: input.projectId ?? null, // projects-v1: stamped on every line by the ledger
       lines: await salesDocumentJournal(tx, tenantId, doc, { headAccountId: dep.accountId }),
     } as ledger.PostTransactionInput, userId, companyId, tx);
     const [row] = await tx.select().from(transactions).where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, posted.id))).limit(1);
@@ -700,6 +705,7 @@ export async function updateSalesReceipt(tenantId: string, id: string, input: Sa
     }
     await ledger.updateTransaction(tenantId, id, {
       customValuesComplete: input.customValuesComplete, // custom-fields-v1
+      projectsComplete: input.projectsComplete, projectId: input.projectId, // projects-v1: undefined keeps (ledger keep rule)
       groupLinesComplete: input.groupLinesComplete, // item-groups-v1
       txnType: 'cash_sale', txnDate: input.txnDate, contactId: input.contactId ?? undefined, memo: input.memo,
       paymentMethod: input.paymentMethod, referenceNumber: input.refNo,

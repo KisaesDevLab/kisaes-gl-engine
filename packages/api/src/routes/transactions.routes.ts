@@ -337,7 +337,7 @@ function requireStampField(req: Request, _res: Response, next: NextFunction) {
 
 transactionsRouter.patch('/:id/dimensions', storedTypePermission, keyedById, requireStampField, expectStamp('transactions'), validate(dimensionEditSchema), describe({
   summary: 'Change only the tags and custom line values of a transaction (transaction-dimensions-v1)',
-  description: 'U-342. Body {expectedUpdatedAt (required), tagIds?, lines: [{lineId, tagId?, customValues?}], overrideConfirmed?}; '
+  description: 'U-342. Body {expectedUpdatedAt (required), tagIds?, projectId?, lines: [{lineId, tagId?, customValues?, projectId?}], overrideConfirmed?}; '
     + 'closingPassword, as on every edit. Strict, so every other field is 400. Writes only the given lines in place (ids from GET stay valid): '
     + 'tagId (null clears), customValues (the line\'s whole map, null clears; checked as a full edit). Nothing that posts changes '
     + '(accounts, amounts, dates, contacts, lines, tax rows, applications, billable links, costing, reconciliation), so it works on '
@@ -349,7 +349,11 @@ transactionsRouter.patch('/:id/dimensions', storedTypePermission, keyedById, req
     + 'cost\'s markup line follows its cost line; derived costing lines take the tag of their movement\'s first item line. '
     + 'tagIds replaces the header-only tags. A void transaction is 400; deleted or another company\'s is 404; stale 409 STALE. '
     + 'The closing date applies to the transaction\'s date (closing-date password, audited override; AI connections 423). '
-    + 'Imported history (U-322): tags are written; customValues is 409 IMPORT_HISTORICAL_LOCKED {changed}. Needs the stored type\'s '
+    + 'projects-v1: projectId (a sales document\'s project, null clears; written on every line) and lines[].projectId (other types; '
+    + 'a line with no contact takes the project\'s customer, another contact is 400 PROJECT_CUSTOMER_MISMATCH; a newly chosen inactive '
+    + 'project 400 PROJECT_INACTIVE; a billed cost whose project differs from its invoice\'s 400 PROJECT_MISMATCH, none stays allowed); '
+    + 'derived costing lines follow their item line\'s project. '
+    + 'Imported history (U-322): tags are written; customValues or a projectId is 409 IMPORT_HISTORICAL_LOCKED {changed}. Needs the stored type\'s '
     + 'own permission. Audited (via dimension_edit, each changed line before and after). Response 200 {transaction}.',
   body: dimensionEditSchema,
   params: z.object({ id: z.string().uuid() }),
@@ -599,6 +603,9 @@ transactionsRouter.post('/:id/duplicate', apDocumentPermission('create'), async 
     discountPercent: l.discountPercent ?? null,
     unitPriceSource: l.unitPriceSource === 'billable_cost' ? 'input' : l.unitPriceSource ?? null,
     ...groupFieldsOf(l),
+    // projects-v1 (RS3): the line's project and custom values come along.
+    projectId: l.projectId ?? null,
+    customValues: l.customValues ?? null,
   }));
 
   // The copy keeps the original's amounts as stored (server mode: stored-subcent.ts).
@@ -610,8 +617,10 @@ transactionsRouter.post('/:id/duplicate', apDocumentPermission('create'), async 
     total: original.total || undefined,
     // A duplicated adjusting entry is still adjusting (U-60).
     isAdjusting: original.isAdjusting === true,
+    // A sales document's project comes along (RS3); an inactive one posts with a warning (Q-P47af).
+    projectId: original.projectId ?? null,
     lines,
-  }, req.userId, req.companyId));
+  }, req.userId, req.companyId, undefined, { copy: true }));
 
   // A billed cost's lines are copied as plain lines (U-128 S4): warnings says so.
   const { billableCopyWarnings } = await import('../services/invoice.service.js');

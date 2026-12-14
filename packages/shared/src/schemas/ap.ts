@@ -4,6 +4,7 @@
 
 import { z } from 'zod';
 import { customValuesSchema } from './custom-fields.js';
+import { lineProjectIdSchema } from './projects.js';
 import { currencyAmountIssue } from '../utils/currency-amount.js';
 import { csvEnumSet, sortBySchema, sortDirSchema } from './list-view.js';
 import { BILL_PAYMENT_METHODS } from '../constants/payment-methods.js';
@@ -44,6 +45,9 @@ const lineItemFields = {
   // by field id (a line is written as sent; left out on every line of an edit
   // without customValuesComplete, stored values stay on matching lines).
   customValues: customValuesSchema.optional(),
+  // projects-v1: the line's project (null = none). Left out on every line of an
+  // edit (and no projectsComplete), stored projects stay on matching lines.
+  projectId: lineProjectIdSchema,
 };
 
 const billLineSchema = z.object({
@@ -83,6 +87,10 @@ export const createBillSchema = z.object({
   // PUT only (custom-fields-v1): true says the lines sent carry every custom
   // value the document keeps, so values left out were removed on purpose.
   customValuesComplete: z.boolean().optional(),
+  // PUT only (projects-v1): true says the lines sent carry every project the
+  // document keeps (exact). Without it, an edit whose lines send no projectId
+  // keeps the stored projects on matching lines.
+  projectsComplete: z.boolean().optional(),
   lines: z.array(billLineSchema).min(1, 'At least one line is required').max(500, 'Too many lines'),
 });
 
@@ -113,6 +121,10 @@ export const createVendorCreditSchema = z.object({
   // PUT only (custom-fields-v1): true says the lines sent carry every custom
   // value the document keeps, so values left out were removed on purpose.
   customValuesComplete: z.boolean().optional(),
+  // PUT only (projects-v1): true says the lines sent carry every project the
+  // document keeps (exact). Without it, an edit whose lines send no projectId
+  // keeps the stored projects on matching lines.
+  projectsComplete: z.boolean().optional(),
   lines: z.array(vendorCreditLineSchema).min(1, 'At least one line is required').max(500, 'Too many lines'),
 });
 

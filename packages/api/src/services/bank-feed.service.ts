@@ -9,7 +9,7 @@ import { alias } from 'drizzle-orm/pg-core';
 import type { BankFeedFilters, CategorizeInput, CsvColumnMapping, FeedSplitLine } from '@kis-books/shared';
 import DecimalLib from 'decimal.js';
 import { db, type DbOrTx, type Tx } from '../db/index.js';
-import { bankFeedItems, bankConnections, accounts, transactions, journalLines, contacts, tags, transactionTags as transactionTagsTable } from '../db/schema/index.js';
+import { bankFeedItems, bankConnections, accounts, transactions, journalLines, contacts, tags, transactionTags as transactionTagsTable, projects } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
 import * as ledger from './ledger.service.js';
@@ -1590,6 +1590,17 @@ export async function bulkSetName(tenantId: string, feedItemIds: string[], name:
         // leaves journal-line contactId null (except lines explicitly given
         // one). Stamping every line here (incl. the bank leg) diverged from
         // that and skewed any contact-grouped journal-line reporting.
+        // projects-v1 (PB2, Q-P47ak): the header row locked first, as bulkSetTag
+        // does; a sale in a project of another customer is refused and nothing
+        // on it changes (the owner changes the customer on the form instead).
+        await lockTransactionHeaders(tx, tenantId, [item.matchedTransactionId!]);
+        const [head] = await tx.select({ projectId: transactions.projectId }).from(transactions)
+          .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, item.matchedTransactionId!))).limit(1);
+        if (head?.projectId) {
+          const [p] = await tx.select({ customerId: projects.customerId }).from(projects)
+            .where(and(eq(projects.tenantId, tenantId), eq(projects.id, head.projectId))).for('share').limit(1);
+          if (!p || p.customerId !== contactId) throw new Error('This sale belongs to a project of another customer.');
+        }
         await tx.update(transactions).set({ contactId, updatedAt: new Date() })
           .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, item.matchedTransactionId!)));
         await tx.update(bankFeedItems).set({ assignedContactId: contactId, updatedAt: new Date() })

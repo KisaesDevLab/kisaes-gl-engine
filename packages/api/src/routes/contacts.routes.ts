@@ -80,11 +80,13 @@ const mergeContactsBodyDoc = mergeContactsSchema.extend({
 
 contactsRouter.post('/merge', expectItemStamps('contacts', 'refuse'), closingPasswordLimiter, lockContextMiddleware, validate(mergeContactsSchema), describe({
   summary: 'Merge a duplicate contact into another (closing date enforced; merge-closing-date-v1)',
-  description: 'report-refs-v1: saved reports (memorized, builder and standard) of every company that can see the kept contact now name it instead of the duplicate (version + 1), in the same transaction; the merge audit row counts them (after.moved.reportDefinitions, reportDefinitionsSkipped).',
+  description: 'report-refs-v1: saved reports (memorized, builder and standard) of every company that can see the kept contact now name it instead of the duplicate (version + 1), in the same transaction; the merge audit row counts them (after.moved.reportDefinitions, reportDefinitionsSkipped). projects-v1: the duplicate\'s projects move to the kept contact (renamed "Name (2)", "Name (3)" ... on a clash); response moved {projects, projectsRenamed}.',
   body: mergeContactsBodyDoc,
 }), async (req, res) => {
   const result = await contactsService.merge(req.tenantId, req.body.sourceId, req.body.targetId, req.userId);
-  res.json({ contact: result });
+  // projects-v1: moved.projects (the duplicate's projects now under the kept customer; a clash renamed "Name (2)").
+  const moved = contactsService.mergeMoved(result);
+  res.json({ contact: result, moved: { projects: moved['projects'] ?? 0, projectsRenamed: moved['projectsRenamed'] ?? 0 } });
 });
 
 // Bulk-change the customer/vendor/both type on the selected contacts. Placed

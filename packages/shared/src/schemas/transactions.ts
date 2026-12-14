@@ -4,6 +4,7 @@
 
 import { z } from 'zod';
 import { customValuesSchema } from './custom-fields.js';
+import { lineProjectIdSchema } from './projects.js';
 import { currencyAmountIssue } from '../utils/currency-amount.js';
 import { csvEnumSet, csvUuidSet } from './list-view.js';
 import { PAYMENT_METHODS } from '../constants/payment-methods.js';
@@ -53,6 +54,9 @@ const journalLineInputSchema = z.object({
   // by field id (a line is written as sent; left out on every line of an edit
   // without customValuesComplete, stored values stay on matching lines).
   customValues: customValuesSchema.optional(),
+  // projects-v1: the line's project (null = none). Left out on every line of an
+  // edit (and no projectsComplete), stored projects stay on matching lines.
+  projectId: lineProjectIdSchema,
 });
 
 // A calendar date, YYYY-MM-DD (no time part, no impossible dates such as
@@ -87,6 +91,10 @@ export const createJournalEntrySchema = z.object({
   // PUT only (custom-fields-v1): true says the lines sent carry every custom
   // value the document keeps, so values left out were removed on purpose.
   customValuesComplete: z.boolean().optional(),
+  // PUT only (projects-v1): true says the lines sent carry every project the
+  // document keeps (exact). Without it, an edit whose lines send no projectId
+  // keeps the stored projects on matching lines.
+  projectsComplete: z.boolean().optional(),
 });
 
 export const createExpenseSchema = z.object({
@@ -122,12 +130,17 @@ export const createExpenseSchema = z.object({
     // by field id (a line is written as sent; left out on every line of an edit
     // without customValuesComplete, stored values stay on matching lines).
     customValues: customValuesSchema.optional(),
+    projectId: lineProjectIdSchema, // projects-v1
   })).max(MAX_LINES).optional(),
   memo: z.string().optional(),
   tags: z.array(z.string().uuid()).optional(),
   // PUT only (custom-fields-v1): true says the lines sent carry every custom
   // value the document keeps, so values left out were removed on purpose.
   customValuesComplete: z.boolean().optional(),
+  // PUT only (projects-v1): true says the lines sent carry every project the
+  // document keeps (exact). Without it, an edit whose lines send no projectId
+  // keeps the stored projects on matching lines.
+  projectsComplete: z.boolean().optional(),
 });
 
 export const createTransferSchema = z.object({
@@ -153,6 +166,9 @@ const depositLineSchema = z.object({
   // (U-54, vendor-refund-v1: line account must be A/P, amount at most the
   // credit's open balance). Absent: a plain deposit line, as before.
   sourceTransactionId: z.string().uuid().optional(),
+  // projects-v1: the line's project (null = none). Left out on every line of an
+  // edit (and no projectsComplete), stored projects stay on matching lines.
+  projectId: lineProjectIdSchema,
 });
 
 // Cash back (U-53, deposit-cashback-v1): part of the deposit kept as cash.
@@ -173,6 +189,10 @@ export const createDepositSchema = z.object({
   // places, no exponent), else 400 VALIDATION_ERROR. The desktop app always
   // sends it; without it plain lines keep the old leniency.
   strictAmounts: z.boolean().optional(),
+  // PUT only (projects-v1): true says the lines sent carry every project the
+  // document keeps (exact). Without it, an edit whose lines send no projectId
+  // keeps the stored projects on matching lines.
+  projectsComplete: z.boolean().optional(),
 });
 
 // Sales receipt (cash sale) and estimate lines. taxRate (a fraction,
@@ -252,6 +272,9 @@ export const invoiceLineFields = {
   // by field id (a line is written as sent; left out on every line of an edit
   // without customValuesComplete, stored values stay on matching lines).
   customValues: customValuesSchema.optional(),
+  // projects-v1: the line's project (null = none). Left out on every line of an
+  // edit (and no projectsComplete), stored projects stay on matching lines.
+  projectId: lineProjectIdSchema,
   // Group items (item-groups-v1, U-339): the line's group. The header names an
   // item of kind group and carries groupQuantity (above 0, at most 4 places;
   // omitted 1) and printMembers (a snapshot; omitted, the item's default);
@@ -304,6 +327,9 @@ export const createInvoiceSchema = z.object({
   // terms change and the stored one was not typed.
   dueDate: z.string().optional(),
   contactId: z.string().uuid(),
+  // projects-v1: the invoice's project (a project of this customer), stamped on every line;
+  // null = none; left out on an edit keeps the stored one (dropped, audited, when the customer changes).
+  projectId: z.string().uuid().nullable().optional(),
   // A code from GET /payment-terms (U-125, invoice-terms-v1). Omitted: the
   // client's default terms, else the company's. custom takes termsDays.
   paymentTerms: z.string().optional(),
@@ -348,6 +374,10 @@ export const createInvoiceSchema = z.object({
   // PUT only (custom-fields-v1): true says the lines sent carry every custom
   // value the document keeps, so values left out were removed on purpose.
   customValuesComplete: z.boolean().optional(),
+  // PUT only (projects-v1): true says the lines sent carry every project the
+  // document keeps (exact). Without it, an edit whose lines send no projectId
+  // keeps the stored projects on matching lines.
+  projectsComplete: z.boolean().optional(),
   // PUT only (item-groups-v1, U-339): true says the lines sent are every line
   // the document keeps, so a group left out was removed on purpose. Without
   // it, a PUT that sends no group lines on a document with groups is 409
@@ -587,11 +617,11 @@ export const bulkUpdateTransactionsSchema = z
 
 // Tag schemas moved to schemas/tags.ts
 
-// GET /billable-costs (U-128, billable-costs-v1). projectId is accepted and
-// ignored until projects-v1.
+// GET /billable-costs (U-128, billable-costs-v1). projectId (projects-v1): a
+// project's costs plus its customer's no-project costs; 'none' only no-project costs.
 export const billableCostFiltersSchema = z.object({
   contactId: z.string().uuid().optional(),
-  projectId: z.string().uuid().optional(),
+  projectId: z.union([z.string().uuid(), z.literal('none')]).optional(),
   limit: z.coerce.number().int().min(1).max(500).optional(),
   offset: z.coerce.number().int().min(0).optional(),
 });
@@ -607,12 +637,16 @@ export const dimensionEditLineSchema = z.object({
   tagId: z.string().uuid().nullable().optional(),
   // The line's whole value map (replaces the stored one, as a full edit).
   customValues: customValuesSchema.nullable().optional(),
+  // projects-v1: the line's project (null = none); other than sales documents.
+  projectId: z.string().uuid().nullable().optional(),
 }).strict();
 
 export const dimensionEditSchema = z.object({
   expectedUpdatedAt: z.string().datetime({ offset: true }).optional(),
   // Header tags (sales documents and printed checks): replace the header-only tags; the line tags stay in the set.
   tagIds: z.array(z.string().uuid()).max(50).optional(),
+  // projects-v1: a sales document's project (null = none), rewritten on every line.
+  projectId: z.string().uuid().nullable().optional(),
   lines: z.array(dimensionEditLineSchema).max(MAX_LINES).default([]),
   overrideConfirmed: z.boolean().optional(),
 }).strict().superRefine((v, ctx) => {
