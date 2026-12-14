@@ -260,6 +260,9 @@ export const CONVERTED: ReadonlyArray<{ method: string; path: string }> = [
   { method: 'GET', path: '/api/v1/reports/expense-by-category' },
   { method: 'GET', path: '/api/v1/reports/sales-by-customer' },
   { method: 'GET', path: '/api/v1/reports/sales-by-item' },
+  // project-reports-v1 (U-341): Project Profitability as the P&L; Unbilled Costs leaves costs on hidden accounts out.
+  { method: 'GET', path: '/api/v1/reports/project-profitability' },
+  { method: 'GET', path: '/api/v1/reports/unbilled-costs' },
   { method: 'GET', path: '/api/v1/reports/journal-entry-report' },
   { method: 'GET', path: '/api/v1/reports/account-report' },
   { method: 'GET', path: '/api/v1/reports/check-register' },

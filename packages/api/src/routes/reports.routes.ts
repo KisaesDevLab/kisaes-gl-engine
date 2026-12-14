@@ -12,7 +12,8 @@ import { companyContext } from '../middleware/company.js';
 import { expensiveOpLimiter } from '../middleware/expensive-op-limiter.js';
 import * as reportService from '../services/report.service.js';
 import { describe } from '../middleware/describe.js';
-import { registerExactReportRoutes } from './reports-exact.routes.js';
+import { registerExactReportRoutes, date as exactDate } from './reports-exact.routes.js';
+import { buildUnbilledCosts } from '../services/billable-costs.service.js';
 import { registerControlReportRoutes } from './reports-controls.routes.js';
 import { buildReconciliationDiscrepancy } from '../services/reconciliation-discrepancy.service.js';
 import { assertReconciliationInCompany, assertReconAccountInCompany } from '../services/reconciliation.service.js';
@@ -1495,6 +1496,134 @@ reportsRouter.get('/sales-by-item', async (req, res) => {
     { key: 'total', label: 'Total', align: 'right' },
   ]}, format);
 });
+
+// Projects (U-341, project-reports-v1).
+const projectFigures = z.object({
+  incomeExact: z.string().describe('revenue plus other revenue (credit - debit), decimal string'),
+  cogsExact: z.string().describe('cost of goods sold (debit - credit)'),
+  grossProfitExact: z.string().describe('income - cogs'),
+  expensesExact: z.string().describe('expenses plus other expenses (debit - credit)'),
+  netExact: z.string().describe('grossProfit - expenses'),
+});
+const projectRowDoc = projectFigures.extend({
+  projectId: z.string().uuid().nullable(), projectName: z.string().nullable(),
+  customerId: z.string().uuid().nullable(), customerName: z.string().nullable(), status: z.string().nullable(),
+});
+const reportFormat = z.enum(['json', 'csv', 'pdf']).optional().describe('json (default), csv or pdf');
+
+reportsRouter.get('/project-profitability', describe({
+  summary: 'Project Profitability (project-reports-v1)',
+  description: 'Income, cost of goods sold, gross profit, expenses and net per project for start_date..end_date (default: this year to today) '
+    + 'on basis accrual (default) or cash, plus a "No project" row. Built from exactly the lines the Profit and Loss reads on the same basis '
+    + '(cash: the cash-basis ledger, where each payment\'s share of an invoice or bill line keeps that line\'s project, and held and costing '
+    + 'lines keep their own), so totals equal the P&L: totals.incomeExact = totalRevenue + totalOtherRevenue, totals.expensesExact = '
+    + 'totalExpenses + totalOtherExpenses, totals.netExact = netIncome. Hidden accounts (U-33) are left out as on the P&L (hiddenNotice). '
+    + 'Payment discounts, write-offs and bad debt post on the payment, which has no project, so they are under "No project"; footnote says so '
+    + '(also printed under the CSV and PDF). projects[]: projects with any amount in the range, by customer then name. Needs reports and '
+    + 'financial_reports read. scope=consolidated: every company.',
+  query: z.object({
+    start_date: z.string().optional().describe('YYYY-MM-DD'),
+    end_date: z.string().optional().describe('YYYY-MM-DD'),
+    basis: z.enum(['accrual', 'cash']).optional(),
+    format: reportFormat,
+  }),
+  response: z.object({
+    title: z.string(), startDate: z.string(), endDate: z.string(), basis: z.enum(['accrual', 'cash']),
+    projects: z.array(projectRowDoc), noProject: projectRowDoc, totals: projectFigures, footnote: z.string(),
+    hiddenNotice: z.literal(true).optional(),
+  }),
+}), async (req, res) => {
+  const format = req.query['format'] as string | undefined;
+  const startDate = exactDate(req, 'start_date') ?? `${new Date().getFullYear()}-01-01`;
+  const endDate = exactDate(req, 'end_date') ?? new Date().toISOString().split('T')[0]!;
+  if (startDate > endDate) throw AppError.badRequest('start_date is after end_date', 'INVALID_DATE_RANGE', { param: 'end_date' });
+  const data = await reportService.buildProjectProfitability(req.tenantId, startDate, endDate, readBasis(req), resolveCompanyScope(req));
+  if (format !== 'csv' && format !== 'pdf') { res.json(data); return; }
+  await respond(res, projectProfitabilityExport(data), format);
+});
+
+/** Project Profitability as export rows (CSV, PDF and report packs): one row per project, "No project", then the total. */
+export function projectProfitabilityExport(data: reportService.ProjectProfitabilityResult) {
+  const line = (label: string, customer: string | null, r: z.infer<typeof projectFigures>) => ({
+    project: label, customer: customer ?? '', income: r.incomeExact, cogs: r.cogsExact, gross_profit: r.grossProfitExact,
+    expenses: r.expensesExact, net: r.netExact,
+  });
+  return {
+    title: data.title, startDate: data.startDate, endDate: data.endDate, footer: data.footnote,
+    data: [
+      ...data.projects.map((p) => line(p.projectName ?? '(deleted)', p.customerName, p)),
+      line('No project', null, data.noProject),
+      line('Total', null, data.totals),
+    ],
+    _exportColumns: [
+      { key: 'project', label: 'Project' }, { key: 'customer', label: 'Customer' },
+      { key: 'income', label: 'Income', align: 'right' }, { key: 'cogs', label: 'Cost of Goods Sold', align: 'right' },
+      { key: 'gross_profit', label: 'Gross Profit', align: 'right' }, { key: 'expenses', label: 'Expenses', align: 'right' },
+      { key: 'net', label: 'Net', align: 'right' },
+    ],
+  };
+}
+
+const unbilledRowDoc = z.object({
+  sourceLineId: z.string().uuid(), sourceTransactionId: z.string().uuid(), sourceTxnType: z.string(), sourceNumber: z.string().nullable(),
+  sourceDate: z.string(), vendorName: z.string().nullable(), description: z.string().nullable(), expenseAccountId: z.string().uuid(),
+  costAmountExact: z.string().describe('round2(debit - credit), half away from zero'),
+});
+
+reportsRouter.get('/unbilled-costs', describe({
+  summary: 'Unbilled Costs as of a date (project-reports-v1)',
+  description: 'The costs marked billable to a customer (check, expense, card charge or bill lines with isBillable) on a posted source dated on '
+    + 'or before as_of_date (default today) that no posted invoice dated on or before as_of_date bills (Q-P47ac). It reads today\'s billing '
+    + 'links, so a cost billed and later released counts as unbilled at earlier dates too. customers[] (by name, "no customer" last) → '
+    + 'projects[] ("No project", projectId null, last) → rows[], with totalExact subtotals (2 places) and a grand totalExact. Costs on '
+    + 'hidden accounts (U-33) are left out (hiddenNotice). Company: the request\'s (and company-less sources). Needs reports and invoices read, '
+    + 'like GET /billable-costs.',
+  query: z.object({ as_of_date: z.string().optional().describe('YYYY-MM-DD'), format: reportFormat }),
+  response: z.object({
+    title: z.string(), asOfDate: z.string(), totalExact: z.string(),
+    customers: z.array(z.object({
+      customerId: z.string().uuid().nullable(), customerName: z.string().nullable(), totalExact: z.string(),
+      projects: z.array(z.object({ projectId: z.string().uuid().nullable(), projectName: z.string().nullable(), totalExact: z.string(), rows: z.array(unbilledRowDoc) })),
+    })),
+    hiddenNotice: z.literal(true).optional(),
+  }),
+}), async (req, res) => {
+  const format = req.query['format'] as string | undefined;
+  const asOf = exactDate(req, 'as_of_date') ?? new Date().toISOString().split('T')[0]!;
+  const hidden = await hiddenAccountIds();
+  const data = await buildUnbilledCosts(req.tenantId, asOf, req.companyId, hidden);
+  if (format !== 'csv' && format !== 'pdf') {
+    res.json({ ...data, ...(hidden.length > 0 ? { hiddenNotice: true as const } : {}) });
+    return;
+  }
+  await respond(res, unbilledCostsExport(data), format);
+});
+
+/** Unbilled Costs as export rows (CSV, PDF and report packs): cost rows with project and customer subtotals. */
+export function unbilledCostsExport(data: Awaited<ReturnType<typeof buildUnbilledCosts>>) {
+  const rows: Array<Record<string, unknown>> = [];
+  for (const c of data.customers) {
+    const cname = c.customerName ?? 'No customer';
+    for (const p of c.projects) {
+      const pname = p.projectName ?? 'No project';
+      for (const r of p.rows) {
+        rows.push({ customer: cname, project: pname, date: r.sourceDate, number: r.sourceNumber ?? '', vendor: r.vendorName ?? '',
+          description: r.description ?? '', amount: r.costAmountExact });
+      }
+      rows.push({ customer: cname, project: `Total ${pname}`, amount: p.totalExact });
+    }
+    rows.push({ customer: `Total ${cname}`, amount: c.totalExact });
+  }
+  rows.push({ customer: 'Total', amount: data.totalExact });
+  return {
+    title: data.title, asOfDate: data.asOfDate, data: rows,
+    _exportColumns: [
+      { key: 'customer', label: 'Customer' }, { key: 'project', label: 'Project' }, { key: 'date', label: 'Date' },
+      { key: 'number', label: 'Number' }, { key: 'vendor', label: 'Vendor' }, { key: 'description', label: 'Description' },
+      { key: 'amount', label: 'Amount', align: 'right' },
+    ],
+  };
+}
 
 reportsRouter.get('/vendor-balance-summary', async (req, res) => {
   const data = await reportService.buildVendorBalanceSummary(req.tenantId, resolveCompanyScope(req));
