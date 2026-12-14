@@ -8,7 +8,7 @@ import { eq, and } from 'drizzle-orm';
 import DecimalLib from 'decimal.js';
 const Decimal = DecimalLib.default || DecimalLib;
 import { db } from '../db/index.js';
-import { companies, contacts, transactions, journalLines, accounts, items } from '../db/schema/index.js';
+import { companies, contacts, transactions, journalLines, accounts, items, projects } from '../db/schema/index.js';
 import type { InvoiceLayoutColumns } from '../db/schema/templates.js';
 import {
   columnCanHide, fieldFitsColumn, fieldFitsHeader, headerFitsForm, headerRequired, standardColumnWidth,
@@ -85,6 +85,12 @@ interface InvoicePdfData {
   /** Sales receipts: printed as header details when the design shows them. */
   paymentMethod: string | null;
   referenceNumber: string | null;
+  /**
+   * U-340a (form-layouts-project-v1): the document's header project name
+   * (projects-v1), printed when the design shows the `project` detail. It
+   * prints as the name alone, as the customer prints by its name alone.
+   */
+  projectName: string | null;
   /** U-340: the custom fields the design names (by lower-case id) and the customer's values. */
   designFields: ReadonlyMap<string, invoiceTemplateService.DesignField>;
   customerValues: Record<string, string | boolean> | null;
@@ -322,6 +328,10 @@ async function gatherInvoiceData(tenantId: string, invoiceId: string): Promise<I
     formType,
     paymentMethod: txn.paymentMethod ?? null,
     referenceNumber: txn.referenceNumber ?? null,
+    projectName: template?.design && txn.projectId
+      ? (await db.select({ name: projects.name }).from(projects)
+        .where(and(eq(projects.tenantId, tenantId), eq(projects.id, txn.projectId))))[0]?.name ?? null
+      : null,
     designFields: template?.design
       ? await invoiceTemplateService.designFields(db, tenantId, txn.companyId, template.design)
       : new Map(),
@@ -343,6 +353,7 @@ const COLUMN_LABELS: Partial<Record<FormColumnKey, string>> = {
 };
 const HEADER_LABELS: Partial<Record<FormHeaderKey, string>> = {
   date: 'Date', dueDate: 'Due Date', terms: 'Terms', poNumber: 'P.O. No.', paymentMethod: 'Payment Method', reference: 'Ref. No.',
+  project: 'Project',
 };
 
 type DesignField = invoiceTemplateService.DesignField;
@@ -530,6 +541,7 @@ function renderInvoiceHtml(data: InvoicePdfData): string {
         case 'poNumber': return inv.poNumber;
         case 'paymentMethod': return data.paymentMethod ? data.paymentMethod.replace(/_/g, ' ').replace(/\b\w/g, (ch: string) => ch.toUpperCase()) : null;
         case 'reference': return data.referenceNumber;
+        case 'project': return data.projectName;
         default: return null;
       }
     };

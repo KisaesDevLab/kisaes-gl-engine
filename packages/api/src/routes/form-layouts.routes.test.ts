@@ -13,7 +13,9 @@
 //   - layoutId by form type on invoices, sales receipts and statement runs;
 //     the client's invoice layout on new sales receipts only until the
 //     company has sales receipt layouts;
-//   - the engine PDF prints a design's title, details and columns.
+//   - the engine PDF prints a design's title, details and columns;
+//   - U-340a (form-layouts-project-v1): the `project` header detail on
+//     invoices, sales receipts and credit memos, printed from the header project.
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import 'express-async-errors';
@@ -22,6 +24,7 @@ import { eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
   contacts, customerStatements, customerStatementRuns, customerStatementSendEvents, customFields, invoiceTemplates,
+  journalLines, projects, transactions,
 } from '../db/schema/index.js';
 import * as customFieldsService from '../services/custom-fields.service.js';
 import { checkFormDesign, type FormDesign, type FormDesignFieldDef, type FormLayoutType } from '@kis-books/shared';
@@ -44,6 +47,12 @@ beforeEach(async () => {
     await db.delete(customerStatementRuns).where(eq(customerStatementRuns.tenantId, tid));
     await db.delete(invoiceTemplates).where(eq(invoiceTemplates.tenantId, tid));
     await db.delete(customFields).where(eq(customFields.tenantId, tid));
+    // U-340a: documents name projects (RESTRICT), so they go first.
+    if ((await db.select({ id: projects.id }).from(projects).where(eq(projects.tenantId, tid))).length) {
+      await db.delete(journalLines).where(eq(journalLines.tenantId, tid));
+      await db.delete(transactions).where(eq(transactions.tenantId, tid));
+      await db.delete(projects).where(eq(projects.tenantId, tid));
+    }
   }];
   await h.start([
     ['/api/v1/company', companyRouter], ['/api/v1/invoices', invoicesRouter],
@@ -457,5 +466,81 @@ describe('form-layouts-v2 (U-340): custom fields (custom-fields-v1)', () => {
     html = await pdfService.getInvoiceHtml(c.tenantId, id);
     expect(heads()).toEqual(['Description', 'Signed', 'Amount']);
     expect(html).not.toContain('Gate:');
+  });
+});
+
+describe('form-layouts-project-v1 (U-340a): the project header detail', () => {
+  const withProject = (form: FormLayoutType, label: string | null = null) => {
+    const d = desktopStandard(form);
+    // At most 5 details print: the invoice standard already shows 5.
+    if (form === 'invoice') d.headerFields!.find((x) => x.key === 'dueDate')!.shown = false;
+    d.headerFields!.push({ key: 'project', shown: true, label });
+    return d;
+  };
+  const project = async (name: string) => {
+    const [p] = await db.insert(projects)
+      .values({ tenantId: c.tenantId, companyId: c.companyId, customerId: c.customer, name }).returning();
+    return p!.id;
+  };
+
+  it('advertises the capability', () => {
+    expect(DESKTOP_CAPABILITIES).toContain('form-layouts-project-v1');
+  });
+
+  it('is a detail of invoices, sales receipts and credit memos, never required, and not of statements', () => {
+    for (const f of ['invoice', 'sales_receipt', 'credit_memo'] as const) {
+      expect(codes(f, withProject(f))).toEqual([]);
+      const hidden = withProject(f);
+      hidden.headerFields!.find((x) => x.key === 'project')!.shown = false;
+      expect(codes(f, hidden)).toEqual([]);
+    }
+    const st = desktopStandard('statement');
+    st.headerFields!.push({ key: 'project', shown: true, label: null });
+    expect(codes('statement', st)).toEqual(['NOT_FOR_FORM']);
+    // It counts toward the 5 printed details.
+    const six = desktopStandard('invoice');
+    six.headerFields!.push({ key: 'project', shown: true, label: null });
+    expect(codes('invoice', six)).toEqual(['TOO_MANY']);
+  });
+
+  it('layouts save it on the three sales forms and refuse it on a statement layout', async () => {
+    for (const f of ['invoice', 'sales_receipt', 'credit_memo'] as const) {
+      const [std] = await list(f);
+      const r = await put(std.id, { design: withProject(f, 'Job') });
+      expect(r.status, JSON.stringify(r.json)).toBe(200);
+      expect((r.json.layout.design as FormDesign).headerFields!.find((x) => x.key === 'project'))
+        .toEqual({ key: 'project', shown: true, label: 'Job' });
+    }
+    const [st] = await list('statement');
+    const d = desktopStandard('statement');
+    d.headerFields!.push({ key: 'project', shown: true, label: null });
+    const bad = await put(st.id, { design: d });
+    expect(bad.status).toBe(400);
+    expect(bad.json.error?.code ?? bad.json.code).toBe('FORM_DESIGN_INVALID');
+  });
+
+  it('the engine PDF prints the header project by name; no project, no detail; the standard form is unchanged', async () => {
+    const p = await project('Kitchen remodel');
+    const inv = await call('POST', '/api/v1/invoices', c.token,
+      { txnDate: '2026-11-04', contactId: c.customer, lines: [line()], projectId: p });
+    expect(inv.status, JSON.stringify(inv.json)).toBe(201);
+    const bare = await call('POST', '/api/v1/invoices', c.token, { txnDate: '2026-11-04', contactId: c.customer, lines: [line()] });
+    expect(bare.status, JSON.stringify(bare.json)).toBe(201);
+    // No design: printed as before, without the project.
+    expect(await pdfService.getInvoiceHtml(c.tenantId, inv.json.invoice.id)).not.toContain('Kitchen remodel');
+
+    const [std] = await list();
+    expect((await put(std.id, { design: withProject('invoice') })).status).toBe(200);
+    expect(await pdfService.getInvoiceHtml(c.tenantId, inv.json.invoice.id)).toContain('Project: Kitchen remodel');
+    expect(await pdfService.getInvoiceHtml(c.tenantId, bare.json.invoice.id)).not.toContain('Project:');
+    expect((await put(std.id, { design: withProject('invoice', 'Job') })).status).toBe(200);
+    expect(await pdfService.getInvoiceHtml(c.tenantId, inv.json.invoice.id)).toContain('Job: Kitchen remodel');
+
+    const [sr] = await list('sales_receipt');
+    expect((await put(sr.id, { design: withProject('sales_receipt') })).status).toBe(200);
+    const r = await call('POST', '/api/v1/sales-receipts', c.token,
+      { txnDate: '2026-11-04', contactId: c.customer, lines: [line()], paymentMethod: 'check', projectId: p }, key());
+    expect(r.status, JSON.stringify(r.json)).toBe(201);
+    expect(await pdfService.getInvoiceHtml(c.tenantId, r.json.salesReceipt.id)).toContain('Project: Kitchen remodel');
   });
 });
