@@ -296,7 +296,7 @@ describe('Report Builder project dimension', () => {
   });
 });
 
-it('the invoices of a transaction list stay untouched (sanity: the bill payments are posted)', async () => {
+it('the fixture posted its four bill payments (three on the split bill, one on the plug-cent bill)', async () => {
   const n = await db.select({ id: transactions.id }).from(transactions).where(and(eq(transactions.tenantId, c.tenantId), eq(transactions.txnType, 'bill_payment')));
-  expect(n.length).toBe(3);
+  expect(n.length).toBe(4);
 });
