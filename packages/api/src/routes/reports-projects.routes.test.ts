@@ -16,7 +16,7 @@ import 'express-async-errors';
 import { and, eq } from 'drizzle-orm';
 import { BUILDER_STARTERS, REPORT_CATALOG, type BuilderDefinition, type RbSectionNode } from '@kis-books/shared';
 import { db } from '../db/index.js';
-import { accounts, auditLog, billableCostLinks, contacts, journalLines, transactions } from '../db/schema/index.js';
+import { accounts, auditLog, billableCostLinks, billPaymentApplications, contacts, journalLines, transactions } from '../db/schema/index.js';
 import { projectsRouter, projectTypesRouter } from './projects.routes.js';
 import { invoicesRouter } from './invoices.routes.js';
 import { billsRouter } from './bills.routes.js';
@@ -66,6 +66,7 @@ async function billLines(id: string) {
 beforeAll(async () => {
   h.extraCleanup = [async (tid) => {
     await db.delete(billableCostLinks).where(eq(billableCostLinks.tenantId, tid));
+    await db.delete(billPaymentApplications).where(eq(billPaymentApplications.tenantId, tid));
     await db.delete(auditLog).where(eq(auditLog.tenantId, tid));
   }];
   await h.start([['/api/v1/projects', projectsRouter], ['/api/v1/project-types', projectTypesRouter],
@@ -112,6 +113,14 @@ beforeAll(async () => {
     lines: [{ accountId: c.roles['sales'], description: 'Returned', quantity: '1', unitPrice: '100.00', isTaxable: false }] }));
   const memoId = String(memo['creditMemo'].id);
   await applyCreditMemo(c.tenantId, memoId, { date: '2026-03-15', applications: [{ invoiceId: invP, amount: '100.00' }] } as never, c.userId, c.companyId);
+  // 8. The plug cent: 10.00 in each of P, Q and no project, paid 10.00 (each share 3.33; one line takes 3.34).
+  const plug = ok(await call('POST', '/bills', { contactId: vendor, txnDate: '2024-06-01', lines: [
+    { accountId: c.roles['expense'], amount: '10.00', contactId: c.customer, projectId: P },
+    { accountId: c.roles['expense'], amount: '10.00', contactId: c.customer, projectId: Q },
+    { accountId: c.roles['expense'], amount: '10.00' },
+  ] }));
+  await payBills(c.tenantId, { bankAccountId: c.roles['checking'], txnDate: '2024-06-15', method: 'ach',
+    bills: [{ billId: String(plug['bill'].id), amount: '10.00' }] } as never, c.userId, c.companyId);
   // 7. Billable costs (Unbilled Costs): 40.00 in P (billed on an invoice of 2026-03-01), 15.00 with no project (never billed).
   const costs = ok(await call('POST', '/bills', { contactId: vendor, txnDate: '2026-02-12', lines: [
     { accountId: c.roles['expense'], amount: '40.00', contactId: c.customer, projectId: P, isBillable: true },
@@ -121,7 +130,7 @@ beforeAll(async () => {
   billableP = costLines.find((l) => l.projectId === P)!.id;
   billableNone = costLines.find((l) => l.projectId === null)!.id;
   ok(await call('POST', '/invoices', { contactId: c.customer, txnDate: '2026-03-01', projectId: P,
-    lines: [{ billableSourceLineId: billableP, accountId: c.roles['sales'] }] }));
+    lines: [{ billableSourceLineId: billableP, accountId: c.roles['sales'], isTaxable: false }] }));
 }, 180_000);
 
 afterAll(async () => {
@@ -199,6 +208,14 @@ describe('Project Profitability', () => {
     expect([apr.by[P]?.expenses, apr.by[Q]?.expenses, apr.none.expenses]).toEqual(['33.33', '16.67', '10.00']);
     // Accrual on the same months still ties.
     for (const [f, t] of [['2026-02-01', '2026-02-28'], ['2026-03-01', '2026-03-31']]) await tie('accrual', f!, t!);
+  });
+
+  it('cash: the plug cent of a payment stays inside one line\'s project, and the shares add up to the payment', async () => {
+    const { by, none } = await tie('cash', '2024-01-01', '2024-12-31');
+    const shares = [by[P]?.expenses, by[Q]?.expenses, none.expenses];
+    expect(shares.map((x) => D(x)).sort()).toEqual(['3.33', '3.33', '3.34']);
+    expect(D(shares.reduce((s, x) => s.plus(x ?? 0), new Decimal(0)).toString())).toBe('10.00');
+    await tie('accrual', '2024-01-01', '2024-12-31');
   });
 
   it('a range with no project lines shows only "No project", equal to the P&L', async () => {
