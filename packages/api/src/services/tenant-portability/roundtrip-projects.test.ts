@@ -117,6 +117,12 @@ beforeAll(async () => {
 
 afterAll(async () => {
   for (const id of createdTenants) {
+    // Project references first (RESTRICT foreign keys), then the generic scoped delete.
+    for (const t of ['journal_lines', 'transactions', 'template_transaction_lines']) {
+      await q(`UPDATE ${t} SET project_id = NULL WHERE tenant_id = $1 AND project_id IS NOT NULL`, [id]).catch(() => undefined);
+    }
+    await q(`DELETE FROM projects WHERE tenant_id = $1`, [id]).catch(() => undefined);
+    await q(`DELETE FROM project_types WHERE tenant_id = $1`, [id]).catch(() => undefined);
     for (const t of [...plan.scoped].reverse()) {
       const where = scopeSql(plan, t, 'a').replace('$1', `'${id}'::uuid`);
       await q(`DELETE FROM "${t}" a WHERE ${where}`).catch(() => undefined);
