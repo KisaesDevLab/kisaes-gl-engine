@@ -2171,6 +2171,13 @@
       "when": 1796542540000,
       "tag": "0309_simple_mode",
       "breakpoints": true
+    },
+    {
+      "idx": 310,
+      "version": "7",
+      "when": 1796542600000,
+      "tag": "0310_reconciliation_lines_indexes",
+      "breakpoints": true
     }
   ]
 }

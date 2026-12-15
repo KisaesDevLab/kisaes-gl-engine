@@ -117,8 +117,10 @@ auditRouter.get('/', describe({
   }),
 }), async (req, res) => {
   const { limit: limitStr, offset: offsetStr } = req.query as Record<string, string>;
-  const limit = parseInt(limitStr || '50');
-  const offset = parseInt(offsetStr || '0');
+  // At most 500 rows a page (audit_log is the fastest-growing table; an
+  // uncapped limit read it all in one response).
+  const limit = Math.min(Math.max(parseInt(limitStr || '50') || 50, 1), 500);
+  const offset = Math.max(parseInt(offsetStr || '0') || 0, 0);
 
   const where = await auditFilters(req);
 

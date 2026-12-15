@@ -137,6 +137,10 @@ import swaggerUi from 'swagger-ui-express';
 import { swaggerSpec } from './swagger.js';
 
 export const app = express();
+// No ETags: every /api/v1 response is `Cache-Control: no-store`, so no
+// client ever sends If-None-Match, and hashing each body (a large report is
+// megabytes) only cost CPU.
+app.set('etag', false);
 
 // Desktop mode (CL_MODE=desktop): the launch-token gate is the FIRST
 // middleware so it covers every route below, including the raw-body
@@ -356,7 +360,15 @@ morgan.token('url', (req) => {
   const raw = (req as unknown as { originalUrl?: string }).originalUrl ?? req.url ?? '';
   return accessLogUrl(raw, isDesktop());
 });
-app.use(morgan('short'));
+// Health probes (Docker every 30 s, uptime monitors, the appliance) are
+// left out: they drowned the log and rotated real requests away. /ping is
+// still logged (desktop's log scrubbing is checked against it).
+app.use(morgan('short', {
+  skip: (req) => {
+    const p = ((req as unknown as { originalUrl?: string }).originalUrl ?? req.url ?? '').split('?')[0]!;
+    return p === '/health' || p.endsWith('/health');
+  },
+}));
 
 // Optional staff-route IP allowlist (CLOUDFLARE_TUNNEL_PLAN Phase 6).
 // No-op unless STAFF_IP_ALLOWLIST_ENFORCED=1 is set. Mounted after the

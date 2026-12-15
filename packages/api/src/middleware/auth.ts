@@ -48,6 +48,8 @@ declare global {
       authKind?: 'session' | 'api_key' | 'download_token';
       /** JWT `sid` claim: the session chain (U-290). */
       sessionChainId?: string;
+      /** Set when authenticate() has run all its checks for this request. */
+      authenticated?: true;
     }
   }
 }
@@ -78,6 +80,16 @@ function parseExpiryToSeconds(expiry: string): number {
  * Mounting it twice is harmless.
  */
 export async function authenticate(req: Request, res: Response, next: NextFunction) {
+  // Once per request. Several routers share a mount (five on
+  // /api/v1/reports) and each runs authenticate, which repeated every
+  // lookup below for one request. Every check here reads the request's full
+  // URL (originalUrl), never the mount-relative path, so a second run would
+  // decide the same way; the async-local viewer and principal set by the
+  // first run stay in effect for the rest of the request.
+  if (req.authenticated === true) {
+    next();
+    return;
+  }
   return authenticatePrincipal(req, res, (err?: unknown) => {
     if (err) {
       next(err);
@@ -103,7 +115,10 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
       .then(() => (req.headers['x-cl-action'] !== undefined && req.principalKind !== 'agent'
         ? import('../services/mcp-undo.js').then((m) => m.bindHumanReversal(req)) : undefined))
       // An agent principal (U-297) also runs in its own store (audit origin).
-      .then(() => runAsViewer(req, () => runAsPrincipal(req, () => next())), next);
+      .then(() => {
+        req.authenticated = true;
+        return runAsViewer(req, () => runAsPrincipal(req, () => next()));
+      }, next);
   });
 }
 

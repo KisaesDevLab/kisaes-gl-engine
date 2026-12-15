@@ -3101,9 +3101,13 @@ export async function listTransactions(tenantId: string, filters: {
       )`,
     }).from(transactions)
       .leftJoin(contacts, eq(transactions.contactId, contacts.id))
+      // Compare as uuid (a guarded cast: source_id is free text for other
+      // sources) so the join can use bank_feed_items' primary key; the old
+      // `source_id = id::text` could not, and joined every tenant's items.
       .leftJoin(bankFeedItems, and(
         eq(transactions.source, 'bank_feed'),
-        sql`${transactions.sourceId} = ${bankFeedItems.id}::text`,
+        eq(bankFeedItems.tenantId, transactions.tenantId),
+        sql`${bankFeedItems.id} = (CASE WHEN ${transactions.sourceId} ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ${transactions.sourceId}::uuid END)`,
       ))
       .where(where)
       .orderBy(orderBy)
