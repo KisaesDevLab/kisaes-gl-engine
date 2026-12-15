@@ -3,6 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import { expectStamp } from '../services/stale-context.js';
+import { callerIsExempt, callerOfRequest } from '../services/simple-mode/guard.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import multer from 'multer';
@@ -133,9 +134,16 @@ companyRouter.post('/create', requireCompanySettingsWrite, validate(createCompan
   res.status(201).json({ company });
 });
 
-companyRouter.get('/', async (req, res) => {
+companyRouter.get('/', describe({
+  summary: 'The active company',
+  description: 'Response {company}. company.simpleModeRestricted (simple-mode-policy-v1): whether the host\'s Simple Mode policy '
+    + 'limits the caller in this company now (the company has simpleMode on and the caller is not exempt); clients hide what '
+    + 'the policy refuses when it is true.',
+}), async (req, res) => {
   const company = await companyService.getCompany(req.tenantId, req.companyId);
-  res.json({ company });
+  const simpleModeRestricted = company.simpleMode === true
+    && !(await callerIsExempt(callerOfRequest(req, req.companyId)));
+  res.json({ company: { ...company, simpleModeRestricted } });
 });
 
 companyRouter.put('/', requireCompanySettingsWrite, expectStamp('companies', (req) => req.companyId, { precheck: true }), validate(updateCompanySchema), async (req, res) => {

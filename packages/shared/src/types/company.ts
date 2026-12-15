@@ -37,6 +37,8 @@ export interface Company {
   setupComplete: boolean;
   /** Simple Mode (simple-mode-v1): money in / money out only for business users. */
   simpleMode: boolean;
+  /** GET /company only (simple-mode-policy-v1): whether Simple Mode limits the caller in this company now. */
+  simpleModeRestricted?: boolean;
   createdAt: string;
   updatedAt: string;
   mcpEnabled?: boolean;

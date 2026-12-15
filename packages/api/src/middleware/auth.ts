@@ -17,6 +17,7 @@ import { workspaceFence } from '../desktop/workspace.js';
 import { tenantFenceGate } from '../services/tenant-portability/tenant-fence.js';
 import { hiddenAccountIdsFor, refuseHiddenIds, refuseUnconvertedReport, runAsViewer } from '../services/visibility.js';
 import { refuseReportOutsideArea } from '../services/report-areas.js';
+import { refuseSimpleModeReport, refuseSimpleModeWrite } from '../services/simple-mode/guard.js';
 import { assertUserUsable } from './principal-check.js';
 import { runAsPrincipal } from '../services/principal-context.js';
 import { sessionRevokedByExtension } from '../services/auth-extension.js';
@@ -71,7 +72,9 @@ function parseExpiryToSeconds(expiry: string): number {
  * for sensitive accounts (U-33, services/visibility.ts), and an unconverted
  * reporting route is refused (403 SENSITIVE_HIDDEN) when the viewer has
  * hidden accounts. A report route outside the viewer's report areas is
- * refused with 403 PERMISSION_DENIED (U-227, services/report-areas.ts).
+ * refused with 403 PERMISSION_DENIED (U-227, services/report-areas.ts). On a
+ * Simple Mode company a restricted caller's blocked write or report is 403
+ * SIMPLE_MODE_RESTRICTED (U-344, services/simple-mode/guard.ts).
  * Mounting it twice is harmless.
  */
 export async function authenticate(req: Request, res: Response, next: NextFunction) {
@@ -85,6 +88,9 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
       .then(() => tenantFenceGate(req, res))
       .then(() => refuseUnconvertedReport(req))
       .then(() => refuseReportOutsideArea(req))
+      // U-344 (simple-mode-policy-v1): the host's Simple Mode policy for a restricted caller.
+      .then(() => refuseSimpleModeReport(req))
+      .then(() => refuseSimpleModeWrite(req))
       .then(() => refuseHiddenIds(req))
       // Resolve the hidden set now, on the pool, so no service ever needs a
       // second pool connection for it while holding a transaction open.

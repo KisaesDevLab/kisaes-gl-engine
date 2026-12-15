@@ -2832,4 +2832,21 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * it limits is the host's Simple Mode policy (simple-mode-policy-v1).
    */
   'simple-mode-v1',
+  /**
+   * MyBooks Simple Mode / ClientLedger ADD-13 (U-344; no migration). The host registers its Simple Mode policy at
+   * startup (registerSimpleModePolicy: exempt callers, blocked kinds, edits block | allow, report slugs or null);
+   * nothing registered refuses nothing. On a company with simpleMode on, a caller the policy does not exempt (exempt
+   * kinds: super_admin; firm_staff = active firm_admin / firm_staff of the firm assigned to the tenant; api_key = a plain
+   * API key, an AI connection key is judged as its user; owner = tenant role owner) gets 403 SIMPLE_MODE_RESTRICTED
+   * {details: {kind}} on a write whose kind the policy blocks: every write is classified by the record it makes or
+   * changes (services/simple-mode/routes.ts; /transactions by the body's or the stored txnType; a deposit with a
+   * sourceTransactionId line or a Payments Clearing line, a bank feed line posted to Payments Clearing and
+   * POST /banking/feed/:id/deposit are bank_deposit; feed matches and classification applies are bank_match). A
+   * create is always refused; with edits 'block' so is a change, void, delete, send or apply of a stored record of a
+   * blocked kind. Reports (`/reports/<slug>`, POST /reports/email by reportKey, the report builder, budgets vs-actual)
+   * outside the policy's list are 403 SIMPLE_MODE_RESTRICTED {details: {report}}; report packs are not limited. Reads
+   * are never refused. MCP write tools are checked the same way, as the person behind the connection. GET /company
+   * adds company.simpleModeRestricted for the caller. Scheduled and worker postings (no person) are never refused.
+   */
+  'simple-mode-policy-v1',
 ];
