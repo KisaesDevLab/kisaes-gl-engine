@@ -81,6 +81,32 @@ describe('PgBossQueue against Postgres', () => {
     }
   });
 
+  it('U-343: a job enqueued in this process starts at once even with a 15 s poll', async () => {
+    const wakeSpecs: JobSpecTable<{ wake: { v: number } }> = {
+      wake: { attempts: 1, keepCompleted: 1, keepFailed: 1, activeTimeoutSeconds: 60, concurrency: () => 2, bullmqJobName: 'wake', logLabel: 'wake', logCompleted: false },
+    };
+    const q = new PgBossQueue(wakeSpecs, { connectionString: url, schema: SCHEMA, pollingIntervalSeconds: 15 });
+    try {
+      const seen: Array<{ v: number; at: number }> = [];
+      const h = await q.work('wake', async (data) => {
+        seen.push({ v: data.v, at: Date.now() });
+      });
+      // Let the consumers make their first (empty) fetch and start the 15 s wait.
+      await new Promise((r) => setTimeout(r, 1500));
+      for (const v of [1, 2]) {
+        const t0 = Date.now();
+        await q.enqueue('wake', { v }, { jobId: `wake-${v}` });
+        while (!seen.some((s) => s.v === v) && Date.now() - t0 < 5000) await new Promise((r) => setTimeout(r, 25));
+        const got = seen.find((s) => s.v === v);
+        expect(got, `job ${v} ran`).toBeDefined();
+        expect(got!.at - t0).toBeLessThan(1000);
+      }
+      await h.close();
+    } finally {
+      await q.close();
+    }
+  }, 20_000);
+
   it('refuses to work after close()', async () => {
     const q = new PgBossQueue(specs, { connectionString: url, schema: SCHEMA });
     await q.close();

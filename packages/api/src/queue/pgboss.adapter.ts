@@ -97,6 +97,8 @@ export class PgBossQueue<M> implements JobQueue<M> {
   private starting: Promise<PgBoss> | null = null;
   private readonly queuesReady = new Map<string, Promise<void>>();
   private readonly consumers = new Map<string, number>();
+  /** pg-boss worker ids of this process's consumers, per queue (U-343 wake). */
+  private readonly localWorkers = new Map<string, Set<string>>();
   private readonly handles = new Set<WorkerHandle>();
   private closed = false;
 
@@ -162,11 +164,20 @@ export class PgBossQueue<M> implements JobQueue<M> {
       // Options travel with every job, so a changed spec applies to new jobs
       // even though the queue row was created by an older version. A null
       // result means the id already exists: a no-op by design.
-      await boss.send(name, data as object, { ...pgBossSendOptions(spec), id: pgBossJobId(name, opts.jobId) });
+      const id = await boss.send(name, data as object, { ...pgBossSendOptions(spec), id: pgBossJobId(name, opts.jobId) });
+      // U-343: a consumer in this process fetches the new job now instead of
+      // at its next poll, so a long QUEUE_POLL_SECONDS does not delay it.
+      if (id !== null) this.wakeLocalWorker(boss, name);
     } catch (err) {
       if (err instanceof JobQueueUnavailableError) throw err;
       throw new JobQueueUnavailableError(`Could not enqueue "${name}": ${message(err)}`, { cause: err });
     }
+  }
+
+  /** Wake one local consumer of `name`, if any (a no-op for an unknown id). */
+  private wakeLocalWorker(boss: PgBoss, name: string): void {
+    const first = this.localWorkers.get(name)?.values().next();
+    if (first && !first.done) boss.notifyWorker(first.value);
   }
 
   async work<N extends keyof M & string>(name: N, handler: JobHandler<M[N]>): Promise<WorkerHandle> {
@@ -202,6 +213,12 @@ export class PgBossQueue<M> implements JobQueue<M> {
       },
     );
     this.consumers.set(name, (this.consumers.get(name) ?? 0) + 1);
+    let ids = this.localWorkers.get(name);
+    if (!ids) {
+      ids = new Set();
+      this.localWorkers.set(name, ids);
+    }
+    ids.add(workerId);
 
     let closing: Promise<void> | null = null;
     const handle: WorkerHandle = {
@@ -210,6 +227,7 @@ export class PgBossQueue<M> implements JobQueue<M> {
           closing = (async () => {
             this.handles.delete(handle);
             this.consumers.set(name, Math.max(0, (this.consumers.get(name) ?? 1) - 1));
+            this.localWorkers.get(name)?.delete(workerId);
             await boss.offWork(name, { id: workerId, wait: true });
           })();
         }
