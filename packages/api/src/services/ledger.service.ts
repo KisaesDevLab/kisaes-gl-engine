@@ -1482,6 +1482,7 @@ export async function voidTransactionInTx(tx: Tx, tenantId: string, txnId: strin
     // Full before-image: the header AND the lines as they stood before the
     // void (the reversing lines are new rows, so originalLines is exact).
     await auditLog(tenantId, 'void', 'transaction', txnId, { ...txn, lines: originalLines }, {
+      status: 'void',
       reason,
       ...(releasedLinks.length > 0 ? { releasedDepositLinks: releasedLinks } : {}),
       ...(releasedCosts.length > 0 ? { releasedBillableCosts: releasedCosts } : {}),
@@ -1492,6 +1493,14 @@ export async function voidTransactionInTx(tx: Tx, tenantId: string, txnId: strin
     if (reversal) await voidTransactionInTx(tx, tenantId, reversal.id, reason, userId, { companyId: opts.companyId });
     return voidWarnings.length > 0 ? { inventoryWarnings: voidWarnings } : undefined;
   }
+}
+
+/**
+ * Journal lines for an audit image (U-347): stored rows in line order, then
+ * id, so a before- and after-image list the same lines in the same places.
+ */
+function auditLines<T extends { lineOrder: number | null; id: string }>(lines: ReadonlyArray<T>): T[] {
+  return [...lines].sort((a, b) => ((a.lineOrder ?? 0) - (b.lineOrder ?? 0)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 // assertNotStale moved to utils/record-stamps.ts (U-291); re-exported for existing callers.
@@ -2385,14 +2394,17 @@ export async function updateTransaction(
       await salesTaxRows.writeTransactionTaxRows(tx, tenantId, existing,
         await tx.select().from(journalLines).where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId), eq(journalLines.isVoidReversal, false))),
         input.taxRows);
-      // Full before-image: header plus every line as it stood before the edit.
-      await auditLog(tenantId, 'update', 'transaction', txnId, { ...existing, lines: existingLines }, { reconciledPartialEdit: true }, userId, tx);
-      // Every billed cost still has its line (U-128 review B1); else 500, rolled back.
-      if (billedBefore.length > 0) await assertSourceLinksIntact(tx, tenantId, txnId);
       const refreshed = await tx.select().from(journalLines)
         .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId)));
       const [updatedTxn] = await tx.select().from(transactions)
         .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, txnId))).limit(1);
+      // Full before- and after-image (U-347): header plus every line as it
+      // stood before and after the edit, in the same stored shape, so the
+      // trail shows the new memo, account or tag, not only the old ones.
+      await auditLog(tenantId, 'update', 'transaction', txnId, { ...existing, lines: auditLines(existingLines) },
+        { ...updatedTxn, lines: auditLines(refreshed), reconciledPartialEdit: true }, userId, tx);
+      // Every billed cost still has its line (U-128 review B1); else 500, rolled back.
+      if (billedBefore.length > 0) await assertSourceLinksIntact(tx, tenantId, txnId);
       return { ...updatedTxn, lines: refreshed };
     }
 
@@ -2501,15 +2513,22 @@ export async function updateTransaction(
       ? await costing.apply(tx, tenantId, txnId, { lock: costingLock, userId })
       : [];
 
-    // Full before-image: header plus the lines this edit deleted, so the
-    // audit trail can show (and restore) what the transaction was.
-    await auditLog(tenantId, 'update', 'transaction', txnId, { ...existing, lines: originalLines }, input, userId, tx);
-    // Every billed cost still has its line (U-128 review B1); else 500, rolled back.
-    if (billedBefore.length > 0) await assertSourceLinksIntact(tx, tenantId, txnId);
-
     const [updated] = await tx.select().from(transactions)
       .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, txnId)))
       .limit(1);
+    // Full before-image: header plus the lines this edit deleted, so the
+    // audit trail can show (and restore) what the transaction was. The
+    // after-image (U-347) is the request as before (its keys kept for
+    // existing readers) overlaid with the stored header and every stored
+    // line after the edit, derived costing lines included, in the
+    // before-image's shape, so old and new compare field by field.
+    const linesAfter = await tx.select().from(journalLines)
+      .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId)));
+    await auditLog(tenantId, 'update', 'transaction', txnId, { ...existing, lines: auditLines(originalLines) },
+      { ...input, ...updated, lines: auditLines(linesAfter) }, userId, tx);
+    // Every billed cost still has its line (U-128 review B1); else 500, rolled back.
+    if (billedBefore.length > 0) await assertSourceLinksIntact(tx, tenantId, txnId);
+
     return { ...updated, lines, ...(inventoryWarnings.length > 0 ? { inventoryWarnings } : {}) };
   });
 }
@@ -3365,6 +3384,13 @@ export async function bulkUpdateTransactions(
       // single-edit policy in updateTransaction ("you can still recategorize or
       // re-tag the income/expense lines"); the previous blanket skip wrongly
       // blocked ledger-neutral tag edits on reconciled rows.
+      // U-347: the lines' accounts and tags before the change, so the audit
+      // row names what each changed line was as well as what it became.
+      const bulkLines = () => tx.select({ id: journalLines.id, accountId: journalLines.accountId, tagId: journalLines.tagId })
+        .from(journalLines)
+        .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId), eq(journalLines.isVoidReversal, false)))
+        .orderBy(journalLines.lineOrder, journalLines.id);
+      const linesBefore = await bulkLines();
       let changed = false;
 
       // Payee — header-level, always applicable.
@@ -3510,12 +3536,32 @@ export async function bulkUpdateTransactions(
 
       if (changed) {
         updated++;
-        await auditLog(tenantId, 'update', 'transaction', txnId, null, {
+        // Before- and after-image (U-347; the row had no before-image): the
+        // header's date and total (unchanged; the closing-date exception
+        // report reads them), the payee when one was set, and every line
+        // whose account or tag changed, as it was and as it is. The after
+        // keeps every key it had.
+        const afterById = new Map((await bulkLines()).map((l) => [l.id, l]));
+        const changedLines = linesBefore.filter((l) => {
+          const a = afterById.get(l.id);
+          return a !== undefined && (a.accountId !== l.accountId || a.tagId !== l.tagId);
+        });
+        const lineImage = (l: { id: string; accountId: string; tagId: string | null }) => ({ lineId: l.id, accountId: l.accountId, tagId: l.tagId });
+        await auditLog(tenantId, 'update', 'transaction', txnId, {
           bulk: true,
+          txnDate: txn.txnDate,
+          total: txn.total,
+          ...(setPayeeContactId !== undefined ? { contactId: txn.contactId } : {}),
+          ...(changedLines.length > 0 ? { lines: changedLines.map(lineImage) } : {}),
+        }, {
+          bulk: true,
+          txnDate: txn.txnDate,
+          total: txn.total,
           ...(setPayeeContactId !== undefined ? { contactId: setPayeeContactId } : {}),
           ...(setCategoryAccountId !== undefined ? { categoryAccountId: setCategoryAccountId } : {}),
           ...(setTagId !== undefined ? { tagId: setTagId } : {}),
           ...(moveToAccountId !== undefined ? { moveFromAccountId, moveToAccountId } : {}),
+          ...(changedLines.length > 0 ? { lines: changedLines.map((l) => lineImage(afterById.get(l.id)!)) } : {}),
         }, userId, tx);
       } else {
         skipped.push({ id: txnId, reason: 'no_change' });
