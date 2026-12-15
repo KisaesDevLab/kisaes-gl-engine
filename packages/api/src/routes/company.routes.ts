@@ -4,6 +4,7 @@
 
 import { expectStamp } from '../services/stale-context.js';
 import { isSimpleModeRestricted, callerOfRequest } from '../services/simple-mode/guard.js';
+import { simpleModeImpact } from '../services/simple-mode/impact.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import multer from 'multer';
@@ -144,6 +145,14 @@ companyRouter.get('/', describe({
   const simpleModeRestricted = company.simpleMode === true
     && await isSimpleModeRestricted(callerOfRequest(req, req.companyId));
   res.json({ company: { ...company, simpleModeRestricted } });
+});
+
+companyRouter.get('/simple-mode/impact', describe({
+  summary: 'What Simple Mode would hide in the active company',
+  description: 'U-346 (simple-mode-impact-v1). Response {impact: {openInvoices, unpaidBills, activeItems, inventoryItemsOnHand}}: '
+    + 'counts for the confirmation shown before turning Simple Mode on. Nothing is changed.',
+}), async (req, res) => {
+  res.json({ impact: await simpleModeImpact(req.tenantId, req.companyId) });
 });
 
 companyRouter.put('/', requireCompanySettingsWrite, expectStamp('companies', (req) => req.companyId, { precheck: true }), validate(updateCompanySchema), async (req, res) => {
