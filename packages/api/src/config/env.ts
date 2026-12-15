@@ -37,6 +37,10 @@ export const envSchema = z.object({
   // app sets a smaller cap, because each PostgreSQL connection is its own
   // process holding memory (U-345).
   DB_POOL_MAX: z.coerce.number().int().min(2).max(200).default(20),
+  // How long a request waits for a main-pool connection before it fails with
+  // 503 DB_BUSY, in ms (U-345b). 0 = wait without limit. Unset: 30000 in
+  // desktop mode, where the pool is small; no limit on a server (unchanged).
+  DB_CONNECT_TIMEOUT_MS: z.coerce.number().int().min(0).max(600_000).optional(),
   // Source commit of this build, reported on /health. Optional; set by the
   // image/bundle build. Unset = null on /health.
   ENGINE_COMMIT: z.string().trim().max(80).optional(),
