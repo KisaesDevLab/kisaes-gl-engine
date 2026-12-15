@@ -27,6 +27,7 @@ import { parseActivityView, type TbViewFilters } from '../services/tb/activity-v
 import * as featureFlags from '../services/feature-flags.service.js';
 import { taxEstimateReportScope } from '../middleware/tax-estimator-scope.js';
 import { hiddenAccountIds, hiddenNotice } from '../services/visibility.js';
+import { cachedReport } from '../services/report-cache.js';
 
 /** U-33: the line added to CSV and PDF exports when the viewer has hidden accounts. */
 const HIDDEN_NOTICE_TEXT = 'Some amounts are hidden for your role, so totals may not balance.';
@@ -1102,8 +1103,9 @@ reportsRouter.get('/balance-sheet', async (req, res) => {
   const tagId = readTagFilter(req);
   const display = readDisplay(req);
   const adjusting = readAdjusting(req);
+  // Cached by ledger version (services/report-cache.ts): a whole-history sum.
   if (compare) {
-    const data = await comparisonService.buildComparativeBS(
+    const data = await cachedReport(req, 'balance-sheet-compare', companyId, () => comparisonService.buildComparativeBS(
       req.tenantId,
       as_of_date || new Date().toISOString().split('T')[0]!,
       readBasis(req),
@@ -1111,11 +1113,11 @@ reportsRouter.get('/balance-sheet', async (req, res) => {
       companyId,
       readGroupBy(req),
       { adjusting },
-    );
+    ));
     await respond(res, { ...data, ...(display ? { display } : {}), ...readHideAcctNums(req) }, format);
     return;
   }
-  const data = await reportService.buildBalanceSheet(
+  const data = await cachedReport(req, 'balance-sheet', companyId, () => reportService.buildBalanceSheet(
     req.tenantId,
     as_of_date || new Date().toISOString().split('T')[0]!,
     readBasis(req),
@@ -1123,7 +1125,7 @@ reportsRouter.get('/balance-sheet', async (req, res) => {
     tagId,
     readGroupBy(req),
     { adjusting },
-  );
+  ));
   await respond(res, { ...data, ...(display ? { display } : {}), ...readHideAcctNums(req) }, format);
 });
 
@@ -1924,7 +1926,8 @@ reportsRouter.get('/trial-balance', async (req, res) => {
   const { start_date, end_date, as_of_date, format } = req.query as Record<string, string>;
   const today = new Date().toISOString().split('T')[0]!;
   const year = new Date().getFullYear();
-  const data = await reportService.buildTrialBalance(
+  // Cached by ledger version (services/report-cache.ts): a whole-history sum.
+  const data = await cachedReport(req, 'trial-balance', resolveCompanyScope(req), () => reportService.buildTrialBalance(
     req.tenantId,
     start_date || `${year}-01-01`,
     end_date || as_of_date || today,
@@ -1932,7 +1935,7 @@ reportsRouter.get('/trial-balance', async (req, res) => {
     readTagFilter(req),
     readBasis(req),
     { adjusting: readAdjusting(req) },
-  );
+  ));
   await respond(res, { ...data, _exportColumns: [
     { key: 'account_number', label: '#' },
     { key: 'name', label: 'Account' },
