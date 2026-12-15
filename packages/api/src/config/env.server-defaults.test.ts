@@ -40,7 +40,7 @@ describe('env.ts server defaults (CL_MODE unset)', () => {
     const { QUEUE_BACKEND, MAX_SESSIONS_PER_USER, MCP_OAUTH_REDIRECT_ALLOWLIST, QUEUE_POLL_SECONDS, DB_POOL_MAX, ...rest } =
       r.data as Record<string, unknown>;
     expect(QUEUE_BACKEND).toBe('bullmq');
-    // U-343: the pg-boss poll and the main pool size became configurable; the
+    // U-345: the pg-boss poll and the main pool size became configurable; the
     // server keeps the old constants (2 s, 20 connections).
     expect(QUEUE_POLL_SECONDS).toBe(2);
     expect(DB_POOL_MAX).toBe(20);
@@ -52,7 +52,7 @@ describe('env.ts server defaults (CL_MODE unset)', () => {
     expect(sorted(rest)).toBe(sorted(baseline));
   });
 
-  it('U-343: QUEUE_POLL_SECONDS and DB_POOL_MAX parse and are bounded', () => {
+  it('U-345: QUEUE_POLL_SECONDS and DB_POOL_MAX parse and are bounded', () => {
     const ok = parseEnv({ ...SERVER_INPUT, QUEUE_POLL_SECONDS: '15', DB_POOL_MAX: '10' });
     expect(ok.success).toBe(true);
     if (ok.success) {

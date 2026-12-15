@@ -31,11 +31,11 @@ export const envSchema = z.object({
   // (pg-boss minimum 0.5). A job enqueued in this process wakes its local
   // consumer at once, so a longer poll only delays jobs enqueued by another
   // process. Default 2 (the server, where the API enqueues and the worker
-  // container consumes); the desktop app passes a longer value (U-343).
+  // container consumes); the desktop app passes a longer value (U-345).
   QUEUE_POLL_SECONDS: z.coerce.number().min(0.5).max(300).default(2),
   // Most connections the main database pool opens. Default 20; the desktop
   // app sets a smaller cap, because each PostgreSQL connection is its own
-  // process holding memory (U-343).
+  // process holding memory (U-345).
   DB_POOL_MAX: z.coerce.number().int().min(2).max(200).default(20),
   // Source commit of this build, reported on /health. Optional; set by the
   // image/bundle build. Unset = null on /health.

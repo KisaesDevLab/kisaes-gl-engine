@@ -97,7 +97,7 @@ export class PgBossQueue<M> implements JobQueue<M> {
   private starting: Promise<PgBoss> | null = null;
   private readonly queuesReady = new Map<string, Promise<void>>();
   private readonly consumers = new Map<string, number>();
-  /** pg-boss worker ids of this process's consumers, per queue (U-343 wake). */
+  /** pg-boss worker ids of this process's consumers, per queue (U-345 wake). */
   private readonly localWorkers = new Map<string, Set<string>>();
   private readonly handles = new Set<WorkerHandle>();
   private closed = false;
@@ -165,7 +165,7 @@ export class PgBossQueue<M> implements JobQueue<M> {
       // even though the queue row was created by an older version. A null
       // result means the id already exists: a no-op by design.
       const id = await boss.send(name, data as object, { ...pgBossSendOptions(spec), id: pgBossJobId(name, opts.jobId) });
-      // U-343: a consumer in this process fetches the new job now instead of
+      // U-345: a consumer in this process fetches the new job now instead of
       // at its next poll, so a long QUEUE_POLL_SECONDS does not delay it.
       if (id !== null) this.wakeLocalWorkers(boss, name);
     } catch (err) {
@@ -175,7 +175,7 @@ export class PgBossQueue<M> implements JobQueue<M> {
   }
 
   /**
-   * Wake every local consumer of `name` (U-343). An idle one fetches at once;
+   * Wake every local consumer of `name` (U-345). An idle one fetches at once;
    * a busy one skips its next poll wait when its job ends. Waking all of them
    * means a job is not left waiting for a poll while one consumer is busy.
    */
@@ -206,7 +206,7 @@ export class PgBossQueue<M> implements JobQueue<M> {
 
     // One pg-boss worker per concurrency unit (rather than one work() call
     // with localConcurrency N): pg-boss returns only the first worker's id,
-    // and the enqueue wake (U-343) needs every id to reach an idle one.
+    // and the enqueue wake (U-345) needs every id to reach an idle one.
     const workerIds: string[] = [];
     try {
       for (let i = 0; i < Math.max(1, spec.concurrency()); i++) {

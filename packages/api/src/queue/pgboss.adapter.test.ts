@@ -81,7 +81,7 @@ describe('PgBossQueue against Postgres', () => {
     }
   });
 
-  it('U-343: a job enqueued in this process starts at once even with a 15 s poll', async () => {
+  it('U-345: a job enqueued in this process starts at once even with a 15 s poll', async () => {
     const wakeSpecs: JobSpecTable<{ wake: { v: number } }> = {
       wake: { attempts: 1, keepCompleted: 1, keepFailed: 1, activeTimeoutSeconds: 60, concurrency: () => 2, bullmqJobName: 'wake', logLabel: 'wake', logCompleted: false },
     };

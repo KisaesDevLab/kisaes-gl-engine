@@ -21,7 +21,7 @@ export const DESKTOP_POOL_MAX_USES = 1000;
 
 const pool = new pg.Pool({
   connectionString: env.DATABASE_URL,
-  // DB_POOL_MAX, default 20 (U-343: the desktop app sets a smaller cap).
+  // DB_POOL_MAX, default 20 (U-345: the desktop app sets a smaller cap).
   max: env.DB_POOL_MAX,
   // Desktop only (U-291, stale-all-v1): every connection starts with
   // mybooks.desktop = on, which turns on the record-stamp triggers (and,
