@@ -194,7 +194,7 @@ export async function buildUnpaidBills(tenantId: string, filters?: {
     companyFilter(companyId),
   ];
   if (filters?.contactId) conditions.push(sql`t.contact_id = ${filters.contactId}`);
-  if (filters?.dueOnOrBefore) conditions.push(sql`t.due_date <= ${filters.dueOnOrBefore}`);
+  if (filters?.dueOnOrBefore) conditions.push(sql`COALESCE(t.due_date, t.txn_date) <= ${filters.dueOnOrBefore}`);
   if (filters?.overdueOnly) conditions.push(sql`t.due_date < CURRENT_DATE`);
 
   const rows = await db.execute(sql`

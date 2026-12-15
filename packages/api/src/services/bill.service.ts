@@ -771,7 +771,7 @@ export async function listBills(tenantId: string, filters: BillFilters, companyI
     const tagId = (filters as BillFilters & { tagId?: string }).tagId!;
     conditions.push(sql`EXISTS (SELECT 1 FROM journal_lines jl WHERE jl.transaction_id = ${transactions.id} AND jl.tenant_id = ${tenantId} AND jl.tag_id = ${tagId})`);
   }
-  if (filters.dueOnOrBefore) conditions.push(sql`${transactions.dueDate} <= ${filters.dueOnOrBefore}`);
+  if (filters.dueOnOrBefore) conditions.push(sql`COALESCE(${transactions.dueDate}, ${transactions.txnDate}) <= ${filters.dueOnOrBefore}`);
   if (filters.overdueOnly) {
     conditions.push(sql`${transactions.dueDate} < CURRENT_DATE`);
     conditions.push(sql`${transactions.billStatus} IN ('unpaid', 'partial', 'overdue')`);
@@ -889,7 +889,7 @@ export async function getPayableBills(
     sql`COALESCE(${transactions.balanceDue}, 0) > 0`,
   ];
   if (opts.contactId) billConds.push(eq(transactions.contactId, opts.contactId));
-  if (opts.dueOnOrBefore) billConds.push(sql`${transactions.dueDate} <= ${opts.dueOnOrBefore}`);
+  if (opts.dueOnOrBefore) billConds.push(sql`COALESCE(${transactions.dueDate}, ${transactions.txnDate}) <= ${opts.dueOnOrBefore}`);
   // Company scope (portal callers). companyIncludesNull admits legacy
   // NULL-company bills — pass it only for single-company tenants, where
   // a NULL company is unambiguous.
