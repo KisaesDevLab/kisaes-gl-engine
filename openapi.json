@@ -31199,6 +31199,30 @@
         "x-stale": "n-a"
       }
     },
+    "/api/v1/company/simple-mode/impact": {
+      "get": {
+        "description": "U-346 (simple-mode-impact-v1). Response {impact: {openInvoices, unpaidBills, activeItems, inventoryItemsOnHand}}: counts for the confirmation shown before turning Simple Mode on. Nothing is changed.",
+        "operationId": "get_api_v1_company_simple_mode_impact",
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "What Simple Mode would hide in the active company",
+        "tags": [
+          "company"
+        ],
+        "x-lan": "workstation"
+      }
+    },
     "/api/v1/company/smtp": {
       "get": {
         "operationId": "get_api_v1_company_smtp",

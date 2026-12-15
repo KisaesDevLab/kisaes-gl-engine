@@ -2850,4 +2850,11 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * adds company.simpleModeRestricted for the caller (false under a policy that refuses nothing). Scheduled and worker postings (no person) are never refused.
    */
   'simple-mode-policy-v1',
+  /**
+   * Simple Mode impact (U-346; no migration). GET /company/simple-mode/impact returns {impact: {openInvoices, unpaidBills,
+   * activeItems, inventoryItemsOnHand}} for the active company: what Simple Mode would hide from business users, for the
+   * confirmation before turning it on. Counts only; nothing changes. Transactions and items with no company count toward
+   * every company of the tenant; inventory on hand is per company.
+   */
+  'simple-mode-impact-v1',
 ];
