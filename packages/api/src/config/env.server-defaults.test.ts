@@ -12,8 +12,8 @@ import { parseEnv } from './env.js';
 // desktop profile existed. The fixture was produced by the PRE-change
 // env.ts (engine 13ebd2ba) from SERVER_INPUT below, so any changed default
 // or newly-required variable fails this test. The only allowed difference
-// are the new QUEUE_BACKEND, MAX_SESSIONS_PER_USER and MCP_OAUTH_REDIRECT_ALLOWLIST
-// keys with their server defaults.
+// are the new QUEUE_BACKEND, MAX_SESSIONS_PER_USER, MCP_OAUTH_REDIRECT_ALLOWLIST,
+// QUEUE_POLL_SECONDS and DB_POOL_MAX keys with their server defaults.
 
 const here = dirname(fileURLToPath(import.meta.url));
 const baseline = JSON.parse(
@@ -37,14 +37,31 @@ describe('env.ts server defaults (CL_MODE unset)', () => {
     const r = parseEnv({ ...SERVER_INPUT });
     expect(r.success).toBe(true);
     if (!r.success) return;
-    const { QUEUE_BACKEND, MAX_SESSIONS_PER_USER, MCP_OAUTH_REDIRECT_ALLOWLIST, ...rest } = r.data as Record<string, unknown>;
+    const { QUEUE_BACKEND, MAX_SESSIONS_PER_USER, MCP_OAUTH_REDIRECT_ALLOWLIST, QUEUE_POLL_SECONDS, DB_POOL_MAX, ...rest } =
+      r.data as Record<string, unknown>;
     expect(QUEUE_BACKEND).toBe('bullmq');
+    // U-345: the pg-boss poll and the main pool size became configurable; the
+    // server keeps the old constants (2 s, 20 connections).
+    expect(QUEUE_POLL_SECONDS).toBe(2);
+    expect(DB_POOL_MAX).toBe(20);
     // U-290: the session cap became configurable; the server keeps the old constant, 3.
     expect(MAX_SESSIONS_PER_USER).toBe(3);
     // MCP connectors: a new key. Nothing reads it until an admin turns OAuth
     // sign-in on, so an existing server behaves as before.
     expect(MCP_OAUTH_REDIRECT_ALLOWLIST).toBe('https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback');
     expect(sorted(rest)).toBe(sorted(baseline));
+  });
+
+  it('U-345: QUEUE_POLL_SECONDS and DB_POOL_MAX parse and are bounded', () => {
+    const ok = parseEnv({ ...SERVER_INPUT, QUEUE_POLL_SECONDS: '15', DB_POOL_MAX: '10' });
+    expect(ok.success).toBe(true);
+    if (ok.success) {
+      expect(ok.data.QUEUE_POLL_SECONDS).toBe(15);
+      expect(ok.data.DB_POOL_MAX).toBe(10);
+    }
+    expect(parseEnv({ ...SERVER_INPUT, QUEUE_POLL_SECONDS: '0.1' }).success).toBe(false);
+    expect(parseEnv({ ...SERVER_INPUT, DB_POOL_MAX: '1' }).success).toBe(false);
+    expect(parseEnv({ ...SERVER_INPUT, DB_POOL_MAX: '7.5' }).success).toBe(false);
   });
 
   it('still requires REDIS_URL with the default (bullmq) backend', () => {
