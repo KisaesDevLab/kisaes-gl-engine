@@ -23,7 +23,7 @@ import { MYBOOKS_SIMPLE_MODE_POLICY, SIMPLE_MODE_RESTRICTED } from '@kis-books/s
 import { db } from '../../db/index.js';
 import {
   tenants, users, userTenantAccess, sessions, companies, accounts, auditLog, transactions, journalLines, depositLines,
-  idempotencyKeys, userPermissions, firms, firmUsers, tenantFirmAssignments, contacts,
+  idempotencyKeys, userPermissions, apiKeys, firms, firmUsers, tenantFirmAssignments, contacts,
 } from '../../db/schema/index.js';
 import { transactionsRouter } from '../../routes/transactions.routes.js';
 import { invoicesRouter } from '../../routes/invoices.routes.js';
@@ -43,13 +43,13 @@ const suffix = () => Date.now() + '-' + Math.random().toString(36).slice(2, 6);
 
 interface Res { status: number; json: any; raw: string }
 
-function send(method: string, pathname: string, token: string, body?: unknown): Promise<Res> {
+function send(method: string, pathname: string, token: string, body?: unknown, apiKey?: string): Promise<Res> {
   return new Promise((resolve, reject) => {
     const data = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
     const req = http.request({
       hostname: '127.0.0.1', port, path: pathname, method,
       headers: {
-        Authorization: `Bearer ${token}`,
+        ...(apiKey ? { 'x-api-key': apiKey } : { Authorization: `Bearer ${token}` }),
         'X-Company-Id': s.companyId,
         'Idempotency-Key': crypto.randomUUID(),
         ...(data ? { 'Content-Type': 'application/json', 'Content-Length': String(data.length) } : {}),
@@ -149,6 +149,7 @@ afterAll(async () => {
   const txnIds = (await db.select({ id: transactions.id }).from(transactions).where(eq(transactions.tenantId, tid))).map((r) => r.id);
   if (txnIds.length) await db.delete(depositLines).where(inArray(depositLines.depositId, txnIds));
   await db.delete(idempotencyKeys).where(eq(idempotencyKeys.tenantId, tid));
+  await db.delete(apiKeys).where(eq(apiKeys.tenantId, tid));
   await db.delete(auditLog).where(eq(auditLog.tenantId, tid));
   await db.delete(journalLines).where(eq(journalLines.tenantId, tid));
   await db.delete(transactions).where(eq(transactions.tenantId, tid));
@@ -245,6 +246,38 @@ describe('U-344: simple-mode-policy-v1', () => {
       expect(r.json?.error?.code ?? r.json?.code, `${pattern} firm`).not.toBe(SIMPLE_MODE_RESTRICTED);
     }
   }, 120_000);
+
+  it('v2 with a session, feed lines posted to Payments Clearing or matched, and bulk-update of a journal entry are refused', async () => {
+    registerSimpleModePolicy(MYBOOKS_SIMPLE_MODE_POLICY);
+    refused(await send('POST', '/api/v2/transactions', s.owner.token, je()));
+    const feedId = crypto.randomUUID();
+    refused(await send('PUT', `/api/v1/banking/feed/${feedId}/categorize`, s.owner.token, { accountId: s.clearing }));
+    refused(await send('PUT', `/api/v2/banking/feed/${feedId}/categorize`, s.owner.token, { splits: [{ accountId: s.clearing, amount: '5' }] }));
+    refused(await send('POST', '/api/v1/banking/feed/bulk-approve', s.owner.token, { feedItemIds: [feedId], items: [{ id: feedId, matchTransactionId: crypto.randomUUID() }] }));
+    const cat = await send('PUT', `/api/v1/banking/feed/${feedId}/categorize`, s.owner.token, { accountId: s.expense });
+    expect(cat.json?.error?.code ?? cat.json?.code, cat.raw).not.toBe(SIMPLE_MODE_RESTRICTED);
+    const madeJe = await send('POST', '/api/v1/transactions', s.firm.token, je());
+    const madeExp = await send('POST', '/api/v1/transactions', s.owner.token, expense());
+    ok(madeJe); ok(madeExp);
+    const jeId = (madeJe.json.transaction ?? madeJe.json).id as string;
+    const expId = (madeExp.json.transaction ?? madeExp.json).id as string;
+    refused(await send('POST', '/api/v1/transactions/bulk-update', s.owner.token, { txnIds: [expId, jeId], memo: 'x' }));
+    const bulk = await send('POST', '/api/v1/transactions/bulk-update', s.owner.token, { txnIds: [expId], memo: 'x' });
+    expect(bulk.json?.error?.code ?? bulk.json?.code, bulk.raw).not.toBe(SIMPLE_MODE_RESTRICTED);
+  });
+
+  it('a plain API key over HTTP is exempt', async () => {
+    registerSimpleModePolicy(MYBOOKS_SIMPLE_MODE_POLICY);
+    const key = 'sk_live_' + crypto.randomBytes(32).toString('hex');
+    await db.insert(apiKeys).values({
+      tenantId: s.tenantId, userId: s.owner.id, name: 'sm key', keyPrefix: key.slice(0, 12),
+      keyHash: crypto.createHash('sha256').update(key).digest('hex'), role: 'owner', scopes: 'read,write,reports,invoicing,banking',
+    });
+    const r = await send('POST', '/api/v2/transactions', '', je(), key);
+    expect(r.status, r.raw).not.toBe(401);
+    expect(r.json?.error?.code ?? r.json?.code, r.raw).not.toBe(SIMPLE_MODE_RESTRICTED);
+    expect(r.json).toMatchObject({ reached: true });
+  });
 
   it('reports outside the list are refused for a business user, not for firm staff', async () => {
     registerSimpleModePolicy(MYBOOKS_SIMPLE_MODE_POLICY);
