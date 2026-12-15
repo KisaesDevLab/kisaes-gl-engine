@@ -185,24 +185,16 @@ describe('audit after-image of an edit', () => {
     await runWithLockContext({ closingPassword: 'closing-pass-123' },
       () => ledger.updateTransaction(tenantId, txn.id, { ...expense('89.99', otherExpenseId), memo: 'toner' }));
 
+    // The edit really went through the closing-date password (one override row
+    // for the posting, one for the edit).
+    const overrides = await db.select().from(auditLog)
+      .where(and(eq(auditLog.tenantId, tenantId), eq(auditLog.entityId, txn.id), eq(auditLog.entityType, 'closing_date_override')));
+    expect(overrides.map((o) => decode(o.afterData)).filter((o) => o.method === 'password' && o.oldDate === '2026-03-02')).toHaveLength(1);
+
     const { after } = await lastRow('update', txn.id);
     expect(after.memo).toBe('toner');
     expect((after.lines as any[]).map((l) => l.accountId)).toContain(otherExpenseId);
     expect((after.lines as any[]).map((l) => l.accountId)).not.toContain(expenseId);
-  });
-
-  it('a bulk recategorize records the old account as well as the new one', async () => {
-    const txn = await ledger.postTransaction(tenantId, expense('40.12'));
-    const expenseLineId = txn.lines.find((l) => l.accountId === expenseId)!.id;
-    const res = await ledger.bulkUpdateTransactions(tenantId, { txnIds: [txn.id], setCategoryAccountId: otherExpenseId });
-    expect(res.updated).toBe(1);
-
-    const { before, after } = await lastRow('update', txn.id);
-    expect(after.bulk).toBe(true);
-    expect(after.categoryAccountId).toBe(otherExpenseId);
-    expect(before.txnDate).toBe('2026-03-02');
-    expect(before.lines).toEqual([{ lineId: expenseLineId, accountId: expenseId, tagId: null }]);
-    expect(after.lines).toEqual([{ lineId: expenseLineId, accountId: otherExpenseId, tagId: null }]);
   });
 
   it('void records the new status', async () => {

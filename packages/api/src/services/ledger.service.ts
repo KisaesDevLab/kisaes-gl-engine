@@ -3384,13 +3384,6 @@ export async function bulkUpdateTransactions(
       // single-edit policy in updateTransaction ("you can still recategorize or
       // re-tag the income/expense lines"); the previous blanket skip wrongly
       // blocked ledger-neutral tag edits on reconciled rows.
-      // U-347: the lines' accounts and tags before the change, so the audit
-      // row names what each changed line was as well as what it became.
-      const bulkLines = () => tx.select({ id: journalLines.id, accountId: journalLines.accountId, tagId: journalLines.tagId })
-        .from(journalLines)
-        .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId), eq(journalLines.isVoidReversal, false)))
-        .orderBy(journalLines.lineOrder, journalLines.id);
-      const linesBefore = await bulkLines();
       let changed = false;
 
       // Payee — header-level, always applicable.
@@ -3536,32 +3529,12 @@ export async function bulkUpdateTransactions(
 
       if (changed) {
         updated++;
-        // Before- and after-image (U-347; the row had no before-image): the
-        // header's date and total (unchanged; the closing-date exception
-        // report reads them), the payee when one was set, and every line
-        // whose account or tag changed, as it was and as it is. The after
-        // keeps every key it had.
-        const afterById = new Map((await bulkLines()).map((l) => [l.id, l]));
-        const changedLines = linesBefore.filter((l) => {
-          const a = afterById.get(l.id);
-          return a !== undefined && (a.accountId !== l.accountId || a.tagId !== l.tagId);
-        });
-        const lineImage = (l: { id: string; accountId: string; tagId: string | null }) => ({ lineId: l.id, accountId: l.accountId, tagId: l.tagId });
-        await auditLog(tenantId, 'update', 'transaction', txnId, {
+        await auditLog(tenantId, 'update', 'transaction', txnId, null, {
           bulk: true,
-          txnDate: txn.txnDate,
-          total: txn.total,
-          ...(setPayeeContactId !== undefined ? { contactId: txn.contactId } : {}),
-          ...(changedLines.length > 0 ? { lines: changedLines.map(lineImage) } : {}),
-        }, {
-          bulk: true,
-          txnDate: txn.txnDate,
-          total: txn.total,
           ...(setPayeeContactId !== undefined ? { contactId: setPayeeContactId } : {}),
           ...(setCategoryAccountId !== undefined ? { categoryAccountId: setCategoryAccountId } : {}),
           ...(setTagId !== undefined ? { tagId: setTagId } : {}),
           ...(moveToAccountId !== undefined ? { moveFromAccountId, moveToAccountId } : {}),
-          ...(changedLines.length > 0 ? { lines: changedLines.map((l) => lineImage(afterById.get(l.id)!)) } : {}),
         }, userId, tx);
       } else {
         skipped.push({ id: txnId, reason: 'no_change' });
