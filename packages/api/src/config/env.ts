@@ -37,6 +37,13 @@ export const envSchema = z.object({
   // app sets a smaller cap, because each PostgreSQL connection is its own
   // process holding memory (U-345).
   DB_POOL_MAX: z.coerce.number().int().min(2).max(200).default(20),
+  // '1' when a separate worker process runs the scheduled jobs it shares
+  // with the API (backups, recurring, backup verify, tunnel alerts, doc
+  // requests, AI retention): the API then leaves them to it, so a backup
+  // never runs beside user requests and PDF renders. Default '0': the API
+  // runs them too, for single-container installs with no worker. Server
+  // mode only.
+  SCHEDULERS_IN_WORKER: z.enum(['0', '1']).optional().default('0'),
   // How long a request waits for a main-pool connection before it fails with
   // 503 DB_BUSY, in ms (U-345b). 0 = wait without limit. Unset: 30000 in
   // desktop mode, where the pool is small; no limit on a server (unchanged).

@@ -17,6 +17,7 @@ import {
 import { AppError } from '../utils/errors.js';
 import * as invoiceTemplateService from './invoice-template.service.js';
 import { isDerivedRole } from './inventory-costing.service.js';
+import { withPdfPage } from './pdf-browser.js';
 
 interface InvoicePdfData {
   company: {
@@ -734,19 +735,9 @@ interface PdfOptions {
 }
 
 async function htmlToPdfBuffer(html: string, opts: PdfOptions = {}): Promise<Buffer> {
-  const puppeteer = await import('puppeteer');
-  const browser = await puppeteer.default.launch({
-    headless: true,
-    // --no-sandbox / --disable-setuid-sandbox are required when running
-    // Chromium as root inside a container. The image installs Chromium
-    // from apk; PUPPETEER_EXECUTABLE_PATH (set in the Dockerfile) tells
-    // puppeteer where it lives. We also pass it explicitly so dev
-    // environments without the env var still work.
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
-    executablePath: process.env['PUPPETEER_EXECUTABLE_PATH'] || undefined,
-  });
-  try {
-    const page = await browser.newPage();
+  // Shared Chromium, at most PDF_RENDER_CONCURRENCY pages at once
+  // (pdf-browser.ts). The page is closed after the render either way.
+  return withPdfPage(async (page) => {
     // Defense-in-depth for stored XSS in user-supplied invoice data (memo,
     // billing address, txn number, etc.). Even though every interpolation in
     // the HTML generator routes through esc(), a future edit might miss one.
@@ -772,9 +763,5 @@ async function htmlToPdfBuffer(html: string, opts: PdfOptions = {}): Promise<Buf
       printBackground: true,
     });
     return Buffer.from(pdfBuffer);
-  } finally {
-    // Ensure the browser is always closed even if pdf() throws, so we
-    // don't leak Chromium processes inside the container.
-    await browser.close();
-  }
+  });
 }

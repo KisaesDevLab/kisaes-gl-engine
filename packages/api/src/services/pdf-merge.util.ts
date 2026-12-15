@@ -8,21 +8,21 @@
 // Report so both get the same hardened renderer and the same stamping.
 
 import { PDFDocument, StandardFonts, degrees, rgb, type PDFFont } from 'pdf-lib';
-import puppeteer, { type Browser } from 'puppeteer';
+import type { BrowserContext } from 'puppeteer';
+import { openPdfContext, withPdfPage, type PageSource } from './pdf-browser.js';
 
 const PDF_MARGIN = { top: '0.5in', bottom: '0.5in', left: '0.5in', right: '0.5in' };
 
-export async function launchPdfBrowser(): Promise<Browser> {
-  return puppeteer.launch({
-    headless: true,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
-    executablePath: process.env['PUPPETEER_EXECUTABLE_PATH'] || undefined,
-  });
+/**
+ * A browser context on the process's shared Chromium (pdf-browser.ts) for
+ * one multi-section document. `close()` closes the context, not Chromium.
+ */
+export async function launchPdfBrowser(): Promise<BrowserContext> {
+  return openPdfContext();
 }
 
-export async function htmlToPdfBytes(browser: Browser, html: string, landscape: boolean): Promise<Uint8Array> {
-  const page = await browser.newPage();
-  try {
+export async function htmlToPdfBytes(browser: PageSource, html: string, landscape: boolean): Promise<Uint8Array> {
+  return withPdfPage(async (page) => {
     // Same hardening as pdf.service.ts: every section is static server-built
     // HTML (and the letter body is stored super-admin HTML rendered verbatim),
     // so no script should ever run and no network request should ever leave
@@ -40,9 +40,7 @@ export async function htmlToPdfBytes(browser: Browser, html: string, landscape: 
     });
     await page.setContent(html, { waitUntil: 'load' });
     return await page.pdf({ format: 'Letter', landscape, margin: PDF_MARGIN, printBackground: true });
-  } finally {
-    await page.close();
-  }
+  }, browser);
 }
 
 /**
@@ -51,9 +49,8 @@ export async function htmlToPdfBytes(browser: Browser, html: string, landscape: 
  * them per statement). Same hardening: JS off, network blocked except
  * data:/file:/about:.
  */
-export async function htmlToPdfBytesCssPage(browser: Browser, html: string): Promise<Uint8Array> {
-  const page = await browser.newPage();
-  try {
+export async function htmlToPdfBytesCssPage(browser: PageSource, html: string): Promise<Uint8Array> {
+  return withPdfPage(async (page) => {
     await page.setJavaScriptEnabled(false);
     await page.setRequestInterception(true);
     page.on('request', (req) => {
@@ -67,9 +64,7 @@ export async function htmlToPdfBytesCssPage(browser: Browser, html: string): Pro
     await page.setContent(html, { waitUntil: 'load' });
     await page.evaluateHandle('document.fonts.ready').catch(() => undefined);
     return await page.pdf({ preferCSSPageSize: true, printBackground: true });
-  } finally {
-    await page.close();
-  }
+  }, browser);
 }
 
 /**

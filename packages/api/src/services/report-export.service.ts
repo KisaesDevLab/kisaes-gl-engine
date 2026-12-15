@@ -2,6 +2,8 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
+import { withPdfPage } from './pdf-browser.js';
+
 /**
  * Escape a string for safe insertion into HTML. Used by the PDF pipeline
  * so user-controlled strings (account names, memos, P&L section labels,
@@ -152,16 +154,7 @@ export async function toPdf(html: string, options: ToPdfOptions = {}): Promise<B
   // pdf.service.ts. The previous version returned raw HTML as a Buffer
   // on failure, which the routes then served with Content-Type:
   // application/pdf, producing files that PDF readers display as garbage.
-  const puppeteer = await import('puppeteer');
-  const browser = await puppeteer.default.launch({
-    headless: true,
-    // --disable-background-networking: no component updates, safe-browsing
-    // lists or other Chromium phone-homes while rendering.
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-background-networking'],
-    executablePath: process.env['PUPPETEER_EXECUTABLE_PATH'] || undefined,
-  });
-  try {
-    const page = await browser.newPage();
+  return withPdfPage(async (page) => {
     // Same hardening as pdf.service.ts / pdf-merge.util.ts, stricter: report
     // HTML is built server-side with no scripts, images or stylesheets from
     // elsewhere, so nothing but the injected document (about:/data:) may
@@ -185,7 +178,5 @@ export async function toPdf(html: string, options: ToPdfOptions = {}): Promise<B
       printBackground: true,
     });
     return Buffer.from(pdf);
-  } finally {
-    await browser.close();
-  }
+  });
 }
