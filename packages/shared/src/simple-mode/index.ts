@@ -82,6 +82,9 @@ export const MYBOOKS_SIMPLE_MODE_POLICY: SimpleModePolicy = {
     'revenue-by-category',
     'check-register',
     'general-ledger',
+    // Reconciliation stays, and its screens link to these two.
+    'bank-reconciliation-summary',
+    'reconciliation-detail',
     'balance-sheet',
     'trial-balance',
   ],

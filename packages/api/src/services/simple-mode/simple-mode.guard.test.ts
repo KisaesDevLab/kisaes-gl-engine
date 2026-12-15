@@ -34,6 +34,8 @@ import * as authService from '../auth.service.js';
 import { DESKTOP_CAPABILITIES } from '../../desktop/capabilities.js';
 import { registerSimpleModePolicy, _resetSimpleModePolicyForTests } from './policy.js';
 import { callerIsExempt, refuseSimpleModeMcpCall } from './guard.js';
+import { SIMPLE_MODE_DOORS } from './routes.js';
+import { authenticate } from '../../middleware/auth.js';
 
 let server: Server | null = null;
 let port = 0;
@@ -100,6 +102,8 @@ beforeAll(async () => {
   app.use('/api/v1/invoices', invoicesRouter);
   app.use('/api/v1/reports', reportsRouter);
   app.use('/api/v1/company', companyRouter);
+  // Every other door: only the guard in authenticate stands in front of it.
+  app.use(authenticate, (_req, res) => { res.json({ reached: true }); });
   app.use(errorHandler);
   await new Promise<void>((resolve) => {
     server = app.listen(0, '127.0.0.1', () => { port = (server!.address() as AddressInfo).port; resolve(); });
@@ -218,11 +222,39 @@ describe('U-344: simple-mode-policy-v1', () => {
     ok(await send('POST', `/api/v1/transactions/${id}/void`, s.owner.token, { reason: 'x' }));
   });
 
+  it('edits allow still refuses turning a stored entry into a blocked type', async () => {
+    registerSimpleModePolicy({ ...MYBOOKS_SIMPLE_MODE_POLICY, edits: 'allow' });
+    const made = await send('POST', '/api/v1/transactions', s.owner.token, expense());
+    ok(made);
+    const id = (made.json.transaction ?? made.json).id as string;
+    refused(await send('PUT', `/api/v1/transactions/${id}`, s.owner.token, je()));
+    ok(await send('PUT', `/api/v1/transactions/${id}`, s.owner.token, { ...expense(), memo: 'edited' }));
+  });
+
+  it('every fixed-kind door: a business user is refused, firm staff reach the route', async () => {
+    registerSimpleModePolicy(MYBOOKS_SIMPLE_MODE_POLICY);
+    const fixed = SIMPLE_MODE_DOORS.filter((d) => !d[2].includes('-') && d[2] !== 'template' && !d[0].includes('**')
+      && !/^[A-Z]+ \/api\/v1\/(transactions|invoices|reports|company)(\/|$)/.test(d[0]));
+    expect(fixed.length).toBeGreaterThan(100);
+    const id = crypto.randomUUID();
+    for (const [pattern] of fixed) {
+      const [method, tpl] = pattern.split(' ') as [string, string];
+      const path = tpl.replace(/\{\*\}/g, id);
+      refused(await send(method, path, s.owner.token, {}));
+      const r = await send(method, path, s.firm.token, {});
+      expect(r.json?.error?.code ?? r.json?.code, `${pattern} firm`).not.toBe(SIMPLE_MODE_RESTRICTED);
+    }
+  }, 120_000);
+
   it('reports outside the list are refused for a business user, not for firm staff', async () => {
     registerSimpleModePolicy(MYBOOKS_SIMPLE_MODE_POLICY);
     ok(await send('GET', '/api/v1/reports/profit-loss?start_date=2026-01-01&end_date=2026-12-31', s.owner.token));
     refused(await send('GET', '/api/v1/reports/ar-aging-summary?as_of_date=2026-06-30', s.owner.token));
     ok(await send('GET', '/api/v1/reports/ar-aging-summary?as_of_date=2026-06-30', s.firm.token));
+  });
+
+  it('GET /company: nobody is restricted under a policy that refuses nothing', async () => {
+    expect((await send('GET', '/api/v1/company', s.owner.token)).json.company).toMatchObject({ simpleMode: true, simpleModeRestricted: false });
   });
 
   it('GET /company says whether the caller is restricted', async () => {

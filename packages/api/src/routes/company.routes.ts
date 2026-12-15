@@ -3,7 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import { expectStamp } from '../services/stale-context.js';
-import { callerIsExempt, callerOfRequest } from '../services/simple-mode/guard.js';
+import { isSimpleModeRestricted, callerOfRequest } from '../services/simple-mode/guard.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import multer from 'multer';
@@ -142,7 +142,7 @@ companyRouter.get('/', describe({
 }), async (req, res) => {
   const company = await companyService.getCompany(req.tenantId, req.companyId);
   const simpleModeRestricted = company.simpleMode === true
-    && !(await callerIsExempt(callerOfRequest(req, req.companyId)));
+    && await isSimpleModeRestricted(callerOfRequest(req, req.companyId));
   res.json({ company: { ...company, simpleModeRestricted } });
 });
 

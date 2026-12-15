@@ -2841,12 +2841,13 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * {details: {kind}} on a write whose kind the policy blocks: every write is classified by the record it makes or
    * changes (services/simple-mode/routes.ts; /transactions by the body's or the stored txnType; a deposit with a
    * sourceTransactionId line or a Payments Clearing line, a bank feed line posted to Payments Clearing and
-   * POST /banking/feed/:id/deposit are bank_deposit; feed matches and classification applies are bank_match). A
-   * create is always refused; with edits 'block' so is a change, void, delete, send or apply of a stored record of a
-   * blocked kind. Reports (`/reports/<slug>`, POST /reports/email by reportKey, the report builder, budgets vs-actual)
+   * POST /banking/feed/:id/deposit are bank_deposit; feed matches and practice classification approvals and applies are
+   * bank_match; trial balance AJEs and practice accruals are journal_entry). A create is always refused; with edits
+   * 'block' so is a change, void, delete, send or apply of a stored record of a blocked kind; with edits 'allow' a PUT
+   * that changes a transaction into a blocked type is still refused. Reports (`/reports/<slug>`, POST /reports/email by reportKey, the report builder, budgets vs-actual)
    * outside the policy's list are 403 SIMPLE_MODE_RESTRICTED {details: {report}}; report packs are not limited. Reads
    * are never refused. MCP write tools are checked the same way, as the person behind the connection. GET /company
-   * adds company.simpleModeRestricted for the caller. Scheduled and worker postings (no person) are never refused.
+   * adds company.simpleModeRestricted for the caller (false under a policy that refuses nothing). Scheduled and worker postings (no person) are never refused.
    */
   'simple-mode-policy-v1',
 ];

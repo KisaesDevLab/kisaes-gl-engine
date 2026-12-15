@@ -203,8 +203,28 @@ export const SIMPLE_MODE_DOORS: readonly SimpleModeDoor[] = [
   ['POST /api/v1/banking/feed/bulk-approve', C, 'feed-bulk'],
   ['POST /api/v1/banking/feed/bulk-categorize', C, 'feed-bulk'],
   ['POST /api/v2/banking/feed/bulk-approve', C, 'feed-bulk'],
-  // Practice classification: applying a match to an open invoice or bill (D12).
+  // Practice classification: applying a match to an open invoice or bill (D12),
+  // and approving classified feed lines (they post matches and deposits too).
   ['POST /api/v1/practice/classification/{*}/apply', C, 'bank_match'],
+  ['POST /api/v1/practice/classification/approve', C, 'bank_match'],
+  ['POST /api/v1/practice/classification/approve-all', C, 'bank_match'],
+  ['POST /api/v1/practice/classification/feed-review/recategorize', E, 'bank_match'],
+  ['POST /api/v1/practice/classification/rule-exceptions/{*}/accept', E, 'bank_match'],
+  // Accrual schedules post journal entries.
+  ['POST /api/v1/practice/accruals/schedules', C, 'journal_entry'],
+  ['PUT /api/v1/practice/accruals/schedules/{*}', E, 'journal_entry'],
+  ['DELETE /api/v1/practice/accruals/schedules/{*}', E, 'journal_entry'],
+  ['POST /api/v1/practice/accruals/schedules/{*}/cancel', E, 'journal_entry'],
+  ['POST /api/v1/practice/accruals/entries/{*}/post', C, 'journal_entry'],
+  ['POST /api/v1/practice/accruals/entries/{*}/unpost', E, 'journal_entry'],
+  ['POST /api/v1/practice/accruals/post-all', C, 'journal_entry'],
+  ['POST /api/v1/practice/accruals/import', C, 'journal_entry'],
+  // Trial balance adjusting entries are journal entries.
+  ['POST /api/v1/tb/ajes', C, 'journal_entry'],
+  ['PUT /api/v1/tb/ajes/{*}', E, 'journal_entry'],
+  ['POST /api/v1/tb/ajes/{*}/void', E, 'journal_entry'],
+  ['POST /api/v1/tb/ajes/{*}/reverse', C, 'journal_entry'],
+  ['POST /api/v1/tb/ajes/{*}/duplicate', C, 'journal_entry'],
   // Duplicate review merges entries of any type (a screen Simple Mode hides).
   ['POST /api/v1/duplicates/merge', E, 'journal_entry'],
 ];
@@ -233,7 +253,7 @@ export const SIMPLE_MODE_NEUTRAL: readonly string[] = [
   '/api/v2/accounts/**', '/api/v2/checks/**', '/api/v2/contacts/**', '/api/v2/tags/**', '/api/v2/tenants/**',
   // Report runs, packs and saved reports (reports are limited on read, D10; packs are firm-driven).
   '/api/v1/reports/**', '/api/v1/report-builder/**',
-  // Firm practice tools; applying a classification match is a door above.
+  // Firm practice tools; postings (classification approvals and matches, accruals) are doors above.
   '/api/v1/practice/**',
   // Previews (nothing saved) on routers whose other writes are doors.
   '/api/v1/invoices/preview', '/api/v1/payments/preview', '/api/v1/credit-memos/preview', '/api/v1/sales-receipts/preview',

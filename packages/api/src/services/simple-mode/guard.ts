@@ -61,6 +61,8 @@ export async function callerIsExempt(caller: SimpleModeCaller, policy: SimpleMod
 /** Whether Simple Mode limits this caller in this company now. */
 export async function isSimpleModeRestricted(caller: SimpleModeCaller, policy: SimpleModePolicy = getSimpleModePolicy()): Promise<boolean> {
   if (!caller.companyId || !caller.tenantId) return false;
+  // A policy that refuses nothing restricts nobody.
+  if (policy.blocked.length === 0 && policy.reports === null) return false;
   if (!(await companyUsesSimpleMode(caller.tenantId, caller.companyId))) return false;
   return !(await callerIsExempt(caller, policy));
 }
@@ -311,10 +313,18 @@ export async function refuseSimpleModeWrite(req: Request): Promise<void> {
   const door = simpleModeDoorFor(req.method, path);
   if (!door) return;
   const op = door[1];
-  if (op === 'edit' && policy.edits === 'allow') return;
+  // With edits 'allow' a stored record may change, but not into a blocked
+  // kind: a PUT that sets the type is judged like a create of that type.
+  const retype = op === 'edit' && policy.edits === 'allow' && door[2] === 'txn-stored-body';
+  if (op === 'edit' && policy.edits === 'allow' && !retype) return;
   const companyId = await requestCompanyId(req);
   if (!companyId || !req.tenantId) return;
   if (!(await isSimpleModeRestricted(callerOfRequest(req, companyId), policy))) return;
+  if (retype) {
+    const kinds = await kindsOfWrite([door[0], 'create', 'txn-body'], req.tenantId, path, req.body);
+    for (const kind of kinds) assertKindAllowed(kind, 'create', policy);
+    return;
+  }
   const kinds = await kindsOfWrite(door, req.tenantId, path, req.body);
   for (const kind of kinds) assertKindAllowed(kind, op, policy);
 }
