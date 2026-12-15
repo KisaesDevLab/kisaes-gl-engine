@@ -26380,6 +26380,7 @@
     },
     "/api/v1/company": {
       "get": {
+        "description": "Response {company}. company.simpleModeRestricted (simple-mode-policy-v1): whether the host's Simple Mode policy limits the caller in this company now (the company has simpleMode on and the caller is not exempt); clients hide what the policy refuses when it is true.",
         "operationId": "get_api_v1_company",
         "responses": {
           "default": {
@@ -26394,6 +26395,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "The active company",
         "tags": [
           "company"
         ],
@@ -26574,6 +26576,9 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "simpleMode": {
+                    "type": "boolean"
                   },
                   "state": {
                     "anyOf": [
@@ -30909,7 +30914,7 @@
         "x-lan": "workstation"
       },
       "put": {
-        "description": "Response {settings}. inventoryEnabled (company-inventory-flag-v1, NULL stored = off): true adopts the active other-current-asset account named \"Inventory Asset\" or creates it, tags it inventory_asset (inventory-account-v1) and makes sure a cost of goods sold account exists; false while any item still has stock or value is 409 INVENTORY_IN_USE. lockDate (closing-date-admin-v1, U-229): in desktop mode a change is for the company owner or a super admin only (in server mode: anyone with company settings update, with the closing date password when one is set; never an AI connection), 403 CLOSING_DATE_ADMIN_ONLY for anyone else (nothing saved); an unchanged lockDate and the other settings still save with company_settings update.",
+        "description": "Response {settings}. inventoryEnabled (company-inventory-flag-v1, NULL stored = off): true adopts the active other-current-asset account named \"Inventory Asset\" or creates it, tags it inventory_asset (inventory-account-v1) and makes sure a cost of goods sold account exists; false while any item still has stock or value is 409 INVENTORY_IN_USE. lockDate (closing-date-admin-v1, U-229): in desktop mode a change is for the company owner or a super admin only (in server mode: anyone with company settings update, with the closing date password when one is set; never an AI connection), 403 CLOSING_DATE_ADMIN_ONLY for anyone else (nothing saved); an unchanged lockDate and the other settings still save with company_settings update. simpleMode (simple-mode-v1): true also sets accountingMethod to cash in the same update; false leaves the method.",
         "operationId": "put_api_v1_company_settings",
         "requestBody": {
           "content": {
@@ -31115,6 +31120,9 @@
                     "type": "boolean"
                   },
                   "salesTaxSsuta": {
+                    "type": "boolean"
+                  },
+                  "simpleMode": {
                     "type": "boolean"
                   },
                   "writeOffAccountId": {

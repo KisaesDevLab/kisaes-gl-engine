@@ -3,6 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import { expectStamp } from '../services/stale-context.js';
+import { isSimpleModeRestricted, callerOfRequest } from '../services/simple-mode/guard.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import multer from 'multer';
@@ -133,9 +134,16 @@ companyRouter.post('/create', requireCompanySettingsWrite, validate(createCompan
   res.status(201).json({ company });
 });
 
-companyRouter.get('/', async (req, res) => {
+companyRouter.get('/', describe({
+  summary: 'The active company',
+  description: 'Response {company}. company.simpleModeRestricted (simple-mode-policy-v1): whether the host\'s Simple Mode policy '
+    + 'limits the caller in this company now (the company has simpleMode on and the caller is not exempt); clients hide what '
+    + 'the policy refuses when it is true.',
+}), async (req, res) => {
   const company = await companyService.getCompany(req.tenantId, req.companyId);
-  res.json({ company });
+  const simpleModeRestricted = company.simpleMode === true
+    && await isSimpleModeRestricted(callerOfRequest(req, req.companyId));
+  res.json({ company: { ...company, simpleModeRestricted } });
 });
 
 companyRouter.put('/', requireCompanySettingsWrite, expectStamp('companies', (req) => req.companyId, { precheck: true }), validate(updateCompanySchema), async (req, res) => {
@@ -226,7 +234,8 @@ companyRouter.put('/settings', requireCompanySettingsWrite, expectStamp('compani
     + 'account named "Inventory Asset" or creates it, tags it inventory_asset (inventory-account-v1) and makes sure a cost of goods sold account '
     + 'exists; false while any item still has stock or value is 409 INVENTORY_IN_USE. '
     + 'lockDate (closing-date-admin-v1, U-229): in desktop mode a change is for the company owner or a super admin only (in server mode: anyone with company settings update, with the closing date password when one is set; never an AI connection), 403 CLOSING_DATE_ADMIN_ONLY '
-    + 'for anyone else (nothing saved); an unchanged lockDate and the other settings still save with company_settings update.',
+    + 'for anyone else (nothing saved); an unchanged lockDate and the other settings still save with company_settings update. '
+    + 'simpleMode (simple-mode-v1): true also sets accountingMethod to cash in the same update; false leaves the method.',
   body: updateCompanySettingsBodyDoc,
 }), async (req, res) => {
   const company = await markClosingDateAdminRefusal(res, () => companyService.updateCompany(req.tenantId, req.companyId, req.body, req.userId, {
@@ -247,6 +256,7 @@ companyRouter.put('/settings', requireCompanySettingsWrite, expectStamp('compani
       defaultLineEntryMode: company.defaultLineEntryMode,
       lockDate: company.lockDate,
       chatSupportEnabled: company.chatSupportEnabled,
+      simpleMode: company.simpleMode === true,
       billDiscountAccountId: company.billDiscountAccountId ?? null,
       billableMarkupAccountId: company.billableMarkupAccountId ?? null,
       nsfBankFeeAccountId: company.nsfBankFeeAccountId ?? null,

@@ -2164,6 +2164,13 @@
       "when": 1796542480000,
       "tag": "0308_projects",
       "breakpoints": true
+    },
+    {
+      "idx": 309,
+      "version": "7",
+      "when": 1796542540000,
+      "tag": "0309_simple_mode",
+      "breakpoints": true
     }
   ]
 }
