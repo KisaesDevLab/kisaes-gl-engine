@@ -10,6 +10,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import 'express-async-errors';
 import { and, eq } from 'drizzle-orm';
+import { Redis } from 'ioredis';
 import { db } from '../db/index.js';
 import { accounts } from '../db/schema/index.js';
 import * as ledger from '../services/ledger.service.js';
@@ -67,6 +68,16 @@ describe('report cache', () => {
     )) as Record<string, unknown>;
     for (const [k, v] of Object.entries(fresh)) expect(afterPost.json[k], k).toEqual(v);
     expect(JSON.stringify(fresh)).toContain('200');
+
+    // The posting replaced the entry rather than adding a second one.
+    const redis = new Redis(process.env['REDIS_URL'] ?? 'redis://localhost:6379', { lazyConnect: true });
+    try {
+      await redis.connect();
+      const keys = await redis.keys(`*report:v*:${c.tenantId}:balance-sheet:*`);
+      expect(keys).toHaveLength(1);
+    } finally {
+      redis.disconnect();
+    }
 
     // Voiding is a transaction update: the stamp moves again.
     await ledger.voidTransaction(c.tenantId, id, 'test', c.userId);

@@ -8,8 +8,9 @@
  * company began on every view; on a company with 500,000 lines that is
  * 0.4-1 s each time. The TB workpaper already caches this way (ADR-TB-01).
  *
- * Invalidation is exact by construction: the key holds everything the
- * result is computed from, so a change to any of it is a different key.
+ * Invalidation is exact by construction: the entry stores the source state
+ * it was computed from, and is used only when the current source state is
+ * identical. The source state is:
  *
  * - gl_version_stamps: bumped by every journal line insert, update and
  *   delete, every transaction update, and every payment, bill payment and
@@ -19,14 +20,17 @@
  *   types, parents, fiscal year, accounting method...), and the count and
  *   latest change of its tags and projects. These change without moving
  *   the ledger stamp.
- * - The viewer's hidden accounts (U-33), which the report leaves out.
- * - The report name, company scope and every query parameter but the
- *   output format, plus today's date (defaults resolve to it).
+ *
+ * The key is what the request asks for: the report name, tenant, company
+ * scope, every query parameter but the output format, today's date
+ * (defaults resolve to it) and the viewer's hidden accounts (U-33), which
+ * the report leaves out. The source state is not in the key, so a posting
+ * overwrites the entry instead of adding one: Redis runs with noeviction for
+ * the job queue, and one entry per distinct request keeps the cache small.
  *
  * The TTL (15 minutes) is garbage collection, not correctness. Entries over
- * MAX_ENTRY_BYTES are not stored: Redis runs with noeviction for the job
- * queue, so the cache must stay small. Redis-optional: without Redis, or on
- * any Redis error, the report is computed as before.
+ * MAX_ENTRY_BYTES are not stored. Redis-optional: without Redis, or on any
+ * Redis error, the report is computed as before.
  */
 
 import crypto from 'node:crypto';
@@ -81,17 +85,19 @@ export async function cachedReport<T>(
   compute: () => Promise<T>,
 ): Promise<T> {
   let key: string | null = null;
+  let state = '';
   try {
-    const [state, hidden] = await Promise.all([sourceState(req.tenantId, companyId), hiddenAccountIds()]);
+    const [current, hidden] = await Promise.all([sourceState(req.tenantId, companyId), hiddenAccountIds()]);
+    state = current;
     const today = new Date().toISOString().slice(0, 10);
     const digest = crypto.createHash('sha256')
-      .update([CACHE_VERSION, name, req.tenantId, companyId ?? 'all', today, queryKey(req), state, [...hidden].sort().join(',')].join('\n'))
+      .update([CACHE_VERSION, name, req.tenantId, companyId ?? 'all', today, queryKey(req), [...hidden].sort().join(',')].join('\n'))
       .digest('hex');
     key = `report:v${CACHE_VERSION}:${req.tenantId}:${name}:${digest}`;
-    const hit = await tbCacheGet<T>(key);
-    if (hit !== null) {
+    const hit = await tbCacheGet<CacheEntry<T>>(key);
+    if (hit !== null && hit.state === state) {
       incCounter('report_cache_requests_total', 'Cached report requests', { report: name, cached: 'true' });
-      return hit;
+      return hit.value;
     }
   } catch {
     // The cache never decides the answer: on any error, compute it.
@@ -100,8 +106,18 @@ export async function cachedReport<T>(
   const value = await compute();
   incCounter('report_cache_requests_total', 'Cached report requests', { report: name, cached: 'false' });
   if (key) {
-    const body = JSON.stringify(value);
-    if (Buffer.byteLength(body) <= MAX_ENTRY_BYTES) await tbCacheSet(key, value, TTL_SECONDS);
+    try {
+      const entry: CacheEntry<T> = { state, value };
+      if (Buffer.byteLength(JSON.stringify(entry)) <= MAX_ENTRY_BYTES) await tbCacheSet(key, entry, TTL_SECONDS);
+    } catch {
+      // Not stored; the answer is already computed.
+    }
   }
   return value;
+}
+
+interface CacheEntry<T> {
+  /** sourceState() when `value` was computed. */
+  state: string;
+  value: T;
 }
