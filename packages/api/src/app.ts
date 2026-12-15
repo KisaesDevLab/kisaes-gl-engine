@@ -361,11 +361,12 @@ morgan.token('url', (req) => {
   return accessLogUrl(raw, isDesktop());
 });
 // Health probes (Docker every 30 s, uptime monitors, the appliance) are
-// left out: they drowned the log and rotated real requests away.
+// left out: they drowned the log and rotated real requests away. /ping is
+// still logged (desktop's log scrubbing is checked against it).
 app.use(morgan('short', {
   skip: (req) => {
     const p = ((req as unknown as { originalUrl?: string }).originalUrl ?? req.url ?? '').split('?')[0]!;
-    return p === '/health' || p === '/ping' || p.endsWith('/health') || p.endsWith('/ping');
+    return p === '/health' || p.endsWith('/health');
   },
 }));
 
