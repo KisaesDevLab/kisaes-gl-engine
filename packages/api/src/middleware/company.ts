@@ -15,6 +15,13 @@ declare global {
   namespace Express {
     interface Request {
       companyId: string;
+      /**
+       * What companyContext() last resolved the company from (tenant, user,
+       * requested company): a later run with the same inputs reuses
+       * req.companyId; different inputs (a route checking another company)
+       * resolve again.
+       */
+      companyContextKey?: string;
     }
   }
 }
@@ -25,9 +32,25 @@ declare global {
  * Must be used AFTER the authenticate middleware.
  */
 export async function companyContext(req: Request, _res: Response, next: NextFunction) {
+  // Once per request for the same inputs (several routers share a mount,
+  // five on /api/v1/reports, and each ran this again). The import fence
+  // below uses baseUrl + path, the full path either way.
+  const key = companyContextKey(req);
+  if (req.companyContextKey === key) {
+    next();
+    return;
+  }
+  req.companyContextKey = undefined;
   req.companyId = await resolveRequestCompanyId(req);
   await assertNoImportRunningForRequest(req);
+  req.companyContextKey = key;
   next();
+}
+
+function companyContextKey(req: Request): string {
+  const requested = (req.headers['x-company-id'] as string | undefined)
+    || (req.query['_company'] as string | undefined) || '';
+  return `${req.tenantId ?? ''}|${req.userId ?? ''}|${requested}`;
 }
 
 /**
