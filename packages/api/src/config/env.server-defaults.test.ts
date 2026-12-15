@@ -64,6 +64,16 @@ describe('env.ts server defaults (CL_MODE unset)', () => {
     expect(parseEnv({ ...SERVER_INPUT, DB_POOL_MAX: '7.5' }).success).toBe(false);
   });
 
+  it('U-345b: DB_CONNECT_TIMEOUT_MS is unset on a server unless given, and bounded', () => {
+    const r = parseEnv({ ...SERVER_INPUT });
+    expect(r.success && r.data.DB_CONNECT_TIMEOUT_MS).toBeUndefined();
+    const ok = parseEnv({ ...SERVER_INPUT, DB_CONNECT_TIMEOUT_MS: '5000' });
+    expect(ok.success && ok.data.DB_CONNECT_TIMEOUT_MS).toBe(5000);
+    expect(parseEnv({ ...SERVER_INPUT, DB_CONNECT_TIMEOUT_MS: '0' }).success).toBe(true);
+    expect(parseEnv({ ...SERVER_INPUT, DB_CONNECT_TIMEOUT_MS: '-1' }).success).toBe(false);
+    expect(parseEnv({ ...SERVER_INPUT, DB_CONNECT_TIMEOUT_MS: '1.5' }).success).toBe(false);
+  });
+
   it('still requires REDIS_URL with the default (bullmq) backend', () => {
     const { REDIS_URL: _drop, ...noRedis } = SERVER_INPUT;
     void _drop;
