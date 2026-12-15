@@ -2820,4 +2820,16 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * prints; no project, no detail. Clients without this capability must not send the key (unknown keys are 400).
    */
   'form-layouts-project-v1',
+  /**
+   * MyBooks Simple Mode / ClientLedger ADD-13 (U-343; migration 0309_simple_mode, additive + rollback).
+   * companies.simple_mode (boolean, default false): money in / money out only for the company's business users.
+   * The company (GET /company, PUT /company) and its settings (GET / PUT /company/settings) carry `simpleMode`;
+   * writing it needs what any company settings write needs (company_settings update) and is audited with the company
+   * row. Turning it on also sets accountingMethod to cash in the same update, whatever method the request sends;
+   * turning it off leaves the method alone, and the method can be changed back afterwards. Transfer files leave it
+   * out (manifest `omitted` lists companies.simple_mode; a transfer file carrying it on is 422 ARCHIVE_CORRUPT), so
+   * the accountant always gets the full company; backups keep it. The engine itself restricts nothing on this flag: which callers
+   * it limits is the host's Simple Mode policy (simple-mode-policy-v1).
+   */
+  'simple-mode-v1',
 ];

@@ -135,6 +135,8 @@ const COMPANY_UPDATABLE_FIELDS = [
   'salesTaxSsuta',
   // Inventory switch (U-25 / U-156); applied in updateCompany.
   'inventoryEnabled',
+  // Simple Mode (U-343); turning it on sets cash basis in updateCompany.
+  'simpleMode',
 ] as const;
 
 export async function updateCompany(
@@ -154,6 +156,12 @@ export async function updateCompany(
     if ((input as Record<string, unknown>)[key] !== undefined) {
       updates[key] = (input as Record<string, unknown>)[key];
     }
+  }
+  // Simple Mode (U-343, D4 / Q-ADD13f): turning it on sets cash basis in the
+  // same update, whatever accountingMethod the request sends; turning it off
+  // leaves the method alone, and the method can be changed back afterwards.
+  if (updates['simpleMode'] === true && existing.simpleMode !== true) {
+    updates['accountingMethod'] = 'cash';
   }
 
   // Closing date (TB rule TB5 / U-15): a change records who and when, as
@@ -280,6 +288,7 @@ export async function getSettings(tenantId: string, companyId?: string) {
     defaultLineEntryMode: company.defaultLineEntryMode || 'category',
     lockDate: company.lockDate || null,
     chatSupportEnabled: company.chatSupportEnabled ?? false,
+    simpleMode: company.simpleMode === true,
     billDiscountAccountId: company.billDiscountAccountId ?? null,
     billableMarkupAccountId: company.billableMarkupAccountId ?? null,
     nsfBankFeeAccountId: company.nsfBankFeeAccountId ?? null,

@@ -35,6 +35,8 @@ export interface Company {
   dateFormat: string;
   categoryFilterMode: CategoryFilterMode;
   setupComplete: boolean;
+  /** Simple Mode (simple-mode-v1): money in / money out only for business users. */
+  simpleMode: boolean;
   createdAt: string;
   updatedAt: string;
   mcpEnabled?: boolean;
@@ -65,6 +67,8 @@ export interface UpdateCompanyInput {
   dateFormat?: string;
   categoryFilterMode?: CategoryFilterMode;
   mcpEnabled?: boolean;
+  /** Simple Mode (simple-mode-v1); turning it on also sets accountingMethod to cash. */
+  simpleMode?: boolean;
 }
 
 import type { LineEntryMode } from './items.js';
@@ -82,6 +86,8 @@ export interface CompanySettings {
   defaultLineEntryMode?: LineEntryMode;
   lockDate?: string | null;
   chatSupportEnabled?: boolean;
+  /** Simple Mode (simple-mode-v1): money in / money out only for business users. */
+  simpleMode?: boolean;
   /** Default account for early-payment discounts taken in Pay Bills (bill-discounts-v1); null = none. */
   billDiscountAccountId?: string | null;
   /** Income account billable-cost markups post to (billable-costs-v1); null = none. */

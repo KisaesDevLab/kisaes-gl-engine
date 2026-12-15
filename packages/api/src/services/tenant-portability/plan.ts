@@ -965,6 +965,10 @@ export const OMITTABLE_COLUMNS: Record<string, { option: 'omitIntakeSettings' | 
   'transactions.print_signature_id': { option: 'transfer', replacement: 'NULL' },
   'companies.smtp_host': { option: 'transfer', replacement: 'NULL' },
   'companies.smtp_user': { option: 'transfer', replacement: 'NULL' },
+  // Simple Mode (U-343, Q-ADD13b): the accountant always gets the full
+  // company, so a transfer carries it off; a transfer file with it on is
+  // ARCHIVE_CORRUPT (assertTransferOmissionsHold). Backups keep it.
+  'companies.simple_mode': { option: 'transfer', replacement: 'false' },
   'companies.check_settings': {
     option: 'transfer',
     replacement: `(CASE WHEN jsonb_typeof(a."check_settings"::jsonb) = 'object'

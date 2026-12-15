@@ -226,7 +226,8 @@ companyRouter.put('/settings', requireCompanySettingsWrite, expectStamp('compani
     + 'account named "Inventory Asset" or creates it, tags it inventory_asset (inventory-account-v1) and makes sure a cost of goods sold account '
     + 'exists; false while any item still has stock or value is 409 INVENTORY_IN_USE. '
     + 'lockDate (closing-date-admin-v1, U-229): in desktop mode a change is for the company owner or a super admin only (in server mode: anyone with company settings update, with the closing date password when one is set; never an AI connection), 403 CLOSING_DATE_ADMIN_ONLY '
-    + 'for anyone else (nothing saved); an unchanged lockDate and the other settings still save with company_settings update.',
+    + 'for anyone else (nothing saved); an unchanged lockDate and the other settings still save with company_settings update. '
+    + 'simpleMode (simple-mode-v1): true also sets accountingMethod to cash in the same update; false leaves the method.',
   body: updateCompanySettingsBodyDoc,
 }), async (req, res) => {
   const company = await markClosingDateAdminRefusal(res, () => companyService.updateCompany(req.tenantId, req.companyId, req.body, req.userId, {
@@ -247,6 +248,7 @@ companyRouter.put('/settings', requireCompanySettingsWrite, expectStamp('compani
       defaultLineEntryMode: company.defaultLineEntryMode,
       lockDate: company.lockDate,
       chatSupportEnabled: company.chatSupportEnabled,
+      simpleMode: company.simpleMode === true,
       billDiscountAccountId: company.billDiscountAccountId ?? null,
       billableMarkupAccountId: company.billableMarkupAccountId ?? null,
       nsfBankFeeAccountId: company.nsfBankFeeAccountId ?? null,
