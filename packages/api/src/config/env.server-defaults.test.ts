@@ -13,7 +13,8 @@ import { parseEnv } from './env.js';
 // env.ts (engine 13ebd2ba) from SERVER_INPUT below, so any changed default
 // or newly-required variable fails this test. The only allowed difference
 // are the new QUEUE_BACKEND, MAX_SESSIONS_PER_USER, MCP_OAUTH_REDIRECT_ALLOWLIST,
-// QUEUE_POLL_SECONDS and DB_POOL_MAX keys with their server defaults.
+// QUEUE_POLL_SECONDS, DB_POOL_MAX and SCHEDULERS_IN_WORKER keys with their
+// server defaults.
 
 const here = dirname(fileURLToPath(import.meta.url));
 const baseline = JSON.parse(
@@ -37,13 +38,15 @@ describe('env.ts server defaults (CL_MODE unset)', () => {
     const r = parseEnv({ ...SERVER_INPUT });
     expect(r.success).toBe(true);
     if (!r.success) return;
-    const { QUEUE_BACKEND, MAX_SESSIONS_PER_USER, MCP_OAUTH_REDIRECT_ALLOWLIST, QUEUE_POLL_SECONDS, DB_POOL_MAX, ...rest } =
+    const { QUEUE_BACKEND, MAX_SESSIONS_PER_USER, MCP_OAUTH_REDIRECT_ALLOWLIST, QUEUE_POLL_SECONDS, DB_POOL_MAX, SCHEDULERS_IN_WORKER, ...rest } =
       r.data as Record<string, unknown>;
     expect(QUEUE_BACKEND).toBe('bullmq');
     // U-345: the pg-boss poll and the main pool size became configurable; the
     // server keeps the old constants (2 s, 20 connections).
     expect(QUEUE_POLL_SECONDS).toBe(2);
     expect(DB_POOL_MAX).toBe(20);
+    // Scaling review: off by default, so the API still runs every scheduler.
+    expect(SCHEDULERS_IN_WORKER).toBe('0');
     // U-290: the session cap became configurable; the server keeps the old constant, 3.
     expect(MAX_SESSIONS_PER_USER).toBe(3);
     // MCP connectors: a new key. Nothing reads it until an admin turns OAuth
