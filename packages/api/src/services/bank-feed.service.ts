@@ -2099,7 +2099,9 @@ async function runRulesStages(
     }
   }
 
-  // Stage 2 — legacy bank rules (+ autoConfirm posting).
+  // Stage 2 — legacy bank rules (+ autoConfirm posting). The rules are read
+  // once for the whole batch, not twice per item.
+  const loadedRules = items.length > 1 ? await bankRulesService.loadActiveRules(tenantId) : undefined;
   for (const item of items) {
     if (conditionalShortCircuited.has(item.id)) continue;
     const current = await db.query.bankFeedItems.findFirst({
@@ -2114,7 +2116,7 @@ async function runRulesStages(
         ? `${current.description ?? ''} ${current.payeeNameOnCheck}`.trim()
         : current.description,
       amount: parseFloat(current.amount),
-    });
+    }, loadedRules);
     if (ruleResult.matched) {
       // Capture which rule fired — even if autoConfirm is false.
       ruleFiredByItem.set(item.id, { ruleId: ruleResult.ruleId ?? null, kind: 'legacy' });
