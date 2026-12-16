@@ -81,6 +81,8 @@ describe('door table', () => {
     expect(simpleModeDoorFor('POST', '/api/v1/transactions/bulk-update')![2]).toBe('txn-bulk');
     expect(simpleModeDoorFor('POST', `/api/v1/transactions/${id}/void`)![2]).toBe('txn-stored');
     expect(simpleModeDoorFor('POST', `/api/v1/invoices/${id}/payment`)![2]).toBe('customer_payment');
+    expect(simpleModeDoorFor('POST', `/api/v1/document-drafts/${id}/convert`)![2]).toBe('draft-convert');
+    expect(simpleModeDoorFor('POST', '/api/v1/document-drafts')![2]).toBe('bill_capture');
     expect(simpleModeDoorFor('POST', '/api/v1/invoices/preview')).toBeNull();
     expect(simpleModeDoorFor('POST', '/api/v1/transactions?x=1')![2]).toBe('txn-body');
     expect(simpleModeDoorFor('GET', '/api/v1/invoices')).toBeNull();

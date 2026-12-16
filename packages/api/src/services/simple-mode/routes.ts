@@ -24,12 +24,16 @@ import type { SimpleModeKind } from '@kis-books/shared';
  *   line's account (body or stored) is Payments Clearing.
  * - `feed-bulk`: the same for the body's feed line ids.
  * - `template`: a memorized template's stored kind.
+ * - `draft-convert`: POST /document-drafts/{id}/convert, by what the body's
+ *   `kind` posts: `bill` is a bill; `check`, `card_charge` and `cash_expense`
+ *   are judged like POST /transactions check / expense; anything else
+ *   (missing, `statement`, unknown) is a bill (fail closed).
  * A deposit is a Bank Deposit (`bank_deposit`) when any line deposits a
  * source entry (sourceTransactionId) or posts to Payments Clearing.
  *
  * Patterns: `METHOD /path`; `{*}` is one segment, a trailing `**` any rest.
  */
-export type SimpleModeResolver = 'txn-body' | 'txn-stored' | 'txn-stored-body' | 'txn-bulk' | 'feed-item' | 'feed-bulk' | 'template';
+export type SimpleModeResolver = 'txn-body' | 'txn-stored' | 'txn-stored-body' | 'txn-bulk' | 'feed-item' | 'feed-bulk' | 'template' | 'draft-convert';
 export type SimpleModeOp = 'create' | 'edit';
 export type SimpleModeDoor = readonly [pattern: string, op: SimpleModeOp, kind: SimpleModeKind | SimpleModeResolver];
 
@@ -127,10 +131,14 @@ export const SIMPLE_MODE_DOORS: readonly SimpleModeDoor[] = [
   ['POST /api/v1/bill-captures/{*}/enter', C, 'bill'],
   ['POST /api/v1/bill-captures/{*}/discard', E, 'bill_capture'],
   ['POST /api/v1/bill-captures/{*}/reprocess', E, 'bill_capture'],
+  // The other draft doors stay bill_capture: a draft's target is not settled
+  // until convert (kindHint defaults to unknown and PUT may change it), and
+  // the inbox itself is the bill-capture screen. A host whose restricted users
+  // keep the inbox (ClientLedger) leaves bill_capture unblocked.
   ['POST /api/v1/document-drafts', C, 'bill_capture'],
   ['PUT /api/v1/document-drafts/{*}', E, 'bill_capture'],
   ['POST /api/v1/document-drafts/{*}/attach', E, 'bill_capture'],
-  ['POST /api/v1/document-drafts/{*}/convert', C, 'bill'],
+  ['POST /api/v1/document-drafts/{*}/convert', C, 'draft-convert'],
   ['POST /api/v1/document-drafts/{*}/discard', E, 'bill_capture'],
   ['POST /api/v1/bill-payments', C, 'bill_payment'],
   ['POST /api/v1/bill-payments/{*}/void', E, 'bill_payment'],

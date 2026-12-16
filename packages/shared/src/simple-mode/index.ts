@@ -47,7 +47,9 @@ export const SIMPLE_MODE_KINDS = [
 export type SimpleModeKind = typeof SIMPLE_MODE_KINDS[number];
 
 /** Callers a policy may exempt. `api_key`: a plain API key (an AI connection is judged as its user). */
-export type SimpleModeExemption = 'super_admin' | 'firm_staff' | 'api_key' | 'owner';
+export const SIMPLE_MODE_EXEMPTIONS = ['super_admin', 'firm_staff', 'api_key', 'owner'] as const;
+
+export type SimpleModeExemption = typeof SIMPLE_MODE_EXEMPTIONS[number];
 
 export interface SimpleModePolicy {
   exempt: readonly SimpleModeExemption[];

@@ -266,6 +266,34 @@ describe('U-344: simple-mode-policy-v1', () => {
     expect(bulk.json?.error?.code ?? bulk.json?.code, bulk.raw).not.toBe(SIMPLE_MODE_RESTRICTED);
   });
 
+  it('a draft convert is judged by what it posts: a check or expense goes through, a bill or unknown kind does not', async () => {
+    const path = `/api/v1/document-drafts/${crypto.randomUUID()}/convert`;
+    const reached = async (token: string, body: unknown) => {
+      const r = await send('POST', path, token, body);
+      expect(r.json, r.raw).toMatchObject({ reached: true });
+    };
+    for (const policy of [{ ...MYBOOKS_SIMPLE_MODE_POLICY, blocked: ['bill'] as const }, MYBOOKS_SIMPLE_MODE_POLICY]) {
+      registerSimpleModePolicy(policy);
+      for (const kind of ['check', 'card_charge', 'cash_expense']) await reached(s.owner.token, { kind, body: {} });
+      refused(await send('POST', path, s.owner.token, { kind: 'bill', body: {} }));
+      for (const body of [{}, { kind: 'statement' }, { kind: 'unknown' }, { kind: 'Check' }, { kind: 'constructor' }, { kind: ['check'] }]) {
+        refused(await send('POST', path, s.owner.token, body));
+      }
+    }
+    // edits allow does not open it: a convert is a create.
+    registerSimpleModePolicy({ ...MYBOOKS_SIMPLE_MODE_POLICY, blocked: ['bill'], edits: 'allow' });
+    refused(await send('POST', path, s.owner.token, { kind: 'bill', body: {} }));
+    // Exempt callers and Simple Mode off reach the route with a bill.
+    await reached(s.firm.token, { kind: 'bill', body: {} });
+    await reached(s.admin.token, { kind: 'bill', body: {} });
+    await db.update(companies).set({ simpleMode: false }).where(eq(companies.id, s.companyId));
+    try {
+      await reached(s.owner.token, { kind: 'bill', body: {} });
+    } finally {
+      await db.update(companies).set({ simpleMode: true }).where(eq(companies.id, s.companyId));
+    }
+  });
+
   it('a plain API key over HTTP is exempt', async () => {
     registerSimpleModePolicy(MYBOOKS_SIMPLE_MODE_POLICY);
     const key = 'sk_live_' + crypto.randomBytes(32).toString('hex');

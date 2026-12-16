@@ -2848,6 +2848,7 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * outside the policy's list are 403 SIMPLE_MODE_RESTRICTED {details: {report}}; report packs are not limited. Reads
    * are never refused. MCP write tools are checked the same way, as the person behind the connection. GET /company
    * adds company.simpleModeRestricted for the caller (false under a policy that refuses nothing). Scheduled and worker postings (no person) are never refused.
+   * A desktop host passes its policy in SIMPLE_MODE_POLICY instead (simple-mode-policy-env-v1).
    */
   'simple-mode-policy-v1',
   /**
@@ -2857,4 +2858,14 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * every company of the tenant; inventory on hand is per company.
    */
   'simple-mode-impact-v1',
+  /**
+   * Simple Mode policy from the environment (U-349; no migration). In desktop mode the engine reads SIMPLE_MODE_POLICY
+   * at startup, before the preflight: JSON {"exempt": [...], "blocked": [...], "edits": "block" | "allow", "reports":
+   * [...] | null} (all four keys, no others; exempt and blocked kinds as in simple-mode-policy-v1) and registers it as
+   * the host's Simple Mode policy. Unset or blank: nothing is registered or reset. Anything else (bad JSON, a missing or
+   * extra key, an unknown kind) is fatal SIMPLE_MODE_POLICY_INVALID, exit 78, naming the variable. Ignored in server
+   * mode, where the host registers its policy in code. A client that needs Simple Mode enforced must see this flag:
+   * an older engine ignores the variable and refuses nothing.
+   */
+  'simple-mode-policy-env-v1',
 ];

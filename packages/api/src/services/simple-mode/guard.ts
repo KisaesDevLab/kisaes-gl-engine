@@ -193,6 +193,24 @@ async function feedItemKinds(tenantId: string, ids: string[], body: unknown): Pr
   return out;
 }
 
+/**
+ * The kinds a draft convert posts, by the body's `kind` (the service posts
+ * that kind, whatever the draft was labelled): a bill is a bill; a check and
+ * an expense (card charge, cash expense) follow POST /transactions. A
+ * missing, statement or unknown kind is a bill, so it fails closed.
+ */
+export function kindsOfDraftConvert(target: unknown): SimpleModeKind[] {
+  let txnType: string;
+  switch (target) {
+    case 'check': txnType = 'check'; break;
+    case 'card_charge':
+    case 'cash_expense': txnType = 'expense'; break;
+    default: return ['bill'];
+  }
+  const kind = kindOfTxnType(txnType);
+  return kind ? [kind] : [];
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** The id segment after `after` in a path (`/api/v1/transactions/<id>/void`). */
@@ -252,6 +270,8 @@ export async function kindsOfWrite(door: SimpleModeDoor, tenantId: string, path:
       const kind = row?.kind === 'journal_entry' ? 'journal_entry' : row?.kind === 'daily_sales' ? 'daily_sales' : null;
       return kind ? ['recurring', kind] : ['recurring'];
     }
+    case 'draft-convert':
+      return kindsOfDraftConvert(b['kind']);
     default:
       return [k];
   }
