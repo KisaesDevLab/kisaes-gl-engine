@@ -422,7 +422,7 @@ async function cleanse(ctx: RunContext, items: Item[], patch: Patch): Promise<vo
 }
 
 /** categorization_history rows by pattern, in the order a findFirst would see them. */
-async function historyByPattern(tenantId: string, patterns: string[]) {
+export async function historyByPattern(tenantId: string, patterns: string[]) {
   const out = new Map<string, Array<{ accountId: string; contactId: string | null; timesConfirmed: number | null; timesOverridden: number | null }>>();
   if (patterns.length === 0) return out;
   const r = await db.execute(sql`
