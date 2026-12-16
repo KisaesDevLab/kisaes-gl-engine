@@ -2857,4 +2857,29 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * every company of the tenant; inventory on hand is per company.
    */
   'simple-mode-impact-v1',
+  /**
+   * Bank feed line fields (U-350; no migration). POST /banking/feed/accept items and PUT /banking/feed/:id/categorize take
+   * `date` (YYYY-MM-DD, a real calendar day) and `checkNumber` (1-9 digits, null = none): the posted entry's date and check
+   * number only; the bank line keeps the bank's date and check number (matching, duplicates, reconcile, re-import). The
+   * closing date is checked on the posting date (into a closed period needs closingPassword, out of it does not); Undo
+   * fingerprints the entry as posted. Not with matchTransactionId (400). `contactId: null` posts with no payee (a staged or
+   * suggested one is not used), on accept and categorize. POST /banking/feed/bulk-set-contact `allWaiting: true` (opt-in;
+   * without it pending lines only, as before): every waiting line gets the payee (pending: suggested contact; assigned:
+   * staged contact), accounts already chosen are kept, a pending line with no account and no staged split gets the payee's
+   * account (GET /banking/feed/suggest-account: default 0.95, latest entry 0.80, matchType history; accountsFilled
+   * [{id, accountId, source}]). POST /banking/feed/bulk-set-tag is validated (1-500 uuids, tagId uuid | null) and takes
+   * `waitingOnly: true` (opt-in): pending lines get the suggested tag, assigned lines the staged tag (both posted by
+   * accept), posted / matched / excluded lines are skipped (skipped [{id, reason}]) and never re-tagged.
+   * POST /banking/feed/fill-payees {feedItemIds | allPending, bankConnectionId?, dryRun?}: waiting lines with no payee
+   * get one from trusted history, else an exact match of the cleaned name to exactly one active contact; never a new
+   * contact, never an account or amount ({proposals [{id, contactId, contactName, source: history | name}], filled,
+   * scanned, truncated}). POST /banking/feed/clean-names {feedItemIds | allPending, bankConnectionId?, afterId?}: the
+   * configured AI provider rewrites waiting lines' descriptions only, 500 a call ({cleaned, unchanged, failures,
+   * nextAfterId}); 409 AI_OFF {reason} when AI is off, 502 AI_UNAVAILABLE when every line failed. The built-in name
+   * cleaner (services/bank-cleaner.ts, no AI) names lines on import and re-clean after the check payee, cleanup rules and
+   * history; it never cuts a name below two words, keeps transfers and check numbers, and is on for a desktop install
+   * (FEED_NAME_CLEANER=builtin | legacy overrides; a server keeps the legacy names unless it opts in). Imports and
+   * re-cleans never call AI for names on a desktop install.
+   */
+  'feed-fields-v1',
 ];

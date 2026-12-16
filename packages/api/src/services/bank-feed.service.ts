@@ -14,6 +14,7 @@ import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
 import * as ledger from './ledger.service.js';
 import { cleanBankDescription } from '../utils/bank-name-cleaner.js';
+import { builtInCleanerOn, cleanBankLineName } from './bank-cleaner.js';
 import { parseCheckNumber } from '../utils/check-number.js';
 import { matchByName } from './ai-name-match.js';
 import { cleanNameViaRules } from './bank-rules.service.js';
@@ -2101,6 +2102,7 @@ export async function runCleansingPipeline(
     : new Map();
 
   // ── Pass 2: apply LLM results, regex fallback, and write descriptions ──
+  const builtIn = builtInCleanerOn();
   for (const s of stash) {
     let cleanedName = s.cleanedName;
     if (!cleanedName && s.wouldNeedLlm) {
@@ -2133,8 +2135,9 @@ export async function runCleansingPipeline(
       }
     }
 
-    // Basic cleaning (last resort).
-    if (!cleanedName) cleanedName = cleanBankDescription(s.raw);
+    // Basic cleaning (last resort): the built-in cleaner when it is on
+    // (feed-fields-v1), else, or when it finds no name, the legacy one.
+    if (!cleanedName) cleanedName = (builtIn ? cleanBankLineName(s.raw) : null) ?? cleanBankDescription(s.raw);
 
     if (cleanedName && cleanedName !== s.item.description) {
       await db.update(bankFeedItems).set({ description: cleanedName, updatedAt: new Date() })
