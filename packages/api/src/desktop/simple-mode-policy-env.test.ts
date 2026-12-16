@@ -10,6 +10,7 @@ import {
   SIMPLE_MODE_POLICY_INVALID,
 } from './simple-mode-policy-env.js';
 import { DesktopConfigError } from './profile.js';
+import { DESKTOP_CAPABILITIES } from './capabilities.js';
 import {
   getSimpleModePolicy,
   registerSimpleModePolicy,
@@ -83,6 +84,12 @@ describe('parseSimpleModePolicyEnv (U-349)', () => {
     expectInvalid(JSON.stringify({ ...VALID, edits: 'readonly' }), /edits/);
     expectInvalid(JSON.stringify({ ...VALID, reports: [''] }), /reports\.0/);
     expectInvalid(JSON.stringify({ ...VALID, blocked: 'invoice' }), /blocked/);
+  });
+});
+
+describe('U-349: simple-mode-policy-env-v1', () => {
+  it('is advertised', () => {
+    expect(DESKTOP_CAPABILITIES).toContain('simple-mode-policy-env-v1');
   });
 });
 
