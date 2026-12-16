@@ -479,8 +479,8 @@ describe('E6: clean-names (AI on request)', () => {
 
   it('a provider reply changes the description only; posted lines are not sent', async () => {
     ai.mode = 'on';
-    ai.rows = (txns) => txns.map((_t, index) => ({
-      index, cleanedName: index === 0 ? 'bluff hardware' : 'SUNRISE BAKERY', suggestedAccountId: c.repairs,
+    ai.rows = (txns) => txns.map((t, index) => ({
+      index, cleanedName: t.description.includes('BLF') ? 'bluff hardware' : 'SUNRISE BAKERY', suggestedAccountId: c.repairs,
       suggestedAccountName: 'ZZ Repairs', tagId: null, tagName: null, confidence: 0.99,
     }));
     const a = await feed('102.0000', { description: 'ZZQX BLF HDW 0042', originalDescription: 'ZZQX BLF HDW 0042', suggestedAccountId: c.supplies });

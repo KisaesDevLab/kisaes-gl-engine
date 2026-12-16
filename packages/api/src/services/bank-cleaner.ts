@@ -119,7 +119,7 @@ const isGeneric = (t: string) => { const l = lettersOf(t); return l.length === 0
 const isNameWord = (t: string) => hasLetter(t) && !isGeneric(t);
 
 const isDate = (t: string) => /^\d{1,2}[/-]\d{1,2}([/-]\d{2,4})?$/.test(t) || /^\d{4}-\d{2}-\d{2}$/.test(t);
-const isMask = (t: string) => /^(?:[X*#•.]{2,}|X+-?|\*)\d{2,6}$/i.test(t) || /^\.{3}\d{2,6}$/.test(t);
+const isMask = (t: string) => /^(?:[X*#•.]{2,}|X+-?|\*)\d{2,6}$/i.test(t) || /^\.{3}\d{2,6}$/.test(t) || /^[A-Z]{1,2}#\d{3,}$/i.test(t);
 const isPhone = (t: string) => /^(1-)?\(?\d{3}\)?[-.]\d{3}[-.]\d{2,4}$/.test(t) || /^\d{3}-\d{4,}$/.test(t);
 const isStoreNo = (t: string) => /^#\s?\d+$/.test(t) || /^(NO\.?|NUM)\d+$/i.test(t);
 /** A reference code: a long digit run, or letters and digits mixed (Q1234, 2K3L45, IB0X7GMH9Q). */
