@@ -167,6 +167,21 @@ export function decodeRecoveryFile(fileBuf: Buffer, recoveryKey: string): Recove
   return json;
 }
 
+/**
+ * Make sure the recovery file holds the values this server runs with. Setups
+ * of earlier versions wrote a credential key into it that the server never
+ * used, so the recovery key opened the file but not one stored credential.
+ * Returns whether the file had to be written anew; the recovery key stays the same.
+ */
+export function correctRecoveryFile(recoveryKey: string): boolean {
+  const held = readRecoveryFile(recoveryKey);
+  const [encryptionKey, jwtSecret, databaseUrl, plaidEncryptionKey] = ['ENCRYPTION_KEY', 'JWT_SECRET', 'DATABASE_URL', 'PLAID_ENCRYPTION_KEY'].map((n) => process.env[n]);
+  if (!held || !encryptionKey || !jwtSecret || !databaseUrl || !plaidEncryptionKey) return false;
+  if (held.encryptionKey === encryptionKey && held.jwtSecret === jwtSecret && held.databaseUrl === databaseUrl && held.plaidEncryptionKey === plaidEncryptionKey) return false;
+  writeRecoveryFile(recoveryKey, { encryptionKey, jwtSecret, databaseUrl, plaidEncryptionKey }, held.installationId);
+  return true;
+}
+
 /** Delete the recovery file. Used by factory-reset and regeneration flows. */
 export function deleteRecoveryFile(): void {
   if (recoveryFileExists()) fs.unlinkSync(getRecoveryFilePath());

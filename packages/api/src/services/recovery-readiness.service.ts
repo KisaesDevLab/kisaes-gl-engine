@@ -8,6 +8,7 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { sql } from 'drizzle-orm';
 import { env } from '../config/env.js';
 import { db } from '../db/index.js';
@@ -25,11 +26,26 @@ function recoveryFileHash(): string | null {
   return recoveryFileExists() ? crypto.createHash('sha256').update(fs.readFileSync(getRecoveryFilePath())).digest('hex') : null;
 }
 
-/** Remember that somebody typed the right recovery key, so it does exist outside this server. */
-export async function confirmRecoveryKey(recoveryKey: string): Promise<void> {
-  const { readRecoveryFile } = await import('./env-recovery.service.js');
-  try { if (!readRecoveryFile(recoveryKey)) return; } catch { return; }
+/**
+ * Remember that somebody typed the right recovery key, so it does exist outside
+ * this server. Corrects a recovery file that holds other keys than the server
+ * uses, and says so.
+ */
+export async function confirmRecoveryKey(recoveryKey: string): Promise<{ corrected: boolean }> {
+  const { readRecoveryFile, correctRecoveryFile } = await import('./env-recovery.service.js');
+  try { if (!readRecoveryFile(recoveryKey)) return { corrected: false }; } catch { return { corrected: false }; }
+  const corrected = correctRecoveryFile(recoveryKey);
   await setSetting(CONFIRMED_KEY, JSON.stringify({ at: new Date().toISOString(), file: recoveryFileHash() }));
+  return { corrected };
+}
+
+/** An earlier setup left another credential key in its config file than the server runs with; its recovery file has the same wrong one. */
+function setupKeptWrongKey(): boolean {
+  try {
+    const file = fs.readFileSync(path.join(process.env['CONFIG_DIR'] || '/data/config', '.env'), 'utf8');
+    const key = /^PLAID_ENCRYPTION_KEY=(.+?)\r?$/m.exec(file)?.[1];
+    return !!key && key !== process.env['PLAID_ENCRYPTION_KEY'];
+  } catch { return false; }
 }
 
 export interface ReadinessItem { id: string; status: 'ok' | 'warning' | 'error'; message: string }
@@ -85,6 +101,7 @@ export async function recoveryReadiness(now = Date.now()): Promise<RecoveryReadi
   const hash = recoveryFileHash();
   const c = confirmed ? (JSON.parse(confirmed) as { at: string; file: string | null }) : null;
   if (!hash) add('recovery_key', 'error', 'There is no recovery file. Create a recovery key: without it, stored bank, e-mail and storage credentials cannot be read on a new server');
+  else if ((!c || c.file !== hash) && setupKeptWrongKey()) add('recovery_key', 'error', 'The recovery file was probably written with a wrong key when this server was set up, so it could not bring back stored passwords. Type in your recovery key under Admin → Installation Security to check and correct it, then make a new backup');
   else if (!c || c.file !== hash) add('recovery_key', 'error', 'Nobody has shown yet that the recovery key was saved. Type it in to check it, or create a new one');
   else add('recovery_key', 'ok', `The recovery key was checked ${ago(Date.parse(c.at), now)}`);
 

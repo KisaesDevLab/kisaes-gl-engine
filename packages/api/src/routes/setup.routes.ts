@@ -324,14 +324,10 @@ setupRouter.post('/initialize', async (req, res) => {
     ...parsed,
     // plaidEncryptionKey: clients no longer submit this (the wizard used to
     // surface it; it's now entirely server-side because non-technical
-    // operators kept asking "what is this Plaid thing?" during setup). When
-    // absent or too short we mint one so the rest of the flow always has a
-    // valid value. It is validated on boot by config/env.ts and written into
-    // /data/.env.recovery alongside the other secrets.
-    plaidEncryptionKey:
-      parsed.plaidEncryptionKey && parsed.plaidEncryptionKey.length >= 32
-        ? parsed.plaidEncryptionKey
-        : crypto.randomBytes(32).toString('hex'),
+    // operators kept asking "what is this Plaid thing?" during setup). It goes
+    // into /data/.env.recovery, so it must be the key this server encrypts
+    // with; any other one would make the recovery key worthless.
+    plaidEncryptionKey: setupService.credentialKeyForSetup(parsed.plaidEncryptionKey),
   };
   const adopt = config.adoptExistingTenants === true;
 

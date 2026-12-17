@@ -2025,8 +2025,9 @@ adminRouter.post('/security/recovery-key/test', async (req, res) => {
       return;
     }
     const { confirmRecoveryKey } = await import('../services/recovery-readiness.service.js');
-    await confirmRecoveryKey(candidate);
-    res.json({ valid: true, createdAt: contents.createdAt, installationId: contents.installationId });
+    const { corrected } = await confirmRecoveryKey(candidate);
+    if (corrected) sentinelAudit('recovery.key_regenerated', { source: 'admin-security-test', mode: 'corrected-values', installationId: contents.installationId, userId: req.userId });
+    res.json({ valid: true, corrected, createdAt: contents.createdAt, installationId: contents.installationId });
   } catch {
     res.status(401).json({ valid: false });
   }

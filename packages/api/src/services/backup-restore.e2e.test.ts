@@ -311,6 +311,32 @@ describe('practice restore', () => {
   }, 300_000);
 });
 
+describe('a recovery file with the wrong credential key, as earlier setups wrote it', () => {
+  it('is noticed by the practice restore and corrected, with the same recovery key', async () => {
+    await become(oldBox);
+    const recovery = await import('./env-recovery.service.js');
+    const { credentialKeyForSetup } = await import('./setup.service.js');
+    const { createSystemBackup } = await import('./backup.service.js');
+    const { runPracticeRestore } = await import('./practice-restore.service.js');
+    expect(credentialKeyForSetup()).toBe(oldBox.key);
+    expect(credentialKeyForSetup('f'.repeat(64))).toBe(oldBox.key);
+
+    const good = recovery.readRecoveryFile(recoveryKeys.old!)!;
+    recovery.writeRecoveryFile(recoveryKeys.old!, { ...good, plaidEncryptionKey: 'f'.repeat(64) }, good.installationId);
+    const made: string[] = [];
+    const backup = async () => { made.push(...(await createSystemBackup(PASS, undefined, { includeAttachments: true })).files.map((f) => f.fileName)); };
+    try {
+      await backup();
+      const r = await runPracticeRestore({ source: 'local', recoveryKey: recoveryKeys.old });
+      expect(r).toMatchObject({ ok: false, recoveryKey: 'failed' });
+      expect(r.problems.join()).toMatch(/now corrected: make a new backup/);
+      expect(recovery.readRecoveryFile(recoveryKeys.old!)!.plaidEncryptionKey).toBe(oldBox.key);
+      await backup();
+      expect(await runPracticeRestore({ source: 'local', recoveryKey: recoveryKeys.old })).toMatchObject({ ok: true, recoveryKey: 'works' });
+    } finally { for (const f of made) fs.rmSync(path.join(oldBox.dir, 'backups', '_system', f), { force: true }); }
+  }, 300_000);
+});
+
 describe('losing the server and getting everything back', () => {
   it('restores every row, every file and every credential on a new server with its own keys', async () => {
     const b = await newBox('new');

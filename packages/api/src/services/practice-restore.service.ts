@@ -178,8 +178,12 @@ export async function runPracticeRestore(
           const walker = new CredentialWalker(key, key, false);
           await practice.transaction((tx) => walker.database(tx));
           const bad = walker.report.totals.unreadable;
-          if (bad > 0) { recoveryKey = 'failed'; problems.push(`The key in the backup does not open ${bad} stored credential(s)`); }
-          else { recoveryKey = 'works'; await confirmRecoveryKey(opts.recoveryKey); }
+          // Also corrects this server's own recovery file if it holds a wrong key.
+          const { corrected } = await confirmRecoveryKey(opts.recoveryKey);
+          if (bad > 0) {
+            recoveryKey = 'failed';
+            problems.push(`The key in the backup does not open ${bad} stored credential(s). ${corrected ? 'The recovery file on this server had the wrong key and is now corrected: make a new backup, then test again' : 'Make a new backup, then test again'}`);
+          } else recoveryKey = 'works';
         } catch (err) {
           recoveryKey = 'failed';
           problems.push(`The recovery key does not open the recovery file in this backup: ${err instanceof Error ? err.message : String(err)}`);
