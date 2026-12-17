@@ -68,7 +68,9 @@ export async function recoveryReadiness(now = Date.now()): Promise<RecoveryReadi
     try {
       const b = await newestSystemBackup(where);
       if (!b) add(id, 'error', none);
-      else add(id, now - b.at > maxAge * DAY ? 'error' : 'ok', `Newest full backup ${name}: ${ago(b.at, now)}`);
+      const problem = b && (await b.check());
+      if (problem) add(id, 'error', problem);
+      else if (b) add(id, now - b.at > maxAge * DAY ? 'error' : 'ok', `Newest full backup ${name}: ${ago(b.at, now)}`);
     } catch (err) { add(id, 'error', `The backups ${name} could not be listed: ${err instanceof Error ? err.message : String(err)}`); }
   };
   if (offsite) await check('offsite', 'offsite', 'No full backup has reached the off-site storage yet', 'in the off-site storage');

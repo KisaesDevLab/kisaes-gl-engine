@@ -30,6 +30,7 @@ vi.mock('../utils/url-safety.js', async (original) => {
 const objects = new Map<string, Buffer>();
 const log: string[] = [];
 let faults: Array<'500' | 'cut' | 'lost'> = [];
+let denied: 'PUT' | 'GET' | 'LIST' | 'DELETE' | null = null;
 const server = http.createServer((req, res) => {
   const key = decodeURIComponent(new URL(req.url!, 'http://x').pathname).replace(/^\/bucket\//, '');
   const chunks: Buffer[] = [];
@@ -40,12 +41,20 @@ const server = http.createServer((req, res) => {
     const refuse = (code: number, name: string) => { res.writeHead(code, { 'content-type': 'application/xml' }).end(`<Error><Code>${name}</Code><Message>${name}</Message></Error>`); };
     if (Object.keys(req.headers).some((h) => h.startsWith('x-amz-checksum') || h === 'x-amz-sdk-checksum-algorithm' || h === 'x-amz-trailer')) return refuse(400, 'UnsupportedHeader');
     if (req.method === 'PUT') {
+      if (denied === 'PUT') return refuse(403, 'AccessDenied');
       const fault = faults.shift();
       if (fault === '500') return refuse(400, 'Broken');
       if (req.headers['content-length'] !== String(body.length)) return refuse(411, 'MissingContentLength');
       if (req.headers['x-amz-content-sha256'] !== crypto.createHash('sha256').update(body).digest('hex')) return refuse(400, 'XAmzContentSHA256Mismatch');
       if (fault !== 'lost') objects.set(key, fault === 'cut' ? body.subarray(0, body.length - 1) : body);
       return res.writeHead(200).end();
+    }
+    const listing = req.method === 'GET' && req.url!.includes('list-type');
+    if (denied === (listing ? 'LIST' : req.method)) return refuse(403, 'AccessDenied');
+    if (listing) {
+      const prefix = new URL(req.url!, 'http://x').searchParams.get('prefix') ?? '';
+      const found = [...objects].filter(([k]) => k.startsWith(prefix));
+      return res.writeHead(200, { 'content-type': 'application/xml' }).end(`<ListBucketResult>${found.map(([k, v]) => `<Contents><Key>${k}</Key><Size>${v.length}</Size></Contents>`).join('')}</ListBucketResult>`);
     }
     const found = objects.get(key);
     if (req.method === 'DELETE') { objects.delete(key); return res.writeHead(204).end(); }
@@ -78,7 +87,7 @@ afterAll(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 beforeEach(async () => {
-  objects.clear(); settings.clear(); log.length = 0; faults = [];
+  objects.clear(); settings.clear(); log.length = 0; faults = []; denied = null;
   fs.rmSync(dir, { recursive: true, force: true });
   const { encrypt } = await import('../utils/encryption.js');
   settings.set('backup_remote_provider', 's3');
@@ -120,6 +129,27 @@ describe('sending a backup off-site', () => {
   });
 });
 
+describe('testing the storage', () => {
+  const provider = () => new S3.S3Provider({ bucket: 'bucket', endpoint, accessKeyId: 'k', secretAccessKey: 's', prefix: 'backups/' });
+  const proof = async () => (await import('./storage/storage-proof.js')).proveStorage(provider(), '_system/backups');
+
+  it('writes, lists, reads and deletes a file', async () => {
+    expect(await proof()).toMatchObject({ status: 'healthy' });
+    expect((await proof()).warning).toBeUndefined();
+    expect(log.map((l) => l.split(' ')[0])).toEqual(expect.arrayContaining(['PUT', 'GET', 'DELETE']));
+    expect([...objects.keys()]).toEqual([]);
+  });
+
+  it('says what a key may not do: write, read or list is an error, delete only a warning', async () => {
+    for (const [method, status] of [['PUT', 'error'], ['GET', 'error'], ['LIST', 'error'], ['DELETE', 'healthy']] as const) {
+      denied = method;
+      const r = await proof();
+      expect([method, r.status]).toEqual([method, status]);
+      expect(r.error ?? r.warning).toMatch(/AccessDenied/);
+    }
+  });
+});
+
 describe('catching up', () => {
   it('sends the newest set when its upload never happened, and nothing twice', async () => {
     put('_system', name('old.vmx'), 3);
@@ -154,6 +184,22 @@ describe('catching up', () => {
   it('leaves a backup alone that was just written', async () => {
     put('_system', name('a.vmx'), 0);
     expect(await svc.catchUpRemoteBackups()).toEqual({ uploaded: 0, failed: 0 });
+  });
+});
+
+describe('what the off-site storage holds now', () => {
+  it('is asked, not assumed: an emptied bucket or a changed file is noticed', async () => {
+    put('_system', name('now.vmx'), 1);
+    await svc.catchUpRemoteBackups();
+    const check = async () => (await svc.newestSystemBackup('offsite'))!.check();
+    expect(await check()).toBeNull();
+    const [key] = [...objects.keys()];
+    objects.set(key!, Buffer.from('x'));
+    expect(await check()).toMatch(/not the file that was sent/);
+    expect(await svc.catchUpRemoteBackups()).toEqual({ uploaded: 1, failed: 0 });
+    expect(await check()).toBeNull();
+    objects.clear();
+    expect(await check()).toMatch(/no longer in the off-site storage/);
   });
 });
 

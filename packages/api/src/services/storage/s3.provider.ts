@@ -15,6 +15,17 @@ function isNotFound(err: unknown): boolean {
   return e?.name === 'NoSuchKey' || e?.name === 'NotFound' || e?.$metadata?.httpStatusCode === 404;
 }
 
+/**
+ * The region requests are signed for. A host like s3.us-west-004.backblazeb2.com
+ * names it. 'us-east-1' is what forms and older versions filled in by
+ * themselves, so it does not outweigh the host name.
+ */
+export function signingRegion(endpoint?: string, region?: string): string {
+  const named = /(?:^|\/\/|\.)s3[.-]([a-z]+(?:-[a-z]+)+-\d+)\./i.exec(endpoint ?? '')?.[1]?.toLowerCase();
+  const given = region?.trim();
+  return (given && given !== 'us-east-1' ? given : named) || 'us-east-1';
+}
+
 export class S3Provider implements StorageProvider {
   readonly name = 's3';
   readonly requiresOAuth = false;
@@ -26,7 +37,7 @@ export class S3Provider implements StorageProvider {
     this.bucket = config.bucket;
     this.prefix = config.prefix || '';
     this.client = new S3Client({
-      region: config.region || 'us-east-1',
+      region: signingRegion(config.endpoint, config.region),
       endpoint: config.endpoint ? withHttps(config.endpoint.trim()) : undefined,
       credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey },
       forcePathStyle: !!config.endpoint, // needed for MinIO/non-AWS

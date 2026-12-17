@@ -2,7 +2,7 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
-import { S3Provider } from './s3.provider.js';
+import { S3Provider, signingRegion } from './s3.provider.js';
 import type { StorageProvider, FileMetadata, StorageResult, HealthResult } from './storage-provider.interface.js';
 
 /**
@@ -54,10 +54,7 @@ export function buildB2S3Config(config: B2ProviderConfig): {
 } {
   return {
     bucket: config.bucket,
-    // B2 requires a region in SigV4 signing; derive from the endpoint
-    // when not supplied. 'us-east-1' is a harmless placeholder for
-    // non-standard endpoints — B2 only checks the endpoint host.
-    region: config.region || deriveB2Region(config.endpoint) || 'us-east-1',
+    region: signingRegion(config.endpoint, config.region),
     endpoint: config.endpoint,
     accessKeyId: config.keyId,
     secretAccessKey: config.applicationKey,

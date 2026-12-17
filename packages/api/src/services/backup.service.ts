@@ -1316,6 +1316,7 @@ export async function uploadBackupToRemote(
     // delete, and GFS purge all operate on the key stored per entry.
     const key = tenantStorageKey(tenantId, 'backups', fileName);
     const meta = { fileName, mimeType: 'application/octet-stream', sizeBytes: size };
+    const seen: string[] = [];
     for (let attempt = 1; ; attempt++) {
       try {
         if (Buffer.isBuffer(source)) await provider.upload(key, source, meta);
@@ -1326,7 +1327,9 @@ export async function uploadBackupToRemote(
         if (there && there.sizeBytes !== size) throw new Error(`the stored file has ${there.sizeBytes} bytes instead of ${size}`);
         break;
       } catch (err) {
-        if (attempt >= UPLOAD_ATTEMPTS) throw err;
+        seen.push(err instanceof Error ? err.message : String(err));
+        // A refused upload often ends as a bare broken connection; report the attempt that said why.
+        if (attempt >= UPLOAD_ATTEMPTS) throw new Error(seen.find((m) => !/UnknownError|ECONNRESET|EPIPE|socket hang up/.test(m)) ?? seen.at(-1));
         log.warn({ component: 'backup', event: 'remote_upload_retry', fileName, attempt, message: err instanceof Error ? err.message : String(err) });
         await new Promise((r) => setTimeout(r, uploadRetry.baseMs * 3 ** (attempt - 1)));
       }
@@ -1385,8 +1388,8 @@ export async function catchUpRemoteBackups(now = Date.now()): Promise<{ uploaded
       for (const f of set.files) {
         const entry = known.get(f.name);
         // Asking costs one small request. An error is not an answer: only "not there" sends it again.
-        const gone = entry && provider.statObject ? (await provider.statObject(entry.key).catch(() => undefined)) === null : false;
-        if (!entry || gone) missing.push(f);
+        const there = entry && provider.statObject ? await provider.statObject(entry.key).catch(() => undefined) : undefined;
+        if (!entry || there === null || (there && there.sizeBytes !== fs.statSync(f.path).size)) missing.push(f);
       }
       if (missing.length === 0) continue;
       const tiers = set.files.map((f) => known.get(f.name)?.tiers).find((t) => t) ?? await tiersForNewBackup(folder.name);
@@ -1397,7 +1400,7 @@ export async function catchUpRemoteBackups(now = Date.now()): Promise<{ uploaded
       }
       await recordLateUpload(set.name, remoteDestination(last));
       // The storage does not take files now. The next tick tries again; the rest would only wait for the same answer.
-      if (!last.success) return out;
+      if (!last.success && !last.skipped) return out;
     }
   }
   return out;
@@ -1488,18 +1491,29 @@ async function makeRoomForBackup(dir: string): Promise<void> {
 }
 
 /** The newest complete full system backup, on this server or in the off-site storage. */
-export async function newestSystemBackup(source: 'local' | 'offsite'): Promise<{ name: string; at: number; size: number; fetch: (dir: string) => Promise<string[]> } | null> {
+export async function newestSystemBackup(source: 'local' | 'offsite'): Promise<{ name: string; at: number; size: number; fetch: (dir: string) => Promise<string[]>; check: () => Promise<string | null> } | null> {
   if (source === 'local') {
     const folder = localBackupFolders(BACKUP_DIR).find((f) => f.name === '_system');
     const set = folder && newestSets(folder.sets).find((s) => s.name.endsWith('.vmx'));
     if (!set) return null;
-    return { name: set.name, at: set.at, size: set.files.reduce((n, f) => n + fs.statSync(f.path).size, 0), fetch: async () => set.files.map((f) => f.path).sort() };
+    return { name: set.name, at: set.at, size: set.files.reduce((n, f) => n + fs.statSync(f.path).size, 0), fetch: async () => set.files.map((f) => f.path).sort(), check: async () => null };
   }
   const entries = (await getManifest()).filter((e) => e.tenantId === '_system');
   const set = newestSets(groupIntoSets(entries, (e) => e.fileName, (e) => new Date(e.uploadedAt).getTime())).find((s) => s.name.endsWith('.vmx'));
   if (!set) return null;
   return {
     name: set.name, at: set.at, size: set.files.reduce((n, e) => n + e.size, 0),
+    // Our list says what was sent, the storage what is there now: someone may have emptied or changed the bucket.
+    check: async () => {
+      const provider = await getSystemRemoteProvider();
+      if (!provider?.statObject) return null;
+      for (const e of set.files) {
+        const there = await provider.statObject(e.key);
+        if (!there) return `${e.fileName} is no longer in the off-site storage`;
+        if (there.sizeBytes !== e.size) return `${e.fileName} in the off-site storage is not the file that was sent`;
+      }
+      return null;
+    },
     fetch: async (dir) => {
       const provider = await getSystemRemoteProvider();
       if (!provider) throw AppError.badRequest('No remote provider configured');

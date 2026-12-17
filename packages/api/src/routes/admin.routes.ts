@@ -1374,8 +1374,9 @@ adminRouter.post('/backup/remote-test', async (req, res) => {
         res.status(400).json({ error: { message: 'No remote provider configured' } }); return;
     }
 
-    const health = await storageProvider.checkHealth();
-    res.json(health);
+    const { proveStorage } = await import('../services/storage/storage-proof.js');
+    const { SYSTEM_STORAGE_ROOT } = await import('../services/storage/storage-keys.js');
+    res.json(await proveStorage(storageProvider, `${SYSTEM_STORAGE_ROOT}/backups`));
   } catch (err: any) {
     res.status(500).json({ error: { message: err.message } });
   }

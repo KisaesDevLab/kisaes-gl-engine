@@ -58,11 +58,6 @@ type IpClass =
  * lets RFC-1918 / CGNAT / ULA through for those callers. Loopback and
  * link-local (cloud metadata) stay blocked regardless.
  */
-/** A storage endpoint as people copy it: the scheme is often left out. */
-export function withHttps(endpoint: string): string {
-  return /^[a-z][a-z0-9+.-]*:\/\//i.test(endpoint) ? endpoint : `https://${endpoint}`;
-}
-
 export function privateTargetsAllowedByEnv(): boolean {
   return process.env['SSRF_ALLOW_PRIVATE_TARGETS'] === '1';
 }
@@ -285,4 +280,9 @@ export async function assertHostSafe(host: string, label = 'host', opts: HostSaf
   const answers = await resolve(bare).catch(() => [] as Array<{ address: string }>);
   if (opts.failClosed && answers.length === 0) throw new Error(`${label} could not be resolved`);
   for (const a of answers) check(a.address);
+}
+
+/** A storage endpoint as people copy it: the scheme is often left out. */
+export function withHttps(endpoint: string): string {
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(endpoint) ? endpoint : `https://${endpoint}`;
 }
