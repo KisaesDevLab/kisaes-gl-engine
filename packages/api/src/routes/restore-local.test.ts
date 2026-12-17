@@ -111,6 +111,12 @@ describe('assertPathsWithinRoots (anti-traversal)', () => {
 });
 
 describe('assertSafeEndpoint (SSRF guard)', () => {
+  it('takes the endpoint as Backblaze shows it, without https://', async () => {
+    const { remoteCredsSchema } = await import('./setup.schemas.js');
+    const creds = { bucket: 'b', keyId: 'k', applicationKey: 'a' };
+    expect(remoteCredsSchema.parse({ ...creds, endpoint: ' s3.us-west-004.backblazeb2.com ' }).endpoint).toBe('https://s3.us-west-004.backblazeb2.com');
+    expect(remoteCredsSchema.parse({ ...creds, endpoint: 'http://x.com' }).endpoint).toBe('http://x.com'); // still refused by the guard
+  });
   it('accepts normal cloud + LAN https endpoints and DNS names', () => {
     expect(() => mod.assertSafeEndpoint('https://s3.us-west-004.backblazeb2.com')).not.toThrow();
     expect(() => mod.assertSafeEndpoint('https://192.168.1.50:9000')).not.toThrow();       // LAN MinIO — allowed

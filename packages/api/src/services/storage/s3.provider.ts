@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, HeadBucketCommand, HeadObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { NodeHttpHandler } from '@smithy/node-http-handler';
-import { makeSafeAgents } from '../../utils/url-safety.js';
+import { makeSafeAgents, withHttps } from '../../utils/url-safety.js';
 import type { StorageProvider, FileMetadata, StorageResult, HealthResult } from './storage-provider.interface.js';
 
 function isNotFound(err: unknown): boolean {
@@ -27,7 +27,7 @@ export class S3Provider implements StorageProvider {
     this.prefix = config.prefix || '';
     this.client = new S3Client({
       region: config.region || 'us-east-1',
-      endpoint: config.endpoint || undefined,
+      endpoint: config.endpoint ? withHttps(config.endpoint.trim()) : undefined,
       credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey },
       forcePathStyle: !!config.endpoint, // needed for MinIO/non-AWS
       // The endpoint is tenant-configurable: pin DNS at connect time so a
