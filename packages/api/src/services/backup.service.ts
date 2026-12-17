@@ -973,7 +973,7 @@ export async function downloadBackup(tenantId: string, fileName: string, userId?
   const filePath = resolveBackupPath(tenantId, fileName);
   if (!fs.existsSync(filePath)) throw AppError.notFound('Backup file not found');
   const buffer = fs.readFileSync(filePath);
-  await auditLog(tenantId, 'update', 'backup_downloaded', fileName, null, { fileName, size: buffer.length }, userId);
+  await auditLog(tenantId, 'update', 'backup_downloaded', null, null, { fileName, size: buffer.length }, userId);
   return buffer;
 }
 
@@ -982,14 +982,14 @@ export async function openBackupDownload(tenantId: string, fileName: string, use
   const filePath = resolveBackupPath(tenantId, fileName);
   if (!fs.existsSync(filePath)) throw AppError.notFound('Backup file not found');
   const { size } = await fs.promises.stat(filePath);
-  await auditLog(tenantId, 'update', 'backup_downloaded', fileName, null, { fileName, size }, userId);
+  await auditLog(tenantId, 'update', 'backup_downloaded', null, null, { fileName, size }, userId);
   return { filePath, size };
 }
 
 export async function deleteBackup(tenantId: string, fileName: string, userId?: string) {
   const filePath = resolveBackupPath(tenantId, fileName);
   if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-  await auditLog(tenantId, 'delete', 'backup', fileName, { fileName }, null, userId);
+  await auditLog(tenantId, 'delete', 'backup', null, { fileName }, null, userId);
 }
 
 /**
@@ -1063,7 +1063,7 @@ export async function restoreFromBackup(
       tenantId,
       'update',
       'backup_restore_validated',
-      metadata.backupId || 'unknown',
+      metadata.backupId || null,
       null,
       {
         timestamp: metadata.created_at || metadata.timestamp,
