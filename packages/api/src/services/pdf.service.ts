@@ -17,7 +17,7 @@ import {
 import { AppError } from '../utils/errors.js';
 import * as invoiceTemplateService from './invoice-template.service.js';
 import { isDerivedRole } from './inventory-costing.service.js';
-import { withPdfPage } from './pdf-browser.js';
+import { renderPdf } from './pdf-render.js';
 
 interface InvoicePdfData {
   company: {
@@ -736,32 +736,7 @@ interface PdfOptions {
 
 async function htmlToPdfBuffer(html: string, opts: PdfOptions = {}): Promise<Buffer> {
   // Shared Chromium, at most PDF_RENDER_CONCURRENCY pages at once
-  // (pdf-browser.ts). The page is closed after the render either way.
-  return withPdfPage(async (page) => {
-    // Defense-in-depth for stored XSS in user-supplied invoice data (memo,
-    // billing address, txn number, etc.). Even though every interpolation in
-    // the HTML generator routes through esc(), a future edit might miss one.
-    // Disabling JS + blocking all non-data network requests means even a
-    // successful injection cannot exfiltrate anything during rendering.
-    await page.setJavaScriptEnabled(false);
-    await page.setRequestInterception(true);
-    page.on('request', (req) => {
-      const url = req.url();
-      // Allow the inline HTML we injected (about:blank / data:) and refuse
-      // everything else. Puppeteer issues file:// lookups for some fonts —
-      // we aren't using remote fonts, so blanket-deny network protocols.
-      if (url.startsWith('data:') || url.startsWith('about:') || url.startsWith('file:')) {
-        req.continue();
-      } else {
-        req.abort();
-      }
-    });
-    await page.setContent(html, { waitUntil: 'load' });
-    const pdfBuffer = await page.pdf({
-      format: opts.format || 'Letter',
-      margin: opts.margin || { top: '0.5in', bottom: '0.5in', left: '0.5in', right: '0.5in' },
-      printBackground: true,
-    });
-    return Buffer.from(pdfBuffer);
-  });
+  // (pdf-browser.ts), in the worker when it offers that (pdf-render.ts).
+  // The 'files' rule: Chromium looks up file:// for some fonts.
+  return renderPdf({ html, allow: 'files', format: opts.format, margin: opts.margin });
 }

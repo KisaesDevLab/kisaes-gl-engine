@@ -2,7 +2,7 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
-import { withPdfPage } from './pdf-browser.js';
+import { renderPdf } from './pdf-render.js';
 
 /**
  * Escape a string for safe insertion into HTML. Used by the PDF pipeline
@@ -154,29 +154,8 @@ export async function toPdf(html: string, options: ToPdfOptions = {}): Promise<B
   // pdf.service.ts. The previous version returned raw HTML as a Buffer
   // on failure, which the routes then served with Content-Type:
   // application/pdf, producing files that PDF readers display as garbage.
-  return withPdfPage(async (page) => {
-    // Same hardening as pdf.service.ts / pdf-merge.util.ts, stricter: report
-    // HTML is built server-side with no scripts, images or stylesheets from
-    // elsewhere, so nothing but the injected document (about:/data:) may
-    // load. A stray remote URL in report data can neither run nor be
-    // fetched (no phone-home, no exfiltration while rendering).
-    await page.setJavaScriptEnabled(false);
-    await page.setRequestInterception(true);
-    page.on('request', (req) => {
-      const url = req.url();
-      if (url.startsWith('data:') || url.startsWith('about:')) {
-        void req.continue();
-      } else {
-        void req.abort();
-      }
-    });
-    await page.setContent(html, { waitUntil: 'load' });
-    const pdf = await page.pdf({
-      format: 'Letter',
-      landscape: options.orientation === 'landscape',
-      margin: { top: '0.5in', bottom: '0.5in', left: '0.5in', right: '0.5in' },
-      printBackground: true,
-    });
-    return Buffer.from(pdf);
-  });
+  // Report HTML is built server-side with no scripts, images or stylesheets
+  // from elsewhere, so nothing but the document itself may load: a stray
+  // remote URL in report data can neither run nor be fetched.
+  return renderPdf({ html, allow: 'nothing', landscape: options.orientation === 'landscape' });
 }
