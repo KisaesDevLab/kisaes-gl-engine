@@ -126,6 +126,17 @@ describe('PDF rendering by the worker', () => {
     spy.mockRestore();
   });
 
+  it('leaves very large documents to the API, and does not offer from a small container', async () => {
+    let printed = 0;
+    await offer(async () => { printed++; return Buffer.from('x'); });
+    expect(await api.renderInWorker({ ...spec, html: 'x'.repeat(1_500_001) })).toBeNull();
+    expect(printed).toBe(0);
+    const MB = 1024 * 1024;
+    expect([512, 768].map((m) => worker.enoughMemoryToPrint(m * MB))).toEqual([false, true]);
+    expect(worker.enoughMemoryToPrint(0)).toBe(true);
+    expect(worker.enoughMemoryToPrint(18446744073709552000)).toBe(true);
+  });
+
   it('a worker never sends its own documents to itself', async () => {
     await offer(async () => Buffer.from('x'));
     expect(await worker.renderInWorker(spec)).toBeNull();

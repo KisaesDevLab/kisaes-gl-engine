@@ -52,6 +52,17 @@ const REPLY_TTL_SECONDS = 60;
 const MAX_REQUEST_BYTES = 8 * 1024 * 1024;
 const MAX_REPLY_BYTES = 16 * 1024 * 1024;
 const MAX_OUTSTANDING = 4;
+// Measured with ledgers of a few thousand lines: up to this much HTML prints
+// in a 768 MB worker; more needs about the API's 1 GB, so the API does it.
+const MAX_HTML_CHARS = 1_500_000;
+// In a 512 MB worker Chromium starves: documents over about a thousand lines
+// took 5 to 10 times as long or failed. Such a worker does not offer.
+const MIN_WORKER_BYTES = 700 * 1024 * 1024;
+
+/** Whether this container's memory limit leaves room for Chromium. 0: no limit known. */
+export function enoughMemoryToPrint(limitBytes: number = process.constrainedMemory()): boolean {
+  return limitBytes === 0 || limitBytes >= MIN_WORKER_BYTES;
+}
 
 // ── sealing ───────────────────────────────────────────────────────
 
@@ -108,7 +119,7 @@ const waiting: Array<() => void> = [];
 
 /** The printed PDF, or null when this process should print it itself. Never throws. */
 export async function renderInWorker(spec: PdfRenderSpec): Promise<Buffer | null> {
-  if (offering || !redisEnabled()) return null;
+  if (offering || !redisEnabled() || spec.html.length > MAX_HTML_CHARS) return null;
   try {
     const redis = await askingClient();
     if (!redis || (await redis.get(OFFER_KEY)) !== PROTOCOL) return null;
@@ -169,14 +180,15 @@ export interface PdfRenderWorkerHandle {
 
 /**
  * Offer PDF rendering to the API processes on this Redis. Called by the
- * worker container. PDF_RENDER_IN_WORKER=0 leaves printing to the API.
+ * worker container. PDF_RENDER_IN_WORKER=0, or a container with under 700 MB,
+ * leaves printing to the API (returns null).
  * `render` prints one document in this process.
  */
 export async function startPdfRenderWorker(
   render: (spec: PdfRenderSpec) => Promise<Buffer>,
 ): Promise<PdfRenderWorkerHandle | null> {
   offering = true;
-  if (!redisEnabled() || process.env['PDF_RENDER_IN_WORKER'] === '0') return null;
+  if (!redisEnabled() || process.env['PDF_RENDER_IN_WORKER'] === '0' || !enoughMemoryToPrint()) return null;
   const commands = connect({ maxRetriesPerRequest: 1 });
   const taking = connect({ maxRetriesPerRequest: null }); // blocks in BRPOP
   let stopped = false;
