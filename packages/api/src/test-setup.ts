@@ -47,6 +47,9 @@ process.env['ENCRYPTION_KEY'] =
 process.env['PLAID_ENCRYPTION_KEY'] =
   process.env['PLAID_ENCRYPTION_KEY'] || 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2';
 process.env['NODE_ENV'] = 'test';
+// Tests change permissions and companies directly in the database, which the
+// access cache only notices after its time limit. Its own test turns it on.
+process.env['ACCESS_CACHE_MS'] = '0';
 // Route files that build a multer disk storage at import time (e.g.
 // company.routes.ts logo upload) mkdir UPLOAD_DIR on module load — point
 // it at a writable temp dir so importing them doesn't require /data.

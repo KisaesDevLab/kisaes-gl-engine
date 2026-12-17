@@ -9,62 +9,40 @@
 
 import { PDFDocument, StandardFonts, degrees, rgb, type PDFFont } from 'pdf-lib';
 import type { BrowserContext } from 'puppeteer';
-import { openPdfContext, withPdfPage, type PageSource } from './pdf-browser.js';
+import { openPdfContext, type PageSource } from './pdf-browser.js';
+import { renderPdf } from './pdf-render.js';
 
-const PDF_MARGIN = { top: '0.5in', bottom: '0.5in', left: '0.5in', right: '0.5in' };
+/** Where one multi-section document's pages are opened, when they are printed in this process. */
+export interface PdfDocumentBrowser extends PageSource {
+  close(): Promise<void>;
+}
 
 /**
  * A browser context on the process's shared Chromium (pdf-browser.ts) for
- * one multi-section document. `close()` closes the context, not Chromium.
+ * one multi-section document, opened with its first page (so not at all when
+ * the worker prints the sections). `close()` closes the context, not Chromium.
  */
-export async function launchPdfBrowser(): Promise<BrowserContext> {
-  return openPdfContext();
+export async function launchPdfBrowser(): Promise<PdfDocumentBrowser> {
+  let context: Promise<BrowserContext> | null = null;
+  return {
+    newPage: async () => (await (context ??= openPdfContext())).newPage(),
+    close: async () => { await (await context)?.close(); },
+  };
 }
 
 export async function htmlToPdfBytes(browser: PageSource, html: string, landscape: boolean): Promise<Uint8Array> {
-  return withPdfPage(async (page) => {
-    // Same hardening as pdf.service.ts: every section is static server-built
-    // HTML (and the letter body is stored super-admin HTML rendered verbatim),
-    // so no script should ever run and no network request should ever leave
-    // this page. Even if markup slips through, it cannot execute or exfiltrate
-    // during rendering.
-    await page.setJavaScriptEnabled(false);
-    await page.setRequestInterception(true);
-    page.on('request', (req) => {
-      const url = req.url();
-      if (url.startsWith('data:') || url.startsWith('about:') || url.startsWith('file:')) {
-        req.continue();
-      } else {
-        req.abort();
-      }
-    });
-    await page.setContent(html, { waitUntil: 'load' });
-    return await page.pdf({ format: 'Letter', landscape, margin: PDF_MARGIN, printBackground: true });
-  }, browser);
+  // Every section is static server-built HTML (and the letter body is stored
+  // super-admin HTML rendered verbatim): no scripts, no network.
+  return renderPdf({ html, allow: 'files', landscape }, browser);
 }
 
 /**
  * Like htmlToPdfBytes, but paper size / orientation / margins come from the
  * document's own CSS @page rule (report-ready financial statements vary
- * them per statement). Same hardening: JS off, network blocked except
- * data:/file:/about:.
+ * them per statement).
  */
 export async function htmlToPdfBytesCssPage(browser: PageSource, html: string): Promise<Uint8Array> {
-  return withPdfPage(async (page) => {
-    await page.setJavaScriptEnabled(false);
-    await page.setRequestInterception(true);
-    page.on('request', (req) => {
-      const url = req.url();
-      if (url.startsWith('data:') || url.startsWith('about:') || url.startsWith('file:')) {
-        req.continue();
-      } else {
-        req.abort();
-      }
-    });
-    await page.setContent(html, { waitUntil: 'load' });
-    await page.evaluateHandle('document.fonts.ready').catch(() => undefined);
-    return await page.pdf({ preferCSSPageSize: true, printBackground: true });
-  }, browser);
+  return renderPdf({ html, allow: 'files', cssPage: true }, browser);
 }
 
 /**

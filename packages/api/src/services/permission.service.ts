@@ -17,6 +17,7 @@ import { permissionTemplates, userPermissions, users, userTenantAccess } from '.
 import { isDesktop } from '../desktop/profile.js';
 import { auditLog } from '../middleware/audit.js';
 import { AppError } from '../utils/errors.js';
+import { cachedAccess, clearAccessCache } from './access-cache.js';
 import { takeExpectedStamp, staleCondition, staleConflictOf } from './stale-context.js';
 
 // Per-member permissions service. Mirrors feature-flags.service.ts:
@@ -67,6 +68,7 @@ export async function createTemplate(
       permissions: input.permissions ?? {},
     })
     .returning();
+  clearAccessCache();
   await auditLog(tenantId, 'create', 'permission_template', tpl!.id, null, tpl, actingUserId);
   return tpl!;
 }
@@ -91,6 +93,7 @@ export async function updateTemplate(
     .where(and(eq(permissionTemplates.tenantId, tenantId), eq(permissionTemplates.id, id), staleCondition(permissionTemplates.updatedAt, expected)))
     .returning();
   if (!after && expected !== undefined) throw await staleConflictOf('permission_templates', id, 'This permission template', tenantId);
+  clearAccessCache();
   await auditLog(tenantId, 'update', 'permission_template', id, before, after, actingUserId);
   return after!;
 }
@@ -107,6 +110,7 @@ export async function deleteTemplate(tenantId: string, id: string, actingUserId?
     .where(and(eq(permissionTemplates.tenantId, tenantId), eq(permissionTemplates.id, id), staleCondition(permissionTemplates.updatedAt, expected)))
     .returning({ id: permissionTemplates.id });
   if (gone.length === 0 && expected !== undefined) throw await staleConflictOf('permission_templates', id, 'This permission template', tenantId);
+  clearAccessCache();
   await auditLog(tenantId, 'delete', 'permission_template', id, before, null, actingUserId);
 }
 
@@ -149,11 +153,30 @@ export async function setUserPermissions(
       set: { templateId: values.templateId, overrides: values.overrides, updatedAt: values.updatedAt },
     })
     .returning();
+  clearAccessCache();
   await auditLog(tenantId, before ? 'update' : 'create', 'user_permissions', userId, before, after, actingUserId);
   return after!;
 }
 
 // ─── Effective resolution ────────────────────────────────────
+
+/** A user's stored overrides and their template's map, as the resolver needs them. */
+function storedPermissions(tenantId: string, userId: string) {
+  return cachedAccess(`perm|${tenantId}|${userId}`, async () => {
+    const row = await getUserPermissionRow(tenantId, userId);
+    if (!row) return null;
+    let templateMap: PermissionMap | null = null;
+    if (row.templateId) {
+      const [tpl] = await db
+        .select({ permissions: permissionTemplates.permissions })
+        .from(permissionTemplates)
+        .where(and(eq(permissionTemplates.tenantId, tenantId), eq(permissionTemplates.id, row.templateId)))
+        .limit(1);
+      templateMap = tpl?.permissions ?? null;
+    }
+    return { overrides: row.overrides, templateMap };
+  });
+}
 
 // The single source of truth used by both the request guard and the
 // /auth/me payload. Only customizable principals (bookkeepers and external
@@ -176,25 +199,15 @@ export async function getEffectivePermissions(
   // resolves by role (a client owner keeps full ledger access).
   if (isSuperAdmin || !isCustomizablePrincipal(role, userType)) {
     if (!isAgent) return resolveEffectivePermissions({ role, userType, isSuperAdmin, hasPermissionRow: false });
-    const agentRow = await getUserPermissionRow(tenantId, userId);
+    const agentRow = await storedPermissions(tenantId, userId);
     return resolveEffectivePermissions({
       role, userType, isSuperAdmin, hasPermissionRow: false, overrides: agentRow?.overrides ?? null, isAgent: true,
     });
   }
 
-  const row = await getUserPermissionRow(tenantId, userId);
+  const row = await storedPermissions(tenantId, userId);
   if (!row) {
     return resolveEffectivePermissions({ role, userType, isSuperAdmin, hasPermissionRow: false, ...(isAgent ? { isAgent: true } : {}) });
-  }
-
-  let templateMap: PermissionMap | null = null;
-  if (row.templateId) {
-    const [tpl] = await db
-      .select({ permissions: permissionTemplates.permissions })
-      .from(permissionTemplates)
-      .where(and(eq(permissionTemplates.tenantId, tenantId), eq(permissionTemplates.id, row.templateId)))
-      .limit(1);
-    templateMap = tpl?.permissions ?? null;
   }
 
   return resolveEffectivePermissions({
@@ -202,7 +215,7 @@ export async function getEffectivePermissions(
     userType,
     isSuperAdmin,
     hasPermissionRow: true,
-    templateMap,
+    templateMap: row.templateMap,
     overrides: row.overrides,
     ...(isAgent ? { isAgent: true } : {}),
   });

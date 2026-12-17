@@ -7,6 +7,7 @@ import { eq, and } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { companies, accountantCompanyExclusions } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
+import { cachedAccess } from '../services/access-cache.js';
 import { drainCounts } from '../desktop/maintenance.js';
 import { assertNoImportRunning } from '../services/imports/import-fence.js';
 
@@ -93,7 +94,14 @@ export async function resolveRequestCompanyId(req: Request): Promise<string> {
   // Accept company ID from header or query param (direct-navigation PDF exports).
   const headerCompanyId = (req.headers['x-company-id'] as string | undefined)
     || (req.query['_company'] as string | undefined);
+  // Remembered for a few seconds (services/access-cache.ts); a refusal is not.
+  return cachedAccess(
+    `company|${req.tenantId}|${req.userId ?? ''}|${req.isSuperAdmin ? 'sa' : ''}|${headerCompanyId ?? ''}`,
+    () => lookUpCompanyId(req, headerCompanyId),
+  );
+}
 
+async function lookUpCompanyId(req: Request, headerCompanyId: string | undefined): Promise<string> {
   // Admin → "exclude this accountant from company X" (accountant_company_
   // exclusions). Historically this only filtered GET /company/list, so an
   // excluded user could still send X-Company-Id and work in the company.
