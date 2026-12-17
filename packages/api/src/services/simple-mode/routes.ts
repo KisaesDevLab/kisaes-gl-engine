@@ -276,6 +276,7 @@ export const SIMPLE_MODE_NEUTRAL: readonly string[] = [
   '/api/v1/banking/feed/backfill-check-payees', '/api/v1/banking/feed/bulk-assign', '/api/v1/banking/feed/bulk-exclude',
   '/api/v1/banking/feed/bulk-post-to-suspense', '/api/v1/banking/feed/bulk-recleanse', '/api/v1/banking/feed/bulk-reprocess-rules',
   '/api/v1/banking/feed/bulk-set-contact', '/api/v1/banking/feed/bulk-set-name', '/api/v1/banking/feed/bulk-set-tag',
+  '/api/v1/banking/feed/fill-payees', '/api/v1/banking/feed/clean-names',
   '/api/v1/banking/feed/bulk-unexclude', '/api/v1/banking/feed/import', '/api/v1/banking/feed/import-batch',
   '/api/v1/banking/feed/import-batches/{*}', '/api/v1/banking/feed/undo', '/api/v1/banking/feed/{*}',
   '/api/v1/banking/feed/{*}/assign', '/api/v1/banking/feed/{*}/duplicate', '/api/v1/banking/feed/{*}/exclude',

@@ -14987,7 +14987,7 @@
     },
     "/api/v1/banking/feed/accept": {
       "post": {
-        "description": "Body {items: [{id, accountId?, contactId?, tagId?, memo?, splits?, matchTransactionId?, journalLineId?}] (1-500) | ruleId + ruleKind (conditional | legacy) + ruleUpdatedAt + bankConnectionId? + afterId?, closingPassword?, transferWindowDays?}. One database transaction: every row is validated first, then the rows that pass post together (all or nothing on an unexpected error). A row posts the owner’s values when sent (accountId without splits is one line), else its staged assignment, else its suggestion; matchTransactionId (+ journalLineId) matches it to an existing entry instead (as PUT /feed/:id/match). skipped[] {id, reason}: not_found, in_use (another request still holds the row after a short look, up to 2 s, never a lock wait; refresh it), not_pending (already accepted, excluded, or its entry was voided), possible_duplicate, has_match (a candidate entry line, a waiting payment or the other side of a transfer: matches are never posted over unless the row carries values or a match), incomplete (no account), staging_differs (rule mode: the row’s suggestion is not what the rule stages now). failures[] {id, code, error, details?}: TB_PERIOD_LOCKED (send closingPassword and retry those rows), SPLITS_DONT_BALANCE, AMOUNT_NOT_CENTS, MATCH_MISMATCH, LINE_REQUIRED, LINE_ALREADY_MATCHED. Rule mode (\"Accept all from this rule\"): the rule must allow it (conditional auto_accept / legacy auto_confirm; else 409 RULE_NOT_AUTO_ACCEPT), ruleUpdatedAt must be the rule’s updatedAt as listed (else 409 RULE_CHANGED {updatedAt}; 404 RULE_NOT_FOUND), and only pending rows the rule staged are taken, 500 per call in id order: remaining counts the rule’s rows after this batch; send afterId = nextAfterId to go on. Rules never post on their own. Response {undoGroupId, posted, matched, skipped, failures, remaining, nextAfterId}; POST /banking/feed/undo {undoGroupId} takes the whole group back. Idempotency-Key required (400 IDEMPOTENCY_KEY_REQUIRED); a replay returns the same body (GET /banking/feed/accept-groups/:id when it was over 512 KB). A wrong closingPassword is 403 CLOSING_PASSWORD_INVALID before anything posts (429 CLOSING_PASSWORD_RATE_LIMIT). Audited per row. feed-accept-draft-v1: an item may carry documentDraft {id, expectedUpdatedAt}: after the row posts or matches, the draft is filed on its entry in the same database transaction exactly as POST /document-drafts/:id/attach (every file on the draft key moves to the entry, the draft becomes converted onto it, audited attached: true with the feed item and undoGroupId). A draft that can't be attached fails its row and nothing is posted or matched for it: failures DOCUMENT_DRAFT_CLOSED (converted or discarded, details.transactionId), STALE (details.updatedAt), DOCUMENT_FILE_MISSING, ATTACHMENT_NOT_DRAFT (the file is filed on a record), INVALID_KIND (a statement draft), TARGET_NOT_ATTACHABLE (a matched entry files can't go on), PERMISSION_DENIED, NOT_FOUND (not this company's draft). The same draft on two items is 400 VALIDATION_ERROR. Permission: the draft kind's resource and the entry's (403 for the request, checked before a replay too). A row that is skipped leaves its draft as it was. No closing-date check of its own: the accept's applies. feed-accept-draft-duplicates-v1: a row that would post an expense with a document runs the duplicate check of POST /document-drafts/:id/convert before anything posts (vendor: the row's contact, else the draft's suggestedContactId; the draft's reference; the row's amount and date): a posted bill or expense of the vendor with the same reference, or the same total within 60 days, that is not in documentDraft.acknowledgeDuplicateOf (uuid[], max 50) fails the row DOCUMENT_POSSIBLE_DUPLICATE (not the bank line's possible_duplicate) with details {draftId, matches: [{source: transaction, id, reason: reference | amount_date, noVendor, txnType, kind: null, date, total, reference}]}; nothing posts and the draft stays as it was. document-duplicates-no-vendor-v1: with no vendor (no row contact and no suggestedContactId) the check still runs, over any vendor's posted bills, expenses, card charges and checks (open bills too) with the same reference, or the same total within 7 days; those matches carry noVendor: true. Send the match ids in acknowledgeDuplicateOf to post it once (recorded on the draft's audit row as acknowledgedDuplicates). Matches to an existing entry and money-in rows are not checked. feed-guards-v1: transferWindowDays (integer 1-10, default 3) sets the window of has_match's transfer signal (the other side of a transfer waiting on another account), as GET /banking/feed transferWindowDays; send the owner's window so both sides of a transfer dated further apart are held, never posted as two transfers.",
+        "description": "Body {items: [{id, accountId?, contactId?, tagId?, memo?, splits?, date?, checkNumber?, matchTransactionId?, journalLineId?}] (1-500) | ruleId + ruleKind (conditional | legacy) + ruleUpdatedAt + bankConnectionId? + afterId?, closingPassword?, transferWindowDays?}. One database transaction: every row is validated first, then the rows that pass post together (all or nothing on an unexpected error). A row posts the owner’s values when sent (accountId without splits is one line), else its staged assignment, else its suggestion; matchTransactionId (+ journalLineId) matches it to an existing entry instead (as PUT /feed/:id/match). skipped[] {id, reason}: not_found, in_use (another request still holds the row after a short look, up to 2 s, never a lock wait; refresh it), not_pending (already accepted, excluded, or its entry was voided), possible_duplicate, has_match (a candidate entry line, a waiting payment or the other side of a transfer: matches are never posted over unless the row carries values or a match), incomplete (no account), staging_differs (rule mode: the row’s suggestion is not what the rule stages now). failures[] {id, code, error, details?}: TB_PERIOD_LOCKED (send closingPassword and retry those rows), SPLITS_DONT_BALANCE, AMOUNT_NOT_CENTS, MATCH_MISMATCH, LINE_REQUIRED, LINE_ALREADY_MATCHED. Rule mode (\"Accept all from this rule\"): the rule must allow it (conditional auto_accept / legacy auto_confirm; else 409 RULE_NOT_AUTO_ACCEPT), ruleUpdatedAt must be the rule’s updatedAt as listed (else 409 RULE_CHANGED {updatedAt}; 404 RULE_NOT_FOUND), and only pending rows the rule staged are taken, 500 per call in id order: remaining counts the rule’s rows after this batch; send afterId = nextAfterId to go on. Rules never post on their own. Response {undoGroupId, posted, matched, skipped, failures, remaining, nextAfterId}; POST /banking/feed/undo {undoGroupId} takes the whole group back. Idempotency-Key required (400 IDEMPOTENCY_KEY_REQUIRED); a replay returns the same body (GET /banking/feed/accept-groups/:id when it was over 512 KB). A wrong closingPassword is 403 CLOSING_PASSWORD_INVALID before anything posts (429 CLOSING_PASSWORD_RATE_LIMIT). Audited per row. feed-accept-draft-v1: an item may carry documentDraft {id, expectedUpdatedAt}: after the row posts or matches, the draft is filed on its entry in the same database transaction exactly as POST /document-drafts/:id/attach (every file on the draft key moves to the entry, the draft becomes converted onto it, audited attached: true with the feed item and undoGroupId). A draft that can't be attached fails its row and nothing is posted or matched for it: failures DOCUMENT_DRAFT_CLOSED (converted or discarded, details.transactionId), STALE (details.updatedAt), DOCUMENT_FILE_MISSING, ATTACHMENT_NOT_DRAFT (the file is filed on a record), INVALID_KIND (a statement draft), TARGET_NOT_ATTACHABLE (a matched entry files can't go on), PERMISSION_DENIED, NOT_FOUND (not this company's draft). The same draft on two items is 400 VALIDATION_ERROR. Permission: the draft kind's resource and the entry's (403 for the request, checked before a replay too). A row that is skipped leaves its draft as it was. No closing-date check of its own: the accept's applies. feed-accept-draft-duplicates-v1: a row that would post an expense with a document runs the duplicate check of POST /document-drafts/:id/convert before anything posts (vendor: the row's contact, else the draft's suggestedContactId; the draft's reference; the row's amount and date): a posted bill or expense of the vendor with the same reference, or the same total within 60 days, that is not in documentDraft.acknowledgeDuplicateOf (uuid[], max 50) fails the row DOCUMENT_POSSIBLE_DUPLICATE (not the bank line's possible_duplicate) with details {draftId, matches: [{source: transaction, id, reason: reference | amount_date, noVendor, txnType, kind: null, date, total, reference}]}; nothing posts and the draft stays as it was. document-duplicates-no-vendor-v1: with no vendor (no row contact and no suggestedContactId) the check still runs, over any vendor's posted bills, expenses, card charges and checks (open bills too) with the same reference, or the same total within 7 days; those matches carry noVendor: true. Send the match ids in acknowledgeDuplicateOf to post it once (recorded on the draft's audit row as acknowledgedDuplicates). Matches to an existing entry and money-in rows are not checked. feed-guards-v1: transferWindowDays (integer 1-10, default 3) sets the window of has_match's transfer signal (the other side of a transfer waiting on another account), as GET /banking/feed transferWindowDays; send the owner's window so both sides of a transfer dated further apart are held, never posted as two transfers. feed-fields-v1: optional `date` (YYYY-MM-DD, a real calendar day) and `checkNumber` (1-9 digits; null = none) set the posted entry's date and check number; omitted, the bank line's own are used. They change the entry only: the bank line keeps the bank's date and check number (matching, possible duplicates, reconcile and re-import read those). The closing date is checked on the date the entry posts on (a date moved into a closed period needs closingPassword; one moved out of it does not), and Undo checks the entry as posted. `contactId: null` posts the entry with no payee (a staged or suggested payee is not used); omitted uses the staged, else the suggested one. Not allowed with matchTransactionId.",
         "operationId": "post_api_v1_banking_feed_accept",
         "parameters": [
           {
@@ -15026,6 +15026,17 @@
                           "format": "uuid",
                           "type": "string"
                         },
+                        "checkNumber": {
+                          "anyOf": [
+                            {
+                              "pattern": "^\\d{1,9}$",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
                         "contactId": {
                           "anyOf": [
                             {
@@ -15036,6 +15047,10 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "date": {
+                          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                          "type": "string"
                         },
                         "documentDraft": {
                           "additionalProperties": false,
@@ -15884,6 +15899,7 @@
     },
     "/api/v1/banking/feed/bulk-set-contact": {
       "post": {
+        "description": "Body {feedItemIds (1-500), contactId (uuid | null = clear), allWaiting?}. Response {updated, skipped: [{id, reason}], accountsFilled?}. Without allWaiting: pending lines only get the suggested contact (status unchanged); every other line is skipped (reason already_<status>, not_found_or_wrong_tenant). allWaiting: true (feed-fields-v1) sets the payee on every waiting line: a pending line gets the suggested contact, an assigned (staged) line the staged contact (what approve and accept post); any account already chosen is kept; a pending line with no account and no staged split gets the payee's account as GET /banking/feed/suggest-account answers it (matchType history, confidence 0.95 for the contact's default account, 0.80 for the account of its latest entry), listed in accountsFilled [{id, accountId, source: default | recent}]. Posted, matched and excluded lines are skipped (already_<status>); a line that changed meanwhile is skipped (changed). contactId null clears the payee and keeps the account. 400 when the contact is not this tenant's.",
         "operationId": "post_api_v1_banking_feed_bulk_set_contact",
         "requestBody": {
           "content": {
@@ -15891,6 +15907,9 @@
               "schema": {
                 "additionalProperties": true,
                 "properties": {
+                  "allWaiting": {
+                    "type": "boolean"
+                  },
                   "contactId": {
                     "anyOf": [
                       {
@@ -15923,6 +15942,75 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "accountsFilled": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "accountId": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "source": {
+                            "enum": [
+                              "default",
+                              "recent"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "accountId",
+                          "source"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "skipped": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "reason"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "updated": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "updated",
+                    "skipped"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
           "default": {
             "description": "Response not yet documented in this specification."
           }
@@ -15935,6 +16023,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Set one payee on many bank feed lines",
         "tags": [
           "banking"
         ],
@@ -15967,8 +16056,107 @@
     },
     "/api/v1/banking/feed/bulk-set-tag": {
       "post": {
+        "description": "Body {feedItemIds (1-500), tagId (uuid | null = untagged; omitted = null), waitingOnly?}. Response {updated, failures: [{id, error}], skipped?}. Without waitingOnly: a waiting line gets the staged tag (assigned_tag_id) and a posted line's entry is re-tagged (every journal line); other lines are failures. waitingOnly: true (feed-fields-v1) tags waiting lines only, where accept reads the tag: a pending line's suggested tag, an assigned line's staged tag; posted, matched and excluded lines are never re-tagged and are listed in skipped [{id, reason: already_<status> | not_found_or_wrong_tenant | changed}]. 400 when the tag is not this tenant's.",
         "operationId": "post_api_v1_banking_feed_bulk_set_tag",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "feedItemIds": {
+                    "items": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "maxItems": 500,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "tagId": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "waitingOnly": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "feedItemIds"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "failures": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "error": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "error"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "skipped": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "reason"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "updated": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "updated",
+                    "failures"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
           "default": {
             "description": "Response not yet documented in this specification."
           }
@@ -15981,6 +16169,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Set one tag on many bank feed lines",
         "tags": [
           "banking"
         ],
@@ -16029,6 +16218,145 @@
             "ApiKeyAuth": []
           }
         ],
+        "tags": [
+          "banking"
+        ],
+        "x-lan": "workstation",
+        "x-stale": "state-guarded"
+      }
+    },
+    "/api/v1/banking/feed/clean-names": {
+      "post": {
+        "description": "Body {feedItemIds (1-500) | allPending: true, bankConnectionId?, afterId?}. Waiting (pending or assigned) lines of the active company; at most 500 a call (allPending: send afterId = nextAfterId to go on). The configured categorization provider reads each line's bank text and only its cleaned name is used: the line's description is rewritten; original_description keeps the bank's text, and POST /banking/feed/bulk-recleanse puts the built-in name back. No payee, account, tag, memo or amount changes and no contact is created. A name equal to an active contact's takes that spelling. Response {cleaned: [{id, description}], unchanged: [id], failures: [{id, code: AI_FAILED, error}], nextAfterId}. 409 AI_OFF {reason} when AI is off (ai_disabled_globally, ai_no_provider_configured, ai_function_disabled, ai_consent_blocked); nothing is sent. 502 AI_UNAVAILABLE when every line failed; nothing is written. Imports and re-cleans never call AI for names on a desktop install.",
+        "operationId": "post_api_v1_banking_feed_clean_names",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "afterId": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "allPending": {
+                    "type": "boolean"
+                  },
+                  "bankConnectionId": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "feedItemIds": {
+                    "items": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "maxItems": 500,
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "cleaned": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "description": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "description"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "failures": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "code": {
+                            "type": "string"
+                          },
+                          "error": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "code",
+                          "error"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "nextAfterId": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "unchanged": {
+                      "items": {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "cleaned",
+                    "unchanged",
+                    "failures",
+                    "nextAfterId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Clean up bank line names with AI, on request (feed-fields-v1)",
         "tags": [
           "banking"
         ],
@@ -16097,6 +16425,124 @@
         "x-lan": "workstation",
         "x-mcp": "read",
         "x-mcp-step": "none"
+      }
+    },
+    "/api/v1/banking/feed/fill-payees": {
+      "post": {
+        "description": "Body {feedItemIds (1-500) | allPending: true, bankConnectionId?, dryRun?}. Looks at waiting (pending or assigned) lines of the active company that have no payee (no suggested and no staged contact). A line gets a payee from trusted categorization history for its bank text (the import's history key; 3+ confirmations, under 20% overridden), else when its cleaned name equals exactly one active contact's name (case-insensitive; two or more = skipped). Response {proposals: [{id, contactId, contactName, source: history | name}], filled, scanned, truncated}. dryRun: true writes nothing (filled 0). Otherwise a pending line gets the suggested contact, an assigned line the staged contact, only while it still has none. No contact is created; no account, tag, memo, date or amount changes. allPending reads 500 lines a page, up to 10,000 (truncated: true when it stopped there).",
+        "operationId": "post_api_v1_banking_feed_fill_payees",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "allPending": {
+                    "type": "boolean"
+                  },
+                  "bankConnectionId": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "dryRun": {
+                    "type": "boolean"
+                  },
+                  "feedItemIds": {
+                    "items": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "maxItems": 500,
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "filled": {
+                      "type": "integer"
+                    },
+                    "proposals": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "contactId": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "contactName": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "source": {
+                            "enum": [
+                              "history",
+                              "name"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "contactId",
+                          "contactName",
+                          "source"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "scanned": {
+                      "type": "integer"
+                    },
+                    "truncated": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "proposals",
+                    "filled",
+                    "scanned",
+                    "truncated"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Fill payees from the bank text (feed-fields-v1)",
+        "tags": [
+          "banking"
+        ],
+        "x-lan": "workstation",
+        "x-stale": "state-guarded"
       }
     },
     "/api/v1/banking/feed/import": {
@@ -16921,8 +17367,61 @@
     },
     "/api/v1/banking/feed/suggest-account": {
       "get": {
+        "description": "Query contact_id (required, else 400). Response {accountId, source}: source default = the contact's default expense account, recent = the category account of the contact's latest posted entry (by date, then entry order; active income, expense and cost of goods accounts), both null when there is neither or the contact is not this tenant's. Reads only. bulk-set-contact with allWaiting (feed-fields-v1) fills empty accounts from the same answer.",
         "operationId": "get_api_v1_banking_feed_suggest_account",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "contact_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "accountId": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "source": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "default",
+                            "recent"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "accountId",
+                    "source"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
           "default": {
             "description": "Response not yet documented in this specification."
           }
@@ -16935,6 +17434,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "The account a payee usually goes to (for the bank feed's payee pick)",
         "tags": [
           "banking"
         ],
@@ -17360,7 +17860,7 @@
     },
     "/api/v1/banking/feed/{id}/categorize": {
       "put": {
-        "description": "Response {transaction}. Takes a pending or assigned item (feed-idempotency-v1); the claim, the posting and the status change are one database transaction. An item that is not waiting for this action is 409 FEED_ITEM_NOT_PENDING {status} (feed-idempotency-v1; was 400). feed-guards-v1: an item still flagged as a possible duplicate is 409 FEED_ITEM_POSSIBLE_DUPLICATE {id, possibleDuplicateOf}, as the transfer and deposit routes: keep or remove it first with POST /banking/feed/:id/duplicate (keep clears the flag). Optional `splits`: 2-50 lines {accountId, amount (^\\d{1,12}(\\.\\d{1,2})?$, more than 0), tagId?|null, memo? (at most 500)} that must add up exactly to the item amount (absolute value), else 400 SPLITS_DONT_BALANCE (details {kind: \"fixed\", difference, splitTotal, amount}; difference = |amount| - the lines). An item amount with more than 2 decimals cannot be split: 400 AMOUNT_NOT_CENTS. Sending accountId without `splits` means one line on accountId: a split a rule staged on the item is not used. A staged rule percentage split (used by bulk approve) must total exactly 100 (else 400 SPLITS_DONT_BALANCE {kind: \"percentage\", percentTotal}) and is allocated in cents by largest remainder, equal remainders settled by line order (100.00 at 33.334 / 33.333 / 33.333% = 33.34 / 33.33 / 33.33; 0.03 at 50 / 50% = 0.02 / 0.01); a staged fixed split is rounded to cents half away from zero and must add up exactly. Amounts post exactly as stored (no floating point). An item dated on or before the closing date needs `closingPassword` in the body (or a staff `overrideConfirmed: true` when the company has no closing-date password): 423 TB_PERIOD_LOCKED (details: lockDate, canOverride, closingPasswordRequired), 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT; an allowed one writes a closing_date_override audit row (feed-closing-date-v1).",
+        "description": "Response {transaction}. Takes a pending or assigned item (feed-idempotency-v1); the claim, the posting and the status change are one database transaction. An item that is not waiting for this action is 409 FEED_ITEM_NOT_PENDING {status} (feed-idempotency-v1; was 400). feed-guards-v1: an item still flagged as a possible duplicate is 409 FEED_ITEM_POSSIBLE_DUPLICATE {id, possibleDuplicateOf}, as the transfer and deposit routes: keep or remove it first with POST /banking/feed/:id/duplicate (keep clears the flag). Optional `splits`: 2-50 lines {accountId, amount (^\\d{1,12}(\\.\\d{1,2})?$, more than 0), tagId?|null, memo? (at most 500)} that must add up exactly to the item amount (absolute value), else 400 SPLITS_DONT_BALANCE (details {kind: \"fixed\", difference, splitTotal, amount}; difference = |amount| - the lines). An item amount with more than 2 decimals cannot be split: 400 AMOUNT_NOT_CENTS. Sending accountId without `splits` means one line on accountId: a split a rule staged on the item is not used. A staged rule percentage split (used by bulk approve) must total exactly 100 (else 400 SPLITS_DONT_BALANCE {kind: \"percentage\", percentTotal}) and is allocated in cents by largest remainder, equal remainders settled by line order (100.00 at 33.334 / 33.333 / 33.333% = 33.34 / 33.33 / 33.33; 0.03 at 50 / 50% = 0.02 / 0.01); a staged fixed split is rounded to cents half away from zero and must add up exactly. Amounts post exactly as stored (no floating point). An item dated on or before the closing date needs `closingPassword` in the body (or a staff `overrideConfirmed: true` when the company has no closing-date password): 423 TB_PERIOD_LOCKED (details: lockDate, canOverride, closingPasswordRequired), 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT; an allowed one writes a closing_date_override audit row (feed-closing-date-v1). feed-fields-v1: optional `date` (YYYY-MM-DD, a real calendar day) and `checkNumber` (1-9 digits; null = none) set the posted entry's date and check number; omitted, the bank line's own are used. They change the entry only: the bank line keeps the bank's date and check number (matching, possible duplicates, reconcile and re-import read those). The closing date is checked on the date the entry posts on (a date moved into a closed period needs closingPassword; one moved out of it does not), and Undo checks the entry as posted. `contactId: null` posts the entry with no payee (a staged or suggested payee is not used); omitted uses the staged, else the suggested one. Not allowed with matchTransactionId.",
         "operationId": "put_api_v1_banking_feed_by_id_categorize",
         "parameters": [
           {
@@ -17392,8 +17892,30 @@
                     "format": "uuid",
                     "type": "string"
                   },
+                  "checkNumber": {
+                    "anyOf": [
+                      {
+                        "pattern": "^\\d{1,9}$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "contactId": {
-                    "format": "uuid",
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "date": {
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
                     "type": "string"
                   },
                   "memo": {
