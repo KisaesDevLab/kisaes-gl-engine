@@ -29,6 +29,7 @@ import {
   finishBackupRun,
   updateRunRemote,
   recordLateUpload,
+  lastWholeBackups,
   type BackupRunKind,
   type BackupRunTrigger,
   type DestinationResult,
@@ -713,6 +714,8 @@ async function createSystemBackupInner(
     if (fs.existsSync(rp)) installationFiles.envRecovery = fs.readFileSync(rp).toString('base64');
   } catch { /* non-fatal */ }
 
+  if (opts?.includeAttachments) await makeRoomForBackup(dir);
+
   const refs = new BundleFileRefs();
   const counts = { tenants: 0, users: 0, transactions: 0 };
   let firstTenantId = 'system';
@@ -1372,7 +1375,9 @@ export async function catchUpRemoteBackups(now = Date.now()): Promise<{ uploaded
   const out = { uploaded: 0, failed: 0 };
   const provider = await getSystemRemoteProvider();
   if (!provider) return out;
-  for (const folder of localBackupFolders(BACKUP_DIR)) {
+  // The system backup is the one that rebuilds everything: it goes first.
+  const folders = localBackupFolders(BACKUP_DIR).sort((a, b) => Number(b.name === '_system') - Number(a.name === '_system'));
+  for (const folder of folders) {
     for (const set of newestSets(folder.sets)) {
       if (now - set.at < CATCH_UP_AFTER_MS) continue;
       const known = new Map((await getManifest()).filter((e) => e.tenantId === folder.name).map((e) => [e.fileName, e]));
@@ -1388,9 +1393,11 @@ export async function catchUpRemoteBackups(now = Date.now()): Promise<{ uploaded
       let last: RemoteUploadResult = { success: true };
       for (const f of missing) {
         const r = await uploadBackupFileToRemote(f.name, f.path, folder.name, tiers);
-        if (r.success) out.uploaded += 1; else { out.failed += 1; last = r; }
+        if (r.success) out.uploaded += 1; else { out.failed += 1; last = r; break; }
       }
       await recordLateUpload(set.name, remoteDestination(last));
+      // The storage does not take files now. The next tick tries again; the rest would only wait for the same answer.
+      if (!last.success) return out;
     }
   }
   return out;
@@ -1442,6 +1449,44 @@ function localBackupFolders(baseDir: string): Array<{ name: string; sets: Return
   return out;
 }
 
+/**
+ * A full disk would push documents out of the next backup. Before that, the
+ * oldest system backups go that are also in the off-site storage; nothing that
+ * exists only here, and never the newest.
+ */
+async function makeRoomForBackup(dir: string): Promise<void> {
+  try {
+    const folder = localBackupFolders(BACKUP_DIR).find((f) => f.name === '_system');
+    const last = folder && newestSets(folder.sets).find((s) => s.name.endsWith('.vmx'));
+    if (!last) return;
+    const sizeOf = (s: { files: LocalBackupFile[] }) => s.files.reduce((n, f) => n + fs.statSync(f.path).size, 0);
+    const st = await fs.promises.statfs(dir);
+    let missing = sizeOf(last) * 1.25 + DISK_RESERVE_BYTES - st.bavail * st.bsize;
+    if (missing <= 0) return;
+    const provider = await getSystemRemoteProvider();
+    if (!provider?.statObject) return;
+    const offsite = new Map((await getManifest()).filter((e) => e.tenantId === '_system').map((e) => [e.fileName, e]));
+    const keep = new Set(newestSets(folder!.sets));
+    const whole = await lastWholeBackups();
+    for (const set of [...folder!.sets].sort((a, b) => a.at - b.at)) {
+      if (missing <= 0) return;
+      if (keep.has(set) || whole.has(set.name)) continue;
+      let safe = set.complete;
+      for (const f of set.files) {
+        const e = offsite.get(f.name);
+        safe &&= !!e && (await provider.statObject(e.key))?.sizeBytes === fs.statSync(f.path).size;
+      }
+      if (!safe) continue;
+      const bytes = sizeOf(set);
+      for (const f of set.files) fs.unlinkSync(f.path);
+      missing -= bytes;
+      log.warn({ component: 'backup', event: 'old_backup_removed_for_space', name: set.name, bytes });
+    }
+  } catch (err) {
+    log.warn({ component: 'backup', event: 'make_room_failed', message: err instanceof Error ? err.message : String(err) });
+  }
+}
+
 /** The newest complete full system backup, on this server or in the off-site storage. */
 export async function newestSystemBackup(source: 'local' | 'offsite'): Promise<{ name: string; at: number; size: number; fetch: (dir: string) => Promise<string[]> } | null> {
   if (source === 'local') {
@@ -1470,12 +1515,12 @@ export async function newestSystemBackup(source: 'local' | 'offsite'): Promise<{
   };
 }
 
-function pruneBackupDir(baseDir: string, cutoff: number): number {
+function pruneBackupDir(baseDir: string, cutoff: number, whole: Set<string>): number {
   let deleted = 0;
   for (const folder of localBackupFolders(baseDir)) {
     const keep = new Set(newestSets(folder.sets));
     for (const set of folder.sets) {
-      if (keep.has(set) || set.at >= cutoff) continue;
+      if (keep.has(set) || whole.has(set.name) || set.at >= cutoff) continue;
       for (const f of set.files) {
         try { fs.unlinkSync(f.path); deleted++; } catch { /* tried again next time */ }
       }
@@ -1491,7 +1536,7 @@ export async function purgeExpiredLocalBackups(retentionDays: number): Promise<n
   // deliberately durable/archival copy (e.g. an external drive) and may
   // contain files the app didn't write — the app must never auto-delete it.
   // Retention on the drive is the operator's to manage.
-  return pruneBackupDir(BACKUP_DIR, cutoff);
+  return pruneBackupDir(BACKUP_DIR, cutoff, await lastWholeBackups());
 }
 
 // ─── Remote Backup Purge (GFS) ──────────────────────────────────
@@ -1512,6 +1557,7 @@ export async function purgeExpiredRemoteBackups(config: GfsRetentionConfig): Pro
 
   const now = new Date();
   const toDelete: BackupManifestEntry[] = [];
+  const whole = await lastWholeBackups();
   const wanted = (entry: BackupManifestEntry): boolean => {
     const uploadDate = new Date(entry.uploadedAt);
     let shouldKeep = false;
@@ -1544,7 +1590,7 @@ export async function purgeExpiredRemoteBackups(config: GfsRetentionConfig): Pro
   for (const owner of new Set(manifest.map((e) => e.tenantId))) {
     const sets = groupIntoSets(manifest.filter((e) => e.tenantId === owner), (e) => e.fileName, (e) => new Date(e.uploadedAt).getTime());
     const newest = new Set(newestSets(sets));
-    for (const set of sets) if (!newest.has(set) && !set.files.some(wanted)) toDelete.push(...set.files);
+    for (const set of sets) if (!newest.has(set) && !whole.has(set.name) && !set.files.some(wanted)) toDelete.push(...set.files);
   }
 
   const provider = await getSystemRemoteProvider();

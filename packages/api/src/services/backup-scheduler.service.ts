@@ -60,13 +60,6 @@ async function runBackupCycle(): Promise<void> {
       const r = await deliverPendingFiles();
       console.log(`[Backup Scheduler] Restored documents still waiting: ${r.waiting}`);
     }
-    // The newest backups must be off-site, also when an upload failed or was cut off.
-    const late = await catchUpRemoteBackups().catch((err: unknown) => {
-      log.error({ component: 'backup-scheduler', event: 'catch_up_failed', message: err instanceof Error ? err.message : String(err) });
-      return { uploaded: 0, failed: 0 };
-    });
-    if (late.uploaded + late.failed > 0) console.log(`[Backup Scheduler] Off-site catch-up: ${late.uploaded} sent, ${late.failed} failed`);
-
     const fullSchedule = await getSetting('backup_schedule');
     const dbSchedule = await getSetting('backup_db_schedule');
 
@@ -198,6 +191,17 @@ async function runBackupCycle(): Promise<void> {
   }
 }
 
+/** One tick: the backups that are due, then whatever has not reached the off-site storage yet. */
+async function runTick(): Promise<void> {
+  await runBackupCycle();
+  try {
+    const late = await catchUpRemoteBackups();
+    if (late.uploaded + late.failed > 0) console.log(`[Backup Scheduler] Off-site catch-up: ${late.uploaded} sent, ${late.failed} failed`);
+  } catch (err) {
+    log.error({ component: 'backup-scheduler', event: 'catch_up_failed', message: err instanceof Error ? err.message : String(err) });
+  }
+}
+
 export function startBackupScheduler(): void {
   console.log('[Backup Scheduler] Registered (checks every 60 min, first check in 5 min)');
 
@@ -208,7 +212,7 @@ export function startBackupScheduler(): void {
   // frees it at connection close.
   const lockedRun = async () => {
     const { withSchedulerLock } = await import('../utils/scheduler-lock.js');
-    await withSchedulerLock('backup-scheduler', runBackupCycle);
+    await withSchedulerLock('backup-scheduler', runTick);
   };
 
   // Initial check after delay

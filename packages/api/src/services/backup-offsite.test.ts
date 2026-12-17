@@ -142,6 +142,15 @@ describe('catching up', () => {
     expect(await svc.listRemoteBackups()).toHaveLength(1);
   }, 60_000);
 
+  it('starts with the system backup and stops at the first failure: a storage that is down must not hold up the backups', async () => {
+    put('_system', name('s.vmx'), 1);
+    put(TENANT, name('t.vmb'), 1);
+    faults = ['500', '500', '500', '500'];
+    expect(await svc.catchUpRemoteBackups()).toEqual({ uploaded: 0, failed: 1 });
+    expect(log.some((l) => l.includes(TENANT))).toBe(false);
+    expect(await svc.catchUpRemoteBackups()).toEqual({ uploaded: 2, failed: 0 });
+  });
+
   it('leaves a backup alone that was just written', async () => {
     put('_system', name('a.vmx'), 0);
     expect(await svc.catchUpRemoteBackups()).toEqual({ uploaded: 0, failed: 0 });
@@ -180,6 +189,26 @@ describe('retention', () => {
     expect(await svc.purgeExpiredLocalBackups(30)).toBe(2);
     expect(fs.readdirSync(path.join(dir, '_system')).sort()).toEqual([name('db-new.vmb'), name('last.part1of2.vmx'), name('last.part2of2.vmx')]);
     expect(fs.existsSync(path.join(dir, TENANT, name('t.vmb')))).toBe(true);
+  });
+});
+
+describe('a backup that had to leave documents out', () => {
+  it('does not replace the last one with all of them', async () => {
+    const { db } = await import('../db/index.js');
+    const { backupRuns } = await import('../db/schema/index.js');
+    const { inArray } = await import('drizzle-orm');
+    const row = (n: string, ok: boolean, ageDays: number) => ({
+      kind: 'system_backup', status: ok ? 'success' : 'partial', artifactName: name(n), startedAt: new Date(Date.now() - ageDays * DAY),
+      destinations: { files: { configured: true, ok } },
+    });
+    await db.insert(backupRuns).values([row('whole.vmx', true, 60), row('less.vmx', false, 1)]);
+    try {
+      put('_system', name('older.vmx'), 90);
+      put('_system', name('whole.vmx'), 60);
+      put('_system', name('less.vmx'), 1);
+      expect(await svc.purgeExpiredLocalBackups(30)).toBe(1);
+      expect(fs.readdirSync(path.join(dir, '_system')).sort()).toEqual([name('less.vmx'), name('whole.vmx')]);
+    } finally { await db.delete(backupRuns).where(inArray(backupRuns.artifactName, [name('whole.vmx'), name('less.vmx')])); }
   });
 });
 

@@ -8,7 +8,9 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { sql } from 'drizzle-orm';
 import { env } from '../config/env.js';
+import { db } from '../db/index.js';
 import { decrypt as decryptField } from '../utils/encryption.js';
 import { getSetting, setSetting } from './admin.service.js';
 import { newestSystemBackup } from './backup.service.js';
@@ -72,6 +74,11 @@ export async function recoveryReadiness(now = Date.now()): Promise<RecoveryReadi
   if (offsite) await check('offsite', 'offsite', 'No full backup has reached the off-site storage yet', 'in the off-site storage');
   else add('offsite', 'error', 'No off-site storage is set up. If this server is lost, its backups are lost with it');
   await check('local', 'local', 'There is no full backup on this server yet', 'on this server');
+
+  const [run] = (await db.execute(sql`
+    SELECT status, destinations->'files' AS files FROM backup_runs
+    WHERE kind IN ('system_backup', 'dr_bundle') AND artifact_name IS NOT NULL ORDER BY started_at DESC LIMIT 1`)).rows as Array<{ status: string; files: { ok?: boolean; error?: string } | null }>;
+  if (run?.files?.ok === false) add('documents', 'error', `The newest full backup is not complete: ${run.files.error ?? 'some documents are missing'}`);
 
   const hash = recoveryFileHash();
   const c = confirmed ? (JSON.parse(confirmed) as { at: string; file: string | null }) : null;

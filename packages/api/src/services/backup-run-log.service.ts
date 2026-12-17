@@ -162,6 +162,15 @@ export async function recordLateUpload(artifactName: string, result: Destination
   }
 }
 
+/** Per company (and for the system) the newest backup that left no document out. Retention keeps it. */
+export async function lastWholeBackups(): Promise<Set<string>> {
+  const rows = (await db.execute(sql`
+    SELECT DISTINCT ON (kind, tenant_id) artifact_name FROM backup_runs
+    WHERE artifact_name IS NOT NULL AND destinations->'files'->>'ok' = 'true'
+    ORDER BY kind, tenant_id, started_at DESC`)).rows as Array<{ artifact_name: string }>;
+  return new Set(rows.map((r) => r.artifact_name));
+}
+
 /** Say in the backup history that scheduled backups cannot run. Once a day, so it does not bury the rest. */
 export async function recordScheduleBlocked(reason: string): Promise<void> {
   try {
