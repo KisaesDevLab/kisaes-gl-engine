@@ -1754,14 +1754,13 @@ export async function excludeCompanyFromAccountant(userId: string, companyId: st
     .values({ userId, companyId })
     .onConflictDoNothing();
   clearAccessCache();
-  // Permission mutation — must be auditable. The composite (userId,
-  // companyId) is the natural entity key; pass it as `entityId` joined
-  // for forensic readability.
+  // Permission mutation — must be auditable. entity_id is a uuid column, so
+  // it holds the company; the user is in the data.
   await auditLog(
     tenantId,
     'create',
     'accountant_company_exclusion',
-    `${userId}:${companyId}`,
+    companyId,
     null,
     { userId, companyId },
     actingUserId,
@@ -1777,7 +1776,7 @@ export async function includeCompanyForAccountant(userId: string, companyId: str
     tenantId,
     'delete',
     'accountant_company_exclusion',
-    `${userId}:${companyId}`,
+    companyId,
     { userId, companyId },
     null,
     actingUserId,
