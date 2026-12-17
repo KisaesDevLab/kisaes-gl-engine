@@ -11,6 +11,7 @@ import DecimalLib from 'decimal.js';
 import { db, type DbOrTx } from '../db/index.js';
 import { accounts, companies, accountantCompanyExclusions, transactions, bankFeedItems, bankConnections } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
+import { clearAccessCache } from './access-cache.js';
 import { auditLog } from '../middleware/audit.js';
 import { authorizeLockDateChange, withoutClosingPasswordHash, type ClosingPasswordActor } from './closing-password.service.js';
 import { isDesktop } from '../desktop/profile.js';
@@ -537,6 +538,7 @@ export async function deleteCompany(tenantId: string, companyId: string, userId?
   }
 
   await db.delete(companies).where(and(eq(companies.tenantId, tenantId), eq(companies.id, companyId)));
+  clearAccessCache();
   await auditLog(tenantId, 'delete', 'company', companyId, { businessName: company.businessName }, null, userId);
 
   return { deleted: true, companyId };
