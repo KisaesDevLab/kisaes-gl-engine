@@ -527,6 +527,7 @@ importsRouter.post('/batches/:id/commit', requireMaintenanceInLan(),
       batchId,
       backupRef: req.body.backupRef ?? null,
       ...(req.body.package ? { manifest: req.body.package } : {}),
+      ...(req.body.createPayees === true ? { createPayees: true } : {}),
       lockContext: batchLockContext(req),
     });
     res.status(202).json(out);
