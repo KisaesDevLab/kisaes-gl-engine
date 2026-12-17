@@ -132,10 +132,13 @@ export async function list(tenantId: string, filters: BankFeedFilters) {
     const term = '%' + escapeLike(String((filters as any).search)) + '%';
     // Search the same NAME the feed's column shows (assigned/suggested contact)
     // and the AMOUNT (as text, so "12.50" matches "12.5000"), in addition to
-    // the bank descriptor, category and raw memo. The contact aliases must
-    // therefore be joined on BOTH the data and count queries below.
+    // the bank descriptor, category and raw memo. The bank's original text is
+    // searched too: a name cleaner may have shortened the descriptor, and the
+    // owner still searches by the reference or code the bank sent. The contact
+    // aliases must therefore be joined on BOTH the data and count queries below.
     conditions.push(sql`(
       ${bankFeedItems.description} ILIKE ${term}
+      OR ${bankFeedItems.originalDescription} ILIKE ${term}
       OR ${bankFeedItems.category} ILIKE ${term}
       OR ${bankFeedItems.memo} ILIKE ${term}
       OR ${assignedContact.displayName} ILIKE ${term}

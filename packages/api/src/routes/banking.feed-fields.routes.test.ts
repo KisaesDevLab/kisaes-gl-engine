@@ -464,6 +464,15 @@ describe('E5: the built-in cleaner in the pipelines', () => {
     }
     const rows = await db.select({ d: bankFeedItems.description }).from(bankFeedItems).where(eq(bankFeedItems.tenantId, c.tenantId));
     expect(rows.map((r) => r.d).sort()).toEqual(['Check 3607', 'Joes Pizza']);
+
+    // The cleaner dropped the bank's reference; search still finds the line by it.
+    const found = await request('GET', `${BASE}?search=24431064333100101234567`);
+    expect(found.status).toBe(200);
+    expect(found.json.total).toBe(1);
+    expect(found.json.data.map((r: any) => r.description)).toEqual(['Joes Pizza']);
+    const byCode = await request('GET', `${BASE}?search=checkcard%201129`);
+    expect(byCode.json.total).toBe(1);
+    expect(byCode.json.data[0].originalDescription).toContain('CHECKCARD 1129');
   });
 });
 
