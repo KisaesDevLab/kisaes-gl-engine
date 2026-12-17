@@ -72,7 +72,6 @@ describe('U-351 cash kinds: parse', () => {
       { ...check, line_amount: '', line_debit: '5.00' },
       { ...check, number: '12A', name: 'Cedar Supply' },
       { ...check, number: '0', name: 'Cedar Supply' },
-      { ...check, number: '1203' },
       { ...check, due_date: '2026-10-01' },
     ])).toEqual([
       [2, 'bank_account', 'IMPORT_MISSING_FIELD'],
@@ -84,8 +83,7 @@ describe('U-351 cash kinds: parse', () => {
       [8, 'line_amount', 'IMPORT_AMOUNT_INVALID'],
       [9, 'number', 'IMPORT_CHECK_NUMBER_INVALID'],
       [10, 'number', 'IMPORT_CHECK_NUMBER_INVALID'],
-      [11, 'name', 'IMPORT_MISSING_FIELD'],
-      [12, 'due_date', 'IMPORT_FIELD_NOT_ALLOWED'],
+      [11, 'due_date', 'IMPORT_FIELD_NOT_ALLOWED'],
     ]);
     const dep: Cells = { type: 'deposit', date: '2026-09-03', bank_account: 'Checking', line_account: 'Sales', line_amount: '100.00' };
     const xfer: Cells = { type: 'transfer', date: '2026-09-04', bank_account: 'Checking', line_account: 'Savings', line_amount: '500.00' };

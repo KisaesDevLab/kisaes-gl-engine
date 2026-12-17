@@ -1797,9 +1797,10 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * to-account and a transfer is one row). Cash lines are above zero (IMPORT_AMOUNT_NOT_POSITIVE), whole cents, an
    * account and no item. Upload row errors: IMPORT_MISSING_FIELD bank_account, IMPORT_FIELD_NOT_ALLOWED (bank_account on
    * another kind; due_date; number on a deposit or transfer; name, line_description or line_tag on a transfer; a deposit
-   * line on Payments Clearing, Undeposited Funds, A/R or A/P), IMPORT_CHECK_NUMBER_INVALID (digits, 1-999999999; a
-   * numbered check needs its name), IMPORT_TRANSFER_LINES, IMPORT_ACCOUNT_KIND (a check from a bank or card account, a
-   * deposit to and a transfer from a bank account, a transfer to another bank or card account), IMPORT_CHECK_NUMBER_USED
+   * line on Payments Clearing, Undeposited Funds, A/R or A/P), IMPORT_CHECK_NUMBER_INVALID (digits, 1-999999999),
+   * IMPORT_MISSING_FIELD name (a numbered check from a bank account), IMPORT_TRANSFER_LINES, IMPORT_ACCOUNT_KIND (a
+   * check from a bank or card account, a deposit to and a transfer from a bank account, a transfer to another bank or
+   * card account), IMPORT_CHECK_NUMBER_USED
    * (held by any non-deleted entry on the account, void included, or an earlier row; not when the row duplicates that
    * entry), IMPORT_UNKNOWN_REF bank_account. A numbered check from a bank account posts through the check service with
    * its number; any other check (no number; a card account, where the number is the reference, txnNumber) through the

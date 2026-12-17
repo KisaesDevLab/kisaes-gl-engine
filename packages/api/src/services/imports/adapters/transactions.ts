@@ -29,8 +29,9 @@
 // with a bank_account column (a header field: the account paid from or deposited
 // to; a transfer's from-account):
 //   check (aliases expense, card charge, card_charge, withdrawal): line_account,
-//     line_amount; number = the check number (digits; the payee name is then
-//     required); a check from a card account is a card charge.
+//     line_amount; number = the check number (digits; from a bank account the
+//     payee name is then required); a check from a card account is a card
+//     charge, its number the reference.
 //   deposit: line_account, line_amount; name = received from (optional).
 //   transfer: ONE row; line_account = the to-account; memo only.
 // Every cash line is above zero (IMPORT_AMOUNT_NOT_POSITIVE) in whole cents, with an
@@ -326,10 +327,10 @@ function headerProblems(
   };
   notAllowed('due_date', 'due_date');
   if (docType === 'check' && head.number) {
+    // A numbered check from a bank account needs its payee (name): checked with the account (import-cash.ts),
+    // since a card charge's number is only its reference.
     if (checkNumberOf(head.number) === null) {
       errors.push(err(rowOf('number'), 'number', 'IMPORT_CHECK_NUMBER_INVALID', `Row ${rowOf('number')}: a check number is digits only (1 to 999999999).`));
-    } else if (!head.name) {
-      errors.push(err(rowOf('number'), 'name', 'IMPORT_MISSING_FIELD', `Row ${rowOf('number')}: a numbered check needs its payee (name).`));
     }
   }
   if (docType !== 'check') notAllowed('number', 'number');

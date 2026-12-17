@@ -151,6 +151,7 @@ describe('U-351 cash rows: upload', () => {
       chk({ number: '3002', name: 'Cedar Supply' }),
       chk({ number: '3002', name: 'Cedar Supply', date: '2026-09-05' }),
       chk({ bank_account: 'No Such Bank' }),
+      chk({ number: '3003', date: '2026-09-06' }),
     ]));
     expect(s.validationErrors.map((e) => [e.rowNumber, e.field, e.code])).toEqual([
       [2, 'bank_account', 'IMPORT_ACCOUNT_KIND'],
@@ -161,6 +162,7 @@ describe('U-351 cash rows: upload', () => {
       [7, 'number', 'IMPORT_CHECK_NUMBER_USED'],
       [9, 'number', 'IMPORT_CHECK_NUMBER_USED'],
       [10, 'bank_account', 'IMPORT_UNKNOWN_REF'],
+      [11, 'name', 'IMPORT_MISSING_FIELD'],
     ]);
     // Blocking: the commit is refused before the 202.
     const bid = await batchOf(s.session.id);

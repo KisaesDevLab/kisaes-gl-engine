@@ -7,7 +7,8 @@
  * documents file (check, deposit, transfer). The rules the upload and the
  * batch commit share:
  *
- * - Account kinds: a check's bank_account is a bank or card account; a
+ * - Account kinds: a check's bank_account is a bank or card account (a
+ *   numbered check from a bank account needs its payee: IMPORT_MISSING_FIELD); a
  *   deposit's and a transfer's a bank account; a transfer's to-account
  *   (line_account) a bank or card account other than the from-account. Else
  *   IMPORT_ACCOUNT_KIND. A deposit line on Payments Clearing, Undeposited
@@ -82,6 +83,8 @@ export function cashAccountProblems(docs: CanonicalTxnDocument[], look: Resolver
       const ok = d.docType === 'check' ? kind !== 'other' : kind === 'bank';
       if (!ok) {
         out.push(err(d.rowNumber, 'bank_account', 'IMPORT_ACCOUNT_KIND', `Row ${d.rowNumber}: bank_account must be a bank account${d.docType === 'check' ? ' or a credit card account' : ''}.`));
+      } else if (d.docType === 'check' && kind === 'bank' && d.number && !d.name) {
+        out.push(err(d.rowNumber, 'name', 'IMPORT_MISSING_FIELD', `Row ${d.rowNumber}: a numbered check needs its payee (name).`));
       }
     }
     for (const l of d.lines) {
