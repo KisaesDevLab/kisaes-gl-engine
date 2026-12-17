@@ -126,8 +126,11 @@ export interface CanonicalOpenItemRow {
   originalAmount?: string;
 }
 
-/** A document of a `transactions` file (U-268). */
-export type TxnDocType = 'invoice' | 'bill' | 'journal_entry';
+/**
+ * A document of a `transactions` file (U-268). U-351 (imports-transactions-cash-v1): check (a check, an unnumbered
+ * payment or a card charge, by the bank account's type), deposit and transfer.
+ */
+export type TxnDocType = 'invoice' | 'bill' | 'journal_entry' | 'check' | 'deposit' | 'transfer';
 
 /** One line (one row) of a `transactions` document. */
 export interface CanonicalTxnLine {
@@ -157,11 +160,28 @@ export interface CanonicalTxnDocument {
   /** ISO YYYY-MM-DD. */
   date: string;
   number?: string;
-  /** Customer (invoice), vendor (bill) or a journal entry's name. */
+  /** Customer (invoice), vendor (bill) or a journal entry's name; payee (check) or received from (deposit). */
   name?: string;
   dueDate?: string;
   memo?: string;
+  /** U-351, cash kinds only (absent on the others): the bank or card account paid from or deposited to (transfer: from). */
+  bankAccount?: string;
   lines: CanonicalTxnLine[];
+}
+
+/** U-351: an entry already in the books that a cash row of the file matches (preview.duplicates). */
+export interface ImportTxnDuplicate {
+  rowNumber: number;
+  transactionId: string;
+}
+
+/** U-351: a payee a cash row names that the company doesn't have (preview.newPayees; created by createPayees). */
+export interface ImportNewPayee {
+  name: string;
+  /** vendor for a check, customer for a deposit (the name's first row decides). */
+  contactType: 'vendor' | 'customer';
+  /** The rows naming it, in file order. */
+  rows: number[];
 }
 
 export type SourceSystem = 'accounting_power' | 'quickbooks_online' | 'quickbooks_desktop' | 'generic';
@@ -311,6 +331,13 @@ export interface ImportPreview {
   /** transactions (U-268): documents in the file, and by type (totalRows counts its lines). */
   documentCount?: number;
   documents?: Partial<Record<TxnDocType, number>>;
+  /**
+   * U-351: cash rows matching a live entry already in the books (type, bank account, date, exact total, and the check
+   * number when the row has one), each entry matching at most one row, in row order. Present for transactions files.
+   */
+  duplicates?: ImportTxnDuplicate[];
+  /** U-351: payees of cash rows the company doesn't have; the batch commit creates them with createPayees: true. */
+  newPayees?: ImportNewPayee[];
 }
 
 export interface ImportSession {
@@ -418,4 +445,8 @@ export interface ImportCommitResult {
   /** inventory_valuation (U-265): items given opening stock, and the exact total value. */
   itemsValued?: number;
   valuationTotal?: string;
+  /** transactions (U-351): rows of documents not posted because they were already in the books (skipDuplicates). */
+  skippedRows?: number[];
+  /** transactions (U-351): payees created by the commit (createPayees). */
+  payeesCreated?: number;
 }
