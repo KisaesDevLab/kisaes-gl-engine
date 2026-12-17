@@ -2880,7 +2880,8 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * cleaner (services/bank-cleaner.ts, no AI) names lines on import and re-clean after the check payee, cleanup rules and
    * history; it never cuts a name below two words, keeps transfers and check numbers, and is on for a desktop install
    * (FEED_NAME_CLEANER=builtin | legacy overrides; a server keeps the legacy names unless it opts in). Imports and
-   * re-cleans never call AI for names on a desktop install.
+   * re-cleans never call AI for names on a desktop install. GET /banking/feed `search` also matches the bank's original
+   * text (originalDescription), so a reference or code the cleaner dropped still finds the line.
    */
   'feed-fields-v1',
   /**
