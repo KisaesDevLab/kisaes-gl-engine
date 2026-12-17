@@ -4,7 +4,7 @@
 
 import crypto from 'crypto';
 import fs from 'fs';
-import { GcmFileWriter } from './backup-stream.js';
+import { GcmFileWriter, decryptGcmStream, type ByteSink } from './backup-stream.js';
 
 // File format magic bytes to distinguish encryption methods
 const PASSPHRASE_MAGIC = Buffer.from('VMBP', 'ascii'); // Vibe MyBooks Passphrase
@@ -139,6 +139,42 @@ export async function openPassphraseFile(filePath: string, passphrase: string): 
  * Throws as decryptWithPassphrase does.
  */
 export async function verifyPassphraseFile(filePath: string, passphrase: string): Promise<void> {
+  await decryptPassphraseFile(filePath, passphrase, async () => undefined);
+}
+
+/**
+ * Decrypt a backup file (either method) piece by piece into `sink`, without
+ * holding it in memory. Nothing received may be used until this returns: only
+ * then is the file proven complete and untampered.
+ */
+export async function decryptBackupFile(filePath: string, passphrase: string | undefined, sink: ByteSink): Promise<'passphrase' | 'server_key'> {
+  const handle = await fs.promises.open(filePath, 'r');
+  let method: 'passphrase' | 'server_key';
+  try {
+    const magic = Buffer.alloc(PASSPHRASE_MAGIC.length);
+    await handle.read(magic, 0, magic.length, 0);
+    method = detectEncryptionMethod(magic);
+  } finally {
+    await handle.close();
+  }
+  if (method === 'passphrase') {
+    if (!passphrase) throw new Error('This backup is passphrase-encrypted. Please provide the passphrase.');
+    await decryptPassphraseFile(filePath, passphrase, sink);
+    return method;
+  }
+  const serverKey = process.env['BACKUP_ENCRYPTION_KEY'];
+  if (!serverKey) {
+    throw new Error(
+      'This backup uses the old server-key encryption format. ' +
+      'BACKUP_ENCRYPTION_KEY must be configured in .env to decrypt it.',
+    );
+  }
+  const key = crypto.createHash('sha256').update(serverKey).digest();
+  await decryptGcmStream(fs.createReadStream(filePath, { highWaterMark: CIPHER_BLOCK }), key, sink, 'Invalid encryption key or corrupted file', 16);
+  return method;
+}
+
+async function decryptPassphraseFile(filePath: string, passphrase: string, sink: ByteSink): Promise<void> {
   const handle = await fs.promises.open(filePath, 'r');
   try {
     const header = Buffer.alloc(HEADER_SIZE);
@@ -149,18 +185,9 @@ export async function verifyPassphraseFile(filePath: string, passphrase: string)
     }
     let at = PASSPHRASE_MAGIC.length + 1;
     const salt = header.subarray(at, at += SALT_LENGTH);
-    const iv = header.subarray(at, at += IV_LENGTH);
     const key = deriveKey(passphrase, salt, header.readUInt8(PASSPHRASE_MAGIC.length));
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-    decipher.setAuthTag(header.subarray(at));
-    for await (const chunk of handle.createReadStream({ start: HEADER_SIZE, highWaterMark: CIPHER_BLOCK, autoClose: false })) {
-      decipher.update(chunk as Buffer);
-    }
-    try {
-      decipher.final();
-    } catch {
-      throw new Error('Incorrect passphrase or corrupted file');
-    }
+    const body = handle.createReadStream({ start: at, highWaterMark: CIPHER_BLOCK, autoClose: false }) as AsyncIterable<Buffer>;
+    await decryptGcmStream(body, key, sink, 'Incorrect passphrase or corrupted file');
   } finally {
     await handle.close().catch(() => undefined);
   }

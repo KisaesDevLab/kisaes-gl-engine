@@ -163,10 +163,67 @@ export class EncryptedSpool {
     }
   }
 
+  /** `length` bytes from `offset`, in any order. */
+  async readAt(offset: number, length: number): Promise<Buffer> {
+    const buf = Buffer.allocUnsafe(length);
+    let got = 0;
+    while (got < length) {
+      // eslint-disable-next-line no-await-in-loop -- sequential by nature
+      const { bytesRead } = await this.handle.read(buf, got, length - got, offset + got);
+      if (bytesRead === 0) throw new Error('Backup temporary file is shorter than expected');
+      got += bytesRead;
+    }
+    // CTR: the counter block for `offset` is the IV plus the block number.
+    const counter = (BigInt(`0x${this.iv.toString('hex')}`) + BigInt(Math.floor(offset / 16))) % (1n << 128n);
+    const decipher = crypto.createDecipheriv('aes-256-ctr', this.key, Buffer.from(counter.toString(16).padStart(32, '0'), 'hex'));
+    decipher.update(Buffer.alloc(offset % 16));
+    return decipher.update(buf);
+  }
+
   async dispose(): Promise<void> {
     await this.handle.close().catch(() => undefined);
     await fs.promises.rm(this.filePath, { force: true }).catch(() => undefined);
   }
+}
+
+/**
+ * Decrypts `[IV][authTag][ciphertext]` (AES-256-GCM) as it arrives and passes
+ * the plaintext on. GCM can only vouch for the data at the very end, so an
+ * error from `sink` before that is held back: with a wrong passphrase the
+ * plaintext is noise, and "wrong passphrase" is the answer to give. The caller
+ * must not act on the data until this returns.
+ */
+export async function decryptGcmStream(
+  source: AsyncIterable<Buffer>,
+  key: Buffer,
+  sink: ByteSink,
+  failure: string,
+  ivLength = IV_LENGTH,
+): Promise<void> {
+  let head: Buffer = Buffer.alloc(0);
+  let decipher: crypto.DecipherGCM | null = null;
+  let sinkError: unknown;
+  let sinkFailed = false;
+  const pass = async (chunk: Buffer) => {
+    if (sinkFailed || chunk.length === 0) return;
+    try { await sink(chunk); } catch (err) { sinkError = err; sinkFailed = true; }
+  };
+  for await (const part of source) {
+    let chunk = part;
+    if (!decipher) {
+      head = Buffer.concat([head, chunk]);
+      if (head.length < ivLength + TAG_LENGTH) continue;
+      decipher = crypto.createDecipheriv('aes-256-gcm', key, head.subarray(0, ivLength));
+      decipher.setAuthTag(head.subarray(ivLength, ivLength + TAG_LENGTH));
+      chunk = head.subarray(ivLength + TAG_LENGTH);
+    }
+    await pass(decipher.update(chunk));
+  }
+  if (!decipher) throw new Error('File is too small to be a valid encrypted backup');
+  let last: Buffer;
+  try { last = decipher.final(); } catch { throw new Error(failure); }
+  await pass(last);
+  if (sinkFailed) throw sinkError;
 }
 
 // ── rows ──────────────────────────────────────────────────────────

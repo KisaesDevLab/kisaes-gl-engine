@@ -20,7 +20,7 @@ import { writeTenantPackage, writeTenantPackageMulti, MAX_PACKAGE_ENTRY_BYTES, t
 import { SystemDumpWriter } from './system-dump-codec.js';
 import { EncryptedSpool, TextBlocks, backupTempPath, cursorRows, removeStaleBackupTemps, type ByteSink } from './backup-stream.js';
 import { getSystemBackupTablePlan } from './backup-table-plan.js';
-import { FILE_EXPORT_REGISTRY, encodeFileEntryId } from './backup-file-registry.js';
+import { FILE_EXPORT_REGISTRY, encodeFileEntryId, encodeUploadEntryId } from './backup-file-registry.js';
 import {
   startBackupRun,
   finishBackupRun,
@@ -257,6 +257,8 @@ async function* bundleFileSource(opts: {
    * prior release backed up successfully.
    */
   perEntryMaxBytes?: number;
+  /** Also take every file of the upload folder that no row names (system backups). */
+  sweepUploads?: boolean;
 }): AsyncGenerator<PackageAttachment> {
   const { refs, counters, perEntryMaxBytes } = opts;
   const uploadDir = process.env['UPLOAD_DIR'] || '/data/uploads';
@@ -278,6 +280,14 @@ async function* bundleFileSource(opts: {
       } catch { /* skip unreadable */ }
     }
     return null;
+  };
+
+  // Files already in the backup, as paths under the upload folder.
+  const taken = new Set<string>();
+  const take = (p: string | null) => {
+    if (!p) return;
+    const rel = path.isAbsolute(p) && !p.startsWith('/uploads/') ? path.relative(uploadDir, p) : p.replace(/^\/uploads\//, '');
+    taken.add(rel.split(path.sep).join('/'));
   };
 
   for (const entry of FILE_EXPORT_REGISTRY) {
@@ -314,6 +324,8 @@ async function* bundleFileSource(opts: {
         }
         counters.bundledBytes += buf.length;
         counters.bundledCount += 1;
+        take(fp);
+        take(storageKey);
         yield { id: rowId, buffer: buf };
         continue;
       }
@@ -351,9 +363,43 @@ async function* bundleFileSource(opts: {
         }
         counters.bundledBytes += buf.length;
         counters.bundledCount += 1;
+        take(key);
         yield { id: entryId, buffer: buf };
       }
     }
+  }
+
+  if (!opts.sweepUploads) return;
+  for (const rel of listUploads(uploadDir)) {
+    if (taken.has(rel)) continue;
+    const id = encodeUploadEntryId(rel);
+    let buf: Buffer;
+    try {
+      buf = await fs.promises.readFile(path.join(uploadDir, rel));
+    } catch (err) {
+      // Deleted since it was listed: nothing to back up.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') counters.skipped.push({ id, table: 'uploads', reason: `${rel}: ${err instanceof Error ? err.message : String(err)}` });
+      continue;
+    }
+    if (counters.bundledBytes + buf.length > MAX_SYSTEM_BACKUP_ATTACHMENT_BYTES) {
+      counters.skipped.push({ id, table: 'uploads', reason: `${rel}: total size cap reached` });
+      continue;
+    }
+    counters.bundledBytes += buf.length;
+    counters.bundledCount += 1;
+    yield { id, buffer: buf };
+  }
+}
+
+/** Every regular file under the upload folder. Names that start with a dot are working files (restores, caches). */
+function* listUploads(root: string, rel = ''): Generator<string> {
+  let entries: fs.Dirent[];
+  try { entries = fs.readdirSync(path.join(root, rel), { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    if (e.name.startsWith('.')) continue;
+    const p = rel ? `${rel}/${e.name}` : e.name;
+    if (e.isDirectory()) yield* listUploads(root, p);
+    else if (e.isFile()) yield p;
   }
 }
 
@@ -788,7 +834,7 @@ async function createSystemBackupInner(
         // Payload comes from dataSpool (NDJSON); `data` is unused for it.
         data: null,
         dataSpool: spool,
-        attachments: bundleFileSource({ refs, counters }),
+        attachments: bundleFileSource({ refs, counters, sweepUploads: true }),
         partMaxBytes,
         manifestMeta: {
           backup_type: 'system',

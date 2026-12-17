@@ -22,17 +22,26 @@ import { getSetting as dbGetSetting } from '../services/admin.service.js';
 import { SystemSettingsKeys } from '../constants/system-settings-keys.js';
 import { decodeSentinelBuffer } from '../services/sentinel.service.js';
 import {
-  mergeBundleSections,
-  restoreDatabaseSections,
+  restoreRows,
+  restoredInFull,
   resyncOwnedSequences,
   buildRestoreChecklist,
   findUndecryptableTotpUsers,
-  writeBackBundleFiles,
   type RestoreReport,
-  type FileRestoreReport,
   type ChecklistItem,
   type UndecryptableTotpUser,
 } from '../services/system-restore.service.js';
+import { openRestoreBundle, removeRestoreTemps, type RestoreBundle } from '../services/restore-bundle.js';
+import {
+  deliverPendingFiles,
+  discardPendingFiles,
+  findMissingFiles,
+  pendingFileCount,
+  unpackFiles,
+  type FileRestoreReport,
+  type MissingFiles,
+  type UnpackReport,
+} from '../services/restore-files.js';
 import {
   acknowledgeRecoveryKeySchema,
   checkPortSchema,
@@ -88,6 +97,8 @@ function isZipFile(filePath: string): boolean {
 // server acts as a free port scanner / SMTP prober for anyone on the
 // network. Tight limit because legitimate wizard traffic is a handful of
 // calls from one browser.
+const UUID_RE_SRC = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const RUN_POLL_RE = new RegExp(`^/restore/runs/${UUID_RE_SRC}$`, 'i');
 const setupLimiter = rateLimit({
   store: getRateLimitStore('setup:setup'),
   windowMs: 60 * 1000,
@@ -95,13 +106,25 @@ const setupLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: { message: 'Too many setup requests', code: 'SETUP_RATE_LIMIT' } },
+  // Watching a restore, and sending the parts of a large backup one after the
+  // other, are many requests by nature: refusing them would break the restore.
+  // Parts have a limit of their own, below.
+  skip: (req) => (req.method === 'GET' && RUN_POLL_RE.test(req.path)) || isStageUpload(req),
+});
+const isStageUpload = (req: { method: string; path: string }) => req.method === 'POST' && req.path === '/restore/stage';
+const stageLimiter = rateLimit({
+  store: getRateLimitStore('setup:stage'),
+  windowMs: 60 * 1000,
+  max: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: { message: 'Too many setup requests', code: 'SETUP_RATE_LIMIT' } },
+  skip: (req) => !isStageUpload(req),
 });
 
 export const setupRouter = Router();
-setupRouter.use(setupLimiter);
+setupRouter.use(setupLimiter, stageLimiter);
 
-const UUID_RE_SRC = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
-const RUN_POLL_RE = new RegExp(`^/restore/runs/${UUID_RE_SRC}$`, 'i');
 const RUN_RECOVER_RE = new RegExp(`^/restore/runs/${UUID_RE_SRC}/recover-credentials$`, 'i');
 
 // Security guard: block all setup endpoints once setup is complete.
@@ -484,27 +507,14 @@ setupRouter.post('/restore/validate', upload.single('file'), async (req, res) =>
   const { passphrase } = fields;
 
   try {
-    const { smartDecrypt } = await import('../services/portable-encryption.service.js');
-    const { readTenantPackage } = await import('../services/vmx-package.js');
-    let content: RestoreBundleContent;
-    let method: 'passphrase' | 'server_key' = 'passphrase';
-    if (isZipFile(uploadedPath)) {
-      // .vmx package — readTenantPackage streams entries from the file path
-      // (no whole-file buffering; the data payload is small).
-      const pkg = await readTenantPackage(uploadedPath, passphrase);
-      content = pkg.data as RestoreBundleContent;
-    } else {
-      // .vmb — a single encrypted blob (DB-only). System .vmb payloads are
-      // NDJSON (large-DB safe); decodeVmbContent sniffs + parses accordingly.
-      const decrypted = smartDecrypt(fs.readFileSync(uploadedPath), passphrase);
-      content = await decodeVmbContent(decrypted.data);
-      method = decrypted.method;
-    }
-    const metadata = content.metadata ?? {};
+    const bundle = await openRestoreBundle([uploadedPath], passphrase, RESTORE_UPLOAD_DIR);
+    await bundle.dispose();
+    const { rows, method } = bundle;
+    const metadata = bundle.metadata as RestoreBundleMetadata;
 
     // Determine what's in the backup
-    const isSystem = metadata.backup_type === 'system' || metadata.format === 'kis-books-system-v1';
-    const userCount = metadata.user_count ?? (Array.isArray(content.users) ? content.users.length : 0);
+    const isSystem = isSystemBackup(metadata);
+    const userCount = rows.count('users');
 
     res.json({
       valid: true,
@@ -518,9 +528,9 @@ setupRouter.post('/restore/validate', upload.single('file'), async (req, res) =>
         format: metadata.format,
         source_version: metadata.source_version || metadata.appVersion,
         created_at: metadata.created_at || metadata.timestamp,
-        tenant_count: metadata.tenant_count || (isSystem ? Object.keys(content.tenant_data || {}).length : 1),
+        tenant_count: isSystem ? rows.count('tenants') : 1,
         user_count: userCount,
-        transaction_count: metadata.transaction_count || metadata.rowCount || 0,
+        transaction_count: rows.count('transactions'),
       },
     });
   } catch (err) {
@@ -554,21 +564,7 @@ setupRouter.post('/restore/execute', upload.single('file'), async (req, res) => 
     return;
   }
   const run = startRestoreRun(
-    async () => {
-      // A .vmx package (ZIP) carries the DB dump plus attachment files; a
-      // legacy .vmb/.kbk is a single encrypted JSON blob. Detect and read the
-      // right one; `content` is the same DB payload either way. The .vmx is
-      // read from its DISK path (streamed entries — a multi-GB package never
-      // fully buffers); only the small legacy blob is loaded whole.
-      const { smartDecrypt } = await import('../services/portable-encryption.service.js');
-      const { readTenantPackage } = await import('../services/vmx-package.js');
-      if (isZipFile(uploadedPath)) {
-        const pkg = await readTenantPackage(uploadedPath, passphrase);
-        return { content: pkg.data as RestoreBundleContent, packageAttachments: () => pkg.attachments() };
-      }
-      const { data } = smartDecrypt(fs.readFileSync(uploadedPath), passphrase);
-      return { content: await decodeVmbContent(data), packageAttachments: null };
-    },
+    async () => ({ files: [uploadedPath], passphrase }),
     {
       // The uploaded backup landed on disk (multer diskStorage) — remove it
       // once the run settles (NOT in this handler: the run reads it async).
@@ -607,40 +603,12 @@ interface RestoreInstallationFiles {
   envRecovery?: string | null;
 }
 
-interface RestoredUserRow {
-  email?: string;
-  is_super_admin?: boolean;
-  [key: string]: unknown;
+function isSystemBackup(m: RestoreBundleMetadata): boolean {
+  return m.backup_type === 'system' || m.format === 'kis-books-system-v1' || m.format === 'kis-books-system-v2';
 }
 
-export interface RestoreBundleContent {
-  metadata?: RestoreBundleMetadata;
-  tenants?: unknown[];
-  users?: RestoredUserRow[];
-  user_tenant_access?: unknown[];
-  tenant_data?: Record<string, Record<string, unknown[]>>;
-  global_tables?: Record<string, unknown[]>;
-  system_config?: Record<string, unknown[]>;
-  /** Tenant-scoped bundles: table → rows. */
-  tables?: Record<string, unknown>;
-  installation_files?: RestoreInstallationFiles;
-  [key: string]: unknown;
-}
-
-// Decode a decrypted .vmb payload. A SYSTEM .vmb is now an NDJSON dump
-// (large-DB safe); a tenant/legacy .vmb is a single JSON blob. Sniff the NDJSON
-// header so no restore path ever JSON.parse()s an NDJSON buffer — that fails
-// with "Unexpected non-whitespace character after JSON" at the 2nd line. Every
-// .vmb read path MUST go through this.
-async function decodeVmbContent(data: Buffer): Promise<RestoreBundleContent> {
-  const { isNdjsonDump, decodeSystemDump } = await import('../services/system-dump-codec.js');
-  return (isNdjsonDump(data) ? decodeSystemDump(data) : JSON.parse(data.toString())) as RestoreBundleContent;
-}
-
-type ContentSource = () => Promise<{
-  content: RestoreBundleContent;
-  packageAttachments: (() => AsyncGenerator<{ id: string; buffer: Buffer }>) | null;
-}>;
+/** Says where the backup's files are on this disk; may first have to fetch them. */
+type BackupSource = () => Promise<{ files: string[]; passphrase: string }>;
 
 // ─── Async restore runs ─────────────────────────────────────────────
 //
@@ -701,7 +669,7 @@ function describeRestoreError(err: unknown): string {
 }
 
 function startRestoreRun(
-  readContent: ContentSource,
+  source: BackupSource,
   opts: { onSuccess?: () => void; onSettle?: () => void; recoveryKey?: string } = {},
 ): RestoreRun {
   // Re-attach instead of double-running: a second POST while a restore is
@@ -727,7 +695,7 @@ function startRestoreRun(
 
   void (async () => {
     try {
-      run.result = await runGuardedSetupRestore(readContent, opts.recoveryKey);
+      run.result = await runGuardedSetupRestore(source, opts.recoveryKey);
       run.status = 'complete';
       try { opts.onSuccess?.(); } catch { /* cleanup is best-effort */ }
     } catch (err) {
@@ -800,11 +768,15 @@ setupRouter.post('/restore/runs/:runId/recover-credentials', async (req, res) =>
   try {
     const { db } = await import('../db/index.js');
     const { recoverCredentialEncryption } = await import('../services/credential-reencrypt.service.js');
+    await deliverPendingFiles({ localOnly: true });
     const report = await recoverCredentialEncryption({ recoveryKey: body.recoveryKey });
+    // Documents that waited for the storage keys can go now.
+    const files = await deliverPendingFiles();
     const checklist = await buildRestoreChecklist(db);
     const tfaLockedUsers = await findUndecryptableTotpUsers(db);
     run.result = {
       ...run.result,
+      files: { ...(run.result['files'] as Record<string, unknown> | undefined), waiting: files.waiting },
       credentialRecovery: { attempted: true, reencrypted: report.totals.reencrypted, unreadable: report.totals.unreadable },
       checklist,
       tfaLockedUsers,
@@ -849,19 +821,15 @@ function assessSourceSecrets(
   }
 }
 
-function tenantCountOf(content: RestoreBundleContent): number {
-  return Array.isArray(content.tenants) ? content.tenants.length : 0;
-}
-
 /**
  * Shared core of restore-during-setup: emptiness guard, setup lock, row
  * re-insertion, attachment write-back, sentinel + marker finalization.
  * Both the single-file /restore/execute path and the staged multi-part
  * /restore/execute-staged path run through here — the only difference
- * between them is how `readContent` produces the decrypted payload.
+ * between them is where `source` gets the files from.
  */
 async function runGuardedSetupRestore(
-  readContent: ContentSource,
+  source: BackupSource,
   // Operator's original recovery key, entered WITH the restore. When the
   // restored credentials are unreadable under this box's key it drives the
   // automatic re-encryption below.
@@ -893,72 +861,104 @@ async function runGuardedSetupRestore(
         throw new Error('Tenants appeared between pre-check and lock acquisition');
       }
 
-      const { content, packageAttachments } = await readContent();
-      const metadata = content.metadata ?? {};
-      const isSystem =
-        metadata.backup_type === 'system' ||
-        metadata.format === 'kis-books-system-v1' ||
-        metadata.format === 'kis-books-system-v2';
+      // Nothing of an earlier attempt can belong to this still empty database.
+      discardPendingFiles();
+      removeRestoreTemps(RESTORE_UPLOAD_DIR);
+      const { files, passphrase } = await source();
+      // From here to the commit below nothing is lost by stopping: the file is
+      // proven intact first, then its documents are unpacked to this disk, then
+      // the rows go in, all or none.
+      const bundle = await openRestoreBundle(files, passphrase, RESTORE_UPLOAD_DIR);
+      try {
+        return await restoreOpened(bundle, recoveryKey);
+      } finally {
+        await bundle.dispose();
+      }
+  });
+}
+
+/** What was and was not restored, for the wizard. */
+function rowsOutcome(rep: RestoreReport, bundle: RestoreBundle, isSystem: boolean): { complete: boolean; warnings: string[]; view: Record<string, unknown> } {
+  const warnings: string[] = [];
+  if (rep.totals.failed > 0) warnings.push(`${rep.totals.failed} row(s) could not be restored — see tables report`);
+  if (rep.totals.conflicts > 0) warnings.push(`${rep.totals.conflicts} row(s) were left out because another row with the same key was already there — see tables report`);
+  if (rep.unknownColumns.length > 0) warnings.push(`This version has no place for some values of the backup: ${rep.unknownColumns.join(', ')}. Was the backup made by a newer version? Update this server and restore again.`);
+  const unread = rep.mismatched.filter((t) => rep.perTable[t]!.failed === 0 && rep.perTable[t]!.conflicts === 0);
+  if (unread.length > 0) warnings.push(`These tables read back differently from the backup: ${unread.join(', ')}`);
+  const m = bundle.metadata as RestoreBundleMetadata;
+  const said: Array<[string, unknown, number]> = isSystem
+    ? [['companies', m.tenant_count, bundle.rows.count('tenants')], ['users', m.user_count, bundle.rows.count('users')], ['transactions', m.transaction_count, bundle.rows.count('transactions')]]
+    : [['transactions', m.transaction_count, bundle.rows.count('transactions')]];
+  let countsAgree = true;
+  for (const [what, expected, held] of said) {
+    if (typeof expected === 'number' && expected !== held) { countsAgree = false; warnings.push(`The backup was made with ${expected} ${what} but holds ${held}`); }
+  }
+  return {
+    complete: restoredInFull(rep) && countsAgree,
+    warnings,
+    view: {
+      totals: rep.totals,
+      passes: rep.passes,
+      verified: rep.mismatched.length === 0,
+      leftOut: rep.leftOut,
+      failures: Object.fromEntries(
+        Object.entries(rep.perTable)
+          .filter(([, t]) => t.failed > 0 || t.conflicts > 0)
+          .map(([t, r]) => [t, { failed: r.failed, conflicts: r.conflicts, sampleErrors: r.sampleErrors }]),
+      ),
+    },
+  };
+}
+
+/** Put the unpacked files in place and look for any the books name that are not there. */
+async function restoreFiles(unpacked: UnpackReport | null): Promise<{ complete: boolean; warnings: string[]; files: FileRestoreReport & { missing: MissingFiles } }> {
+  const warnings: string[] = [];
+  let delivered: FileRestoreReport = { perTable: {}, unknownEntries: 0, readErrors: 0, waiting: 0, sampleErrors: [] };
+  let missing: MissingFiles = { perTable: {}, total: 0, unchecked: 0, samples: [] };
+  try {
+    // The rows are committed: from here a problem is reported, never thrown.
+    delivered = await deliverPendingFiles();
+    missing = await findMissingFiles();
+  } catch (err) {
+    console.error('[restore] putting files back threw (database already committed):', err);
+    delivered.waiting = pendingFileCount();
+    delivered.sampleErrors.push(err instanceof Error ? err.message : String(err));
+    warnings.push('Checking the restored documents did not finish — see files report');
+  }
+  delivered.readErrors = unpacked?.readErrors ?? 0;
+  delivered.sampleErrors.push(...(unpacked?.sampleErrors ?? []));
+  if (delivered.readErrors > 0) warnings.push(`${delivered.readErrors} document(s) in the backup are damaged and could not be read`);
+  if (delivered.waiting > 0) warnings.push(`${delivered.waiting} document(s) could not be put in their storage yet. They are safe on this server and are tried again every hour, and when you enter the recovery key`);
+  const lost = missing.total - delivered.waiting;
+  if (lost > 0) {
+    warnings.push(unpacked
+      ? `${lost} document(s) named in the books were not in this backup and are not in storage`
+      : `This backup holds the database only: ${lost} document(s) named in the books are not on this server. Use a full system backup to get them back`);
+  }
+  console.log('[restore] files:', JSON.stringify({ ...delivered, missing }));
+  return { complete: warnings.length === 0, warnings, files: { ...delivered, missing } };
+}
+
+async function restoreOpened(bundle: RestoreBundle, recoveryKey: string | undefined): Promise<Record<string, unknown>> {
+      const { sql } = await import('drizzle-orm');
+      const { db } = await import('../db/index.js');
+      const metadata = bundle.metadata as RestoreBundleMetadata;
+      const isSystem = isSystemBackup(metadata);
+      const unpacked = bundle.attachments ? await unpackFiles(bundle.attachments) : null;
 
       if (isSystem) {
-        // System restore: merge every bundle section into one table → rows[]
-        // map and hand it to the dynamic restore engine, which topo-orders by
-        // the live FK graph and retries to fixpoint. This replaces the old
-        // hardcoded INSERTs (which dropped most user/tenant columns) and the
-        // silent per-row catch{} (which hid every FK-ordering loss).
-        const sections = mergeBundleSections(content);
-        // Wrap the DB restore + sequence resync in ONE transaction: if it
-        // throws partway (e.g. a dropped connection), everything rolls back
-        // so the DB stays EMPTY and the emptiness guard permits a clean
-        // retry — a partial commit would otherwise wedge the restore forever.
+        // One transaction: if anything throws partway (a dropped connection, a
+        // full disk) the database stays EMPTY and the restore can be run again.
         const restoreReport: RestoreReport = await db.transaction(async (tx) => {
-          const rep = await restoreDatabaseSections(tx, sections);
+          const rep = await restoreRows(tx, bundle.rows, RESTORE_UPLOAD_DIR);
           await resyncOwnedSequences(tx);
           return rep;
         });
-
-        // Restore bundled FILES (present only in .vmx packages): receipt
-        // attachments, extraction sources, portal receipt/Q&A uploads,
-        // payroll import files, and report PDFs — each written back through
-        // the owning tenant's storage provider (or under UPLOAD_DIR for
-        // payroll local files).
-        let fileReport: FileRestoreReport | null = null;
-        if (packageAttachments) {
-          try {
-            fileReport = await writeBackBundleFiles(sections, packageAttachments);
-          } catch (err) {
-            // Defensive: writeBackBundleFiles is built not to throw, but the DB
-            // restore has already COMMITTED — a file-phase throw must never fail
-            // the run or skip the finalization below (which would wedge every
-            // retry). Downgrade to a reported warning.
-            console.error('[restore] file write-back threw (DB already committed):', err);
-            fileReport = { perTable: {}, unknownEntries: 0, readErrors: 1, sampleErrors: [err instanceof Error ? err.message : String(err)] };
-          }
-          console.log('[restore] file write-back:', JSON.stringify(fileReport));
-        }
-
-        const filesFailed = !!(fileReport && (Object.values(fileReport.perTable).some((t) => t.failed > 0) || fileReport.readErrors > 0));
-        const warnings: string[] = [];
-        if (restoreReport.totals.failed > 0) {
-          warnings.push(`${restoreReport.totals.failed} row(s) could not be restored — see tables report`);
-        }
-        if (filesFailed) {
-          warnings.push('Some bundled files could not be written back — see files report');
-        }
+        const rowsOut = rowsOutcome(restoreReport, bundle, true);
         // Partial = the restore committed but something was NOT restored. The
-        // wizard MUST render this as a non-green result, never a plain success —
-        // otherwise a firm is told all data returned when rows/files were
-        // silently dropped.
-        const partial = restoreReport.totals.failed > 0 || filesFailed;
-        const tablesView = {
-          totals: restoreReport.totals,
-          passes: restoreReport.passes,
-          failures: Object.fromEntries(
-            Object.entries(restoreReport.perTable)
-              .filter(([, s]) => s.failed > 0)
-              .map(([t, s]) => [t, { failed: s.failed, sampleErrors: s.sampleErrors }]),
-          ),
-        };
+        // wizard MUST render this as a non-green result, never a plain success.
+        const warnings: string[] = [...rowsOut.warnings];
+        const tablesView = rowsOut.view;
 
         // A system bundle that carried NO user accounts (exported from a
         // half-provisioned install, or hand-built) restores its data fine,
@@ -968,18 +968,21 @@ async function runGuardedSetupRestore(
         // and that step writes the sentinel + marker.
         const after = await setupService.countTenantsAndUsers();
         if (after.users === 0) {
+          const filesOut = await restoreFiles(unpacked);
+          warnings.push(...filesOut.warnings);
+          const partial = !rowsOut.complete || !filesOut.complete;
           const checklist = await buildRestoreChecklist(db);
           return {
             success: true,
             partial,
             needsAdminUser: true,
             message: partial
-              ? `Restore completed with ISSUES — ${restoreReport.totals.failed} row(s)${filesFailed ? ' and some files' : ''} could NOT be restored. The backup contained no user accounts: create an admin account next.`
+              ? `Restore completed with ISSUES — not everything came back. Review the report below. The backup contained no user accounts: create an admin account next.`
               : 'Data restored. This backup contained no user accounts — create your admin account next to finish.',
-            tenants_restored: tenantCountOf(content),
+            tenants_restored: after.tenants,
             users_restored: 0,
             tables: tablesView,
-            files: fileReport,
+            files: filesOut.files,
             warnings,
             checklist,
           };
@@ -999,15 +1002,14 @@ async function runGuardedSetupRestore(
         // Find the first super-admin in the restored users so the sentinel
         // header can record who owns the installation. Falls back to the
         // first user if no super admin is present.
-        const restoredUsers = content.users ?? [];
-        const superAdmin = restoredUsers.find((u) => u.is_super_admin) ?? restoredUsers[0];
-        const restoreAdminEmail = superAdmin?.email ?? 'restored-installation@unknown';
+        const owner = await db.execute(sql`SELECT email FROM users ORDER BY is_super_admin DESC NULLS LAST, created_at LIMIT 1`);
+        const restoreAdminEmail = (owner.rows[0] as { email?: string } | undefined)?.email ?? 'restored-installation@unknown';
 
         // Cross-host restore detection. The backup archive may include the
         // source server's `installation_files.hostId`. If the current /data
         // volume has a matching host-id, this is a same-host restore (the
         // volume survived; only the database was lost).
-        const restoredInstallationFiles: RestoreInstallationFiles = content.installation_files ?? {};
+        const restoredInstallationFiles = bundle.installationFiles as RestoreInstallationFiles;
         const restoredHostId = restoredInstallationFiles.hostId ?? null;
         const { readHostId } = await import('../services/host-id.service.js');
         const currentHostId = readHostId();
@@ -1059,7 +1061,7 @@ async function runGuardedSetupRestore(
             jwtSecret: jwtSecretForRestore,
             encryptionKey: encryptionKeyForRestore,
             appVersion: process.env['APP_VERSION'] || '0.1.0',
-            tenantCountAtSetup: tenantCountOf(content) || 1,
+            tenantCountAtSetup: after.tenants || 1,
           });
           setupService.markInitialized({
             via: 'restore/system',
@@ -1077,6 +1079,9 @@ async function runGuardedSetupRestore(
               'fix /data permissions (container UID 1001) and restart the api — the sentinel is regenerated at boot. No recovery key was issued.',
           );
         }
+
+        // Signature images first: they are encrypted with the key that is replaced below.
+        await deliverPendingFiles({ localOnly: true }).catch((err: unknown) => console.error('[restore] files on this server:', err));
 
         let recoveryKeyPreserved = false;
         let credentialRecovery: { attempted: boolean; reencrypted: number; unreadable: number; error?: string } | null = null;
@@ -1143,6 +1148,11 @@ async function runGuardedSetupRestore(
           }
         }
 
+        // Only now: storage keys had to be readable first.
+        const filesOut = await restoreFiles(unpacked);
+        warnings.push(...filesOut.warnings);
+        const partial = !rowsOut.complete || !filesOut.complete;
+
         if (tfaLockedUsers.length > 0) {
           const admins = tfaLockedUsers.filter((u) => u.isSuperAdmin).map((u) => u.email);
           warnings.push(
@@ -1177,10 +1187,10 @@ async function runGuardedSetupRestore(
           partial: partial || !finalization.ok,
           needsAdminUser: false,
           message: partial
-            ? `Restore completed with ISSUES — ${restoreReport.totals.failed} row(s)${filesFailed ? ' and some files' : ''} could NOT be restored. Review the report below before relying on this data.`
+            ? 'Restore completed with ISSUES — not everything came back. Review the report below before relying on this data.'
             : okMessage,
-          tenants_restored: tenantCountOf(content),
-          users_restored: restoredUsers.length,
+          tenants_restored: after.tenants,
+          users_restored: after.users,
           installationId: sentinelResultRestore?.installationId ?? null,
           recoveryKey: issuedKey,
           recoveryKeyClaimToken,
@@ -1191,13 +1201,12 @@ async function runGuardedSetupRestore(
           credentialRecovery,
           tfaLockedUsers,
           tables: tablesView,
-          files: fileReport,
+          files: filesOut.files,
           warnings,
           checklist,
         };
       } else {
         // Tenant-scoped backup restore
-        const tables = content.tables || {};
         const tenantId = typeof metadata.tenantId === 'string' ? metadata.tenantId : null;
 
         if (!tenantId) {
@@ -1210,10 +1219,6 @@ async function runGuardedSetupRestore(
           throw new Error('Backup does not contain tenant information');
         }
 
-        const sections: Record<string, Record<string, unknown>[]> = {};
-        for (const [tableName, rows] of Object.entries(tables)) {
-          if (Array.isArray(rows) && rows.length > 0) sections[tableName] = rows as Record<string, unknown>[];
-        }
         // Transactional (same rationale as the system branch): a mid-restore
         // throw rolls back so a retry isn't wedged by partial rows. The
         // placeholder tenants row is inserted INSIDE the transaction too — a
@@ -1229,24 +1234,13 @@ async function runGuardedSetupRestore(
               VALUES (${tenantId}, ${'Restored Company'}, ${'restored-' + tenantId.substring(0, 8)})
             `);
           }
-          const rep = await restoreDatabaseSections(tx, sections);
+          const rep = await restoreRows(tx, bundle.rows, RESTORE_UPLOAD_DIR);
           await resyncOwnedSequences(tx);
           return rep;
         });
 
-        // Tenant .vmx packages carry attachment/upload files too; write them
-        // back (the old flow ignored them entirely on this branch).
-        let fileReport: FileRestoreReport | null = null;
-        if (packageAttachments) {
-          try {
-            fileReport = await writeBackBundleFiles(sections, packageAttachments);
-          } catch (err) {
-            // Defensive (DB already committed) — see the system branch.
-            console.error('[restore] file write-back threw (DB already committed):', err);
-            fileReport = { perTable: {}, unknownEntries: 0, readErrors: 1, sampleErrors: [err instanceof Error ? err.message : String(err)] };
-          }
-          console.log('[restore] file write-back:', JSON.stringify(fileReport));
-        }
+        const rowsOut = rowsOutcome(restoreReport, bundle, false);
+        const filesOut = await restoreFiles(unpacked);
 
         // A tenant bundle carries company data but NO user accounts and no
         // installation-wide configuration, so it is NOT a finished
@@ -1258,33 +1252,24 @@ async function runGuardedSetupRestore(
         // and marker once an account exists.
         const checklist = await buildRestoreChecklist(db);
 
-        const tenantFilesFailed = !!(fileReport && (Object.values(fileReport.perTable).some((t) => t.failed > 0) || fileReport.readErrors > 0));
-        const tenantPartial = restoreReport.totals.failed > 0 || tenantFilesFailed;
+        const tenantPartial = !rowsOut.complete || !filesOut.complete;
         return {
           success: true,
           partial: tenantPartial,
           needsAdminUser: true,
           message: tenantPartial
-            ? `Company data restored with ISSUES — ${restoreReport.totals.failed} row(s)${tenantFilesFailed ? ' and some files' : ''} could NOT be restored. Review the report below, then create your admin account.`
+            ? 'Company data restored with ISSUES — not everything came back. Review the report below, then create your admin account.'
             : 'Company data restored. Create your admin account next to finish setup.',
           tenant_id: tenantId,
           tenants_restored: 1,
           users_restored: 0,
           row_count: metadata.rowCount,
-          tables: {
-            totals: restoreReport.totals,
-            passes: restoreReport.passes,
-            failures: Object.fromEntries(
-              Object.entries(restoreReport.perTable)
-                .filter(([, s]) => s.failed > 0)
-                .map(([t, s]) => [t, { failed: s.failed, sampleErrors: s.sampleErrors }]),
-            ),
-          },
-          files: fileReport,
+          tables: rowsOut.view,
+          files: filesOut.files,
+          warnings: [...rowsOut.warnings, ...filesOut.warnings],
           checklist,
         };
       }
-  });
 }
 
 // ─── Staged multi-part restore ──────────────────────────────────────
@@ -1443,13 +1428,8 @@ setupRouter.post('/restore/stage', upload.single('file'), async (req, res) => {
       // Classic single-file .vmx (openAndVerifyPart already proved the
       // passphrase against it) — falls through to classic staging below.
     } else {
-      // .vmb/.kbk blob: prove the passphrase before accepting. smartDecrypt
-      // throws on a wrong key; a system NDJSON dump validates via its header
-      // (JSON.parse would wrongly reject it), a JSON blob must parse.
-      const { smartDecrypt } = await import('../services/portable-encryption.service.js');
-      const dec = smartDecrypt(fs.readFileSync(req.file.path), passphrase).data;
-      const { isNdjsonDump } = await import('../services/system-dump-codec.js');
-      if (!isNdjsonDump(dec)) JSON.parse(dec.toString());
+      // .vmb/.kbk: opening it proves the passphrase and that the content is whole.
+      await (await openRestoreBundle([req.file.path], passphrase, RESTORE_UPLOAD_DIR)).dispose();
     }
 
     // Classic (single-file) staging: mint a session id, one part, complete.
@@ -1530,16 +1510,7 @@ setupRouter.post('/restore/execute-staged', async (req, res) => {
   }
 
   const run = startRestoreRun(
-    async () => {
-      if (meta!.classic && !isZipFile(paths[0]!)) {
-        const { smartDecrypt } = await import('../services/portable-encryption.service.js');
-        const { data } = smartDecrypt(fs.readFileSync(paths[0]!), passphrase);
-        return { content: await decodeVmbContent(data), packageAttachments: null };
-      }
-      const { readTenantPackageMulti } = await import('../services/vmx-package.js');
-      const pkg = await readTenantPackageMulti(paths, passphrase);
-      return { content: pkg.data as RestoreBundleContent, packageAttachments: () => pkg.attachments() };
-    },
+    async () => ({ files: paths, passphrase }),
     {
       // Success — the staged files have served their purpose. On failure
       // they stay so the operator can retry (e.g. re-upload one corrupted
@@ -1665,25 +1636,6 @@ export function assertPathsWithinRoots(paths: string[]): void {
   }
 }
 
-/** Build the async ContentSource for a set of local bundle files. */
-function localContentSource(files: string[], passphrase: string): ContentSource {
-  return async () => {
-    if (files.length === 1 && !isZipFile(files[0]!)) {
-      const { smartDecrypt } = await import('../services/portable-encryption.service.js');
-      const { data } = smartDecrypt(fs.readFileSync(files[0]!), passphrase);
-      return { content: await decodeVmbContent(data), packageAttachments: null };
-    }
-    if (files.length === 1) {
-      const { readTenantPackage } = await import('../services/vmx-package.js');
-      const pkg = await readTenantPackage(files[0]!, passphrase);
-      return { content: pkg.data as RestoreBundleContent, packageAttachments: () => pkg.attachments() };
-    }
-    const { readTenantPackageMulti } = await import('../services/vmx-package.js');
-    const pkg = await readTenantPackageMulti(files, passphrase);
-    return { content: pkg.data as RestoreBundleContent, packageAttachments: () => pkg.attachments() };
-  };
-}
-
 setupRouter.get('/restore/local/list', (_req, res) => {
   const bundles: LocalBundle[] = [];
   try {
@@ -1720,7 +1672,7 @@ setupRouter.post('/restore/local/execute', async (req, res) => {
   // re-calling execute, so this never breaks resume.)
   const active = peekActiveRestoreRun();
   if (active) { res.status(409).json({ runId: active.id, error: { message: 'A restore is already in progress. Wait for it to finish.' } }); return; }
-  const run = startRestoreRun(localContentSource(bundle.files, passphrase), { recoveryKey });
+  const run = startRestoreRun(async () => ({ files: bundle.files, passphrase }), { recoveryKey });
   res.status(202).json(restoreRunView(run));
 });
 
@@ -1802,6 +1754,18 @@ async function buildRemoteProvider(c: RemoteRestoreCreds) {
   });
 }
 
+/** A few attempts with a growing pause: one dropped connection must not end a restore of many parts. */
+async function withRetries<T>(work: () => Promise<T>, what: string): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try { return await work(); } catch (err) {
+      const status = (err as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
+      const final = attempt >= 4 || (status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429);
+      if (final) throw new Error(`Restore from remote failed: ${what}: ${err instanceof Error ? err.message : String(err)}`);
+      await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
+    }
+  }
+}
+
 setupRouter.post('/restore/remote/list', async (req, res) => {
   let creds: RemoteRestoreCreds;
   try { creds = parseRemoteCreds(req.body ?? {}); }
@@ -1857,34 +1821,26 @@ setupRouter.post('/restore/remote/execute', async (req, res) => {
   const active = peekActiveRestoreRun();
   if (active) { res.status(409).json({ runId: active.id, error: { message: 'A restore is already in progress. Wait for it to finish.' } }); return; }
 
-  // Download the part(s) to a temp stage dir — STREAMED with a per-object
-  // size cap so a huge object can't OOM the process — then restore.
-  const REMOTE_OBJECT_MAX = 4 * 1024 * 1024 * 1024; // 4 GB per part
+  // The download is part of the run, not of this request: a proxy would cut a
+  // request that waits for several gigabytes.
+  const REMOTE_OBJECT_MAX = 64 * 1024 * 1024 * 1024; // streamed to disk; a guard against a runaway object
   const dir = path.join(RESTORE_UPLOAD_DIR, `remote-${crypto.randomUUID()}`);
-  try {
-    fs.mkdirSync(dir, { recursive: true });
-    const provider = await buildRemoteProvider(creds);
-    const localFiles: string[] = [];
-    for (let i = 0; i < keys.length; i++) {
-      const key = keys[i]!;
-      const dest = path.join(dir, `part${i + 1}.${key.endsWith('.vmb') ? 'vmb' : 'vmx'}`);
-      await provider.downloadToFile(key, dest, REMOTE_OBJECT_MAX);
-      localFiles.push(dest);
-    }
-    const run = startRestoreRun(
-      localContentSource(localFiles, passphrase),
-      {
-        onSettle: () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ } },
-        recoveryKey,
-      },
-    );
-    res.status(202).json(restoreRunView(run));
-  } catch (err) {
-    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ }
-    res.status(400).json({ error: { message: `Restore from remote failed: ${err instanceof Error ? err.message : String(err)}` } });
-  }
+  const run = startRestoreRun(
+    async () => {
+      fs.mkdirSync(dir, { recursive: true });
+      const provider = await buildRemoteProvider(creds);
+      const files: string[] = [];
+      for (const [i, key] of keys.entries()) {
+        const dest = path.join(dir, `part${i + 1}.${key.endsWith('.vmb') ? 'vmb' : 'vmx'}`);
+        await withRetries(() => provider.downloadToFile(key, dest, REMOTE_OBJECT_MAX), `download of ${key.split('/').pop()}`);
+        files.push(dest);
+      }
+      return { files, passphrase };
+    },
+    {
+      onSettle: () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ } },
+      recoveryKey,
+    },
+  );
+  res.status(202).json(restoreRunView(run));
 });
-
-// restoreTableRows / resyncOwnedSequences moved to
-// services/system-restore.service.ts, which adds FK-aware ordering,
-// multi-pass fixpoint retry, and per-row failure reporting.
