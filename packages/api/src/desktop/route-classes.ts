@@ -914,6 +914,7 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   'POST /api/v1/banking/feed/import': 'bank file import (Q-A11f)', 'POST /api/v1/banking/feed/import-batch': 'bank file import (Q-A11f)',
   '* /api/v1/banking/feed/import-batches': 'bank file import (Q-A11f)', '* /api/v1/banking/feed/import-batches/*': 'bank file import (Q-A11f)',
   'POST /api/v1/banking/feed/bulk-*': 'bulk change', 'POST /api/v1/banking/feed/undo': 'not an MCP tool',
+  'POST /api/v1/banking/feed/fill-payees': 'bulk change', 'POST /api/v1/banking/feed/clean-names': 'bulk change',
   'POST /api/v1/banking/feed/backfill-check-payees': 'maintenance', 'POST /api/v1/banking/check-payees/backfill': 'maintenance',
   'PUT /api/v1/banking/feed/*': 'use POST /banking/feed/accept', 'WRITE /api/v1/banking/feed/*/*': 'use POST /banking/feed/accept',
   'GET /api/v1/banking/feed/*/payroll-overlap': 'payroll import (Q-A11f)',
