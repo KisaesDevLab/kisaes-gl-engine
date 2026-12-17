@@ -1442,6 +1442,34 @@ function localBackupFolders(baseDir: string): Array<{ name: string; sets: Return
   return out;
 }
 
+/** The newest complete full system backup, on this server or in the off-site storage. */
+export async function newestSystemBackup(source: 'local' | 'offsite'): Promise<{ name: string; at: number; size: number; fetch: (dir: string) => Promise<string[]> } | null> {
+  if (source === 'local') {
+    const folder = localBackupFolders(BACKUP_DIR).find((f) => f.name === '_system');
+    const set = folder && newestSets(folder.sets).find((s) => s.name.endsWith('.vmx'));
+    if (!set) return null;
+    return { name: set.name, at: set.at, size: set.files.reduce((n, f) => n + fs.statSync(f.path).size, 0), fetch: async () => set.files.map((f) => f.path).sort() };
+  }
+  const entries = (await getManifest()).filter((e) => e.tenantId === '_system');
+  const set = newestSets(groupIntoSets(entries, (e) => e.fileName, (e) => new Date(e.uploadedAt).getTime())).find((s) => s.name.endsWith('.vmx'));
+  if (!set) return null;
+  return {
+    name: set.name, at: set.at, size: set.files.reduce((n, e) => n + e.size, 0),
+    fetch: async (dir) => {
+      const provider = await getSystemRemoteProvider();
+      if (!provider) throw AppError.badRequest('No remote provider configured');
+      const out: string[] = [];
+      for (const e of set.files) {
+        const to = path.join(dir, path.basename(e.fileName));
+        if (provider.downloadToFile) await provider.downloadToFile(e.key, to, e.size);
+        else await fs.promises.writeFile(to, await provider.download(e.key));
+        out.push(to);
+      }
+      return out.sort();
+    },
+  };
+}
+
 function pruneBackupDir(baseDir: string, cutoff: number): number {
   let deleted = 0;
   for (const folder of localBackupFolders(baseDir)) {

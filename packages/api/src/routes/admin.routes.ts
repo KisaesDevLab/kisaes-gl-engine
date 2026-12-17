@@ -20,6 +20,7 @@ import {
   isDelegatedAdmin,
 } from '../utils/admin-scope.js';
 import { validate } from '../middleware/validate.js';
+import { auditLog } from '../middleware/audit.js';
 import { describe } from '../middleware/describe.js';
 import { z } from 'zod';
 import * as adminService from '../services/admin.service.js';
@@ -788,6 +789,31 @@ adminRouter.post('/backup-verify', async (_req, res) => {
     return;
   }
   res.json(summary);
+});
+
+// Could this installation be rebuilt on a new server today? What is missing,
+// and the facts (never a secret) for the printed recovery sheet.
+adminRouter.get('/recovery/readiness', async (_req, res) => {
+  const { recoveryReadiness } = await import('../services/recovery-readiness.service.js');
+  res.json(await recoveryReadiness());
+});
+
+// Restore the newest full backup into a temporary database and check it.
+const practiceRestoreSchema = z.object({
+  source: z.enum(['offsite', 'local']).default('offsite'),
+  passphrase: z.string().max(1024).optional(),
+  recoveryKey: z.string().max(200).optional(),
+});
+adminRouter.post('/recovery/practice', stepUpLimiter, validate(practiceRestoreSchema), async (req, res) => {
+  const { startPracticeRestore } = await import('../services/practice-restore.service.js');
+  const body = req.body as z.infer<typeof practiceRestoreSchema>;
+  await startPracticeRestore(body);
+  await auditLog(req.tenantId, 'create', 'practice_restore', null, null, { source: body.source }, req.userId);
+  res.status(202).json({ started: true });
+});
+adminRouter.get('/recovery/practice', async (_req, res) => {
+  const { practiceStatus } = await import('../services/practice-restore.service.js');
+  res.json(await practiceStatus());
 });
 
 // Backup run history — the persisted backup_runs log (one row per backup
@@ -1997,6 +2023,8 @@ adminRouter.post('/security/recovery-key/test', async (req, res) => {
       res.status(404).json({ valid: false });
       return;
     }
+    const { confirmRecoveryKey } = await import('../services/recovery-readiness.service.js');
+    await confirmRecoveryKey(candidate);
     res.json({ valid: true, createdAt: contents.createdAt, installationId: contents.installationId });
   } catch {
     res.status(401).json({ valid: false });

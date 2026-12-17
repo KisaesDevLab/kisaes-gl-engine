@@ -137,11 +137,14 @@ export function readSourceRecoveryFile(recoveryKey: string): RecoveryFileContent
 }
 
 function readRecoveryFileAt(filePath: string, recoveryKey: string): RecoveryFileContents | null {
-  if (!fs.existsSync(filePath)) return null;
+  return fs.existsSync(filePath) ? decodeRecoveryFile(fs.readFileSync(filePath), recoveryKey) : null;
+}
+
+/** Open the content of a recovery file, e.g. the one inside a backup. */
+export function decodeRecoveryFile(fileBuf: Buffer, recoveryKey: string): RecoveryFileContents {
   const parsed = parseRecoveryKey(recoveryKey);
   const passphrase = recoveryKeyToPassphrase(parsed);
 
-  const fileBuf = fs.readFileSync(filePath);
   let decrypted: Buffer;
   try {
     decrypted = decryptWithPassphrase(fileBuf, passphrase);

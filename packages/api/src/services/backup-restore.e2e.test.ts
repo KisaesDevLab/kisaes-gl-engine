@@ -259,6 +259,58 @@ async function checkSecrets(b: Box): Promise<Record<string, string>> {
 
 const emptyBooks = (b: Box) => withClient(b.dbUrl, async (c) => Number((await c.query<{ n: string }>('SELECT (SELECT count(*) FROM tenants) + (SELECT count(*) FROM users) + (SELECT count(*) FROM transactions) AS n')).rows[0]!.n));
 
+describe('practice restore', () => {
+  const left = () => withClient(ADMIN_URL, async (c) => (await c.query(`SELECT datname FROM pg_database WHERE datname LIKE '%practice%' AND datname LIKE $1`, [`%${tag}%`])).rows);
+
+  it('restores the newest backup beside the live books, proves the recovery key, and leaves nothing behind', async () => {
+    await become(oldBox);
+    const { runPracticeRestore, practiceStatus } = await import('./practice-restore.service.js');
+    const { recoveryReadiness } = await import('./recovery-readiness.service.js');
+    const item = async (id: string) => (await recoveryReadiness()).items.find((i) => i.id === id)?.status;
+    expect(await item('recovery_key')).toBe('error');
+    expect(await item('practice')).toBe('warning');
+
+    const untested = await runPracticeRestore({ source: 'local' });
+    expect(untested).toMatchObject({ ok: true, recoveryKey: 'not_tested', problems: [] });
+    expect(await item('recovery_key')).toBe('error');
+
+    const r = await runPracticeRestore({ source: 'local', recoveryKey: recoveryKeys.old });
+    expect(r).toMatchObject({ ok: true, recoveryKey: 'works', problems: [], documents: { damaged: 0, missing: 0 } });
+    expect(r.documents.inBackup).toBeGreaterThanOrEqual(files.size);
+    expect(r.rows).toBeGreaterThan(200);
+    expect([r.companies, r.users, r.transactions]).toEqual([r.live.companies, r.live.users, r.live.transactions]);
+    expect((await practiceStatus()).last?.backup).toBe(r.backup);
+    expect(await item('recovery_key')).toBe('ok');
+    expect(await item('practice')).toBe('ok');
+    expect(await item('offsite')).toBe('error');
+    expect(await left()).toEqual([]);
+    expect(fs.readdirSync(path.join(oldBox.dir, 'uploads', '.restore-tmp'))).toEqual([]);
+
+    // Nothing secret in what the recovery sheet is made of.
+    const sheet = JSON.stringify(await recoveryReadiness());
+    for (const secret of [...Object.values(SECRETS), oldBox.key, recoveryKeys.old!]) expect(sheet).not.toContain(secret);
+  }, 300_000);
+
+  it('says so when the recovery key is the wrong one, the passphrase is, or a document is damaged', async () => {
+    await become(oldBox);
+    const { runPracticeRestore } = await import('./practice-restore.service.js');
+    const other = (await import('./recovery-key.service.js')).generateRecoveryKey();
+    const r = await runPracticeRestore({ source: 'local', recoveryKey: other });
+    expect(r.ok).toBe(false);
+    expect(r.recoveryKey).toBe('failed');
+    await expect(runPracticeRestore({ source: 'local', passphrase: 'not-the-passphrase-1!' })).rejects.toThrow();
+    const good = fs.readFileSync(backupFiles[0]!);
+    const bad = Buffer.from(good);
+    for (let i = 0; i < 64; i++) bad[Math.floor(bad.length * 0.8) + i]! ^= 0xff;
+    fs.writeFileSync(backupFiles[0]!, bad);
+    try {
+      const damaged = await runPracticeRestore({ source: 'local' }).then((x) => x.ok, () => false);
+      expect(damaged).toBe(false);
+    } finally { fs.writeFileSync(backupFiles[0]!, good); }
+    expect(await left()).toEqual([]);
+  }, 300_000);
+});
+
 describe('losing the server and getting everything back', () => {
   it('restores every row, every file and every credential on a new server with its own keys', async () => {
     const b = await newBox('new');
@@ -297,8 +349,11 @@ describe('losing the server and getting everything back', () => {
   }, 180_000);
 
   it('refuses a damaged file and a wrong passphrase, leaves the server empty, and then restores', async () => {
-    const b = await newBox('retry');
+    let b = await newBox('retry');
     await become(b);
+    const wrong = await restoreVia(backupFiles, 'not-the-passphrase-1!');
+    expect(wrong.run.status).toBe('failed');
+    expect(await emptyBooks(b)).toBe(0);
     const bytes = fs.readFileSync(backupFiles[0]!);
     const bad = path.join(root, 'damaged.vmx');
     for (const damage of [
@@ -310,11 +365,9 @@ describe('losing the server and getting everything back', () => {
       // Damage in one document may be reported instead; it must never look like a success.
       if (run.status === 'failed') { expect(run.error).toBeTruthy(); expect(await emptyBooks(b)).toBe(0); continue; }
       expect(run.result!['partial']).toBe(true);
-      return;
+      b = await newBox('retry2');
+      await become(b);
     }
-    const wrong = await restoreVia(backupFiles, 'not-the-passphrase-1!');
-    expect(wrong.run.status).toBe('failed');
-    expect(await emptyBooks(b)).toBe(0);
     const good = await restoreVia(backupFiles, PASS, recoveryKeys.old);
     expect(good.run.result?.['partial'], good.run.error ?? '').toBe(false);
     expect(await compareDatabases(b)).toEqual([]);

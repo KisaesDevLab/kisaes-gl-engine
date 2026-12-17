@@ -63,6 +63,10 @@ export async function openRestoreBundle(files: string[], passphrase: string | un
     return { ...reader.head, rows, method, attachments: null, manifest: {}, dispose: () => rows.dispose() };
   } catch (err) {
     await rows.dispose();
+    // The ZIP reader's own words for a file that was cut off.
+    if (err instanceof Error && /FILE_ENDED|invalid signature|unexpected end of file/i.test(err.message)) {
+      throw new Error('This backup file is incomplete or damaged (it was cut off). Copy or download it again, or choose another backup.', { cause: err });
+    }
     throw err;
   }
 }

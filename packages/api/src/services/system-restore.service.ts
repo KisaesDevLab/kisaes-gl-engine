@@ -85,6 +85,39 @@ export function restoredInFull(r: RestoreReport): boolean {
   return r.totals.failed === 0 && r.totals.conflicts === 0 && r.unknownColumns.length === 0 && r.mismatched.length === 0;
 }
 
+/** What was and was not restored, in words. */
+export function rowsOutcome(rep: RestoreReport, bundle: { metadata: unknown; rows: RowSpool }, isSystem: boolean): { complete: boolean; warnings: string[]; view: Record<string, unknown> } {
+  const warnings: string[] = [];
+  if (rep.totals.failed > 0) warnings.push(`${rep.totals.failed} row(s) could not be restored — see tables report`);
+  if (rep.totals.conflicts > 0) warnings.push(`${rep.totals.conflicts} row(s) were left out because another row with the same key was already there — see tables report`);
+  if (rep.unknownColumns.length > 0) warnings.push(`This version has no place for some values of the backup: ${rep.unknownColumns.join(', ')}. Was the backup made by a newer version? Update this server and restore again.`);
+  const unread = rep.mismatched.filter((t) => rep.perTable[t]!.failed === 0 && rep.perTable[t]!.conflicts === 0);
+  if (unread.length > 0) warnings.push(`These tables read back differently from the backup: ${unread.join(', ')}`);
+  const m = bundle.metadata as { tenant_count?: number; user_count?: number; transaction_count?: number };
+  const said: Array<[string, unknown, number]> = isSystem
+    ? [['companies', m.tenant_count, bundle.rows.count('tenants')], ['users', m.user_count, bundle.rows.count('users')], ['transactions', m.transaction_count, bundle.rows.count('transactions')]]
+    : [['transactions', m.transaction_count, bundle.rows.count('transactions')]];
+  let countsAgree = true;
+  for (const [what, expected, held] of said) {
+    if (typeof expected === 'number' && expected !== held) { countsAgree = false; warnings.push(`The backup was made with ${expected} ${what} but holds ${held}`); }
+  }
+  return {
+    complete: restoredInFull(rep) && countsAgree,
+    warnings,
+    view: {
+      totals: rep.totals,
+      passes: rep.passes,
+      verified: rep.mismatched.length === 0,
+      leftOut: rep.leftOut,
+      failures: Object.fromEntries(
+        Object.entries(rep.perTable)
+          .filter(([, t]) => t.failed > 0 || t.conflicts > 0)
+          .map(([t, r]) => [t, { failed: r.failed, conflicts: r.conflicts, sampleErrors: r.sampleErrors }]),
+      ),
+    },
+  };
+}
+
 /** Postgres's own message. The wrapper's message holds the query with its values (people's data). */
 function reason(err: unknown): string {
   const cause = (err as { cause?: unknown } | null)?.cause;
