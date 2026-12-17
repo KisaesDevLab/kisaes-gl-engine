@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { EncryptedSpool, GcmFileWriter, backupTempPath, cursorRows, removeStaleBackupTemps } from './backup-stream.js';
+import { EncryptedSpool, GcmFileWriter, backupTempPath, cursorRows, removeStaleBackupTemps, type ByteSink } from './backup-stream.js';
 import { decryptEntry, decryptWithPassphrase, encryptEntry, openPassphraseFile, verifyPassphraseFile } from './portable-encryption.service.js';
 import { SystemDumpWriter, decodeSystemDump } from './system-dump-codec.js';
 import { readTenantPackage, readTenantPackageMulti, writeTenantPackage, writeTenantPackageMulti, type PackageAttachment } from './vmx-package.js';
@@ -77,7 +77,7 @@ describe('EncryptedSpool', () => {
 describe('packages written from a stream', () => {
   it('a data writer gives the same package as a data object', async () => {
     const p = path.join(dir, 'a.vmx');
-    const r = await writeTenantPackage(p, PASS, async (write) => {
+    const r = await writeTenantPackage(p, PASS, async (write: ByteSink) => {
       await write(Buffer.from('{"a":'));
       await write(Buffer.from('[1,2]}'));
     }, files({ id: 'x', buffer: Buffer.from('file x') }));
