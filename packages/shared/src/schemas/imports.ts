@@ -154,6 +154,13 @@ export const importBatchOptionsSchema = z.object({
    * verify. With cutoffDate it stays not_comparable and informational.
    */
   cashBasisCheck: z.boolean().optional(),
+  /**
+   * U-351 (imports-transactions-cash-v1): cash rows (check, deposit, transfer) of a transactions file that match a live
+   * entry already in the books (preview.duplicates; matched again in the commit, under the import lock) are not posted;
+   * the session result has skipped and skippedRows. Off: they post, except a numbered check whose number is used
+   * (422 IMPORT_CHECK_NUMBER_USED).
+   */
+  skipDuplicates: z.boolean().optional(),
 }).strict();
 
 export const importBatchCreateSchema = z.object({
@@ -550,10 +557,16 @@ export const importBatchCommitSchema = z.object({
   confirmClosedPeriod: z.boolean().optional(),
   /** qbd_sdk only (else ignored): the package manifest checked against the staged chunks (E-S1). */
   package: importPackageManifestSchema.optional(),
+  /**
+   * U-351 (imports-transactions-cash-v1): create the payees of cash rows the company doesn't have (preview.newPayees):
+   * vendor for a check, customer for a deposit, in the commit transaction. Absent or false: such a row fails the commit
+   * (422 IMPORT_UNKNOWN_REF, field name). Undo deletes each payee it created that nothing else uses.
+   */
+  createPayees: z.boolean().optional(),
 });
 
-/** U-261: undo takes the same body (backupRef of the backup taken before the undo), without the package manifest. */
-export const importBatchUndoSchema = importBatchCommitSchema.omit({ package: true });
+/** U-261: undo takes the same body (backupRef of the backup taken before the undo), without the package manifest or createPayees. */
+export const importBatchUndoSchema = importBatchCommitSchema.omit({ package: true, createPayees: true });
 
 export const importBatchListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),

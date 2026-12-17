@@ -1791,6 +1791,35 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    */
   'imports-transactions-v1',
   /**
+   * U-351 (ClientLedger P51.1 E1; no migration). The transactions file (imports-transactions-v1) also takes type check
+   * (aliases expense, card charge, card_charge, withdrawal), deposit and transfer, one row per line, with a bank_account
+   * column (a header field: the account paid from or deposited to; a transfer's from-account; line_account is its
+   * to-account and a transfer is one row). Cash lines are above zero (IMPORT_AMOUNT_NOT_POSITIVE), whole cents, an
+   * account and no item. Upload row errors: IMPORT_MISSING_FIELD bank_account, IMPORT_FIELD_NOT_ALLOWED (bank_account on
+   * another kind; due_date; number on a deposit or transfer; name, line_description or line_tag on a transfer; a deposit
+   * line on Payments Clearing, Undeposited Funds, A/R or A/P), IMPORT_CHECK_NUMBER_INVALID (digits, 1-999999999),
+   * IMPORT_MISSING_FIELD name (a numbered check from a bank account), IMPORT_TRANSFER_LINES, IMPORT_ACCOUNT_KIND (a
+   * check from a bank or card account, a deposit to and a transfer from a bank account, a transfer to another bank or
+   * card account), IMPORT_CHECK_NUMBER_USED
+   * (held by any non-deleted entry on the account, void included, or an earlier row; not when the row duplicates that
+   * entry), IMPORT_UNKNOWN_REF bank_account. A numbered check from a bank account posts through the check service with
+   * its number; any other check (no number; a card account, where the number is the reference, txnNumber) through the
+   * expense service, never taking a check number; a deposit through the deposit service (strictAmounts, the name on each
+   * line); a transfer through the transfer service. Payees: a check prefers a vendor and a deposit a customer ('both'
+   * next), then any single contact of the name. preview.duplicates [{rowNumber, transactionId}]: live entries of the same
+   * type (expense, deposit, transfer), bank account (and to-account), date, exact total and check number (when the row
+   * has one), one row each in row order; preview.newPayees [{name, contactType vendor|customer, rows}] (also on GET
+   * /imports/:id). Batch option skipDuplicates: the commit matches again under the import lock and does not post them
+   * (session result skipped, skippedRows); off, they post, except a numbered check whose number is used (422
+   * IMPORT_CHECK_NUMBER_USED {rowNumber, field number}, checked again at commit). Commit body createPayees: true creates
+   * the new payees (vendor for a check, customer for a deposit, the name's first row deciding) in the commit transaction
+   * (result payeesCreated); without it such a row fails 422 IMPORT_UNKNOWN_REF {field name}. Undo puts each bank
+   * account's check counter back while it still reads what the commit left (priorValues.counters.checks), deletes the
+   * payees it created, and keeps (instead of being blocked by) a created payee that something else uses or that was
+   * edited since. Invoices, bills and journal entries are unchanged.
+   */
+  'imports-transactions-cash-v1',
+  /**
    * U-273 (ClientLedger P31 combined review fixes; no migration). Verify computes the tie-out under the company import
    * lock, in the transaction that marks the batch verified and deletes its rows (409 IMPORT_BUSY is now answered before
    * any tie-out). The undo job locks the accounts, contacts, items, tags and tag groups the batch created before its
