@@ -24,6 +24,17 @@
 // - Names, accounts, items and tags are matched at upload (validateAgainstDb)
 //   and again at commit (IMPORT_UNKNOWN_REF {field}); nothing is created.
 // - No sales tax (Q-P31i).
+//
+// U-351 (imports-transactions-cash-v1): three cash kinds, one row per line, each
+// with a bank_account column (a header field: the account paid from or deposited
+// to; a transfer's from-account):
+//   check (aliases expense, card charge, card_charge, withdrawal): line_account,
+//     line_amount; number = the check number (digits; the payee name is then
+//     required); a check from a card account is a card charge.
+//   deposit: line_account, line_amount; name = received from (optional).
+//   transfer: ONE row; line_account = the to-account; memo only.
+// Every cash line is above zero (IMPORT_AMOUNT_NOT_POSITIVE) in whole cents, with an
+// account and no item. bank_account on another kind is IMPORT_FIELD_NOT_ALLOWED.
 
 import type { CanonicalTxnDocument, CanonicalTxnLine, ImportValidationError, TxnDocType } from '@kis-books/shared';
 import { readGrid, toIsoDate } from './generic.js';
@@ -33,10 +44,12 @@ import { importAmountError, importAmountText, isImportAmount, parseImportAmount,
 export const TXN_COLUMNS = [
   'group_id', 'type', 'date', 'number', 'name', 'due_date', 'memo',
   'line_account', 'line_item', 'line_description', 'line_amount', 'line_debit', 'line_credit', 'line_tag',
+  // U-351: the cash kinds' bank or card account.
+  'bank_account',
 ] as const;
 export type TxnColumn = (typeof TXN_COLUMNS)[number];
 
-const HEADER_FIELDS = ['type', 'date', 'number', 'name', 'due_date', 'memo'] as const;
+const HEADER_FIELDS = ['type', 'date', 'number', 'name', 'due_date', 'memo', 'bank_account'] as const;
 type HeaderField = (typeof HEADER_FIELDS)[number];
 
 const TYPE_MAP: Record<string, TxnDocType> = {
@@ -46,7 +59,27 @@ const TYPE_MAP: Record<string, TxnDocType> = {
   'journal entry': 'journal_entry',
   journal: 'journal_entry',
   'general journal': 'journal_entry',
+  // U-351: cash kinds.
+  check: 'check',
+  expense: 'check',
+  'card charge': 'check',
+  card_charge: 'check',
+  withdrawal: 'check',
+  deposit: 'deposit',
+  transfer: 'transfer',
 };
+
+/** U-351: the cash kinds (bank_account, one-row lines above zero, no items). */
+export const CASH_DOC_TYPES: ReadonlySet<TxnDocType> = new Set<TxnDocType>(['check', 'deposit', 'transfer']);
+
+/** A check number cell: digits only, 1 to 999999999. */
+export function checkNumberOf(cell: string): number | null {
+  if (!/^\d{1,9}$/.test(cell)) return null;
+  const n = Number(cell);
+  return n >= 1 ? n : null;
+}
+
+const TYPE_LIST = 'invoice, bill, journal_entry, check, deposit or transfer';
 
 interface RawRow {
   rowNumber: number;
@@ -149,9 +182,9 @@ function documentOf(rows: RawRow[], errors: ImportValidationError[]): CanonicalT
   const typeRow = rows.find((r) => r.cells.type);
   const docType = head.type && !head.type.startsWith('?') ? head.type as TxnDocType : undefined;
   if (!typeRow) {
-    errors.push(err(first.rowNumber, 'type', 'IMPORT_MISSING_FIELD', `Row ${first.rowNumber}: type is blank (invoice, bill or journal_entry).`));
+    errors.push(err(first.rowNumber, 'type', 'IMPORT_MISSING_FIELD', `Row ${first.rowNumber}: type is blank (${TYPE_LIST}).`));
   } else if (!docType) {
-    errors.push(err(typeRow.rowNumber, 'type', 'IMPORT_UNKNOWN_TYPE', `Row ${typeRow.rowNumber}: type must be invoice, bill or journal_entry.`));
+    errors.push(err(typeRow.rowNumber, 'type', 'IMPORT_UNKNOWN_TYPE', `Row ${typeRow.rowNumber}: type must be ${TYPE_LIST}.`));
   }
   const dateRow = rows.find((r) => r.cells.date);
   const date = dateRow ? isoDate(dateRow.cells.date!) : null;
@@ -160,10 +193,20 @@ function documentOf(rows: RawRow[], errors: ImportValidationError[]): CanonicalT
   const dueRow = rows.find((r) => r.cells.due_date);
   const dueDate = dueRow ? isoDate(dueRow.cells.due_date!) : null;
   if (dueRow && !dueDate) errors.push(err(dueRow.rowNumber, 'due_date', 'IMPORT_BAD_DATE', `Row ${dueRow.rowNumber}: due_date is not a date.`));
-  if (docType && docType !== 'journal_entry' && !head.name) {
+  if ((docType === 'invoice' || docType === 'bill') && !head.name) {
     errors.push(err(first.rowNumber, 'name', 'IMPORT_MISSING_FIELD', `Row ${first.rowNumber}: an ${docType === 'invoice' ? 'invoice needs its customer' : 'bill needs its vendor'} (name).`));
   }
   if (!docType) return null;
+  const cash = CASH_DOC_TYPES.has(docType);
+  const rowOf = (f: HeaderField) => (rows.find((r) => r.cells[f]) ?? first).rowNumber;
+  if (cash) {
+    headerProblems(docType, head, rowOf, errors);
+  } else if (head.bank_account) {
+    errors.push(err(rowOf('bank_account'), 'bank_account', 'IMPORT_FIELD_NOT_ALLOWED', `Row ${rowOf('bank_account')}: only a check, deposit or transfer takes bank_account.`));
+  }
+  if (docType === 'transfer' && rows.length > 1) {
+    errors.push(err(rows[1]!.rowNumber, undefined, 'IMPORT_TRANSFER_LINES', `Row ${rows[1]!.rowNumber}: a transfer is one row.`));
+  }
 
   const lines: CanonicalTxnLine[] = [];
   for (const r of rows) {
@@ -208,6 +251,10 @@ function documentOf(rows: RawRow[], errors: ImportValidationError[]): CanonicalT
         continue;
       }
       if (amount.isZero()) continue; // a zero journal line posts nothing
+    } else if (cash) {
+      const a = cashLineAmount(r, docType, errors);
+      if (!a) continue;
+      amount = a;
     } else {
       if (c.line_amount === undefined && (c.line_debit !== undefined || c.line_credit !== undefined)) {
         errors.push(err(r.rowNumber, 'line_amount', 'IMPORT_AMOUNT_INVALID', `Row ${r.rowNumber}: ${docType} lines take line_amount, not line_debit / line_credit.`));
@@ -258,10 +305,71 @@ function documentOf(rows: RawRow[], errors: ImportValidationError[]): CanonicalT
     date: date!,
     ...(head.number ? { number: head.number } : {}),
     ...(head.name ? { name: head.name } : {}),
-    ...(docType !== 'journal_entry' && dueDate ? { dueDate } : {}),
+    ...((docType === 'invoice' || docType === 'bill') && dueDate ? { dueDate } : {}),
     ...(head.memo ? { memo: head.memo } : {}),
+    // U-351: only on the cash kinds, so the other kinds' documents (and their re-import hash) are as before.
+    ...(cash ? { bankAccount: head.bank_account! } : {}),
     lines,
   };
+}
+
+/** U-351: a cash document's header problems (bank_account, number, name, due_date). */
+function headerProblems(
+  docType: TxnDocType, head: Partial<Record<HeaderField, string>>, rowOf: (f: HeaderField) => number, errors: ImportValidationError[],
+): void {
+  const kind = docType === 'check' ? 'check' : docType === 'deposit' ? 'deposit' : 'transfer';
+  if (!head.bank_account) {
+    errors.push(err(rowOf('type'), 'bank_account', 'IMPORT_MISSING_FIELD', `Row ${rowOf('type')}: a ${kind} needs its bank_account.`));
+  }
+  const notAllowed = (f: HeaderField, what: string) => {
+    if (head[f]) errors.push(err(rowOf(f), f, 'IMPORT_FIELD_NOT_ALLOWED', `Row ${rowOf(f)}: a ${kind} takes no ${what}.`));
+  };
+  notAllowed('due_date', 'due_date');
+  if (docType === 'check' && head.number) {
+    if (checkNumberOf(head.number) === null) {
+      errors.push(err(rowOf('number'), 'number', 'IMPORT_CHECK_NUMBER_INVALID', `Row ${rowOf('number')}: a check number is digits only (1 to 999999999).`));
+    } else if (!head.name) {
+      errors.push(err(rowOf('number'), 'name', 'IMPORT_MISSING_FIELD', `Row ${rowOf('number')}: a numbered check needs its payee (name).`));
+    }
+  }
+  if (docType !== 'check') notAllowed('number', 'number');
+  if (docType === 'transfer') notAllowed('name', 'name');
+}
+
+/** U-351: a cash line's amount (above zero, whole cents, an account, no item), or null with its problem pushed. */
+function cashLineAmount(r: RawRow, docType: TxnDocType, errors: ImportValidationError[]): InstanceType<typeof Decimal> | null {
+  const c = r.cells;
+  if (c.line_item) {
+    errors.push(err(r.rowNumber, 'line_item', 'IMPORT_FIELD_NOT_ALLOWED', `Row ${r.rowNumber}: a ${docType} line takes an account, not an item.`));
+    return null;
+  }
+  if (docType === 'transfer') {
+    for (const f of ['line_description', 'line_tag'] as const) {
+      if (c[f]) {
+        errors.push(err(r.rowNumber, f, 'IMPORT_FIELD_NOT_ALLOWED', `Row ${r.rowNumber}: a transfer takes no ${f}.`));
+        return null;
+      }
+    }
+  }
+  if (c.line_amount === undefined && (c.line_debit !== undefined || c.line_credit !== undefined)) {
+    errors.push(err(r.rowNumber, 'line_amount', 'IMPORT_AMOUNT_INVALID', `Row ${r.rowNumber}: ${docType} lines take line_amount, not line_debit / line_credit.`));
+    return null;
+  }
+  const a = parseImportAmount(r.raw.line_amount, { signed: true, blank: 'invalid' });
+  if (!isImportAmount(a)) { errors.push(importAmountError(r.rowNumber, 'line_amount', r.raw.line_amount)); return null; }
+  if (a.decimalPlaces() > 2) {
+    errors.push(err(r.rowNumber, 'line_amount', 'IMPORT_AMOUNT_CENTS', `Row ${r.rowNumber}: a ${docType} line amount has at most 2 decimal places.`));
+    return null;
+  }
+  if (!a.greaterThan(0)) {
+    errors.push(err(r.rowNumber, 'line_amount', 'IMPORT_AMOUNT_NOT_POSITIVE', `Row ${r.rowNumber}: a ${docType} line amount must be above zero (the type gives the direction).`));
+    return null;
+  }
+  if (!c.line_account) {
+    errors.push(err(r.rowNumber, 'line_account', 'IMPORT_MISSING_FIELD', `Row ${r.rowNumber}: line_account is blank${docType === 'transfer' ? ' (the account the transfer goes to)' : ''}.`));
+    return null;
+  }
+  return a;
 }
 
 /** Reads the upload (CSV UTF-8 or .xlsx; number cells exact). */
