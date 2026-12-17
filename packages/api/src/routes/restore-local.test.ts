@@ -63,12 +63,12 @@ describe('scanLocalBundles', () => {
     ]);
   });
 
-  it('excludes an INCOMPLETE multi-part series (a missing part is unrestorable)', () => {
+  it('shows an INCOMPLETE multi-part series with the parts that are missing', () => {
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'restore-incomplete-'));
     put(d, '_system', 'kis-books-backup-y.part01of03.vmx');
     put(d, '_system', 'kis-books-backup-y.part03of03.vmx'); // part 2 missing
     const found = mod.scanLocalBundles('drive', d);
-    expect(found.find((b) => b.kind === 'multipart')).toBeUndefined();
+    expect(found.find((b) => b.kind === 'multipart')).toMatchObject({ missing: [2], partCount: 3, contains: 'full' });
     fs.rmSync(d, { recursive: true, force: true });
   });
 

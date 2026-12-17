@@ -224,7 +224,7 @@ describe('custom fields in every archive kind (custom-fields-v1)', () => {
     expect(content.tables['items']!.some((r) => JSON.stringify(r['custom_values']) === JSON.stringify({ [f.serial]: 'SN-1' }))).toBe(true);
     const lineMaps = content.tables['journal_lines']!.filter((r) => r['transaction_id'] === txnId).map((r) => r['custom_values']);
     expect(lineMaps).toEqual(expect.arrayContaining([{ [f.lot]: 'L-7', [f.crew]: 'A' }, { [f.crew]: 'B' }]));
-    const validated = await backup.restoreFromBackup(tenantId, buf, PASS);
+    const validated = await backup.restoreFromBackup(tenantId, path.join(process.env['BACKUP_DIR']!, tenantId, made.fileName), PASS);
     expect(validated.validated).toBe(true);
   }, 300_000);
 });

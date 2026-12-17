@@ -78,6 +78,14 @@ export class B2Provider implements StorageProvider {
     return this.inner.upload(key, data, metadata);
   }
 
+  uploadFile(key: string, filePath: string, metadata: FileMetadata): Promise<StorageResult> {
+    return this.inner.uploadFile(key, filePath, metadata);
+  }
+
+  statObject(key: string): Promise<{ sizeBytes: number } | null> {
+    return this.inner.statObject(key);
+  }
+
   download(key: string): Promise<Buffer> {
     return this.inner.download(key);
   }

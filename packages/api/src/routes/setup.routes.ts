@@ -31,6 +31,8 @@ import {
   type ChecklistItem,
   type UndecryptableTotpUser,
 } from '../services/system-restore.service.js';
+import { containsOf, missingParts, type BackupContains } from '../services/backup-sets.js';
+import { settingsToPutBack } from '../services/server-settings-copy.js';
 import { openRestoreBundle, removeRestoreTemps, type RestoreBundle } from '../services/restore-bundle.js';
 import {
   deliverPendingFiles,
@@ -1197,6 +1199,8 @@ async function restoreOpened(bundle: RestoreBundle, recoveryKey: string | undefi
           recoveryKeyPreserved,
           crossHostRestore: !isSameHost,
           keysRotatedSinceBackup,
+          // Values of the old server's .env that this one lacks or has otherwise. Shown, never applied.
+          settingsToPutBack: settingsToPutBack((bundle.installationFiles as { settings?: unknown }).settings),
           finalization,
           credentialRecovery,
           tfaLockedUsers,
@@ -1546,6 +1550,8 @@ interface LocalBundle {
   partCount: number;
   size: number;          // total bytes
   modifiedAt: string | null;
+  contains: BackupContains;
+  missing: number[];     // parts that are not there; such a backup is listed but cannot be restored
 }
 
 /** Scan a root dir (root/<tenant|_system>/<file>) for restorable bundles.
@@ -1573,6 +1579,7 @@ export function scanLocalBundles(rootKey: string, rootDir: string): LocalBundle[
         root: rootKey, label: entry, kind: 'single',
         files: [full], partCount: 1, size: st.size,
         modifiedAt: new Date(st.mtimeMs).toISOString(),
+        contains: containsOf(full), missing: [],
       });
     }
   };
@@ -1608,8 +1615,8 @@ export function scanLocalBundles(rootKey: string, rootDir: string): LocalBundle[
   const bundles: LocalBundle[] = [...singles];
   for (const s of series.values()) {
     const idxs = [...s.parts.keys()].sort((a, b) => a - b);
-    if (idxs.length !== s.declared || !idxs.every((n, i) => n === i + 1)) continue; // incomplete
     bundles.push({
+      contains: containsOf(`${s.base}.vmx`), missing: missingParts(idxs, s.declared),
       id: `${rootKey}:${path.relative(rootDir, s.base)}`,
       root: rootKey, label: `${path.basename(s.base)} (${s.declared} parts)`, kind: 'multipart',
       files: idxs.map((n) => s.parts.get(n)!.path),
@@ -1648,7 +1655,7 @@ setupRouter.get('/restore/local/list', (_req, res) => {
   res.json({
     roots: Object.entries(RESTORE_LOCAL_ROOTS).map(([key, dir]) => ({ key, dir, present: fs.existsSync(dir) })),
     // Never leak absolute paths; the client restores by opaque `id`.
-    bundles: bundles.map((b) => ({ id: b.id, root: b.root, label: b.label, kind: b.kind, partCount: b.partCount, size: b.size, modifiedAt: b.modifiedAt })),
+    bundles: bundles.map((b) => ({ id: b.id, root: b.root, label: b.label, kind: b.kind, partCount: b.partCount, size: b.size, modifiedAt: b.modifiedAt, contains: b.contains, missing: b.missing })),
   });
 });
 
@@ -1662,6 +1669,10 @@ setupRouter.post('/restore/local/execute', async (req, res) => {
   const bundle = all.find((b) => b.id === id);
   if (!bundle) {
     res.status(404).json({ error: { message: 'No local backup with that id (it may have moved or the drive is unmounted)' } });
+    return;
+  }
+  if (bundle.missing.length > 0) {
+    res.status(400).json({ error: { message: `This backup is not complete: part ${bundle.missing.join(', ')} of ${bundle.partCount} is missing. Choose another one.` } });
     return;
   }
   try { assertPathsWithinRoots(bundle.files); }
@@ -1777,7 +1788,7 @@ setupRouter.post('/restore/remote/list', async (req, res) => {
     // whose parts span a page boundary in a large bucket isn't truncated.
     const objects = await provider.listObjects(creds.prefix ?? '', 100_000);
     const series = new Map<string, { keys: Map<number, { key: string; size: number }>; declared: number; modified: string | null }>();
-    const bundles: Array<{ id: string; label: string; keys: string[]; partCount: number; size: number; modifiedAt: string | null }> = [];
+    const bundles: Array<{ id: string; label: string; keys: string[]; partCount: number; size: number; modifiedAt: string | null; contains: BackupContains; missing: number[] }> = [];
     for (const o of objects) {
       const name = o.key.split('/').pop() ?? o.key;
       const mp = name.match(MULTIPART_RE);
@@ -1789,16 +1800,16 @@ setupRouter.post('/restore/remote/list', async (req, res) => {
         if (o.lastModified && (!s.modified || o.lastModified > s.modified)) s.modified = o.lastModified;
         series.set(base, s);
       } else if (name.endsWith('.vmx') || name.endsWith('.vmb')) {
-        bundles.push({ id: o.key, label: name, keys: [o.key], partCount: 1, size: o.size, modifiedAt: o.lastModified });
+        bundles.push({ id: o.key, label: name, keys: [o.key], partCount: 1, size: o.size, modifiedAt: o.lastModified, contains: containsOf(o.key), missing: [] });
       }
     }
     for (const [base, s] of series) {
       const idxs = [...s.keys.keys()].sort((a, b) => a - b);
-      if (idxs.length !== s.declared || !idxs.every((n, i) => n === i + 1)) continue;
+      const missing = missingParts(idxs, s.declared);
       bundles.push({
         id: base, label: `${base.split('/').pop()} (${s.declared} parts)`,
         keys: idxs.map((n) => s.keys.get(n)!.key), partCount: s.declared,
-        size: idxs.reduce((sum, n) => sum + s.keys.get(n)!.size, 0), modifiedAt: s.modified,
+        size: idxs.reduce((sum, n) => sum + s.keys.get(n)!.size, 0), modifiedAt: s.modified, contains: containsOf(`${base}.vmx`), missing,
       });
     }
     bundles.sort((a, b) => (b.modifiedAt ?? '').localeCompare(a.modifiedAt ?? ''));

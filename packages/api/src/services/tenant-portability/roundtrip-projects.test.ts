@@ -169,7 +169,7 @@ describe('projects in every archive kind (projects-v1)', () => {
     const content = JSON.parse(decryptWithPassphrase(buf, PASS).toString('utf8')) as { tables: Record<string, Array<Record<string, unknown>>> };
     expect((content.tables['projects'] ?? []).map((r) => r['id'])).toEqual([projectId]);
     expect((content.tables['journal_lines'] ?? []).filter((r) => r['project_id'] === projectId)).toHaveLength(2);
-    const validated = await backup.restoreFromBackup(tenantId, buf, PASS);
+    const validated = await backup.restoreFromBackup(tenantId, path.join(process.env['BACKUP_DIR']!, tenantId, made.fileName), PASS);
     expect(validated.validated).toBe(true);
   }, 300_000);
 });

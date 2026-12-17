@@ -118,7 +118,7 @@ async function targetOf(id: string): Promise<Target | null> {
 /** Copy into place under a temporary name, so a half-written file never has the real name. */
 async function placeLocally(from: string, to: string): Promise<void> {
   await fs.promises.mkdir(path.dirname(to), { recursive: true });
-  const tmp = `${to}.restore-tmp`;
+  const tmp = `${to}.${crypto.randomBytes(4).toString('hex')}.restore-tmp`;
   await fs.promises.copyFile(from, tmp);
   const h = await fs.promises.open(tmp, 'r+');
   try { await h.sync(); } finally { await h.close(); }

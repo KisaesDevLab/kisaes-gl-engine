@@ -34,4 +34,8 @@ export interface StorageProvider {
   getTemporaryUrl(key: string, expiresInSeconds: number): Promise<string | null>;
   checkHealth(): Promise<HealthResult>;
   getUsage(): Promise<{ usedBytes: number; totalBytes: number | null }>;
+  /** Upload a file from disk without holding it in memory. Providers without it take a Buffer. */
+  uploadFile?(key: string, filePath: string, metadata: FileMetadata): Promise<StorageResult>;
+  /** The stored size, or null when there is no such object. Throws when the store cannot be asked. */
+  statObject?(key: string): Promise<{ sizeBytes: number } | null>;
 }
