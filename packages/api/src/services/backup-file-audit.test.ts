@@ -6,13 +6,21 @@
 // passed the file name there, so both answered 500 (the delete after it had
 // removed the file).
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { auditLog, companies, tenants } from '../db/schema/index.js';
 import { createBackup, deleteBackup, openBackupDownload } from './backup.service.js';
+
+// Read when backup.service loads, and /data does not exist on a build server.
+const backupDir = vi.hoisted(() => {
+  const dir = `${process.env['RUNNER_TEMP'] ?? process.env['TEMP'] ?? '/tmp'}/backup-audit-${process.pid}`;
+  process.env['BACKUP_DIR'] = dir;
+  return dir;
+});
+afterAll(() => fs.rmSync(backupDir, { recursive: true, force: true }));
 
 const tenantId = crypto.randomUUID();
 
