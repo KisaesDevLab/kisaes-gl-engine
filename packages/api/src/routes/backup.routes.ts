@@ -183,11 +183,19 @@ backupRouter.get('/history', async (req, res) => {
 
 // Download a backup
 backupRouter.get('/download/:fileName', async (req, res) => {
-  const data = await backupService.downloadBackup(req.tenantId, req.params['fileName']!, req.userId);
   const fileName = req.params['fileName']!;
+  const { filePath, size } = await backupService.openBackupDownload(req.tenantId, fileName, req.userId);
   res.setHeader('Content-Type', 'application/octet-stream');
   res.setHeader('Content-Disposition', encodeContentDisposition(fileName));
-  res.send(data);
+  res.setHeader('Content-Length', String(size));
+  const stream = fs.createReadStream(filePath);
+  stream.on('error', (err) => {
+    console.error('[Backup] download stream failed:', err.message);
+    if (!res.headersSent) res.status(500).json({ error: { message: 'Backup stream failed' } });
+    else res.destroy();
+  });
+  res.on('close', () => stream.destroy());
+  stream.pipe(res);
 });
 
 // Delete a backup

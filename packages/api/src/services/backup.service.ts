@@ -6,22 +6,19 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { sql } from 'drizzle-orm';
-import { db } from '../db/index.js';
+import { db, type Tx } from '../db/index.js';
 import { AppError } from '../utils/errors.js';
 import { log } from '../utils/logger.js';
 import { auditLog } from '../middleware/audit.js';
-import {
-  encryptWithPassphrase,
-  smartDecrypt,
-  generateChecksum,
-} from './portable-encryption.service.js';
+import { openPassphraseFile, smartDecrypt } from './portable-encryption.service.js';
 import { getSetting, setSetting } from './admin.service.js';
 import { decrypt as decryptField } from '../utils/encryption.js';
 import type { StorageProvider } from './storage/storage-provider.interface.js';
 import { tenantStorageKey } from './storage/storage-keys.js';
 import { getProviderForTenant } from './storage/storage-provider.factory.js';
 import { writeTenantPackage, writeTenantPackageMulti, MAX_PACKAGE_ENTRY_BYTES, type PackageAttachment } from './vmx-package.js';
-import { encodeSystemDump } from './system-dump-codec.js';
+import { SystemDumpWriter } from './system-dump-codec.js';
+import { EncryptedSpool, TextBlocks, backupTempPath, cursorRows, removeStaleBackupTemps, type ByteSink } from './backup-stream.js';
 import { getSystemBackupTablePlan } from './backup-table-plan.js';
 import { FILE_EXPORT_REGISTRY, encodeFileEntryId } from './backup-file-registry.js';
 import {
@@ -41,6 +38,9 @@ const APP_VERSION = '0.3.0';
 // are skipped and recorded in the package manifest + audit log (never silently).
 const MAX_SYSTEM_BACKUP_ATTACHMENT_BYTES =
   Number(process.env['BACKUP_MAX_ATTACHMENT_BYTES']) || 10 * 1024 * 1024 * 1024; // 10 GB
+
+/** The longest JSON text a restore can parse (V8's string limit). */
+const MAX_JSON_DUMP_BYTES = 0x1fffffe8;
 
 // Whitelist for backup filenames. Prevents path traversal via `../`,
 // absolute paths, or shell metacharacters landing in `path.join`. Any
@@ -174,11 +174,27 @@ function resolveBackupPath(tenantId: string, fileName: string): string {
 }
 
 /**
- * Enumerate every table in the public schema that has a `tenant_id` column,
- * minus the explicit ephemeral exclusions (see backup-table-plan.ts).
+ * Run `fn` in a read-only transaction that sees the database as of one moment,
+ * so every table of a backup agrees with the others even while people post.
  */
-async function getTenantScopedTables(): Promise<string[]> {
-  return (await getSystemBackupTablePlan(db)).tenantScoped;
+function inSnapshot<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
+  return db.transaction(fn, { isolationLevel: 'repeatable read', accessMode: 'read only' });
+}
+
+/** Write a passphrase-encrypted file; `filePath` only appears once it is complete. Returns its size. */
+async function writeEncryptedFile(filePath: string, passphrase: string, write: (sink: ByteSink) => Promise<void>): Promise<number> {
+  const tempPath = backupTempPath(path.dirname(filePath), path.basename(filePath));
+  const out = await openPassphraseFile(tempPath, passphrase);
+  try {
+    await write(out.write);
+    const size = await out.finish();
+    await fs.promises.rename(tempPath, filePath);
+    return size;
+  } catch (err) {
+    await out.abort();
+    await fs.promises.rm(tempPath, { force: true }).catch(() => undefined);
+    throw err;
+  }
 }
 
 // ─── Bundle file source ──────────────────────────────────────────
@@ -187,6 +203,39 @@ interface BundleFileCounters {
   skipped: Array<{ id: string; table: string; reason: string }>;
   bundledBytes: number;
   bundledCount: number;
+}
+
+/** The columns of a dumped row that locate its files. */
+interface FileRef { row: Record<string, unknown>; tenantId: string | null }
+
+/**
+ * Remembers, as rows are dumped, only what is needed to find their files
+ * afterwards (the rows themselves are not kept).
+ */
+class BundleFileRefs {
+  private readonly byTable = new Map<string, FileRef[]>();
+  // Parent hop for tables without tenant_id (portal_question_attachments).
+  private readonly questionTenant = new Map<string, string>();
+
+  /** `tenantId` is null for a row dumped outside any tenant's section. */
+  add(table: string, row: Record<string, unknown>, tenantId: string | null): void {
+    if (table === 'portal_questions' && tenantId) this.questionTenant.set(row['id'] as string, tenantId);
+    const entry = FILE_EXPORT_REGISTRY.find((e) => e.table === table);
+    if (!entry || (entry.tenantColumn && !tenantId)) return;
+    const kept: Record<string, unknown> = { id: row['id'] };
+    for (const c of entry.columns) kept[c] = row[c];
+    if (entry.tenantVia) kept[entry.tenantVia.fkColumn] = row[entry.tenantVia.fkColumn];
+    const list = this.byTable.get(table);
+    if (list) list.push({ row: kept, tenantId });
+    else this.byTable.set(table, [{ row: kept, tenantId }]);
+  }
+
+  of(entry: (typeof FILE_EXPORT_REGISTRY)[number]): FileRef[] {
+    const refs = this.byTable.get(entry.table) ?? [];
+    const via = entry.tenantVia;
+    if (!via) return refs;
+    return refs.map(({ row }) => ({ row, tenantId: this.questionTenant.get(row[via.fkColumn] as string) ?? null }));
+  }
 }
 
 /**
@@ -198,9 +247,7 @@ interface BundleFileCounters {
  * other categories use `f:`-prefixed ids (see backup-file-registry.ts).
  */
 async function* bundleFileSource(opts: {
-  tenantIds: string[];
-  tenantData: Record<string, Record<string, unknown[]>>;
-  globalTables: Record<string, unknown[]>;
+  refs: BundleFileRefs;
   counters: BundleFileCounters;
   /**
    * Per-file ceiling, set ONLY for the single-package (.vmx) path whose
@@ -211,7 +258,7 @@ async function* bundleFileSource(opts: {
    */
   perEntryMaxBytes?: number;
 }): AsyncGenerator<PackageAttachment> {
-  const { tenantIds, tenantData, globalTables, counters, perEntryMaxBytes } = opts;
+  const { refs, counters, perEntryMaxBytes } = opts;
   const uploadDir = process.env['UPLOAD_DIR'] || '/data/uploads';
   const providerByTenant = new Map<string, StorageProvider>();
   const providerFor = async (tenantId: string): Promise<StorageProvider> => {
@@ -222,14 +269,6 @@ async function* bundleFileSource(opts: {
     }
     return p;
   };
-
-  // Parent hop for tables without tenant_id (portal_question_attachments).
-  const questionTenant = new Map<string, string>();
-  for (const t of tenantIds) {
-    for (const q of (tenantData[t]?.['portal_questions'] || []) as Record<string, unknown>[]) {
-      questionTenant.set(q['id'] as string, t);
-    }
-  }
 
   const readLocal = (p: string): Buffer | null => {
     const candidates = [p, path.join(uploadDir, p.replace(/^\/uploads\//, '')), path.join(uploadDir, p)];
@@ -242,21 +281,7 @@ async function* bundleFileSource(opts: {
   };
 
   for (const entry of FILE_EXPORT_REGISTRY) {
-    // Collect this category's rows with their owning tenant.
-    const rowsWithTenant: Array<{ row: Record<string, unknown>; tenantId: string | null }> = [];
-    if (entry.tenantColumn) {
-      for (const t of tenantIds) {
-        for (const row of (tenantData[t]?.[entry.table] || []) as Record<string, unknown>[]) {
-          rowsWithTenant.push({ row, tenantId: t });
-        }
-      }
-    } else if (entry.tenantVia) {
-      for (const row of (globalTables[entry.table] || []) as Record<string, unknown>[]) {
-        rowsWithTenant.push({ row, tenantId: questionTenant.get(row[entry.tenantVia.fkColumn] as string) ?? null });
-      }
-    }
-
-    for (const { row, tenantId } of rowsWithTenant) {
+    for (const { row, tenantId } of refs.of(entry)) {
       const rowId = row['id'] as string;
       if (entry.table === 'attachments') {
         // Historical dual scheme: local file_path first, provider fallback.
@@ -380,39 +405,58 @@ async function createBackupInner(
   const dir = path.join(BACKUP_DIR, tenantId);
   ensureDir(dir);
 
-  // Dump tenant-scoped data
-  const tables = await getTenantScopedTables();
-  const dumpData: Record<string, unknown[]> = {};
+  removeStaleBackupTemps(dir);
+
+  const refs = new BundleFileRefs();
+  let tableCount = 0;
   let totalRows = 0;
-  for (const tableName of tables) {
-    const result = await db.execute(
-      sql`SELECT * FROM ${sql.identifier(tableName)} WHERE tenant_id = ${tenantId}`,
-    );
-    dumpData[tableName] = result.rows;
-    totalRows += result.rows.length;
-  }
 
-  // Count transactions specifically
-  const txnCount = (dumpData['transactions'] || []).length;
-
-  const metadata = {
-    backup_type: 'tenant' as const,
-    version: '1.0.0',
-    source_version: APP_VERSION,
-    backupId,
-    tenantId,
-    created_at: new Date().toISOString(),
-    encryption_method: 'passphrase_pbkdf2_aes256gcm' as const,
-    format: 'kis-books-backup-v3-portable',
-    tableCount: tables.length,
-    rowCount: totalRows,
-    transaction_count: txnCount,
-    checksum: '', // filled below
+  // The dump's JSON text, straight from the database. The metadata comes last
+  // because the counts are only known then; its checksum is the hash of the
+  // text before it.
+  const writeDump = async (sink: ByteSink): Promise<void> => {
+    const out = new TextBlocks(async (chunk) => {
+      if (out.bytes > MAX_JSON_DUMP_BYTES) {
+        throw AppError.badRequest('This company has too much data for a company backup file. Ask an administrator to make a system backup instead.', 'BACKUP_TOO_LARGE');
+      }
+      await sink(chunk);
+    });
+    let txnCount = 0;
+    await out.write('{"tables":{');
+    await inSnapshot(async (tx) => {
+      const tables = (await getSystemBackupTablePlan(tx)).tenantScoped;
+      tableCount = tables.length;
+      for (const [i, tableName] of tables.entries()) {
+        await out.write(`${i ? ',' : ''}${JSON.stringify(tableName)}:[`);
+        let rowCount = 0;
+        for await (const batch of cursorRows(tx, sql`SELECT * FROM ${sql.identifier(tableName)} WHERE tenant_id = ${tenantId}`)) {
+          for (const { row, json } of batch) {
+            refs.add(tableName, row, tenantId);
+            await out.write(rowCount++ ? `,${json}` : json);
+          }
+        }
+        await out.write(']');
+        totalRows += rowCount;
+        if (tableName === 'transactions') txnCount = rowCount;
+      }
+    });
+    await out.write('},"metadata":');
+    await out.write(JSON.stringify({
+      backup_type: 'tenant',
+      version: '1.0.0',
+      source_version: APP_VERSION,
+      backupId,
+      tenantId,
+      created_at: new Date().toISOString(),
+      encryption_method: 'passphrase_pbkdf2_aes256gcm',
+      format: 'kis-books-backup-v3-portable',
+      tableCount,
+      rowCount: totalRows,
+      transaction_count: txnCount,
+      checksum: await out.checksum(),
+    }) + '}');
+    await out.flush();
   };
-
-  const contentObj = { metadata, tables: dumpData };
-  const contentBuffer = Buffer.from(JSON.stringify(contentObj));
-  metadata.checksum = generateChecksum(contentBuffer);
 
   // With attachments: a streamed .vmx package (rows + files). The
   // includeAttachments option used to be accepted and silently ignored —
@@ -425,8 +469,8 @@ async function createBackupInner(
     const result = await writeTenantPackage(
       filePath,
       passphrase,
-      { metadata, tables: dumpData },
-      bundleFileSource({ tenantIds: [tenantId], tenantData: { [tenantId]: dumpData }, globalTables: {}, counters, perEntryMaxBytes: MAX_PACKAGE_ENTRY_BYTES - 1024 * 1024 }),
+      writeDump,
+      bundleFileSource({ refs, counters, perEntryMaxBytes: MAX_PACKAGE_ENTRY_BYTES - 1024 * 1024 }),
       {
         backup_type: 'tenant',
         source_version: APP_VERSION,
@@ -446,8 +490,7 @@ async function createBackupInner(
     const REMOTE_UPLOAD_MAX = 500 * 1024 * 1024;
     const remoteSkipped = result.size > REMOTE_UPLOAD_MAX;
     if (!remoteSkipped) {
-      const fileBuf = fs.readFileSync(filePath);
-      uploadBackupToRemote(fileName, fileBuf, tenantId)
+      uploadBackupFileToRemote(fileName, filePath, tenantId)
         .then((r) => updateRunRemote(runId, remoteDestination(r)))
         .catch((err) => {
           console.error('[Backup] Remote upload failed (non-fatal):', err.message);
@@ -465,7 +508,7 @@ async function createBackupInner(
       backupId,
       null,
       {
-        fileName, size: result.size, tableCount: tables.length, rowCount: totalRows,
+        fileName, size: result.size, tableCount, rowCount: totalRows,
         format: 'v3-portable-vmx', filesBundled: counters.bundledCount, filesSkipped: counters.skipped.length,
         remoteUpload: remoteSkipped ? 'skipped_size_cap' : 'attempted',
       },
@@ -489,20 +532,15 @@ async function createBackupInner(
     };
   }
 
-  // Re-serialize with checksum
-  const finalContent = Buffer.from(JSON.stringify({ metadata, tables: dumpData }));
-
-  const encrypted = encryptWithPassphrase(finalContent, passphrase);
-
   const fileName = `kis-books-backup-${timestamp}.vmb`;
   assertSafeFileName(fileName);
   const filePath = path.join(dir, fileName);
-  fs.writeFileSync(filePath, encrypted);
+  const size = await writeEncryptedFile(filePath, passphrase, writeDump);
   const mirrorRes = await mirrorBackupFiles([filePath]);
 
   // Upload to remote storage (fire-and-forget); the run-log row picks up
   // the result whenever it lands (success → no change, failure → partial).
-  uploadBackupToRemote(fileName, encrypted, tenantId)
+  uploadBackupFileToRemote(fileName, filePath, tenantId)
     .then((r) => updateRunRemote(runId, remoteDestination(r)))
     .catch((err) => {
       console.error('[Backup] Remote upload failed (non-fatal):', err.message);
@@ -514,18 +552,18 @@ async function createBackupInner(
     'backup',
     backupId,
     null,
-    { fileName, size: encrypted.length, tableCount: tables.length, rowCount: totalRows, format: 'v3-portable' },
+    { fileName, size, tableCount, rowCount: totalRows, format: 'v3-portable' },
     userId,
   );
 
   await finishBackupRun(runId, {
     status: 'success',
-    sizeBytes: encrypted.length,
+    sizeBytes: size,
     artifactName: fileName,
     destinations: { local: { configured: true, ok: true }, mirror: mirrorDestination(mirrorRes) },
   });
 
-  return { backupId, fileName, size: encrypted.length };
+  return { backupId, fileName, size };
 }
 
 /**
@@ -588,83 +626,7 @@ async function createSystemBackupInner(
   const dir = path.join(BACKUP_DIR, '_system');
   ensureDir(dir);
 
-  // 1. Export all tenants
-  const tenantsResult = await db.execute(sql`SELECT * FROM tenants`);
-  const allTenants = tenantsResult.rows;
-
-  // 2. Export all users (with hashed passwords preserved)
-  const usersResult = await db.execute(sql`SELECT * FROM users`);
-  const allUsers = (usersResult.rows as Record<string, unknown>[]).map((u) => {
-    const user = { ...u };
-    return user;
-  });
-
-  // 3. Export user_tenant_access
-  const utaResult = await db.execute(sql`SELECT * FROM user_tenant_access`);
-
-  // 4. Export per-tenant data — every public table with a tenant_id column.
-  const plan = await getSystemBackupTablePlan(db);
-  const tables = plan.tenantScoped;
-  const tenantData: Record<string, Record<string, unknown[]>> = {};
-
-  for (const tenant of allTenants as { id: string }[]) {
-    const tData: Record<string, unknown[]> = {};
-    for (const tableName of tables) {
-      const result = await db.execute(
-        sql`SELECT * FROM ${sql.identifier(tableName)} WHERE tenant_id = ${tenant.id}`,
-      );
-      tData[tableName] = result.rows;
-    }
-    tenantData[tenant.id] = tData;
-  }
-
-  // 5. Export every remaining table whole: system/global tables (Plaid, SMS,
-  // AI, firm integrations, OAuth grants, budget lines, …) plus the
-  // tenant_id IS NULL rows of nullable-tenant tables (global bank rules,
-  // system payroll templates). Rows go in VERBATIM — including *_encrypted
-  // credential columns — because the bundle itself is passphrase-encrypted
-  // (PBKDF2 + AES-256-GCM) and a DR restore without provider credentials is
-  // not a restore. The old export stripped anything matching
-  // api_key/secret/password and hardcoded a 2-table list, which is exactly
-  // how Plaid/SMS/AI settings vanished from every disaster recovery.
-  const globalTables: Record<string, unknown[]> = {};
-  let globalRowCount = 0;
-  for (const tableName of plan.global) {
-    const result = await db.execute(sql`SELECT * FROM ${sql.identifier(tableName)}`);
-    globalTables[tableName] = result.rows;
-    globalRowCount += result.rows.length;
-  }
-  for (const tableName of plan.nullableTenant) {
-    const result = await db.execute(
-      sql`SELECT * FROM ${sql.identifier(tableName)} WHERE tenant_id IS NULL`,
-    );
-    if (result.rows.length > 0) {
-      globalTables[tableName] = result.rows;
-      globalRowCount += result.rows.length;
-    }
-  }
-
-  // Count totals
-  let totalTransactions = 0;
-  for (const tId of Object.keys(tenantData)) {
-    totalTransactions += (tenantData[tId]!['transactions'] || []).length;
-  }
-
-  const metadata = {
-    backup_type: 'system' as const,
-    version: '1.0.0',
-    source_version: APP_VERSION,
-    backupId,
-    created_at: new Date().toISOString(),
-    encryption_method: 'passphrase_pbkdf2_aes256gcm' as const,
-    format: 'kis-books-system-v2',
-    tenant_count: allTenants.length,
-    user_count: allUsers.length,
-    transaction_count: totalTransactions,
-    global_table_count: Object.keys(globalTables).length,
-    global_row_count: globalRowCount,
-    checksum: '',
-  };
+  removeStaleBackupTemps(dir);
 
   // Phase C: capture installation-integrity files inside the backup so a
   // restore to a NEW server can cleanly branch on host-id mismatch (see
@@ -703,14 +665,97 @@ async function createSystemBackupInner(
     if (fs.existsSync(rp)) installationFiles.envRecovery = fs.readFileSync(rp).toString('base64');
   } catch { /* non-fatal */ }
 
-  const contentObj = {
-    metadata,
-    tenants: allTenants,
-    users: allUsers,
-    user_tenant_access: utaResult.rows,
-    global_tables: globalTables,
-    tenant_data: tenantData,
-    installation_files: installationFiles,
+  const refs = new BundleFileRefs();
+  const counts = { tenants: 0, users: 0, transactions: 0 };
+  let firstTenantId = 'system';
+
+  // The whole database as NDJSON lines (system-dump-codec), straight from a
+  // cursor per table:
+  //   - tenants, users (hashed passwords preserved) and user_tenant_access;
+  //   - every table without tenant_id, whole: system/global tables (Plaid, SMS,
+  //     AI, firm integrations, OAuth grants, budget lines, …);
+  //   - every table with a tenant_id, in ONE scan: each tenant's rows go to
+  //     that tenant's section, and the tenant_id IS NULL rows of
+  //     nullable-tenant tables (global bank rules, system payroll templates)
+  //     to the global section.
+  // Rows go in VERBATIM — including *_encrypted credential columns — because
+  // the bundle itself is passphrase-encrypted (PBKDF2 + AES-256-GCM) and a DR
+  // restore without provider credentials is not a restore. The old export
+  // stripped anything matching api_key/secret/password and hardcoded a 2-table
+  // list, which is exactly how Plaid/SMS/AI settings vanished from every
+  // disaster recovery.
+  const writeDump = async (sink: ByteSink): Promise<void> => {
+    const out = new SystemDumpWriter(sink);
+    await out.start(installationFiles);
+    let globalTableCount = 0;
+    let globalRowCount = 0;
+    await inSnapshot(async (tx) => {
+      const tenantIds: string[] = [];
+      for await (const batch of cursorRows(tx, sql`SELECT * FROM tenants`)) {
+        for (const { row, json } of batch) {
+          tenantIds.push(row['id'] as string);
+          await out.identityRow('tenants', json);
+        }
+      }
+      counts.tenants = tenantIds.length;
+      if (tenantIds[0]) firstTenantId = tenantIds[0];
+      for await (const batch of cursorRows(tx, sql`SELECT * FROM users`)) {
+        counts.users += batch.length;
+        for (const { json } of batch) await out.identityRow('users', json);
+      }
+      for await (const batch of cursorRows(tx, sql`SELECT * FROM user_tenant_access`)) {
+        for (const { json } of batch) await out.identityRow('uta', json);
+      }
+
+      const plan = await getSystemBackupTablePlan(tx);
+      for (const table of plan.global) {
+        globalTableCount += 1;
+        await out.globalTable(table);
+        for await (const batch of cursorRows(tx, sql`SELECT * FROM ${sql.identifier(table)}`)) {
+          globalRowCount += batch.length;
+          for (const { row, json } of batch) {
+            refs.add(table, row, null);
+            await out.globalRow(table, json);
+          }
+        }
+      }
+      const known = new Set(tenantIds);
+      for (const table of plan.tenantScoped) {
+        for (const id of tenantIds) await out.tenantTable(id, table);
+        let nullRows = 0;
+        for await (const batch of cursorRows(tx, sql`SELECT * FROM ${sql.identifier(table)}`)) {
+          for (const { row, json } of batch) {
+            const tenantId = row['tenant_id'] as string | null;
+            if (tenantId === null) {
+              nullRows += 1;
+              await out.globalRow(table, json);
+            } else if (known.has(tenantId)) { // a row of no existing tenant is left out
+              refs.add(table, row, tenantId);
+              if (table === 'transactions') counts.transactions += 1;
+              await out.tenantRow(tenantId, table, json);
+            }
+          }
+        }
+        if (nullRows > 0) {
+          globalTableCount += 1;
+          globalRowCount += nullRows;
+        }
+      }
+    });
+    await out.finish({
+      backup_type: 'system',
+      version: '1.0.0',
+      source_version: APP_VERSION,
+      backupId,
+      created_at: new Date().toISOString(),
+      encryption_method: 'passphrase_pbkdf2_aes256gcm',
+      format: 'kis-books-system-v2',
+      tenant_count: counts.tenants,
+      user_count: counts.users,
+      transaction_count: counts.transactions,
+      global_table_count: globalTableCount,
+      global_row_count: globalRowCount,
+    });
   };
 
   // ─── Attachments-included path: a streamed, per-file-encrypted .vmx package
@@ -720,19 +765,8 @@ async function createSystemBackupInner(
   // blob into one JSON string. Files stream one at a time, capped by total
   // bytes; skips are recorded, never silent.
   if (opts?.includeAttachments) {
-    // Serialize the DB dump as NDJSON (row-per-line) so a multi-year firm's
-    // dump can exceed V8's 512 MiB single-string cap without a RangeError.
-    const dumpBuffer = encodeSystemDump({ ...contentObj, metadata });
-    metadata.checksum = generateChecksum(dumpBuffer);
     const baseName = `kis-books-backup-${timestamp}`;
-
     const counters: BundleFileCounters = { skipped: [], bundledBytes: 0, bundledCount: 0 };
-    const fileSource = bundleFileSource({
-      tenantIds: (allTenants as { id: string }[]).map((t) => t.id),
-      tenantData,
-      globalTables,
-      counters,
-    });
 
     // Multi-part write: every part is an independently-valid encrypted .vmx
     // bounded by the part budget, so (a) a disaster-recovery restore can
@@ -740,24 +774,33 @@ async function createSystemBackupInner(
     // part is small enough to ship off-site — a host loss never strands the
     // only restorable copy just because the bundle grew past a size cap.
     const partMaxBytes = opts.partMaxBytes ?? systemBackupPartMaxBytes();
-    const multi = await writeTenantPackageMulti({
-      outDir: dir,
-      baseName,
-      passphrase,
-      backupId,
-      // Payload comes from dataBuffer (NDJSON); `data` is unused for it.
-      data: null,
-      dataBuffer: dumpBuffer,
-      attachments: fileSource,
-      partMaxBytes,
-      manifestMeta: {
-        backup_type: 'system',
-        source_version: APP_VERSION,
-        created_at: new Date().toISOString(),
-        tenant_count: allTenants.length,
-        includes_attachments: true,
-      },
-    });
+    // The dump goes to an encrypted temporary file first: a part names each
+    // segment "k of n", so its size must be known before the first is written.
+    const spool = await EncryptedSpool.create(backupTempPath(dir, `${baseName}.dump`));
+    let multi: Awaited<ReturnType<typeof writeTenantPackageMulti>>;
+    try {
+      await writeDump(spool.write);
+      multi = await writeTenantPackageMulti({
+        outDir: dir,
+        baseName,
+        passphrase,
+        backupId,
+        // Payload comes from dataSpool (NDJSON); `data` is unused for it.
+        data: null,
+        dataSpool: spool,
+        attachments: bundleFileSource({ refs, counters }),
+        partMaxBytes,
+        manifestMeta: {
+          backup_type: 'system',
+          source_version: APP_VERSION,
+          created_at: new Date().toISOString(),
+          tenant_count: counts.tenants,
+          includes_attachments: true,
+        },
+      });
+    } finally {
+      await spool.dispose();
+    }
     for (const f of multi.files) assertSafeFileName(f.fileName);
     const mirrorRes = await mirrorBackupFiles(multi.files.map((f) => f.path));
 
@@ -784,9 +827,8 @@ async function createSystemBackupInner(
         partUploads.push(sizeCapRemoteDestination());
         continue;
       }
-      const fileBuf = fs.readFileSync(f.path);
       partUploads.push(
-        uploadBackupToRemote(f.fileName, fileBuf, '_system', partTiers)
+        uploadBackupFileToRemote(f.fileName, f.path, '_system', partTiers)
           .then(remoteDestination)
           .catch((err) => {
             console.error(`[Backup] Remote upload of system backup part ${f.fileName} failed (non-fatal):`, err.message);
@@ -811,12 +853,11 @@ async function createSystemBackupInner(
       });
     }).catch(() => undefined);
 
-    const firstTenantId = (allTenants[0] as { id: string } | undefined)?.id || 'system';
-    await auditLog(firstTenantId, 'create', 'system_backup', backupId, null, {
+      await auditLog(firstTenantId, 'create', 'system_backup', backupId, null, {
       fileName: multi.files[0]!.fileName, size: multi.totalSize, partCount: multi.partCount,
       files: multi.files.map((f) => f.fileName),
-      tenantCount: allTenants.length, userCount: allUsers.length,
-      transactionCount: totalTransactions,
+      tenantCount: counts.tenants, userCount: counts.users,
+      transactionCount: counts.transactions,
       attachmentsBundled: counters.bundledCount, attachmentsSkipped: counters.skipped.length, attachmentBytes: counters.bundledBytes,
     }, userId);
 
@@ -841,28 +882,22 @@ async function createSystemBackupInner(
     };
   }
 
-  // NDJSON dump (row-per-line) so a large DB-only backup never hits V8's
-  // 512 MiB single-string cap on write or on restore-read.
-  const finalContent = encodeSystemDump({ ...contentObj, metadata });
-  metadata.checksum = generateChecksum(finalContent);
-
-  const encrypted = encryptWithPassphrase(finalContent, passphrase);
-
   const fileName = `kis-books-backup-${timestamp}.vmb`;
   assertSafeFileName(fileName);
   const filePath = path.join(dir, fileName);
-  fs.writeFileSync(filePath, encrypted);
+  // NDJSON (row-per-line), so a large DB-only backup never hits V8's 512 MiB
+  // single-string cap on write or on restore-read.
+  const size = await writeEncryptedFile(filePath, passphrase, writeDump);
   const mirrorRes = await mirrorBackupFiles([filePath]);
 
   // Upload system backup to remote storage (fire-and-forget; the result is
   // recorded on the run-log row whenever it lands).
-  uploadBackupToRemote(fileName, encrypted, '_system')
+  uploadBackupFileToRemote(fileName, filePath, '_system')
     .then((r) => updateRunRemote(runId, remoteDestination(r)))
     .catch((err) => {
       console.error('[Backup] Remote upload of system backup failed (non-fatal):', err.message);
     });
 
-  const firstTenantId = (allTenants[0] as { id: string } | undefined)?.id || 'system';
   await auditLog(
     firstTenantId,
     'create',
@@ -871,17 +906,17 @@ async function createSystemBackupInner(
     null,
     {
       fileName,
-      size: encrypted.length,
-      tenantCount: allTenants.length,
-      userCount: allUsers.length,
-      transactionCount: totalTransactions,
+      size,
+      tenantCount: counts.tenants,
+      userCount: counts.users,
+      transactionCount: counts.transactions,
     },
     userId,
   );
 
   await finishBackupRun(runId, {
     status: 'success',
-    sizeBytes: encrypted.length,
+    sizeBytes: size,
     artifactName: fileName,
     destinations: { local: { configured: true, ok: true }, mirror: mirrorDestination(mirrorRes) },
   });
@@ -889,9 +924,9 @@ async function createSystemBackupInner(
   return {
     backupId,
     fileName,
-    size: encrypted.length,
+    size,
     partCount: 1,
-    files: [{ fileName, size: encrypted.length, partIndex: 1 }],
+    files: [{ fileName, size, partIndex: 1 }],
   };
 }
 
@@ -940,6 +975,15 @@ export async function downloadBackup(tenantId: string, fileName: string, userId?
   const buffer = fs.readFileSync(filePath);
   await auditLog(tenantId, 'update', 'backup_downloaded', fileName, null, { fileName, size: buffer.length }, userId);
   return buffer;
+}
+
+/** downloadBackup for streaming: the file's path and size instead of its bytes. */
+export async function openBackupDownload(tenantId: string, fileName: string, userId?: string): Promise<{ filePath: string; size: number }> {
+  const filePath = resolveBackupPath(tenantId, fileName);
+  if (!fs.existsSync(filePath)) throw AppError.notFound('Backup file not found');
+  const { size } = await fs.promises.stat(filePath);
+  await auditLog(tenantId, 'update', 'backup_downloaded', fileName, null, { fileName, size }, userId);
+  return { filePath, size };
 }
 
 export async function deleteBackup(tenantId: string, fileName: string, userId?: string) {
@@ -1242,6 +1286,22 @@ export async function uploadBackupToRemote(
     console.error(`[Backup] Remote upload failed: ${msg}`);
     return { success: false, error: msg };
   }
+}
+
+// Off-site uploads of finished backup files run one at a time: the providers
+// take a whole file in memory, and a nightly run starts one per company and
+// one per part, which together could outgrow the process.
+let uploadChain: Promise<unknown> = Promise.resolve();
+function uploadBackupFileToRemote(
+  fileName: string, filePath: string, tenantId: string, sharedTiers?: string[],
+): Promise<{ success: boolean; error?: string }> {
+  const run = uploadChain.then(async () => {
+    // Don't read the file when there is nowhere to send it.
+    if (!(await getSystemRemoteProvider())) return { success: false, error: 'No remote provider configured' };
+    return uploadBackupToRemote(fileName, await fs.promises.readFile(filePath), tenantId, sharedTiers);
+  });
+  uploadChain = run.catch(() => undefined);
+  return run;
 }
 
 export async function listRemoteBackups(): Promise<BackupManifestEntry[]> {
