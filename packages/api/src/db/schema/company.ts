@@ -74,6 +74,10 @@ export const companies = pgTable('companies', {
   // or before it are fixed (409 INVENTORY_FROZEN_BEFORE). Set by the commit
   // of a QuickBooks Desktop SDK package to its last date; NULL = none.
   inventoryFrozenThrough: date('inventory_frozen_through'),
+  // Simple Mode (U-343, simple-mode-v1; migration 0309): money in / money out
+  // only for the company's business users. Turning it on sets cash basis;
+  // whom it restricts is the host's policy (U-344).
+  simpleMode: boolean('simple_mode').notNull().default(false),
   // Prefix and next number per document type other than invoices (U-111,
   // migration 0240): {cash_sale|credit_memo|statement: {prefix, next}}.
   documentNumbers: jsonb('document_numbers').$type<Record<string, { prefix?: string; next?: number }>>().notNull().default({}),

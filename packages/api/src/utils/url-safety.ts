@@ -281,3 +281,8 @@ export async function assertHostSafe(host: string, label = 'host', opts: HostSaf
   if (opts.failClosed && answers.length === 0) throw new Error(`${label} could not be resolved`);
   for (const a of answers) check(a.address);
 }
+
+/** A storage endpoint as people copy it: the scheme is often left out. */
+export function withHttps(endpoint: string): string {
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(endpoint) ? endpoint : `https://${endpoint}`;
+}

@@ -190,7 +190,9 @@ describe('/health under load', () => {
     await e.call('host', '/health');
     const held: pg.PoolClient[] = [];
     try {
-      for (let i = 0; i < 20; i++) held.push(await pool.connect());
+      // Every connection of the pool, whatever DB_POOL_MAX is (U-345b: a fixed
+      // 20 waited forever on a smaller pool, or hit DB_CONNECT_TIMEOUT_MS).
+      for (let i = 0; i < (pool.options.max ?? 20); i++) held.push(await pool.connect());
       const at = performance.now();
       const h = await e.call('host', '/health');
       const ms = performance.now() - at;

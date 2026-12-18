@@ -9,7 +9,7 @@
 // the Transaction Report's account filter, the Tax Estimate taxpayer) are stripped on save.
 
 import { and, asc, eq, isNull } from 'drizzle-orm';
-import { reportPackItemOptionsSchema, TAX_ESTIMATOR_REPORT_IDS, type PeriodPreset, type ReportPackItemOptions } from '@kis-books/shared';
+import { MEMORIZED_REPORT_ID, reportPackItemOptionsSchema, TAX_ESTIMATOR_REPORT_IDS, type PeriodPreset, type ReportPackItemOptions } from '@kis-books/shared';
 import { db } from '../db/index.js';
 import { reportPackTemplates, reportLetters } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
@@ -48,7 +48,7 @@ type TemplateRow = typeof reportPackTemplates.$inferSelect;
 
 /** Drop the options that point at one client's data (incl. the Tax Estimate taxpayer / scenario, R4-01). */
 export function portableOptions(options: ReportPackItemOptions): ReportPackItemOptions {
-  const { tagId: _tag, accountId: _account, taxpayerId: _taxpayer, scenarioId: _scenario, ...rest } = options;
+  const { tagId: _tag, accountId: _account, taxpayerId: _taxpayer, scenarioId: _scenario, definitionId: _definition, ...rest } = options;
   return rest;
 }
 
@@ -96,7 +96,10 @@ export async function saveAsTemplate(
     onError: pack.onError === 'fail' ? 'fail' : 'skip',
     letterId: pack.letterId,
   };
+  // A memorized report is one company's saved report: an install-wide
+  // template leaves it out (report-packs-memorized-v1).
   const items: PackTemplateItem[] = [...pack.items]
+    .filter((it) => it.reportId !== MEMORIZED_REPORT_ID)
     .sort((a, b) => a.sortOrder - b.sortOrder)
     .map((it) => ({
       reportId: it.reportId,
@@ -183,6 +186,7 @@ export async function applyTemplate(
     letterId,
     items: ((tpl.items as PackTemplateItem[]) ?? [])
       .filter((i) => opts.allowTaxEstimate !== false || !TAX_ESTIMATOR_REPORT_IDS.includes(i.reportId))
+      .filter((i) => i.reportId !== MEMORIZED_REPORT_ID)
       .map((i) => ({ reportId: i.reportId, options: portableOptions(i.options ?? {}) })),
   });
 }
