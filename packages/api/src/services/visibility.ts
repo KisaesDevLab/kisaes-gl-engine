@@ -131,6 +131,17 @@ export function visibleAccount(hidden: readonly string[], column: AnyColumn): SQ
   return notInArray(column, [...hidden]);
 }
 
+/**
+ * Condition for rows filed on a record (`attachableId`): leaves out those whose
+ * record is a transaction with a line on a hidden account. Undefined (no
+ * condition) when nothing is hidden. Attachments (P37 security review).
+ */
+export function notOnHiddenTransaction(hidden: readonly string[], recordIdColumn: AnyColumn): SQL | undefined {
+  if (hidden.length === 0) return undefined;
+  return sql`NOT EXISTS (SELECT 1 FROM journal_lines jl_hidden
+    WHERE jl_hidden.transaction_id = ${recordIdColumn} AND jl_hidden.account_id = ANY(${uuidArray(hidden)}))`;
+}
+
 /** `hiddenNotice` for a response: true when the viewer has any hidden account, else null. */
 export function hiddenNotice(hidden: readonly string[]): true | null {
   return hidden.length > 0 ? true : null;
@@ -249,6 +260,9 @@ export const CONVERTED: ReadonlyArray<{ method: string; path: string }> = [
   { method: 'GET', path: '/api/v1/reports/expense-by-category' },
   { method: 'GET', path: '/api/v1/reports/sales-by-customer' },
   { method: 'GET', path: '/api/v1/reports/sales-by-item' },
+  // project-reports-v1 (U-341): Project Profitability as the P&L; Unbilled Costs leaves costs on hidden accounts out.
+  { method: 'GET', path: '/api/v1/reports/project-profitability' },
+  { method: 'GET', path: '/api/v1/reports/unbilled-costs' },
   { method: 'GET', path: '/api/v1/reports/journal-entry-report' },
   { method: 'GET', path: '/api/v1/reports/account-report' },
   { method: 'GET', path: '/api/v1/reports/check-register' },
@@ -293,6 +307,16 @@ export const CONVERTED: ReadonlyArray<{ method: string; path: string }> = [
   { method: 'GET', path: '/api/v1/reports/customer-statements' },
   // Closing Date Exceptions: rows about a transaction touching a hidden account are left out (and out of total).
   { method: 'GET', path: '/api/v1/reports/closing-date-exceptions' },
+  // Report packs (report-packs-memorized-v1, ClientLedger U-336): the catalog and pack CRUD hold settings, not figures,
+  // and a pack naming a hidden account can't be saved (403 SENSITIVE_ACCOUNT). Runs, their status and PDFs (which draw
+  // figures outside the viewer's scope), templates and letters stay refused.
+  { method: 'GET', path: '/api/v1/reports/catalog' },
+  { method: 'GET', path: '/api/v1/reports/packs' },
+  { method: 'POST', path: '/api/v1/reports/packs' },
+  { method: 'GET', path: '/api/v1/reports/packs/:id' },
+  { method: 'PUT', path: '/api/v1/reports/packs/:id' },
+  { method: 'DELETE', path: '/api/v1/reports/packs/:id' },
+  { method: 'POST', path: '/api/v1/reports/packs/:id/duplicate' },
 ];
 
 function segments(p: string): string[] {

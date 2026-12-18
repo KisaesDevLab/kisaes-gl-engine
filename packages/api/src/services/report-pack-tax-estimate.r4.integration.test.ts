@@ -110,10 +110,15 @@ describe('R4-01 / R4-04 — the generated pack artifact', () => {
     const run = await insertRun(pack.id, ids['staff']!);
     const before = Date.now();
     await generateReportPackRun(run.id);
+    const after = Date.now();
     const [done] = await db.select().from(reportPackRuns).where(eq(reportPackRuns.id, run.id));
     expect(done!.status).toBe('succeeded');
-    // Retention: tax-bearing artifacts live at most 15 minutes (plain packs: 60).
-    expect(done!.expiresAt!.getTime() - before).toBeLessThanOrEqual(15 * 60_000 + 5_000);
+    // Retention: tax-bearing artifacts live at most 15 minutes (plain packs: 60) from when they are stored, which is
+    // somewhere inside the run. Bracketing by the run's start and end tests the TTL itself, not how long the run took
+    // (it took over 5 s on CI runners, main included, which a "start + 15 min + 5 s" bound mistook for a long TTL).
+    const ttl = 15 * 60_000;
+    expect(done!.expiresAt!.getTime()).toBeGreaterThanOrEqual(before + ttl);
+    expect(done!.expiresAt!.getTime()).toBeLessThanOrEqual(after + ttl);
     // At rest: ciphertext, not a PDF, and no taxpayer name.
     const stored = await (await getProviderForTenant(fx.T.schc)).download(done!.transientKey!);
     expect(stored.subarray(0, 5).toString('latin1')).not.toBe('%PDF-');

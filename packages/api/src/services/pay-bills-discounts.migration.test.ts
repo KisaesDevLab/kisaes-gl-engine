@@ -67,7 +67,7 @@ describe('migration 0238 Pay Bills discounts', () => {
     const entry = journal.entries.find((e) => e.tag === '0238_pay_bills_discounts');
     expect(entry?.idx).toBe(238);
     expect(entry!.when).toBeGreaterThan(journal.entries.find((e) => e.idx === 237)!.when);
-    expect(WIDENED_CHECKS['bill_payment_applications.chk_bpa_amount_positive']).toEqual({ widenedIn: 239 });
+    expect(WIDENED_CHECKS['bill_payment_applications.chk_bpa_amount_positive']).toEqual([{ widenedIn: 239 }]);
   });
 
   it('the widened constraint takes a discount-only row and refuses a row with neither', async () => {

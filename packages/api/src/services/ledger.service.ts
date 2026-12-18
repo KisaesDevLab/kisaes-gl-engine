@@ -7,10 +7,12 @@ import DecimalLib from 'decimal.js';
 const Decimal = DecimalLib.default || DecimalLib;
 import type { JournalLineInput, TxnType, TxnStatus, PaymentMethod, BulkUpdateTransactionsInput, BulkUpdateTransactionsResult } from '@kis-books/shared';
 import { AMOUNT_SUBCENT, AMOUNT_SUBCENT_MESSAGE, CURRENCY_DECIMALS, hasSubCent } from '@kis-books/shared';
+import { isCopyingStoredDocument, keepsStoredSubCent } from './stored-subcent.js';
 import { db, type DbOrTx, type Tx } from '../db/index.js';
 import { transactionWithRetry } from '../db/transaction.js';
-import { transactions, journalLines, accounts, companies, contacts, reconciliations, reconciliationLines, bankFeedItems, transactionTags, items, tags } from '../db/schema/index.js';
+import { transactions, journalLines, accounts, companies, contacts, reconciliations, reconciliationLines, bankFeedItems, transactionTags, items, tags, projects } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
+import { assertGroupStructure, parseGroupQuantity, GROUP_TXN_TYPES } from '../utils/item-groups.js';
 import { isAgentPrincipal } from './principal-context.js';
 import { auditLog } from '../middleware/audit.js';
 import { env } from '../config/env.js';
@@ -23,8 +25,11 @@ import { resolveDefaultTag } from './tags/resolve-default-tag.js';
 import { escapeLike } from '../utils/sql-like.js';
 import { assertNotDeposited, releaseDepositLinks, liveDepositsForSource } from './deposit-links.service.js';
 import { releaseBilledCosts, assertSourceLinksIntact, billedInvoicesForLines } from './billable-links.js';
+import * as customFieldsSvc from './custom-fields.service.js';
+import { applyProjects, assertBilledLineProjects, SALES_PROJECT_TYPES, type ProjectWarning } from './project-lines.js';
 import * as salesTaxRows from './sales-tax.service.js';
 import * as costing from './inventory-costing.service.js';
+import { isHistorical, historicalLockedError } from './imports/historical-lock.js';
 import { resolveLineUnits } from './unit-lines.service.js';
 import { reopenDraftsOfDeletedTransaction } from './document-draft-reopen.service.js';
 import { carryLineReferences } from './line-identity.service.js';
@@ -96,7 +101,7 @@ async function loadItemDefaultTagMap(
 // silently dropping the secondary tags. We detect that here and audit-log
 // it so multi-tag tenants have a paper trail and can reconcile with
 // ADR 0XX §5.3 multi-tag-per-line future work.
-async function syncTransactionTagsFromLines(
+export async function syncTransactionTagsFromLines(
   executor: DbOrTx,
   tenantId: string,
   companyId: string | null,
@@ -239,6 +244,25 @@ function planBillableColumns(
   inputLines: readonly LedgerLine[],
   billedLines: Array<{ id: string; accountId: string; debit: string | null; credit: string | null; contactId: string | null }>,
 ): (line: LedgerLine) => BillableCols {
+  const { carried, unmatched } = matchBilledLines(inputLines, billedLines);
+  if (unmatched) throw billedLineConflict(unmatched);
+  return (line) => {
+    const id = carried.get(line);
+    return id ? { id, isBillable: true, billedStatus: 'billed' } : billableColumns(line);
+  };
+}
+
+/**
+ * The pairing planBillableColumns uses (U-50), without refusing: each billed
+ * line in line order takes the first billable input line with the same
+ * account, customer, debit and credit. `unmatched` is the first billed line
+ * with no match. The projects keep rule (PB1 pass a) reads the same pairing,
+ * so a billed line keeps its own stored project.
+ */
+function matchBilledLines(
+  inputLines: readonly LedgerLine[],
+  billedLines: ReadonlyArray<{ id: string; accountId: string; debit: string | null; credit: string | null; contactId: string | null }>,
+): { carried: Map<LedgerLine, string>; unmatched: (typeof billedLines)[number] | null } {
   const amt = (v: string | null | undefined) => new Decimal(v || '0');
   const carried = new Map<LedgerLine, string>();
   for (const billed of billedLines) {
@@ -248,13 +272,10 @@ function planBillableColumns(
       && (l.contactId ?? null) === (billed.contactId ?? null)
       && amt(l.debit).equals(amt(billed.debit))
       && amt(l.credit).equals(amt(billed.credit)));
-    if (!match) throw billedLineConflict(billed);
+    if (!match) return { carried, unmatched: billed };
     carried.set(match, billed.id);
   }
-  return (line) => {
-    const id = carried.get(line);
-    return id ? { id, isBillable: true, billedStatus: 'billed' } : billableColumns(line);
-  };
+  return { carried, unmatched: null };
 }
 
 /**
@@ -616,6 +637,24 @@ interface PostTransactionInput {
   // Automatic reversing entry (U-61): the journal entry this one reverses.
   // Create only.
   reversesTransactionId?: string;
+  // Edit only (custom-fields-v1): the lines sent carry every custom value the
+  // transaction keeps. Without it, an edit whose lines send no customValues
+  // keeps the stored values on matching lines (same account and amount).
+  customValuesComplete?: boolean;
+  // Edit only (item-groups-v1): the lines sent are every line the document
+  // keeps. Without it, an edit whose lines carry no group on a document with
+  // group lines is 409 GROUP_LINES_MISSING (a client that doesn't know groups
+  // would strip them).
+  groupLinesComplete?: boolean;
+  // Projects (projects-v1, U-35): a sales document's one project (invoice,
+  // sales receipt, credit memo), stamped on every line; undefined on an edit
+  // keeps the stored one (dropped, audited, when the customer changes), null
+  // clears it. Other types carry projects per line (lines[].projectId).
+  projectId?: string | null;
+  // Edit only (projects-v1): the lines sent carry every project the
+  // transaction keeps. Without it, an edit whose lines send no projectId keeps
+  // the stored projects on matching lines (the keep rule, carryLineProjects).
+  projectsComplete?: boolean;
   // Posted as part of another transaction (U-132): a returned_payment -> the
   // payment it returns; a bounce's bank fee -> the bounce. Create only.
   sourceTxnId?: string;
@@ -683,6 +722,8 @@ export function assertBalanced(lines:ReadonlyArray<{ debit?: string | null; cred
  * updateTransaction and bill payments. Writers that copy stored lines
  * (void and delete reversals, reinstate, tenant import) are exempt so a
  * legacy sub-cent document can still be voided, deleted or restored.
+ * Server mode also keeps an amount that is already stored on an edit or a
+ * server-made copy (stored-subcent.ts, assertSubCentAmountsStored).
  */
 export function assertWholeCents(
   lines: ReadonlyArray<{ debit?: string | null; credit?: string | null }>,
@@ -713,6 +754,50 @@ export function assertWholeCentAmount(value: unknown, field: string): void {
   }
 }
 
+/**
+ * Server mode (stored-subcent.ts): an edit may send back a sub-cent amount
+ * that is already stored. Each submitted line with one must equal a stored
+ * line of the transaction (same account, debit and credit, exactly; one
+ * stored line covers one submitted line), and each header amount with one
+ * must equal the stored header amount. Anything else is 400 AMOUNT_SUBCENT
+ * naming the field, as in assertWholeCents.
+ */
+async function assertSubCentAmountsStored(
+  tx: Tx,
+  tenantId: string,
+  txnId: string,
+  existing: Readonly<Record<string, unknown>>,
+  input: PostTransactionInput,
+): Promise<void> {
+  const exact = (v: string | null | undefined) => new Decimal(v || '0').toString();
+  const keyOf = (accountId: string, debit?: string | null, credit?: string | null) => `${accountId}|${exact(debit)}|${exact(credit)}`;
+  const stored = await tx.select({ accountId: journalLines.accountId, debit: journalLines.debit, credit: journalLines.credit })
+    .from(journalLines)
+    .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId), eq(journalLines.isVoidReversal, false)));
+  const pool = new Map<string, number>();
+  for (const l of stored) {
+    const k = keyOf(l.accountId, l.debit, l.credit);
+    pool.set(k, (pool.get(k) ?? 0) + 1);
+  }
+  const isSubCent = (v: unknown) => {
+    try { assertWholeCentAmount(v, ''); return false; } catch { return true; }
+  };
+  input.lines.forEach((line, i) => {
+    if (!isSubCent(line.debit) && !isSubCent(line.credit)) return;
+    const k = keyOf(line.accountId, line.debit, line.credit);
+    const left = pool.get(k) ?? 0;
+    if (left > 0) { pool.set(k, left - 1); return; }
+    assertWholeCentAmount(line.debit, `lines.${i}.debit`);
+    assertWholeCentAmount(line.credit, `lines.${i}.credit`);
+  });
+  for (const [field, value] of Object.entries(headerAmounts(input))) {
+    if (!isSubCent(value)) continue;
+    const was = existing[field];
+    const same = (typeof was === 'string' || typeof was === 'number') && new Decimal(was).equals(new Decimal(String(value).trim()));
+    if (!same) assertWholeCentAmount(value, field);
+  }
+}
+
 /** The document amounts of a posting that are stored with it (transactions header). */
 function headerAmounts(input: PostTransactionInput): Record<string, string | null | undefined> {
   return {
@@ -722,6 +807,115 @@ function headerAmounts(input: PostTransactionInput): Record<string, string | nul
 }
 
 export { PostTransactionInput };
+
+/** Group item kinds and print defaults the gate read for a posting's lines (item-groups-v1). */
+type GroupItemInfo = ReadonlyMap<string, { itemType: string; printMembers: boolean | null }>;
+
+/**
+ * The group gate (item-groups-v1, U-339), run by postTransaction and
+ * updateTransaction for every new line set (re-review RS1: the legacy cash
+ * sale, duplicates and clones post here directly). Lines that name a group,
+ * discount or subtotal item are looked up (one query, only when a line names
+ * an item). A group item or a `group` on any type but invoice, sales receipt
+ * (cash_sale) or credit memo is 400 GROUP_NOT_ALLOWED (Q-P47e); a bad
+ * structure is 400 GROUP_INVALID {key, reason} (utils/item-groups.ts). A
+ * history import posts as given and skips it (Q-P47x: history is flat).
+ */
+async function assertGroupLines(
+  executor: DbOrTx, tenantId: string, txnType: string, lines: readonly JournalLineInput[],
+): Promise<GroupItemInfo> {
+  const itemIds = [...new Set(lines.map((l) => l.itemId).filter((v): v is string => !!v))];
+  const sentGroup = lines.some((l) => !!l.group || (l.groupQuantity ?? null) !== null || (l.printMembers ?? null) !== null);
+  if (itemIds.length === 0 && !sentGroup) return new Map();
+  const rows = itemIds.length === 0 ? [] : await executor.select({ id: items.id, itemType: items.itemType, printMembers: items.printMembers })
+    .from(items)
+    .where(and(eq(items.tenantId, tenantId), inArray(items.id, itemIds), inArray(items.itemType, ['group', 'discount', 'subtotal'])));
+  const info: GroupItemInfo = new Map(rows.map((r) => [r.id, { itemType: r.itemType, printMembers: r.printMembers }]));
+  const groupItem = rows.some((r) => r.itemType === 'group');
+  if (!sentGroup && !groupItem) return info;
+  if (!GROUP_TXN_TYPES.includes(txnType)) {
+    throw AppError.badRequest('Group items go on invoices, sales receipts and credit memos only.', 'GROUP_NOT_ALLOWED', { txnType });
+  }
+  assertGroupStructure(lines.map((l) => ({
+    itemType: l.itemId ? info.get(l.itemId)?.itemType ?? 'item' : null,
+    group: l.group ?? null,
+    billable: l.lineRole === 'billable_cost' || l.lineRole === 'billable_markup',
+    groupQuantity: l.group?.role === 'header' ? undefined : l.groupQuantity,
+    printMembers: l.group?.role === 'header' ? undefined : l.printMembers,
+  })));
+  for (const l of lines) if (l.group?.role === 'header') parseGroupQuantity(l.groupQuantity, l.group.key);
+  return info;
+}
+
+/**
+ * journal_lines group columns of a line (item-groups-v1), the one place they
+ * are written: unit_price_source is 'group' exactly when the line is a group
+ * header (journal_lines_group_header_ck ties the two), so no writer can store
+ * a header without its kind. A header's printMembers left out takes the
+ * group item's default (a snapshot); its quantity left out is 1.
+ */
+export function groupColumns(
+  line: Pick<JournalLineInput, 'group' | 'groupQuantity' | 'printMembers' | 'unitPriceSource' | 'itemId'>, info?: GroupItemInfo,
+) {
+  const g = line.group ?? null;
+  const source = line.unitPriceSource === 'group' ? null : line.unitPriceSource ?? null;
+  if (!g) return { groupKey: null, groupRole: null, groupQuantity: null, groupPrintMembers: null, unitPriceSource: source };
+  if (g.role === 'header') {
+    const printDefault = line.itemId ? info?.get(line.itemId)?.printMembers ?? true : true;
+    return {
+      groupKey: g.key, groupRole: 'header' as const,
+      groupQuantity: line.groupQuantity ? new Decimal(line.groupQuantity).toFixed(4) : '1.0000',
+      groupPrintMembers: line.printMembers ?? printDefault, unitPriceSource: 'group',
+    };
+  }
+  return { groupKey: g.key, groupRole: 'member' as const, groupQuantity: null, groupPrintMembers: null, unitPriceSource: source };
+}
+
+/**
+ * A document's lines as GET returns them (item-groups-v1): each line's
+ * `group` ({key, role} or null); a header adds groupQuantity, printMembers,
+ * groupAmount (the sum of its member amounts in the form's sense, 2 places;
+ * a credit memo's lines post reversed) and groupRate (groupAmount /
+ * groupQuantity when that ends within 4 places, else null). The raw group
+ * columns are not returned.
+ */
+export function withGroupView<T extends {
+  groupKey: number | null; groupRole: string | null; groupQuantity: string | null; groupPrintMembers: boolean | null;
+  debit: string | null; credit: string | null;
+}>(lines: readonly T[], txnType: string) {
+  const sign = txnType === 'credit_memo' ? -1 : 1;
+  const sums = new Map<number, InstanceType<typeof Decimal>>();
+  for (const l of lines) {
+    if (l.groupRole !== 'member' || l.groupKey === null) continue;
+    sums.set(l.groupKey, (sums.get(l.groupKey) ?? new Decimal(0)).plus(new Decimal(l.credit || '0').minus(l.debit || '0')));
+  }
+  return lines.map((l) => {
+    const { groupKey, groupRole, groupQuantity, groupPrintMembers, ...rest } = l;
+    if (groupRole === null || groupKey === null) return { ...rest, group: null };
+    const group = { key: groupKey, role: groupRole as 'header' | 'member' };
+    if (groupRole !== 'header') return { ...rest, group };
+    const amount = (sums.get(groupKey) ?? new Decimal(0)).times(sign).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    const qty = new Decimal(groupQuantity || '1');
+    const rate = amount.dividedBy(qty);
+    return {
+      ...rest, group, groupQuantity: groupQuantity ?? '1.0000', printMembers: groupPrintMembers ?? true,
+      groupAmount: (amount.isZero() ? new Decimal(0) : amount).toFixed(2),
+      groupRate: rate.decimalPlaces() <= 4 ? rate.toFixed(4) : null,
+    };
+  });
+}
+
+/**
+ * The dimension columns of a journal line written from a line input: the
+ * group columns (item-groups-v1) and the project (projects-v1, after
+ * applyProjects). Every writer that builds a line from an input spreads it;
+ * tags and custom values keep their own resolution (defaults, the keep rule).
+ */
+export function lineDimensionColumns(
+  line: Pick<JournalLineInput, 'group' | 'groupQuantity' | 'printMembers' | 'unitPriceSource' | 'itemId' | 'projectId'>, info?: GroupItemInfo,
+) {
+  return { ...groupColumns(line, info), projectId: line.projectId ?? null };
+}
 
 /** journal_lines.unit_id and base_quantity of a line (U-161): set only when the line names a unit (resolveLineUnits). */
 function unitColumns(line: { itemId?: string | null; unitId?: string | null; baseQuantity?: string | null }) {
@@ -744,8 +938,8 @@ export async function postTransaction(
   // their own and calling this unsupplied.
   outerTx?: Tx,
   // U-276 (imports-historical-v1): the history an import of a whole source
-  // file brings in posts exactly as given: no default tags, no costing (no
-  // inventory part on a line), and a zero-amount or line-less transaction (a
+  // file brings in posts exactly as given: no default tags, no costing (an
+  // inventory part on a line moves no stock), and a zero-amount or line-less transaction (a
   // void, a payment of 0.00 that applies a credit) is allowed. Only inside an
   // import batch job of the same company (403 IMPORT_HISTORICAL_OUTSIDE_BATCH).
   // Balanced, whole cents, the closed-period check and the audit row stay.
@@ -759,6 +953,10 @@ export async function postTransaction(
   opts: {
     historical?: boolean; inventoryAsGiven?: boolean;
     deferBalances?: (lines: ReadonlyArray<{ accountId: string; debit?: string; credit?: string }>) => void;
+    // A copy of a stored document (recurring, duplicate; projects-v1 RS3): it
+    // keeps its projects even when one is now inactive, with a warning
+    // (Q-P47af), and its line custom values even when a field was archived.
+    copy?: boolean;
   } = {},
 ) {
   const historical = opts.historical === true;
@@ -780,8 +978,9 @@ export async function postTransaction(
   // memory, and a fast-fail on bad input avoids unnecessary lock churn.
   // Exact decimal comparison, no tolerance (U-65).
   const { debits: totalDebits, credits: totalCredits } = assertBalanced(input.lines);
-  // Whole cents (U-303): 400 AMOUNT_SUBCENT, never rounded.
-  assertWholeCents(input.lines, headerAmounts(input));
+  // Whole cents (U-303): 400 AMOUNT_SUBCENT, never rounded. A server-made copy
+  // of a stored document keeps its amounts in server mode (stored-subcent.ts).
+  if (!isCopyingStoredDocument()) assertWholeCents(input.lines, headerAmounts(input));
   // Sensitive accounts (U-33): 403 SENSITIVE_ACCOUNT before the closed-period check.
   await assertNoHiddenLines(input.lines.map((l) => l.accountId));
 
@@ -810,13 +1009,19 @@ export async function postTransaction(
     // Units of measure (U-161): each line naming a unit gets its base quantity (400 UNIT_NOT_IN_SET /
     // UNIT_QUANTITY_TOO_SMALL); the units are share-locked so their factors can't change before commit.
     await resolveLineUnits(tx, tenantId, input.lines);
+    // Projects (projects-v1): the named projects share-locked (id order) beside the units, their customer
+    // and active flag read from the locked rows; a sales document's header project on every line.
+    const projectInfo = await applyProjects(tx, tenantId, companyId ?? null, {
+      salesDoc: SALES_PROJECT_TYPES.includes(input.txnType), contactId: input.contactId, headerProjectId: input.projectId,
+      lines: input.lines, copy: opts.copy === true, trusted: historical,
+    });
+    // Group items (item-groups-v1): 400 GROUP_NOT_ALLOWED / GROUP_INVALID before anything is written.
+    const groupInfo = historical ? undefined : await assertGroupLines(tx, tenantId, input.txnType, input.lines);
     // U-276: a historical line may carry the source's derived role (cogs, inventory_relief: hidden from the form as
-    // the costing walk's lines are); it moves no stock, so the costing guards see it without the role.
+    // the costing walk's lines are) and an inventory part; it moves no stock, so the costing guards see it without
+    // them (no lock, no movement) and only keep it off the inventory asset accounts.
     const costingLock = await costing.prepareNew(tx, tenantId, companyId ?? null, input.txnType, input.txnDate,
-      historical ? input.lines.map((l) => ({ ...l, lineRole: null })) : input.lines);
-    if (historical && costingLock) {
-      throw AppError.badRequest('Historical lines carry no inventory part.', 'IMPORT_HISTORICAL_ITEM_LINE');
-    }
+      historical ? input.lines.map((l) => ({ ...l, lineRole: null, itemId: null })) : input.lines);
     if (costingLock && opts.inventoryAsGiven === true) costingLock.asGiven = true;
     if (noAmount && !costingLock && !historical) throw AppError.badRequest('Transaction must have non-zero amounts');
     // AJEs bypass the closing-date lock by design (TB module D10 /
@@ -885,6 +1090,7 @@ export async function postTransaction(
       fromDepositId: input.fromDepositId || null,
       recurringScheduleId: input.recurringScheduleId || null,
       salesTaxId: input.salesTaxId || null,
+      projectId: projectInfo.headerProjectId,
     }).returning();
 
     if (!txn) throw AppError.internal('Failed to create transaction');
@@ -898,6 +1104,12 @@ export async function postTransaction(
       loadContactDefaultTagId(tx, tenantId, input.contactId),
       loadItemDefaultTagMap(tx, tenantId, input.lines),
     ]);
+
+    // Custom line values (custom-fields-v1): line fields of the company, checked and normalized.
+    // U-276: a history import writes what it staged.
+    const customValues = historical ? input.lines.map((l) => (l.customValues as customFieldsSvc.CustomValues | null | undefined) ?? null)
+      : await customFieldsSvc.lineValues(tx, tenantId, companyId, input.lines,
+        opts.copy === true ? input.lines.map((l) => (l.customValues as customFieldsSvc.CustomValues | null | undefined) ?? null) : []);
 
     // Insert journal lines
     const lineValues = input.lines.map((line, i) => ({
@@ -920,9 +1132,10 @@ export async function postTransaction(
       contactId: line.contactId ?? null,
       serviceDate: line.serviceDate || null,
       discountPercent: line.discountPercent ?? null,
-      unitPriceSource: line.unitPriceSource ?? null,
+      ...lineDimensionColumns(line, groupInfo),
       ...billableColumns(line),
       ...settlementColumns(line),
+      customValues: customValues[i] ?? null,
       tagId: historical ? (line.tagId ?? null) : resolveDefaultTag({
         explicitUserTagId: line.tagId,
         bankRuleTagId: line.bankRuleTagId ?? undefined,
@@ -955,7 +1168,10 @@ export async function postTransaction(
       await auditLockOverride(tx, tenantId, lockOverride, { txnId: txn.id, oldDate: null, newDate: input.txnDate });
     }
 
-    return { ...txn, lines, ...(inventoryWarnings.length > 0 ? { inventoryWarnings } : {}) };
+    return {
+      ...txn, lines, ...(inventoryWarnings.length > 0 ? { inventoryWarnings } : {}),
+      ...(projectInfo.warnings.length > 0 ? { projectWarnings: projectInfo.warnings } : {}),
+    };
   };
 
   // Reuse the outer tx if one was passed in (caller is already inside a
@@ -1242,6 +1458,10 @@ export async function voidTransactionInTx(tx: Tx, tenantId: string, txnId: strin
         // The line's name stays on its reversal, as on delete (U-81), so
         // reports by name over all lines net to zero for the void.
         contactId: line.contactId,
+        // Custom line values ride on the reversal too, so a report by a custom field nets to zero (custom-fields-v1).
+        customValues: line.customValues,
+        // The line's project too (projects-v1), so a project report nets to zero.
+        projectId: line.projectId,
         lineOrder: maxOrder + 1 + i,
         isVoidReversal: true,
       })));
@@ -1262,6 +1482,7 @@ export async function voidTransactionInTx(tx: Tx, tenantId: string, txnId: strin
     // Full before-image: the header AND the lines as they stood before the
     // void (the reversing lines are new rows, so originalLines is exact).
     await auditLog(tenantId, 'void', 'transaction', txnId, { ...txn, lines: originalLines }, {
+      status: 'void',
       reason,
       ...(releasedLinks.length > 0 ? { releasedDepositLinks: releasedLinks } : {}),
       ...(releasedCosts.length > 0 ? { releasedBillableCosts: releasedCosts } : {}),
@@ -1272,6 +1493,14 @@ export async function voidTransactionInTx(tx: Tx, tenantId: string, txnId: strin
     if (reversal) await voidTransactionInTx(tx, tenantId, reversal.id, reason, userId, { companyId: opts.companyId });
     return voidWarnings.length > 0 ? { inventoryWarnings: voidWarnings } : undefined;
   }
+}
+
+/**
+ * Journal lines for an audit image (U-347): stored rows in line order, then
+ * id, so a before- and after-image list the same lines in the same places.
+ */
+function auditLines<T extends { lineOrder: number | null; id: string }>(lines: ReadonlyArray<T>): T[] {
+  return [...lines].sort((a, b) => ((a.lineOrder ?? 0) - (b.lineOrder ?? 0)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 // assertNotStale moved to utils/record-stamps.ts (U-291); re-exported for existing callers.
@@ -1621,6 +1850,10 @@ export async function deleteTransactionInTx(
         description: `Deleted: ${line.description || ''}`.trim(),
         tagId: line.tagId,
         contactId: line.contactId,
+        // Custom line values ride on the reversal too, so a report by a custom field nets to zero (custom-fields-v1).
+        customValues: line.customValues,
+        // The line's project too (projects-v1), so a project report nets to zero.
+        projectId: line.projectId,
         lineOrder: maxOrder + 1 + i,
         isVoidReversal: true,
       })));
@@ -1746,7 +1979,15 @@ export async function updateTransaction(
   assertBalanced(input.lines);
   // Whole cents (U-303): every new line, kept lines included (a legacy
   // sub-cent document is corrected or voided, not re-saved as it was).
-  assertWholeCents(input.lines, headerAmounts(input));
+  // Server mode (stored-subcent.ts): a sub-cent amount is judged against the
+  // stored row below, under the lock; one that is already stored is kept.
+  let subCentPending = false;
+  try {
+    assertWholeCents(input.lines, headerAmounts(input));
+  } catch (err) {
+    if (!keepsStoredSubCent() || !(err instanceof AppError) || err.code !== AMOUNT_SUBCENT) throw err;
+    subCentPending = true;
+  }
 
   // Wrap in a database transaction AND lock the row. Without the lock,
   // two concurrent updates of the same transaction can interleave their
@@ -1774,6 +2015,7 @@ export async function updateTransaction(
     // Sensitive accounts (U-33): old and new lines, before the closed-period check.
     await assertTxnVisible(tx, tenantId, txnId);
     await assertNoHiddenLines(input.lines.map((l) => l.accountId));
+    if (subCentPending) await assertSubCentAmountsStored(tx, tenantId, txnId, existing, input);
 
     // An invoice keeps its client while anything points at it (U-145, U-146
     // B1). Every edit path (PUT /invoices/:id, PUT /transactions/:id) comes
@@ -1802,6 +2044,13 @@ export async function updateTransaction(
       throw AppError.badRequest('A recovered bad debt cannot be edited; void it and record it again.', 'TXN_EDIT_UNSUPPORTED', { txnType: 'bad_debt_recovery' });
     }
 
+    // A transaction a history import posted keeps its posting
+    // (imports-historical-edit-v1): the document routes write a header-only
+    // edit without coming here, so every edit that reaches the ledger is 409
+    // IMPORT_HISTORICAL_LOCKED (INVENTORY_FROZEN_BEFORE for one with parts
+    // inside the freeze date, as before). Void and delete don't come here.
+    if (isHistorical(existing)) throw await historicalLockedError(tx, tenantId, txnId);
+
     // A check or journal entry linked to a sales tax agency (U-150): its paid
     // lines carry its date and its Sales Tax Payable debit, so an edit that
     // changes either is 409 SALES_TAX_LINKED (unlink first, edit, link again).
@@ -1812,6 +2061,115 @@ export async function updateTransaction(
     // before the closing date is 409 INVENTORY_PERIOD_CLOSED, before the
     // closing-date check (owner decision 2026-11-06).
     await resolveLineUnits(tx, tenantId, input.lines); // U-161, as postTransaction
+    // Custom line values (custom-fields-v1). Values already stored may be sent
+    // back unchanged even when their field was archived since. An edit whose
+    // lines send no customValues at all, without customValuesComplete (a
+    // client that doesn't know custom fields, e.g. MyBooks Online), keeps the
+    // stored values on the lines it can match (owner decision 2026-12-12):
+    // same account, same debit and credit, each stored line used once, in
+    // stored order. The values it can't match are dropped and an audit note
+    // names the transaction and how many were dropped. With
+    // customValuesComplete the lines sent are exact.
+    const storedCustomLines = await tx.select({
+      accountId: journalLines.accountId, debit: journalLines.debit, credit: journalLines.credit, cv: journalLines.customValues,
+      groupKey: journalLines.groupKey,
+    }).from(journalLines)
+      .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId), eq(journalLines.isVoidReversal, false)))
+      .orderBy(journalLines.lineOrder, journalLines.id);
+    // Group items fail closed (item-groups-v1, review B4): the stored document
+    // has group lines and the lines sent carry none, so a client that doesn't
+    // know groups (MyBooks Online's web form, api-v2, an older MCP form, the
+    // legacy cash-sale payload) would strip them. 409 GROUP_LINES_MISSING
+    // {keys} and nothing changes, unless groupLinesComplete says the lines
+    // sent are all the document keeps. Every full edit comes through here,
+    // PUT /transactions/:id sent as another type included.
+    const storedGroupKeys = [...new Set(storedCustomLines.flatMap((l) => (l.groupKey !== null ? [l.groupKey] : [])))].sort((a, b) => a - b);
+    if (storedGroupKeys.length > 0 && input.groupLinesComplete !== true && !input.lines.some((l) => !!l.group)) {
+      throw AppError.conflict(
+        'This document has group lines this change leaves out. Reload it and send its group lines (group), or send groupLinesComplete: true.',
+        'GROUP_LINES_MISSING', { keys: storedGroupKeys },
+      );
+    }
+    // The new lines' groups (400 GROUP_NOT_ALLOWED / GROUP_INVALID), as on a new posting.
+    const groupInfo = await assertGroupLines(tx, tenantId, input.txnType ?? existing.txnType, input.lines);
+    const storedCustomValues = storedCustomLines.map((r) => r.cv);
+    const customValues = await customFieldsSvc.lineValues(tx, tenantId, companyId ?? existing.companyId, input.lines, storedCustomValues);
+    if (input.customValuesComplete !== true && !input.lines.some((l) => l.customValues !== undefined)
+      && customFieldsSvc.anyValues(storedCustomValues)) {
+      const carried = customFieldsSvc.carryLineValues(storedCustomLines, input.lines);
+      carried.values.forEach((v, i) => { customValues[i] = v; });
+      if (carried.droppedValues > 0) {
+        await auditLog(tenantId, 'update', 'custom_values', txnId, null,
+          { transactionId: txnId, droppedValues: carried.droppedValues, reason: 'lines_sent_without_custom_values' }, userId, tx);
+      }
+    }
+    const customValuesOf = (line: (typeof input.lines)[number]) => customValues[input.lines.indexOf(line)] ?? null;
+    // Projects (projects-v1). The keep rule (the owner's custom-values rule
+    // applied to projects; projects re-check PB1): an edit whose lines send no
+    // projectId at all, without projectsComplete (a client that doesn't know
+    // projects: MyBooks Online after a transfer file, api-v2, an older MCP
+    // form), is never refused for leaving them out.
+    //  - A sales document (or any edit of a document with a header project,
+    //    PUT /transactions/:id sent as another type included) keeps its header
+    //    project on every line; a header projectId left out keeps it, null
+    //    clears it. Left out while the customer changes: dropped from the
+    //    header and every line, audited (reason customer_changed); never 400.
+    //  - Other documents pair the sent lines with the stored form lines (no
+    //    void reversals, no derived costing lines): billed lines first, by the
+    //    planBillableColumns pairing, then the same account, debit, credit,
+    //    contact and item in line order (carryLineProjects). Stored projects
+    //    left unpaired are dropped with one audit row naming them.
+    // The fill runs before the project share-lock, so the lock and the
+    // customer and active checks read the filled projects. A project the
+    // transaction already had passes while inactive (Q-P47af).
+    const storedProjectLines = await tx.select({
+      id: journalLines.id, accountId: journalLines.accountId, debit: journalLines.debit, credit: journalLines.credit,
+      contactId: journalLines.contactId, itemId: journalLines.itemId, projectId: journalLines.projectId, lineRole: journalLines.lineRole,
+    }).from(journalLines)
+      .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId), eq(journalLines.isVoidReversal, false)))
+      .orderBy(journalLines.lineOrder, journalLines.id);
+    const billedBefore = await loadBilledLines(tx, tenantId, txnId);
+    const keptProjects = new Set([existing.projectId, ...storedProjectLines.map((l) => l.projectId)].filter((v): v is string => !!v));
+    const exactProjects = input.projectsComplete === true || input.lines.some((l) => l.projectId !== undefined);
+    const salesProjectDoc = SALES_PROJECT_TYPES.includes(input.txnType ?? existing.txnType) || !!existing.projectId;
+    // A document in a project keeps its customer when the edit sends no
+    // header name (PUT /transactions/:id sent as a journal entry, whose body
+    // has none): the project is kept with it (PB1 step 2). Only documents
+    // with a project, so no edit that existed before projects changes.
+    if (salesProjectDoc && existing.projectId && input.projectId === undefined && input.contactId === undefined) {
+      input.contactId = existing.contactId ?? undefined;
+    }
+    let headerProjectId = input.projectId;
+    let droppedProjects: Array<{ projectId: string; accountId: string; debit: string | null; credit: string | null }> = [];
+    let dropReason = 'lines_sent_without_projects';
+    if (salesProjectDoc) {
+      if (headerProjectId === undefined) {
+        const customerChanged = (input.contactId || null) !== (existing.contactId || null);
+        if (existing.projectId && customerChanged && !exactProjects) {
+          headerProjectId = null;
+          dropReason = 'customer_changed';
+          droppedProjects = storedProjectLines.flatMap((l) => (l.projectId && !costing.isDerivedRole(l.lineRole)
+            ? [{ projectId: l.projectId, accountId: l.accountId, debit: l.debit, credit: l.credit }] : []));
+          if (droppedProjects.length === 0) droppedProjects = [{ projectId: existing.projectId, accountId: '', debit: null, credit: null }];
+        } else {
+          headerProjectId = existing.projectId ?? null;
+        }
+      }
+    } else if (!exactProjects && keptProjects.size > 0) {
+      const { carried } = matchBilledLines(input.lines, billedBefore);
+      const billedCarry = new Map<number, string>();
+      input.lines.forEach((l, i) => { const id = carried.get(l); if (id) billedCarry.set(i, id); });
+      const filled = customFieldsSvc.carryLineProjects(
+        storedProjectLines.filter((l) => !costing.isDerivedRole(l.lineRole)), input.lines, billedCarry);
+      filled.projects.forEach((p, i) => { input.lines[i]!.projectId = p; });
+      droppedProjects = filled.dropped;
+    }
+    const projectInfo = await applyProjects(tx, tenantId, companyId ?? existing.companyId ?? null, {
+      salesDoc: salesProjectDoc, contactId: input.contactId, headerProjectId, lines: input.lines, kept: keptProjects,
+    });
+    if (droppedProjects.length > 0) {
+      await auditLog(tenantId, 'update', 'transaction', txnId, null, { droppedProjects, reason: dropReason }, userId, tx);
+    }
     const costingLock = await costing.prepareEdit(tx, tenantId, companyId ?? existing.companyId ?? null, txnId, input.txnType ?? existing.txnType,
       existing.txnDate, input.txnDate, input.lines);
     // Check lock date for both old and new dates (company-scoped).
@@ -1853,8 +2211,14 @@ export async function updateTransaction(
 
     // Lines already billed to a customer keep their billed state by
     // identity, or the edit is refused (409 LINE_BILLED) — U-50.
-    const billedBefore = await loadBilledLines(tx, tenantId, txnId);
     const billableFor = planBillableColumns(input.lines, billedBefore);
+    // A carried billed cost keeps its invoice's project (PB3, Q-P47al): a new
+    // project that differs is 400 PROJECT_MISMATCH, none stays allowed. Every
+    // line sent, so both the full and the reconciled partial edit are covered.
+    await assertBilledLineProjects(tx, tenantId, input.lines.flatMap((l) => {
+      const b = billableFor(l);
+      return b.id ? [{ lineId: b.id, projectId: l.projectId }] : [];
+    }));
 
     // Refuse to edit if any of this transaction's journal lines were
     // marked cleared inside a completed reconciliation. Allowing the edit
@@ -1975,7 +2339,7 @@ export async function updateTransaction(
       // 1. Kept lines: update tag/description IN PLACE (no amount/account
       //    change, so reconciliation references stay untouched).
       for (const { lineId, input: inLine } of bsPairs) {
-        await tx.update(journalLines).set({ tagId: tagFor(inLine), description: inLine.description || null, ...settlementColumns(inLine) })
+        await tx.update(journalLines).set({ tagId: tagFor(inLine), description: inLine.description || null, ...settlementColumns(inLine), customValues: customValuesOf(inLine), ...lineDimensionColumns(inLine, groupInfo) })
           .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.id, lineId)));
       }
       // 2. Replace the other lines: delete, reverse old balances, insert new,
@@ -1996,9 +2360,10 @@ export async function updateTransaction(
         lineOrder: bsPairs.length + i, contactId: line.contactId ?? null, tagId: tagFor(line),
         serviceDate: line.serviceDate || null,
         discountPercent: line.discountPercent ?? null,
-        unitPriceSource: line.unitPriceSource ?? null,
+        ...lineDimensionColumns(line, groupInfo),
         ...billableFor(line),
         ...settlementColumns(line),
+        customValues: customValuesOf(line),
       }));
       const inserted = newPLValues.length > 0
         ? await tx.insert(journalLines).values(newPLValues).returning()
@@ -2012,6 +2377,7 @@ export async function updateTransaction(
       await tx.update(transactions).set({
         memo: input.memo || null,
         contactId: input.contactId || null,
+        projectId: projectInfo.headerProjectId,
         ...(input.basis ? { basis: input.basis } : {}),
         ...(input.txnNumber !== undefined ? { txnNumber: input.txnNumber } : {}),
         ...(input.isAdjusting !== undefined ? { isAdjusting: input.isAdjusting } : {}),
@@ -2028,14 +2394,17 @@ export async function updateTransaction(
       await salesTaxRows.writeTransactionTaxRows(tx, tenantId, existing,
         await tx.select().from(journalLines).where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId), eq(journalLines.isVoidReversal, false))),
         input.taxRows);
-      // Full before-image: header plus every line as it stood before the edit.
-      await auditLog(tenantId, 'update', 'transaction', txnId, { ...existing, lines: existingLines }, { reconciledPartialEdit: true }, userId, tx);
-      // Every billed cost still has its line (U-128 review B1); else 500, rolled back.
-      if (billedBefore.length > 0) await assertSourceLinksIntact(tx, tenantId, txnId);
       const refreshed = await tx.select().from(journalLines)
         .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId)));
       const [updatedTxn] = await tx.select().from(transactions)
         .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, txnId))).limit(1);
+      // Full before- and after-image (U-347): header plus every line as it
+      // stood before and after the edit, in the same stored shape, so the
+      // trail shows the new memo, account or tag, not only the old ones.
+      await auditLog(tenantId, 'update', 'transaction', txnId, { ...existing, lines: auditLines(existingLines) },
+        { ...updatedTxn, lines: auditLines(refreshed), reconciledPartialEdit: true }, userId, tx);
+      // Every billed cost still has its line (U-128 review B1); else 500, rolled back.
+      if (billedBefore.length > 0) await assertSourceLinksIntact(tx, tenantId, txnId);
       return { ...updatedTxn, lines: refreshed };
     }
 
@@ -2073,6 +2442,7 @@ export async function updateTransaction(
       // Adjusting flag (U-60): only a caller that sends it changes it.
       ...(input.isAdjusting !== undefined ? { isAdjusting: input.isAdjusting } : {}),
       contactId: input.contactId || null,
+      projectId: projectInfo.headerProjectId,
       memo: input.memo || null,
       subtotal: input.subtotal || null,
       taxAmount: input.taxAmount || '0',
@@ -2108,9 +2478,10 @@ export async function updateTransaction(
       contactId: line.contactId ?? null,
       serviceDate: line.serviceDate || null,
       discountPercent: line.discountPercent ?? null,
-      unitPriceSource: line.unitPriceSource ?? null,
+      ...lineDimensionColumns(line, groupInfo),
       ...billableFor(line),
       ...settlementColumns(line),
+      customValues: customValues[i] ?? null,
       tagId: resolveDefaultTag({
         explicitUserTagId: line.tagId,
         bankRuleTagId: line.bankRuleTagId ?? undefined,
@@ -2142,15 +2513,22 @@ export async function updateTransaction(
       ? await costing.apply(tx, tenantId, txnId, { lock: costingLock, userId })
       : [];
 
-    // Full before-image: header plus the lines this edit deleted, so the
-    // audit trail can show (and restore) what the transaction was.
-    await auditLog(tenantId, 'update', 'transaction', txnId, { ...existing, lines: originalLines }, input, userId, tx);
-    // Every billed cost still has its line (U-128 review B1); else 500, rolled back.
-    if (billedBefore.length > 0) await assertSourceLinksIntact(tx, tenantId, txnId);
-
     const [updated] = await tx.select().from(transactions)
       .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, txnId)))
       .limit(1);
+    // Full before-image: header plus the lines this edit deleted, so the
+    // audit trail can show (and restore) what the transaction was. The
+    // after-image (U-347) is the request as before (its keys kept for
+    // existing readers) overlaid with the stored header and every stored
+    // line after the edit, derived costing lines included, in the
+    // before-image's shape, so old and new compare field by field.
+    const linesAfter = await tx.select().from(journalLines)
+      .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId)));
+    await auditLog(tenantId, 'update', 'transaction', txnId, { ...existing, lines: auditLines(originalLines) },
+      { ...input, ...updated, lines: auditLines(linesAfter) }, userId, tx);
+    // Every billed cost still has its line (U-128 review B1); else 500, rolled back.
+    if (billedBefore.length > 0) await assertSourceLinksIntact(tx, tenantId, txnId);
+
     return { ...updated, lines, ...(inventoryWarnings.length > 0 ? { inventoryWarnings } : {}) };
   });
 }
@@ -2427,6 +2805,14 @@ export async function getTransaction(tenantId: string, txnId: string, companyId?
     // U-161: the line's unit (null = base) and its quantity in base units.
     unitId: journalLines.unitId,
     baseQuantity: journalLines.baseQuantity,
+    // custom-fields-v1: the line's custom values (null = none).
+    customValues: journalLines.customValues,
+    projectId: journalLines.projectId,
+    // item-groups-v1: shaped by withGroupView below.
+    groupKey: journalLines.groupKey,
+    groupRole: journalLines.groupRole,
+    groupQuantity: journalLines.groupQuantity,
+    groupPrintMembers: journalLines.groupPrintMembers,
   }).from(journalLines)
     .leftJoin(accounts, eq(journalLines.accountId, accounts.id))
     // Exclude the persisted void-reversal rows (rule 23) so the detail
@@ -2442,7 +2828,8 @@ export async function getTransaction(tenantId: string, txnId: string, companyId?
   // saves the document back sends only what it entered. They come back as
   // inventoryLines [{role, accountId, amount (debit positive), movementId}].
   const { lines: enteredLines, inventoryLines } = costing.splitDerived(allLines);
-  const rawLines = enteredLines;
+  // Group items (item-groups-v1): each line's group; headers with groupAmount and groupRate.
+  const rawLines = withGroupView(enteredLines, txn.txnType);
 
   // Billed cost lines (U-128): the invoice each is on (same company as the
   // source: a claim requires it).
@@ -2733,9 +3120,13 @@ export async function listTransactions(tenantId: string, filters: {
       )`,
     }).from(transactions)
       .leftJoin(contacts, eq(transactions.contactId, contacts.id))
+      // Compare as uuid (a guarded cast: source_id is free text for other
+      // sources) so the join can use bank_feed_items' primary key; the old
+      // `source_id = id::text` could not, and joined every tenant's items.
       .leftJoin(bankFeedItems, and(
         eq(transactions.source, 'bank_feed'),
-        sql`${transactions.sourceId} = ${bankFeedItems.id}::text`,
+        eq(bankFeedItems.tenantId, transactions.tenantId),
+        sql`${bankFeedItems.id} = (CASE WHEN ${transactions.sourceId} ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ${transactions.sourceId}::uuid END)`,
       ))
       .where(where)
       .orderBy(orderBy)
@@ -2954,6 +3345,23 @@ export async function bulkUpdateTransactions(
       // M5): a bulk payee change would move a bill to another vendor under
       // its payments, a category or source move would rewrite its lines.
       if (AP_DOCUMENT_TYPES.includes(txn.txnType)) { skipped.push({ id: txnId, reason: 'ap_document' }); continue; }
+      // A history import's transaction keeps its posting
+      // (imports-historical-edit-v1): a category, source-account or payee
+      // change is skipped. A tag-only rewrite goes through (tags are
+      // reporting only; they post nothing).
+      if (isHistorical(txn) && (setCategoryAccountId !== undefined || moveToAccountId !== undefined || setPayeeContactId !== undefined)) {
+        skipped.push({ id: txnId, reason: 'import_historical' }); continue;
+      }
+      // A sale in a project keeps its project's customer (projects-v1, PB2,
+      // Q-P47ak): a payee change to anyone else is skipped and nothing on it
+      // changes (clearing the project would move its income to "No project"
+      // from what looks like a rename). The project is read under the row
+      // lock, after the transaction (posting-lock order).
+      if (setPayeeContactId !== undefined && txn.projectId) {
+        const [p] = await tx.select({ customerId: projects.customerId }).from(projects)
+          .where(and(eq(projects.tenantId, tenantId), eq(projects.id, txn.projectId))).for('share').limit(1);
+        if (!p || p.customerId !== setPayeeContactId) { skipped.push({ id: txnId, reason: 'project' }); continue; }
+      }
       // A payment linked to a sales tax agency (U-150): a category or source
       // move could take its Sales Tax Payable line away from its paid lines.
       if ((setCategoryAccountId !== undefined || moveToAccountId !== undefined) && await hasSalesTaxLink(tx, tenantId, txnId)) {

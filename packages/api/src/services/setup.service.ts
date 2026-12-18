@@ -416,6 +416,12 @@ export function generateSecrets() {
   };
 }
 
+/** The credential key of this installation: the one the server runs with, whatever a client sent. */
+export function credentialKeyForSetup(submitted?: string): string {
+  for (const key of [process.env['PLAID_ENCRYPTION_KEY'], submitted]) if (key && key.length >= 32) return key;
+  return crypto.randomBytes(32).toString('hex');
+}
+
 export interface DbConfig {
   host: string;
   port: number;

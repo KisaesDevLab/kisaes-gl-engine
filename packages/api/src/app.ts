@@ -49,6 +49,8 @@ import { inventoryRouter } from './routes/inventory.routes.js';
 import { inventoryReportsRouter } from './routes/inventory-reports.routes.js';
 import { unitSetsRouter } from './routes/unit-sets.routes.js';
 import { priceLevelsRouter } from './routes/price-levels.routes.js';
+import { customFieldsRouter } from './routes/custom-fields.routes.js';
+import { projectsRouter, projectTypesRouter } from './routes/projects.routes.js';
 import { billableCostsRouter } from './routes/billable-costs.routes.js';
 import { paymentsRouter } from './routes/payments.routes.js';
 import { customerRefundsRouter } from './routes/customer-refunds.routes.js';
@@ -77,6 +79,7 @@ import { mcpRawBodyVerify } from './services/mcp-step-ledger.js';
 import { tenantSettingsRouter } from './routes/tenant-settings.routes.js';
 import { tailscaleRouter } from './routes/tailscale.routes.js';
 import { authenticate, requireSuperAdmin } from './middleware/auth.js';
+import { coaTemplatesRouter } from './routes/coa-templates.routes.js';
 import { apiV2Router } from './routes/api-v2.routes.js';
 import { tfaRouter } from './routes/tfa.routes.js';
 import { passkeyRouter } from './routes/passkey.routes.js';
@@ -135,6 +138,10 @@ import swaggerUi from 'swagger-ui-express';
 import { swaggerSpec } from './swagger.js';
 
 export const app = express();
+// No ETags: every /api/v1 response is `Cache-Control: no-store`, so no
+// client ever sends If-None-Match, and hashing each body (a large report is
+// megabytes) only cost CPU.
+app.set('etag', false);
 
 // Desktop mode (CL_MODE=desktop): the launch-token gate is the FIRST
 // middleware so it covers every route below, including the raw-body
@@ -328,6 +335,9 @@ import { invoiceEmailJson } from './routes/invoices.routes.js';
 // (undocumented) operation by the OpenAPI generator, and a mount path would
 // be a new route family for the desktop gate's classification.
 app.use(invoiceEmailJson);
+// P35.1 review E-S1/E-S2: POST /imports/batches/:id/stage has its own 2 MB parser that hashes the raw `part` bytes.
+import { importStageJson } from './middleware/import-stage-body.js';
+app.use(importStageJson);
 // U-300 (mcp-step-ledger-v1): requests naming an MCP action keep the SHA-256 of the raw body.
 app.use(express.json({ limit: '10mb', verify: mcpRawBodyVerify }));
 // Desktop LAN mode only (U-292): stale-checked writes must carry their stamp (428 STALE_REQUIRED).
@@ -351,7 +361,15 @@ morgan.token('url', (req) => {
   const raw = (req as unknown as { originalUrl?: string }).originalUrl ?? req.url ?? '';
   return accessLogUrl(raw, isDesktop());
 });
-app.use(morgan('short'));
+// Health probes (Docker every 30 s, uptime monitors, the appliance) are
+// left out: they drowned the log and rotated real requests away. /ping is
+// still logged (desktop's log scrubbing is checked against it).
+app.use(morgan('short', {
+  skip: (req) => {
+    const p = ((req as unknown as { originalUrl?: string }).originalUrl ?? req.url ?? '').split('?')[0]!;
+    return p === '/health' || p.endsWith('/health');
+  },
+}));
 
 // Optional staff-route IP allowlist (CLOUDFLARE_TUNNEL_PLAN Phase 6).
 // No-op unless STAFF_IP_ALLOWLIST_ENFORCED=1 is set. Mounted after the
@@ -361,6 +379,7 @@ app.use(morgan('short'));
 // session would've worked. Super-admin tokens bypass the check (break-
 // glass).
 import { staffIpAllowlist } from './middleware/staff-ip-allowlist.js';
+import { getAuthExtension } from './services/auth-extension.js';
 app.use('/api/v1/', staffIpAllowlist());
 
 // Global rate limiter — 300 requests/minute per IP.
@@ -405,6 +424,25 @@ const globalLimiter = rateLimit({
   },
 });
 app.use('/api/', globalLimiter);
+
+// A host product's sign-in extension (MyBooks: Vibe Auth single sign-on,
+// services/auth-extension.ts). Server mode only; nothing is mounted when
+// none is registered. Its routes sit outside /api/, so the staff IP
+// allowlist is applied here, except on the paths the extension names as
+// server-to-server (the identity provider's back-channel logout). The
+// extension brings its own rate limits.
+{
+  const authExt = getAuthExtension();
+  if (authExt && !isDesktop()) {
+    const allowlist = staffIpAllowlist();
+    const exempt = new Set(authExt.allowlistExemptPaths ?? []);
+    app.use(
+      authExt.mountPath,
+      (req, res, next) => (exempt.has(req.path.replace(/\/+$/, '')) ? next() : allowlist(req, res, next)),
+      authExt.handler,
+    );
+  }
+}
 
 // Sensitive API responses must never be cached by shared proxies or by the
 // browser back/forward cache. This stamps every /api/v1/* response with a
@@ -633,6 +671,9 @@ app.use('/api/v1/inventory', inventoryRouter);
 // Units of measure (U-161, units-of-measure-v1).
 app.use('/api/v1/unit-sets', unitSetsRouter);
 app.use('/api/v1/price-levels', priceLevelsRouter);
+app.use('/api/v1/custom-fields', customFieldsRouter);
+app.use('/api/v1/projects', projectsRouter);
+app.use('/api/v1/project-types', projectTypesRouter);
 app.use('/api/v1/billable-costs', billableCostsRouter);
 app.use('/api/v1/payments', paymentsRouter);
 app.use('/api/v1/customer-refunds', customerRefundsRouter);
@@ -812,6 +853,11 @@ app.get('/api/v1/coa-templates/options', async (_req, res) => {
   const options = await listOptions();
   res.json({ options });
 });
+
+// One template's accounts for any signed-in user (coa-template-read-v1).
+// Mounted after /options; the router authenticates per route, so the
+// public options list never needs a token.
+app.use('/api/v1/coa-templates', coaTemplatesRouter);
 
 // Public API v2
 app.use('/api/v2', apiV2Router);

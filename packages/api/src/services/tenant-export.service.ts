@@ -8,6 +8,7 @@ import crypto from 'crypto';
 import { sql, eq, and, gte, lte } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { AppError } from '../utils/errors.js';
+import { CUSTOM_FIELD_LIMIT } from '@kis-books/shared';
 import { auditLog } from '../middleware/audit.js';
 import { tenantStorageKey } from './storage/storage-keys.js';
 import { getProviderForTenant } from './storage/storage-provider.factory.js';
@@ -66,6 +67,69 @@ function toJsonbParam(value: unknown): string | null {
   return JSON.stringify(value);
 }
 const APP_VERSION = '0.3.0';
+
+/**
+ * A custom_values map (custom-fields-v1) with its keys, custom_fields ids,
+ * mapped to the importing tenant's fields; keys of fields not in the map are
+ * left out. A jsonb param, or null when nothing is left.
+ */
+function remapCustomValues(value: unknown, fieldIds: ReadonlyMap<string, string>): string | null {
+  if (value === null || value === undefined) return null;
+  let obj: unknown = value;
+  if (typeof value === 'string') {
+    try { obj = JSON.parse(value); } catch { return null; }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    const id = fieldIds.get(k.toLowerCase());
+    if (id && v !== null && v !== undefined) out[id] = v;
+  }
+  return Object.keys(out).length > 0 ? JSON.stringify(out) : null;
+}
+
+/**
+ * Inserts the export's custom field definitions (custom-fields-v1) into the
+ * importing tenant and returns old id -> new id (lower-case). With `merge`, a
+ * field of the same record kind, name (any case) and kind the tenant already
+ * has is reused; a new field beyond the 15 active per record kind comes in
+ * archived, so its values are kept without breaking the limit.
+ */
+async function importCustomFields(
+  rows: Record<string, unknown>[] | undefined, tenantId: string, companyId: string,
+  newId: (oldId: string) => string, merge: boolean,
+): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  const existing = merge
+    ? (await db.execute(sql`SELECT id, applies_to, name, kind, is_archived FROM custom_fields WHERE tenant_id = ${tenantId}`)).rows as Array<{ id: string; applies_to: string; name: string; kind: string; is_archived: boolean }>
+    : [];
+  const byKey = new Map(existing.map((r) => [`${r.applies_to}|${r.name.toLowerCase()}|${r.kind}`, r.id]));
+  const active = new Map<string, number>();
+  for (const r of existing) if (!r.is_archived) active.set(r.applies_to, (active.get(r.applies_to) ?? 0) + 1);
+  for (const f of rows ?? []) {
+    const oldId = String(f['id']).toLowerCase();
+    const appliesTo = f['applies_to'] as string;
+    const name = f['name'] as string;
+    const kind = f['kind'] as string;
+    const matched = byKey.get(`${appliesTo}|${name.toLowerCase()}|${kind}`);
+    if (matched) { map.set(oldId, matched); continue; }
+    let archived = f['is_archived'] === true;
+    if (!archived) {
+      const n = active.get(appliesTo) ?? 0;
+      if (n >= CUSTOM_FIELD_LIMIT) archived = true;
+      else active.set(appliesTo, n + 1);
+    }
+    const id = newId(oldId);
+    await db.execute(sql`
+      INSERT INTO custom_fields (id, tenant_id, company_id, applies_to, name, kind, choices, line_forms, sort_order, is_archived)
+      VALUES (${id}, ${tenantId}, ${companyId}, ${appliesTo}, ${name}, ${kind},
+        ${toJsonbParam(f['choices'])}::jsonb, ${toJsonbParam(f['line_forms'])}::jsonb, ${(f['sort_order'] as number) || 0}, ${archived})
+    `);
+    byKey.set(`${appliesTo}|${name.toLowerCase()}|${kind}`, id);
+    map.set(oldId, id);
+  }
+  return map;
+}
 
 // Token cache for validated imports (in-memory, short-lived). Capped so an
 // authenticated caller spamming /import/validate can't hold multi-GB of
@@ -156,6 +220,9 @@ interface ExportPayload {
   attachments_meta: Record<string, unknown>[];
   attachment_files: Array<{ id: string; data: string }>; // base64-encoded file contents
   saved_report_filters: Record<string, unknown>[];
+  // custom-fields-v1 (0305): the definitions; their values ride in the custom_values
+  // of contacts, items and journal_lines, keyed by these ids. Absent in older exports.
+  custom_fields?: Record<string, unknown>[];
   export_summary?: string;
 }
 
@@ -292,6 +359,9 @@ export async function exportTenant(
   // Saved report filters
   const saved_report_filters = await queryTable('saved_report_filters', tenantId);
 
+  // Custom field definitions (custom-fields-v1); values travel in the rows above.
+  const custom_fields = await queryTable('custom_fields', tenantId);
+
   const payload: ExportPayload = {
     metadata: {}, // filled below
     company,
@@ -322,6 +392,7 @@ export async function exportTenant(
     // avoids building one giant JSON string (which crashed on real data).
     attachment_files: [],
     saved_report_filters,
+    custom_fields,
   };
 
   const counts: Record<string, number> = {
@@ -761,6 +832,9 @@ export async function importAsNewTenant(
 
   if (jobId) updateProgress(jid, 'Importing contacts', 20, `${(payload.contacts || []).length} contacts`);
 
+  // 3b. Custom field definitions (custom-fields-v1) before the rows whose values name them.
+  const customFieldIds = await importCustomFields(payload.custom_fields, tenantId, companyId, (o) => remap(o)!, false);
+
   // 4. Import contacts
   for (const c of payload.contacts || []) {
     const oldId = c['id'] as string;
@@ -774,7 +848,7 @@ export async function importAsNewTenant(
         billing_line1, billing_line2, billing_city, billing_state, billing_zip, billing_country,
         shipping_line1, shipping_line2, shipping_city, shipping_state, shipping_zip, shipping_country,
         default_payment_terms, default_terms_days, opening_balance, opening_balance_date,
-        default_expense_account_id, tax_id, vendor_account_number, is_1099_eligible, notes, is_active
+        default_expense_account_id, tax_id, vendor_account_number, is_1099_eligible, notes, is_active, custom_values
       ) VALUES (
         ${newId}, ${tenantId}, ${companyId},
         ${c['contact_type'] as string},
@@ -805,7 +879,8 @@ export async function importAsNewTenant(
         ${(c['vendor_account_number'] as string) || null},
         ${c['is_1099_eligible'] === true},
         ${(c['notes'] as string) || null},
-        ${c['is_active'] !== false}
+        ${c['is_active'] !== false},
+        ${remapCustomValues(c['custom_values'], customFieldIds)}::jsonb
       )
     `);
     counts.contacts++;
@@ -820,16 +895,18 @@ export async function importAsNewTenant(
     await db.execute(sql`
       INSERT INTO items (
         id, tenant_id, company_id, name, description, item_type,
-        rate, income_account_id, expense_account_id, is_active
+        unit_price, income_account_id, expense_account_id, is_active, custom_values
       ) VALUES (
         ${newId}, ${tenantId}, ${companyId},
         ${item['name'] as string},
         ${(item['description'] as string) || null},
         ${(item['item_type'] as string) || 'service'},
-        ${(item['rate'] as string) || '0'},
+        ${/* items.rate never existed (the column is unit_price): older exports carry unit_price too. */
+          (item['unit_price'] as string | null) ?? (item['rate'] as string | null) ?? null},
         ${incomeAccountId},
         ${expenseAccountId},
-        ${item['is_active'] !== false}
+        ${item['is_active'] !== false},
+        ${remapCustomValues(item['custom_values'], customFieldIds)}::jsonb
       )
     `);
     counts.items++;
@@ -960,7 +1037,7 @@ export async function importAsNewTenant(
         id, tenant_id, company_id, transaction_id, account_id,
         debit, credit, description, item_id, quantity, unit_price,
         is_taxable, tax_rate, tax_amount, line_order, service_date,
-        discount_percent, unit_price_source
+        discount_percent, unit_price_source, custom_values
       ) VALUES (
         ${newId}, ${tenantId}, ${companyId},
         ${transactionId},
@@ -977,7 +1054,8 @@ export async function importAsNewTenant(
         ${(jl['line_order'] as number) || 0},
         ${/* U-123, 0242; absent in older exports. */ (jl['service_date'] as string) || null},
         ${/* U-129, 0243; absent in older exports. */ (jl['discount_percent'] as string) || null},
-        ${(jl['unit_price_source'] as string) || null}
+        ${(jl['unit_price_source'] as string) || null},
+        ${/* custom-fields-v1, 0305; absent in older exports. */ remapCustomValues(jl['custom_values'], customFieldIds)}::jsonb
       )
     `);
     counts.journal_lines++;
@@ -1218,6 +1296,8 @@ export async function importAsNewTenant(
   ensureDir(tenantUploadDir);
   for await (const af of attachments) {
     try {
+      // A damaged file is left out (and logged), never written as an empty one.
+      if (af.error) throw new Error(af.error);
       const oldId = af.id;
       const newId = remap(oldId);
       if (!newId) continue;
@@ -1398,6 +1478,9 @@ export async function importMergeIntoTenant(
   }
 
   // 2. Match/create contacts by name + email
+  // Custom field definitions (custom-fields-v1): same kind, name and kind of value reused.
+  const customFieldIds = await importCustomFields(payload.custom_fields, targetTenantId, companyId, (o) => remap(o)!, true);
+
   const existingContacts = await db.execute(
     sql`SELECT id, display_name, email FROM contacts WHERE tenant_id = ${targetTenantId}`,
   );
@@ -1424,7 +1507,7 @@ export async function importMergeIntoTenant(
           id, tenant_id, company_id, contact_type, display_name, company_name,
           first_name, last_name, email, phone,
           billing_line1, billing_line2, billing_city, billing_state, billing_zip, billing_country,
-          default_payment_terms, default_expense_account_id, tax_id, vendor_account_number, is_1099_eligible, notes, is_active
+          default_payment_terms, default_expense_account_id, tax_id, vendor_account_number, is_1099_eligible, notes, is_active, custom_values
         ) VALUES (
           ${newId}, ${targetTenantId}, ${companyId},
           ${c['contact_type'] as string},
@@ -1446,7 +1529,8 @@ export async function importMergeIntoTenant(
           ${(c['vendor_account_number'] as string) || null},
           ${c['is_1099_eligible'] === true},
           ${(c['notes'] as string) || null},
-          ${c['is_active'] !== false}
+          ${c['is_active'] !== false},
+          ${remapCustomValues(c['custom_values'], customFieldIds)}::jsonb
         )
       `);
       counts.contacts++;
@@ -1471,11 +1555,14 @@ export async function importMergeIntoTenant(
     } else {
       const newId = remap(oldId)!;
       await db.execute(sql`
-        INSERT INTO items (id, tenant_id, company_id, name, description, item_type, rate, is_active)
+        INSERT INTO items (id, tenant_id, company_id, name, description, item_type, unit_price, income_account_id, expense_account_id, is_active, custom_values)
         VALUES (${newId}, ${targetTenantId}, ${companyId},
           ${name}, ${(item['description'] as string) || null},
           ${(item['item_type'] as string) || 'service'},
-          ${(item['rate'] as string) || '0'}, ${item['is_active'] !== false})
+          ${(item['unit_price'] as string | null) ?? (item['rate'] as string | null) ?? null},
+          ${/* NOT NULL since items gained accounts; the accounts were merged above. */ remap(item['income_account_id'] as string | null)},
+          ${remap(item['expense_account_id'] as string | null)}, ${item['is_active'] !== false},
+          ${remapCustomValues(item['custom_values'], customFieldIds)}::jsonb)
       `);
       counts.items++;
     }
@@ -1573,7 +1660,7 @@ export async function importMergeIntoTenant(
     await db.execute(sql`
       INSERT INTO journal_lines (
         id, tenant_id, company_id, transaction_id, account_id,
-        debit, credit, description, item_id, quantity, unit_price, line_order
+        debit, credit, description, item_id, quantity, unit_price, line_order, custom_values
       ) VALUES (
         ${newId}, ${targetTenantId}, ${companyId},
         ${transactionId}, ${accountId},
@@ -1583,7 +1670,8 @@ export async function importMergeIntoTenant(
         ${itemId},
         ${(jl['quantity'] as string) || null},
         ${(jl['unit_price'] as string) || null},
-        ${(jl['line_order'] as number) || 0}
+        ${(jl['line_order'] as number) || 0},
+        ${remapCustomValues(jl['custom_values'], customFieldIds)}::jsonb
       )
     `);
     counts.journal_lines++;
