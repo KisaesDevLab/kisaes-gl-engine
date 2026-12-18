@@ -87,9 +87,9 @@ describe('company-inventory-flag-v1 and inventory-account-v1 (U-25, U-156)', () 
   it('no template inventory account: near misses are not adopted and "Inventory Asset" is created', async () => {
     await dropTemplateInventory(c.tenantId);
     await asset('Inventory Deposits', { accountNumber: '10710' });
-    await asset('Inventory', { accountType: 'expense', detailType: null, accountNumber: '60700' });
+    await asset('Inventory', { accountType: 'expense', detailType: null, accountNumber: '60799' });
     await db.insert(accounts).values({
-      tenantId: c.tenantId, companyId: c.companyId, name: 'Purchases/Inventory', accountType: 'cogs', detailType: 'cost_of_goods_sold', accountNumber: '50200',
+      tenantId: c.tenantId, companyId: c.companyId, name: 'Purchases/Inventory', accountType: 'cogs', detailType: 'cost_of_goods_sold', accountNumber: '50299',
     });
     const on = await turnOn();
     const [made] = await db.select().from(accounts).where(eq(accounts.id, on.asset));
