@@ -144,6 +144,42 @@ export async function getBySlug(slug: string): Promise<CoaTemplate> {
   return rowToTemplate(row);
 }
 
+/** A template as any signed-in user may read it (coa-template-read-v1). */
+export interface PublicCoaTemplate {
+  slug: string;
+  label: string;
+  accounts: CoaTemplateAccountInput[];
+}
+
+/**
+ * Read-only view of one template for signed-in users (coa-template-read-v1):
+ * what the business-type dropdown would seed, so a client can preview or
+ * pick from it. Hidden templates answer 404 exactly like unknown slugs (the
+ * options list leaves them out too). Only the slug, label and the six
+ * account fields are returned; admin metadata stays on the admin route.
+ */
+export async function getPublicBySlug(slug: string): Promise<PublicCoaTemplate> {
+  const row = await db.query.coaTemplatesTable.findFirst({
+    where: eq(coaTemplatesTable.slug, slug),
+  });
+  if (!row || row.isHidden) {
+    throw AppError.notFound(`COA template not found: ${slug}`);
+  }
+  const list = (row.accounts as CoaTemplateAccountInput[]) ?? [];
+  return {
+    slug: row.slug,
+    label: row.label,
+    accounts: list.map((a) => ({
+      accountNumber: a.accountNumber,
+      name: a.name,
+      accountType: a.accountType,
+      detailType: a.detailType,
+      isSystem: a.isSystem,
+      systemTag: a.systemTag ?? null,
+    })),
+  };
+}
+
 /**
  * Look up a template's accounts list, or fall back to the static
  * BUSINESS_TEMPLATES constant if the slug isn't in the DB. Used by

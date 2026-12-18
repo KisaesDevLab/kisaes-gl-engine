@@ -154,6 +154,8 @@ export const LAN_WORKSTATION_RULES: readonly string[] = [
   // Company settings and users.
   '* /api/v1/company/**',
   'GET /api/v1/coa-templates/options',
+  // One template's accounts (coa-template-read-v1); signed-in, no company data.
+  'GET /api/v1/coa-templates/*',
   'GET /api/v1/fs-fonts/*',
   'GET /api/v1/feature-flags/**',
   'GET /api/v1/knowledge/**',

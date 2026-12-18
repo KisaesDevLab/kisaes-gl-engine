@@ -2923,4 +2923,18 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * an older engine ignores the variable and refuses nothing.
    */
   'simple-mode-policy-env-v1',
+  /**
+   * Chart-of-accounts template read (no migration). GET /api/v1/coa-templates/:slug for any signed-in user:
+   * {slug, label, accounts: [{accountNumber, name, accountType, detailType, isSystem, systemTag}]}, the accounts the
+   * business type would seed; 404 for an unknown or hidden template (the same slugs /coa-templates/options lists).
+   * Read only; the super-admin /admin/coa-templates routes are unchanged.
+   */
+  'coa-template-read-v1',
+  /**
+   * Account import descriptions (no migration; accounts.description exists). POST /api/v1/accounts/import rows take an
+   * optional `description` (string or null, the same rule as account create): stored on insert, and with updateExisting
+   * written to the matched account when the key is sent (null or blank clears; absent leaves it as it was). GET
+   * /api/v1/accounts/export adds a last column, Description.
+   */
+  'accounts-import-description-v1',
 ];
