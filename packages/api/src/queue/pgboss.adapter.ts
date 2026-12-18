@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * QUEUE_BACKEND=pgboss — a durable, Postgres-only backend (desktop default;
@@ -97,6 +97,8 @@ export class PgBossQueue<M> implements JobQueue<M> {
   private starting: Promise<PgBoss> | null = null;
   private readonly queuesReady = new Map<string, Promise<void>>();
   private readonly consumers = new Map<string, number>();
+  /** pg-boss worker ids of this process's consumers, per queue (U-345 wake). */
+  private readonly localWorkers = new Map<string, Set<string>>();
   private readonly handles = new Set<WorkerHandle>();
   private closed = false;
 
@@ -162,11 +164,23 @@ export class PgBossQueue<M> implements JobQueue<M> {
       // Options travel with every job, so a changed spec applies to new jobs
       // even though the queue row was created by an older version. A null
       // result means the id already exists: a no-op by design.
-      await boss.send(name, data as object, { ...pgBossSendOptions(spec), id: pgBossJobId(name, opts.jobId) });
+      const id = await boss.send(name, data as object, { ...pgBossSendOptions(spec), id: pgBossJobId(name, opts.jobId) });
+      // U-345: a consumer in this process fetches the new job now instead of
+      // at its next poll, so a long QUEUE_POLL_SECONDS does not delay it.
+      if (id !== null) this.wakeLocalWorkers(boss, name);
     } catch (err) {
       if (err instanceof JobQueueUnavailableError) throw err;
       throw new JobQueueUnavailableError(`Could not enqueue "${name}": ${message(err)}`, { cause: err });
     }
+  }
+
+  /**
+   * Wake every local consumer of `name` (U-345). An idle one fetches at once;
+   * a busy one skips its next poll wait when its job ends. Waking all of them
+   * means a job is not left waiting for a poll while one consumer is busy.
+   */
+  private wakeLocalWorkers(boss: PgBoss, name: string): void {
+    for (const id of this.localWorkers.get(name) ?? []) boss.notifyWorker(id);
   }
 
   async work<N extends keyof M & string>(name: N, handler: JobHandler<M[N]>): Promise<WorkerHandle> {
@@ -190,18 +204,37 @@ export class PgBossQueue<M> implements JobQueue<M> {
       }
     };
 
-    const workerId = await boss.work<M[N]>(
-      name,
-      {
-        batchSize: 1,
-        localConcurrency: Math.max(1, spec.concurrency()),
-        pollingIntervalSeconds: this.options.pollingIntervalSeconds ?? 2,
-      },
-      async (jobs) => {
-        for (const job of jobs) await run(job);
-      },
-    );
+    // One pg-boss worker per concurrency unit (rather than one work() call
+    // with localConcurrency N): pg-boss returns only the first worker's id,
+    // and the enqueue wake (U-345) needs every id to reach an idle one.
+    const workerIds: string[] = [];
+    try {
+      for (let i = 0; i < Math.max(1, spec.concurrency()); i++) {
+        workerIds.push(
+          await boss.work<M[N]>(
+            name,
+            {
+              batchSize: 1,
+              localConcurrency: 1,
+              pollingIntervalSeconds: this.options.pollingIntervalSeconds ?? 2,
+            },
+            async (jobs) => {
+              for (const job of jobs) await run(job);
+            },
+          ),
+        );
+      }
+    } catch (err) {
+      await Promise.all(workerIds.map((id) => boss.offWork(name, { id, wait: false }).catch(() => undefined)));
+      throw err;
+    }
     this.consumers.set(name, (this.consumers.get(name) ?? 0) + 1);
+    let ids = this.localWorkers.get(name);
+    if (!ids) {
+      ids = new Set();
+      this.localWorkers.set(name, ids);
+    }
+    for (const id of workerIds) ids.add(id);
 
     let closing: Promise<void> | null = null;
     const handle: WorkerHandle = {
@@ -210,7 +243,8 @@ export class PgBossQueue<M> implements JobQueue<M> {
           closing = (async () => {
             this.handles.delete(handle);
             this.consumers.set(name, Math.max(0, (this.consumers.get(name) ?? 1) - 1));
-            await boss.offWork(name, { id: workerId, wait: true });
+            for (const id of workerIds) this.localWorkers.get(name)?.delete(id);
+            await Promise.all(workerIds.map((id) => boss.offWork(name, { id, wait: true })));
           })();
         }
         return closing;

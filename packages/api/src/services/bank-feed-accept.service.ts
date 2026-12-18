@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Bank feed Accept and Undo (U-170 feed-accept-v1, U-169 feed-undo-v1).
@@ -11,7 +11,9 @@
  * database transaction (review B1):
  *
  *   1. Validate. Lock the feed rows in sorted id order, FOR UPDATE SKIP
- *      LOCKED (a row another request holds is reported, never waited for),
+ *      LOCKED (a row another request holds is looked for again for up to
+ *      FEED_ROW_WAIT, never waited on in a lock queue, then reported; U-187:
+ *      import post-processing holds a chunk's rows for a moment),
  *      and sort every row into skipped[] (nothing to do), failures[] (the
  *      owner can fix it: a closed period, an unbalanced split, a reconciled
  *      entry) or the work list. Only checks that can be predicted run here;
@@ -19,6 +21,26 @@
  *   2. Post. The work list is posted or undone in the same transaction, no
  *      savepoints. An unexpected error fails the whole call, so a request
  *      commits whole or not at all.
+ *
+ * Document drafts (U-181, feed-accept-draft-v1): an item's documentDraft is
+ * locked in step 1 after the feed rows and before any entry (the attach
+ * lock order draft, entry, file) and checked there with its target, so a
+ * draft that can't be attached fails its row and nothing posts for it. In
+ * step 2 it is filed on the entry right after the row posts or matches
+ * (document-draft.service attachLockedInTx). Undo of a posted entry deletes
+ * it, which reopens its drafts (U-180, ledger deleteTransactionInTx).
+ * A row that would post an expense with a draft runs convert's duplicate
+ * check (U-185, feed-accept-draft-duplicates-v1) at the end of step 1, under
+ * convert's company + vendor advisory lock: a posted bill or expense of the
+ * vendor (the row's contact, else the draft's suggested vendor) with the
+ * draft's reference, or the same total within 60 days of the row's date,
+ * that is not in documentDraft.acknowledgeDuplicateOf fails the row
+ * DOCUMENT_POSSIBLE_DUPLICATE {draftId, matches} with nothing posted.
+ * Without a vendor (U-99, document-duplicates-no-vendor-v1) any vendor's
+ * posted bill or expense with the reference, or the same total within 7
+ * days, counts (matches flagged noVendor), under the company's no-vendor
+ * lock. Matches and money-in rows are not checked (nothing new posts as a bill or
+ * expense).
  *
  * Several postings under one Idempotency-Key in one database transaction are
  * fine: claimIdempotency is a no-op for a second claim on the same
@@ -55,13 +77,17 @@ import {
   bankConnections, bankFeedAcceptGroupItems, bankFeedAcceptGroups, bankFeedItems, bankRules, conditionalRules,
   journalLines, reconciliationLines, reconciliations, transactionClassificationState, transactions,
 } from '../db/schema/index.js';
-import type { Action } from '@kis-books/shared';
+import type { Action, DocumentDraftKind, ResourceKey } from '@kis-books/shared';
+import DecimalLib from 'decimal.js';
+import type { DocumentDraftRow } from '../db/schema/index.js';
+import * as draftService from './document-draft.service.js';
 import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
 import * as ledger from './ledger.service.js';
 import * as feed from './bank-feed.service.js';
 import { claimIdempotency, recordIdempotentEntity } from './idempotency.service.js';
 import { matchSignalSql } from './bank-feed-buckets.js';
+import { lockFeedRows } from './bank-feed-row-locks.js';
 import { resolveMatchLine } from './bank-feed-lines.js';
 import {
   liveRecordFor, markUndone, newAcceptGroup, patchFromPriorState, recordAcceptItem, setAcceptGroupResult,
@@ -71,6 +97,8 @@ import * as engine from './conditional-rules-engine.service.js';
 import { mapRow as mapConditionalRule } from './conditional-rules.service.js';
 import { aggregateActions, stagePatch } from './conditional-rules-apply.service.js';
 import * as symbolResolution from './rule-symbol-resolution.service.js';
+
+const Decimal = DecimalLib.default || DecimalLib;
 
 /** Rows per accept or undo request. */
 export const FEED_ACCEPT_MAX = 500;
@@ -86,7 +114,32 @@ export interface AcceptItemInput extends feed.AcceptRowInput {
   /** Match this row to an existing entry instead of posting one. */
   matchTransactionId?: string;
   journalLineId?: string;
+  /**
+   * feed-accept-draft-v1 (U-181): file this document draft on the entry the
+   * row posts or matches, in the same database transaction; a draft that
+   * can't be attached fails the row (nothing posted).
+   */
+  documentDraft?: {
+    id: string;
+    expectedUpdatedAt: string;
+    /**
+     * feed-accept-draft-duplicates-v1 (U-185): posted entries the owner
+     * confirmed are not this document (as convert's acknowledgeDuplicateOf).
+     */
+    acknowledgeDuplicateOf?: string[];
+  };
 }
+
+/** The permission checks of a document attach (the route's; a service caller that checked them may omit them). */
+export interface DraftAttachPermissions {
+  canKind: (kind: DocumentDraftKind) => Promise<boolean>;
+  canTarget: (resource: ResourceKey) => Promise<boolean>;
+  canAttachType: (txnType: string) => Promise<boolean>;
+}
+
+const ALLOW_ALL: DraftAttachPermissions = {
+  canKind: async () => true, canTarget: async () => true, canAttachType: async () => true,
+};
 
 export interface AcceptRuleSelection {
   ruleId: string;
@@ -98,7 +151,13 @@ export interface AcceptRuleSelection {
   afterId?: string;
 }
 
-export type AcceptRequest = { items: AcceptItemInput[]; rule?: undefined } | { rule: AcceptRuleSelection; items?: undefined };
+export type AcceptRequest = ({ items: AcceptItemInput[]; rule?: undefined } | { rule: AcceptRuleSelection; items?: undefined }) & {
+  /**
+   * feed-guards-v1 (U-200, PR-5 N1): the transfer-twin window of the
+   * has_match signal, 1-10 days (default 3), as GET /feed transferWindowDays.
+   */
+  transferWindowDays?: number;
+};
 
 export interface AcceptFailure { id: string; code: string; error: string; details?: Record<string, unknown> }
 
@@ -124,15 +183,14 @@ function companyMatches(rowCompanyId: string | null, companyId: string | undefin
 }
 
 /**
- * Locks feed rows in sorted id order, FOR UPDATE SKIP LOCKED. Returns the
- * locked rows and, for the rest, whether they exist (in_use) or not.
+ * Locks feed rows in sorted id order, FOR UPDATE SKIP LOCKED; a held row is
+ * looked for again for a short while, never waited on (bank-feed-row-locks,
+ * U-187). Returns the locked rows and, for the rest, whether they exist
+ * (in_use) or not.
  */
 async function lockRows(tx: Tx, tenantId: string, companyId: string | undefined, ids: string[]) {
   const sorted = [...new Set(ids)].sort();
-  const rows = sorted.length === 0 ? [] : await tx.select().from(bankFeedItems)
-    .where(and(eq(bankFeedItems.tenantId, tenantId), inArray(bankFeedItems.id, sorted)))
-    .orderBy(asc(bankFeedItems.id))
-    .for('update', { skipLocked: true });
+  const rows = await lockFeedRows(tx, tenantId, sorted);
   const locked = new Map(rows.filter((r) => companyMatches(r.companyId, companyId)).map((r) => [r.id, r]));
   const missing = sorted.filter((id) => !rows.some((r) => r.id === id));
   const existing = missing.length === 0 ? [] : await tx.select({ id: bankFeedItems.id, companyId: bankFeedItems.companyId })
@@ -257,16 +315,49 @@ async function assertAcceptRefs(tenantId: string, items: AcceptItemInput[]): Pro
 }
 
 type AcceptPlan =
-  | { kind: 'post'; row: FeedRow; values: feed.PostAssignmentValues }
-  | { kind: 'match'; row: FeedRow; transactionId: string; journalLineId: string };
+  | { kind: 'post'; row: FeedRow; values: feed.PostAssignmentValues; draft: DocumentDraftRow | null }
+  | { kind: 'match'; row: FeedRow; transactionId: string; txnType: string; journalLineId: string; draft: DocumentDraftRow | null };
+
+/** The entry type a feed row posts: money out an expense, money in a deposit (postFeedItemInTx). */
+function postedTxnType(row: FeedRow): string {
+  return new Decimal(row.amount).gt(0) ? 'expense' : 'deposit';
+}
+
+/**
+ * Locks the document drafts the items name (feed-accept-draft-v1), in
+ * sorted draft id order, after the feed rows and before any entry (the
+ * attach lock order is draft, entry, file). Per feed item: the locked,
+ * checked draft, or the refusal that fails the row.
+ */
+async function lockItemDrafts(
+  tx: Tx, tenantId: string, companyId: string | undefined, items: Array<{ feedItemId: string; draft: { id: string; expectedUpdatedAt: string } }>,
+  perms: DraftAttachPermissions,
+): Promise<Map<string, DocumentDraftRow | AppError>> {
+  const out = new Map<string, DocumentDraftRow | AppError>();
+  for (const it of [...items].sort((a, b) => a.draft.id.localeCompare(b.draft.id))) {
+    if (!companyId) { out.set(it.feedItemId, AppError.notFound('Document draft not found')); continue; }
+    try {
+      out.set(it.feedItemId, await draftService.lockDraftForAttach(tx, tenantId, companyId, it.draft.id, it.draft.expectedUpdatedAt, perms.canKind));
+    } catch (err) {
+      if (!(err instanceof AppError)) throw err;
+      out.set(it.feedItemId, err);
+    }
+  }
+  return out;
+}
 
 /** POST /banking/feed/accept (see the header). */
 export async function acceptFeedItems(
   tenantId: string, companyId: string | undefined, userId: string | undefined, req: AcceptRequest,
+  perms: DraftAttachPermissions = ALLOW_ALL,
 ): Promise<AcceptResult> {
   if (req.items) {
     if (new Set(req.items.map((i) => i.id)).size !== req.items.length) {
       throw AppError.badRequest('The same bank line is listed twice.', 'VALIDATION_ERROR');
+    }
+    const draftIds = req.items.map((i) => i.documentDraft?.id.toLowerCase()).filter((v): v is string => !!v);
+    if (new Set(draftIds).size !== draftIds.length) {
+      throw AppError.badRequest('The same document is listed on two bank lines.', 'VALIDATION_ERROR');
     }
     await assertAcceptRefs(tenantId, req.items);
   }
@@ -319,8 +410,20 @@ export async function acceptFeedItems(
       return locked.has(id) && !i.matchTransactionId && !i.accountId && !(i.splits && i.splits.length > 0);
     });
     const signalled = new Set(needSignal.length === 0 ? [] : (await tx.select({ id: bankFeedItems.id }).from(bankFeedItems)
-      .where(and(eq(bankFeedItems.tenantId, tenantId), inArray(bankFeedItems.id, needSignal), matchSignalSql(tenantId))))
+      .where(and(eq(bankFeedItems.tenantId, tenantId), inArray(bankFeedItems.id, needSignal),
+        matchSignalSql(tenantId, req.transferWindowDays))))
       .map((r) => r.id));
+
+    // Document drafts to attach (feed-accept-draft-v1): locked before any entry.
+    const drafts = await lockItemDrafts(tx, tenantId, companyId, sorted
+      .filter((id) => locked.has(id) && !!inputs.get(id)!.documentDraft)
+      .map((id) => ({ feedItemId: id, draft: inputs.get(id)!.documentDraft! })), perms);
+    /** The row's locked draft, null without one; a refusal throws (the row fails, nothing posts). */
+    const draftFor = (id: string): DocumentDraftRow | null => {
+      const d = drafts.get(id);
+      if (d instanceof AppError) throw d;
+      return d ?? null;
+    };
 
     // 1. Validate.
     const skipped: AcceptResult['skipped'] = [];
@@ -336,7 +439,8 @@ export async function acceptFeedItems(
 
       if (input.matchTransactionId) {
         try {
-          const [txn] = await tx.select({ status: transactions.status, companyId: transactions.companyId }).from(transactions)
+          const [txn] = await tx.select({ status: transactions.status, companyId: transactions.companyId, txnType: transactions.txnType })
+            .from(transactions)
             .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, input.matchTransactionId))).for('share');
           if (!txn || txn.status !== 'posted' || !companyMatches(txn.companyId, companyId)) {
             throw new AppError(400, 'The entry to match was not found or is not posted.', 'MATCH_MISMATCH', { field: 'transactionId' });
@@ -349,8 +453,10 @@ export async function acceptFeedItems(
             throw AppError.conflict('Another bank line in this request is matched to the same entry line.', 'LINE_ALREADY_MATCHED',
               { journalLineId: lineId });
           }
+          const draft = draftFor(id);
+          if (draft) await draftService.assertAttachableTarget(txn.txnType, perms.canTarget, perms.canAttachType);
           linesTaken.add(lineId);
-          plan.push({ kind: 'match', row, transactionId: input.matchTransactionId, journalLineId: lineId });
+          plan.push({ kind: 'match', row, transactionId: input.matchTransactionId, txnType: txn.txnType, journalLineId: lineId, draft });
         } catch (err) {
           if (!(err instanceof AppError)) throw err;
           failures.push(failureOf(id, err));
@@ -370,23 +476,74 @@ export async function acceptFeedItems(
         failures.push(failureOf(id, err));
         continue;
       }
-      const closed = await closedPeriodFailure(tx, tenantId, row.feedDate, companyId, id);
+      // feed-fields-v1: the closing date is checked on the date the entry posts on.
+      const closed = await closedPeriodFailure(tx, tenantId, feed.postingDateOf(row, values), companyId, id);
       if (closed) { failures.push(closed); continue; }
-      plan.push({ kind: 'post', row, values });
+      let draft: DocumentDraftRow | null;
+      try {
+        draft = draftFor(id);
+        if (draft) await draftService.assertAttachableTarget(postedTxnType(row), perms.canTarget, perms.canAttachType);
+      } catch (err) {
+        if (!(err instanceof AppError)) throw err;
+        failures.push(failureOf(id, err));
+        continue;
+      }
+      plan.push({ kind: 'post', row, values, draft });
+    }
+
+    // Document duplicates (U-185, feed-accept-draft-duplicates-v1): a row
+    // that would post an expense with a document runs convert's duplicate
+    // check on what it will post, before anything posts. Vendor advisory
+    // locks first, once per vendor in sorted order (convert takes the same
+    // lock after its draft lock: draft, then vendor, then the posting).
+    const dupChecks = plan
+      .filter((p): p is Extract<AcceptPlan, { kind: 'post' }> => p.kind === 'post' && !!p.draft && postedTxnType(p.row) === 'expense')
+      // No vendor (null): the check still runs, over any vendor's posted
+      // documents (U-99, document-duplicates-no-vendor-v1).
+      .map((p) => ({ p, contactId: p.values.contactId || p.draft!.suggestedContactId || null }));
+    const lockVendors = new Map(dupChecks.map((x) => [draftService.vendorLockKey(companyId!, x.contactId), x.contactId] as const));
+    for (const key of [...lockVendors.keys()].sort()) {
+      await draftService.vendorAdvisoryLock(tx, companyId!, lockVendors.get(key) ?? null);
+    }
+    const refused = new Set<string>();
+    for (const { p, contactId } of dupChecks) {
+      const matches = await draftService.feedPostDuplicates(tx, tenantId, companyId!, p.draft!, {
+        contactId, total: new Decimal(p.row.amount).abs().toFixed(4), date: feed.postingDateOf(p.row, p.values),
+      }, inputs.get(p.row.id)!.documentDraft?.acknowledgeDuplicateOf ?? []);
+      if (matches.length === 0) continue;
+      refused.add(p.row.id);
+      failures.push({
+        id: p.row.id, code: 'DOCUMENT_POSSIBLE_DUPLICATE',
+        error: 'This document may already be entered. Check the matching entries, then confirm to use it anyway.',
+        details: { draftId: p.draft!.id, matches },
+      });
+    }
+    if (refused.size > 0) {
+      for (let i = plan.length - 1; i >= 0; i--) if (refused.has(plan[i]!.row.id)) plan.splice(i, 1);
     }
 
     // 2. Post: same transaction, no savepoints.
     let posted = 0;
     let matched = 0;
+    /** Files the row's draft on its entry (feed-accept-draft-v1), checked in step 1. */
+    const attachDraft = async (p: AcceptPlan, transactionId: string, txnType: string) => {
+      if (!p.draft) return;
+      const acknowledged = inputs.get(p.row.id)!.documentDraft?.acknowledgeDuplicateOf ?? [];
+      await draftService.attachLockedInTx(tx, tenantId, companyId!, userId, p.draft, { id: transactionId, txnType }, {
+        feedItemId: p.row.id, undoGroupId, ...(acknowledged.length > 0 ? { acknowledgedDuplicates: acknowledged } : {}),
+      });
+    };
     for (const p of plan) {
       if (p.kind === 'match') {
         await feed.matchInTx(tx, tenantId, p.row.id, p.transactionId, {
           journalLineId: p.journalLineId, userId, companyId, acceptGroupId: undoGroupId,
         });
+        await attachDraft(p, p.transactionId, p.txnType);
         matched++;
         continue;
       }
       const r = await feed.postFeedItemInTx(tx, tenantId, p.row, p.values, userId, companyId);
+      await attachDraft(p, r.transaction.id, r.transaction.txnType);
       await recordAcceptItem(tx, {
         tenantId, companyId, groupId: undoGroupId, kind: 'post', before: p.row,
         transactionId: r.transaction.id, journalLineId: r.journalLineId,
@@ -438,6 +595,8 @@ export interface UndoResult {
   /** entry: 'deleted' (the feed posted it), 'kept' (only matches / payments undone, or a voided entry: only unlinked). */
   undone: Array<{ id: string; kind: string; transactionId: string; entry: 'deleted' | 'kept'; undoGroupId: string }>;
   failures: AcceptFailure[];
+  /** Document drafts reopened because an entry they were entered as or attached to was deleted (U-180, document-drafts-reopen-v1), sorted. */
+  reopenedDrafts: string[];
 }
 
 /** Record kinds whose entry the feed posted (Undo deletes it). */
@@ -462,6 +621,26 @@ async function reconciled(tx: Tx, tenantId: string, opts: { transactionId?: stri
     .innerJoin(journalLines, eq(journalLines.id, reconciliationLines.journalLineId))
     .where(and(...conds)).limit(1);
   return rows.length > 0;
+}
+
+/**
+ * The lines an unlink would free, for the reconciled check: each row's
+ * stored line; for a row whose entry was changed (entry_changed_at, U-199)
+ * or that names no line, the entry's current lines on the row's bank
+ * account (the stored id may name a line the edit replaced).
+ */
+async function unlinkLineIds(tx: Tx, tenantId: string, unit: UndoUnit): Promise<string[]> {
+  const ids = new Set<string>();
+  for (const l of unit.linked) {
+    if (l.matchedJournalLineId && !l.entryChangedAt) { ids.add(l.matchedJournalLineId); continue; }
+    const bank = await connectionAccountId(tx, tenantId, l);
+    if (!bank) continue;
+    const lines = await tx.select({ id: journalLines.id }).from(journalLines)
+      .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, unit.transactionId),
+        eq(journalLines.accountId, bank), eq(journalLines.isVoidReversal, false)));
+    for (const x of lines) ids.add(x.id);
+  }
+  return [...ids];
 }
 
 /** What an undone post teaches the history: the account of its first non-bank line (an override, Q-P26k). */
@@ -577,7 +756,7 @@ export async function undoFeedAccepts(
       if (!voided) {
         const isReconciled = unit.action === 'delete'
           ? await reconciled(tx, tenantId, { transactionId: unit.transactionId })
-          : await reconciled(tx, tenantId, { lineIds: unit.linked.map((l) => l.matchedJournalLineId).filter((v): v is string => !!v) });
+          : await reconciled(tx, tenantId, { lineIds: await unlinkLineIds(tx, tenantId, unit) });
         if (isReconciled) {
           failAll('FEED_UNDO_RECONCILED', 'This entry is part of a completed bank reconciliation, so it can\'t be undone. '
             + 'Undo the reconciliation first.');
@@ -617,6 +796,7 @@ export async function undoFeedAccepts(
 
     // 2. Post: unlink every item on the entry, restore it, then delete the entry.
     const undone: UndoResult['undone'] = [];
+    const reopenedDrafts: string[] = [];
     for (const unit of ready) {
       const postRec = unit.action === 'delete' ? unit.records.find((r) => r.kind === 'post') : undefined;
       const learn = postRec
@@ -635,6 +815,7 @@ export async function undoFeedAccepts(
           matchedTransactionId: null,
           matchedJournalLineId: null,
           entryVoidedAt: null,
+          entryChangedAt: null,
           updatedAt: new Date(),
         }).where(and(eq(bankFeedItems.tenantId, tenantId), eq(bankFeedItems.id, item.id)));
         await tx.update(transactionClassificationState).set({ transactionId: null, updatedAt: new Date() })
@@ -650,15 +831,21 @@ export async function undoFeedAccepts(
       }
       await markUndone(tx, tenantId, recordIds, userId);
       if (unit.action === 'delete') {
-        await ledger.deleteTransactionInTx(tx, tenantId, unit.transactionId, {
+        const del = await ledger.deleteTransactionInTx(tx, tenantId, unit.transactionId, {
           userId, companyId, reason: 'Bank feed Undo',
         });
+        reopenedDrafts.push(...del.reopenedDrafts);
         if (learn && postRec) overrides.push({ id: postRec.feedItemId, l: learn });
       }
     }
     undone.sort((a, b) => a.id.localeCompare(b.id));
     failures.sort((a, b) => a.id.localeCompare(b.id));
-    return { undone, failures };
+    reopenedDrafts.sort();
+    // U-302 (mcp-undo-v1): an MCP compensation or undo of an accept group records its progress here, in this
+    // transaction, only when every row was undone.
+    const { recordResultReversal } = await import('./mcp-undo.js');
+    await recordResultReversal(tx, { undone, failures });
+    return { undone, failures, reopenedDrafts };
   });
 
   for (const { id, l } of overrides) feed.learnFromFeed(tenantId, id, l, false);

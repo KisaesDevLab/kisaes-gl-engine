@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 //
 // U-171 (feed-match-post-v1) and U-77 (account-balances-v1):
 //   - GET /banking/feed/:id/transfer-candidates: exact opposite amounts on
@@ -345,7 +345,7 @@ describe('POST /feed/:id/transfer (U-171)', () => {
     ]));
   });
 
-  it('a busy row is 409 FEED_ITEM_IN_USE, never a wait', async () => {
+  it('a busy row is 409 FEED_ITEM_IN_USE after a short look (FEED_ROW_WAIT, U-187), never a lock wait', async () => {
     const out = await feed(c.checkingConn, '60.0000');
     const inn = await feed(c.savingsConn, '-60.0000');
     await db.transaction(async (tx) => {

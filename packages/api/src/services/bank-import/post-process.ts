@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Post-processing of a bank file import batch (U-06), set-based.
@@ -59,6 +59,7 @@ import {
   recurringSchedules, transactionClassificationState, transactions,
 } from '../../db/schema/index.js';
 import { cleanBankDescription } from '../../utils/bank-name-cleaner.js';
+import { builtInCleanerOn, cleanBankLineName } from '../bank-cleaner.js';
 import * as bankRulesService from '../bank-rules.service.js';
 import type { RuleFire } from '../bank-feed.service.js';
 import * as conditionalApply from '../conditional-rules-apply.service.js';
@@ -73,8 +74,16 @@ import { getThresholds } from '../practice-thresholds.service.js';
 import { findSystemAccountId, SUSPENSE_TAG } from '../system-accounts.service.js';
 import { Decimal } from './keys.js';
 
-/** Items per chunk; a test may lower it, and may watch each chunk commit (`afterChunk`, tests only). */
-export const POST_CHUNK: { size: number; afterChunk?: (batchId: string) => Promise<void> | void } = { size: 1000 };
+/**
+ * Items per chunk; a test may lower it, and may watch each chunk commit
+ * (`afterChunk`) or run while the chunk's write holds its rows (`afterLock`,
+ * inside the transaction after the FOR UPDATE). Tests only.
+ */
+export const POST_CHUNK: {
+  size: number;
+  afterChunk?: (batchId: string) => Promise<void> | void;
+  afterLock?: (batchId: string) => Promise<void> | void;
+} = { size: 1000 };
 
 type Item = typeof bankFeedItems.$inferSelect;
 type LegacyRule = typeof bankRules.$inferSelect;
@@ -253,6 +262,7 @@ async function processChunk(ctx: RunContext, batchId: string, ids: string[]): Pr
       SELECT id, md5(bank_feed_items::text) AS v FROM bank_feed_items
       WHERE tenant_id = ${tenantId} AND id IN (SELECT (jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))::uuid)
       ORDER BY id FOR UPDATE`);
+    await POST_CHUNK.afterLock?.(batchId);
     const now = new Map((current.rows as Array<{ id: string; v: string }>).map((r) => [r.id, r.v]));
     const fresh = items.filter((i) => now.get(i.id) === versions.get(i.id));
     if (fresh.length < items.length) {
@@ -405,15 +415,17 @@ async function cleanse(ctx: RunContext, items: Item[], patch: Patch): Promise<vo
     if (applied) names.set(itemId, applied);
   }
 
+  // feed-fields-v1: the built-in cleaner after check payee, rules and history, when on.
+  const builtIn = builtInCleanerOn();
   for (const item of items) {
     const raw = item.originalDescription || item.description || '';
-    const name = names.get(item.id) || cleanBankDescription(raw);
+    const name = names.get(item.id) || (builtIn ? cleanBankLineName(raw) : null) || cleanBankDescription(raw);
     if (name && name !== item.description) patch(item, { description: name });
   }
 }
 
 /** categorization_history rows by pattern, in the order a findFirst would see them. */
-async function historyByPattern(tenantId: string, patterns: string[]) {
+export async function historyByPattern(tenantId: string, patterns: string[]) {
   const out = new Map<string, Array<{ accountId: string; contactId: string | null; timesConfirmed: number | null; timesOverridden: number | null }>>();
   if (patterns.length === 0) return out;
   const r = await db.execute(sql`

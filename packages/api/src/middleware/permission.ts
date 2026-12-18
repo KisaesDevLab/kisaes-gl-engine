@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import type { Request, Response, NextFunction } from 'express';
 import {
@@ -33,6 +33,8 @@ export function resolvePermissionsForRequest(req: Request): Promise<EffectivePer
       req.userRole,
       req.userType,
       !!req.isSuperAdmin,
+      // agent-sensitive-accounts-v1: an AI connection's elevated rights come only from an override.
+      req.principalKind === 'agent',
     );
     perRequestCache.set(req, cached);
   }
@@ -50,24 +52,29 @@ function actionForMethod(method: string): PermissionAction {
 // line per domain router subsumes the scattered `req.userRole ===
 // 'readonly'` checks.
 export function requireResource(resource: ResourceKey) {
-  return async (req: Request, _res: Response, next: NextFunction) => {
+  const guard = async (req: Request, _res: Response, next: NextFunction) => {
     const perms = await resolvePermissionsForRequest(req);
     if (!can(perms, resource, actionForMethod(req.method))) {
       throw AppError.forbidden('You do not have permission for this feature', 'PERMISSION_DENIED');
     }
     next();
   };
+  // Read by the MCP accept check (U-300: the accepter must pass the target
+  // route's guards) and route walks in tests; no runtime effect.
+  return Object.assign(guard, { resourceGuard: resource });
 }
 
 // Finer guard when a single route needs a specific action regardless of
 // method (e.g. a POST that is semantically a read, or gating delete
 // separately from update).
 export function requirePermission(resource: ResourceKey, action: PermissionAction) {
-  return async (req: Request, _res: Response, next: NextFunction) => {
+  const guard = async (req: Request, _res: Response, next: NextFunction) => {
     const perms = await resolvePermissionsForRequest(req);
     if (!can(perms, resource, action)) {
       throw AppError.forbidden('You do not have permission for this feature', 'PERMISSION_DENIED');
     }
     next();
   };
+  // Read by route walks in tests (U-227 report areas); no runtime effect.
+  return Object.assign(guard, { permission: { resource, action } as const });
 }

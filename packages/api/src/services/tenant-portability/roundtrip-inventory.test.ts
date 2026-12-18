@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // U-157 / U-158 (inventory-costing-v1) in tenant archives: the stock ledger
 // (inventory_movements, including a linked return's source_transaction_id
@@ -25,9 +25,10 @@ import * as itemsService from '../items.service.js';
 import * as billService from '../bill.service.js';
 import * as invoiceService from '../invoice.service.js';
 import * as salesDocs from '../sales-docs.service.js';
+import * as ledger from '../ledger.service.js';
 import * as unitsService from '../units.service.js';
 import { runExport, type ExportResult } from './export.service.js';
-import { runImport } from './import.service.js';
+import { _importTestHooks, runImport } from './import.service.js';
 import { IdMap } from './remap.js';
 import { rewalkCompany } from '../inventory-costing.service.js';
 import { ArchiveReader } from './archive-reader.js';
@@ -103,6 +104,8 @@ const bill = (co: Co, date: string, qty: string, price: string, amount: string, 
   contactId: co.vendor, txnDate: date, vendorInvoiceNumber: num,
   lines: [{ accountId: co.asset, amount, itemId: co.itemId, quantity: qty, unitPrice: price }],
 } as never, undefined, co.companyId);
+
+const bankOf = async (tid: string) => (await db.query.accounts.findFirst({ where: and(eq(accounts.tenantId, tid), eq(accounts.detailType, 'bank')) }))!.id;
 
 beforeAll(async () => {
   plan = await buildPortabilityPlan(db);
@@ -253,18 +256,26 @@ async function importFlipped(file: string, flip: [string, string]) {
   const [low, high] = [`00000000-0000-4000-8000-${tail()}`, `ffffffff-ffff-4fff-bfff-${tail()}`];
   // a < b on the original: a gets the high id, b the low one (and the other way round).
   const forced = new Map(a < b ? [[a, high], [b, low]] : [[a, low], [b, high]]);
-  const fresh = IdMap.prototype.fresh;
-  const spy = vi.spyOn(IdMap.prototype, 'fresh').mockImplementation(function (this: IdMap, oldId: string) {
-    const want = forced.get(oldId.toLowerCase());
-    if (want && !this.get(oldId)) { this.set(oldId, want); return want; }
-    return fresh.call(this, oldId);
+  // The import allocates ids in old-id order (U-283), so the flip is forced
+  // before the order-preserving allocation, and the totals difference the
+  // re-walk then makes on purpose is reported, not refused.
+  const freshOrdered = IdMap.prototype.freshOrdered;
+  const spy = vi.spyOn(IdMap.prototype, 'freshOrdered').mockImplementation(function (this: IdMap, oldIds: Iterable<string>) {
+    const list = [...oldIds];
+    for (const o of list) {
+      const want = forced.get(o.toLowerCase());
+      if (want && !this.get(o)) this.set(o, want);
+    }
+    freshOrdered.call(this, list);
   });
+  _importTestHooks.ignoreTotals = true;
   try {
     const imported = await runImport({ filePath: file, passphrase: PASS, callerUserId: callerId });
     createdTenants.push(imported.tenantId);
     return imported;
   } finally {
     spy.mockRestore();
+    delete _importTestHooks.ignoreTotals;
   }
 }
 
@@ -382,6 +393,82 @@ describe('the import re-walks every item (PR-4 RB1: documents that tie on date a
         FROM inventory_movements s JOIN transactions t ON t.id = s.transaction_id WHERE s.tenant_id = $1 AND t.txn_number = $2`, [tid, `LS-${stamp}`]);
       expect(r[0]!.back, tid === co.tenantId ? 'original' : 'imported').toBe(r[0]!.r);
       await invariantsHold(tid);
+    }
+  }, 600_000);
+});
+
+describe('the inventory freeze date in tenant archives (U-311, imports-inventory-freeze-v1)', () => {
+  it('the date comes across; the import re-walk keeps the figures of rows on or before it, even when their order flips', async () => {
+    expect(callerId).not.toBe('');
+    const co = await stockedTenant('freeze');
+    // Sold short, then a bill and a sale tied on date and created_at: without a freeze date the flipped import re-costs the sale.
+    await sell(co, '2026-04-01', '2', 'FS0');
+    await bill(co, '2026-04-02', '4', '2.00', '8.00', 'F1');
+    const sale = await sell(co, '2026-04-03', '2', 'FS');
+    const late = await bill(co, '2026-04-03', '4', '8.00', '32.00', 'F2');
+    const lateId = (late as { id: string }).id;
+    const tied = '2026-04-03T12:00:00.000Z';
+    await q(`UPDATE transactions SET created_at = $1::timestamptz WHERE id IN ($2, $3)`, [tied, sale.id, lateId]);
+    await q(`UPDATE inventory_movements SET txn_created_at = $1::timestamptz WHERE transaction_id IN ($2, $3)`, [tied, sale.id, lateId]);
+    await db.transaction(async (tx) => { await rewalkCompany(tx, co.tenantId, co.companyId, 'test'); });
+    await q(`UPDATE companies SET inventory_frozen_through = '2026-04-03' WHERE id = $1`, [co.companyId]);
+    await bill(co, '2026-04-10', '1', '5.00', '5.00', 'F3');
+    // An imported document's line names the part and has no movement (as U-276 posts history): it moves no stock.
+    const revenue = (await db.query.accounts.findFirst({ where: and(eq(accounts.tenantId, co.tenantId), eq(accounts.accountType, 'revenue')) }))!.id;
+    const history = await ledger.postTransaction(co.tenantId, {
+      txnType: 'cash_sale', txnNumber: 'HIST-1', txnDate: '2026-04-01', total: '9.00',
+      lines: [{ accountId: (await bankOf(co.tenantId)), debit: '9.00', credit: '0' }, { accountId: revenue, debit: '0', credit: '9.00' }],
+    } as never, undefined, co.companyId);
+    await q(`UPDATE journal_lines SET item_id = $1, quantity = 3, unit_price = 3 WHERE transaction_id = $2 AND credit > 0`, [co.itemId, history.id]);
+    const historyLine = async (tid: string) => q(`SELECT i.name, jl.quantity::text AS q, jl.unit_price::text AS p, jl.inventory_movement_id AS m,
+      (SELECT count(*)::int FROM inventory_movements x WHERE x.transaction_id = t.id) AS n
+      FROM journal_lines jl JOIN transactions t ON t.id = jl.transaction_id JOIN items i ON i.id = jl.item_id
+      WHERE jl.tenant_id = $1 AND t.txn_number = 'HIST-1'`, [tid]);
+    expect(await historyLine(co.tenantId)).toEqual([{ name: 'Widget', q: '3.0000', p: '3.0000', m: null, n: 0 }]);
+    await invariantsHold(co.tenantId);
+    const figures = async (tid: string) => q(`SELECT COALESCE(t.txn_number, t.vendor_invoice_number) AS doc, m.value::text AS v, m.correction::text AS c,
+      m.residual::text AS r, m.correction_share::text AS cs FROM inventory_movements m JOIN transactions t ON t.id = m.transaction_id
+      WHERE m.tenant_id = $1 AND m.movement_date <= '2026-04-03' ORDER BY 1`, [tid]);
+    const before = await figures(co.tenantId);
+    const file = (await runExport(co.tenantId, callerId, { passphrase: PASS, host: { app: 'ClientLedger', kind: 'backup' } })).path!;
+    const imported = await importFlipped(file, [sale.id, lateId]);
+    const [frozen] = await q<{ f: string | null }>(`SELECT inventory_frozen_through::text AS f FROM companies WHERE tenant_id = $1`, [imported.tenantId]);
+    expect(frozen!.f).toBe('2026-04-03');
+    // Every row on or before the freeze date keeps its figures; no document on or before it was re-costed.
+    expect(await figures(imported.tenantId)).toEqual(before);
+    expect(await historyLine(imported.tenantId)).toEqual(await historyLine(co.tenantId));
+    await invariantsHold(imported.tenantId);
+    // And the freeze holds on the imported tenant.
+    await expect(bill(await companyOf(imported.tenantId), '2026-04-02', '1', '1.00', '1.00', 'F4')).rejects.toMatchObject({ code: 'INVENTORY_FROZEN_BEFORE' });
+  }, 600_000);
+});
+
+describe('order-preserving ids make the import re-walk a no-op (U-283, B2, T2)', () => {
+  it('two documents with the same date and created_at but different costs: totals match and nothing is re-costed', async () => {
+    expect(callerId).not.toBe('');
+    const co = await stockedTenant('t2');
+    await bill(co, '2026-03-02', '4', '2.00', '8.00', 'U1');
+    const sale = await sell(co, '2026-03-03', '2', 'US');
+    const late = await bill(co, '2026-03-03', '4', '8.00', '32.00', 'U2');
+    const lateId = (late as { id: string }).id;
+    const tied = '2026-03-03T12:00:00.000Z';
+    await q(`UPDATE transactions SET created_at = $1::timestamptz WHERE id IN ($2, $3)`, [tied, sale.id, lateId]);
+    await q(`UPDATE inventory_movements SET txn_created_at = $1::timestamptz WHERE transaction_id IN ($2, $3)`, [tied, sale.id, lateId]);
+    await db.transaction(async (tx) => { await rewalkCompany(tx, co.tenantId, co.companyId, 'test'); });
+    const exported = await runExport(co.tenantId, callerId, { passphrase: PASS });
+    for (let i = 0; i < 3; i++) {
+      const imported = await runImport({ filePath: exported.path, passphrase: PASS, callerUserId: callerId });
+      createdTenants.push(imported.tenantId);
+      expect(imported.verificationTotals.matches).toBe(true);
+      expect(imported.verificationTotals.differences).toEqual([]);
+      const audits = await q(`SELECT 1 FROM audit_log WHERE tenant_id = $1 AND (CASE WHEN jsonb_typeof(after_data) = 'string' THEN (after_data #>> '{}')::jsonb ELSE after_data END)->>'costingTrigger' = 'tenant_import'`, [imported.tenantId]);
+      expect(audits, 'the re-walk changed no document').toHaveLength(0);
+      const ids = await q<{ id: string; n: string }>(`SELECT id::text AS id, txn_number AS n FROM transactions WHERE tenant_id = $1 AND (txn_number = $2 OR vendor_invoice_number = 'U2')`,
+        [imported.tenantId, `US-${stamp}`]);
+      expect(ids).toHaveLength(2);
+      const newSale = ids.find((r) => r.n === `US-${stamp}`)!.id;
+      const newLate = ids.find((r) => r.n !== `US-${stamp}`)!.id;
+      expect(newSale < newLate).toBe(sale.id < lateId);
     }
   }, 600_000);
 });

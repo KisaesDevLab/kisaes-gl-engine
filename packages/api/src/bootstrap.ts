@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Application entrypoint. Replaces the pre-Phase-A `src/index.ts` as the
@@ -154,9 +154,9 @@ async function main(): Promise<void> {
   }
 
   // NOTE: the D6 boot-time license-token check was removed entirely
-  // (v0.9.111). It predated the PolyForm Small Business relicense —
-  // the product is free for small businesses, and the check's only
-  // real-world effect was failed installs. Commercial-tier
+  // (v0.9.111). It predated the move away from per-install license
+  // tokens, and the check's only real-world effect was failed
+  // installs. Licensing terms are in LICENSE and NOTICE.md. Commercial-tier
   // enforcement, if it ever returns, gates features, not boot.
   await import('./index.js');
 }
@@ -170,6 +170,8 @@ async function startDesktop(token: string | null): Promise<void> {
   const { desktopFatal } = await import('./desktop/fatal.js');
   const { registerSecret, registerUrlPassword, registerEnvSecrets } = await import('./utils/secret-scrubber.js');
   registerSecret(token);
+  // The workstation token (CL_LAN=1, U-289).
+  registerSecret((await import('./desktop/profile.js')).desktopLanTokenForScrubber());
   registerSecret(process.env['JWT_SECRET']);
   registerSecret(process.env['ENCRYPTION_KEY']);
   registerSecret(process.env['PLAID_ENCRYPTION_KEY']);
@@ -185,6 +187,20 @@ async function startDesktop(token: string | null): Promise<void> {
   const missing = REQUIRED_ENV_VARS.filter((k) => !process.env[k] || process.env[k]!.trim() === '');
   if (missing.length > 0) {
     desktopFatal('ENV_MISSING', `missing required environment variables: ${missing.join(', ')}`);
+  }
+
+  // The host's Simple Mode policy (SIMPLE_MODE_POLICY, U-349): registered
+  // before anything serves requests; an invalid value is fatal (exit 78).
+  // Unset leaves whatever policy is registered (none: refuses nothing).
+  {
+    const { applySimpleModePolicyFromEnv } = await import('./desktop/simple-mode-policy-env.js');
+    const { DesktopConfigError } = await import('./desktop/profile.js');
+    try {
+      applySimpleModePolicyFromEnv(process.env, true);
+    } catch (err) {
+      if (err instanceof DesktopConfigError) desktopFatal(err.code, err.message);
+      throw err;
+    }
   }
 
   // env.ts reports its own validation failure as a fatal line in desktop mode.

@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // Backup-verification service. Scheduled (BACKUP_VERIFY_INTERVAL_MS,
 // default 30 days) and on-demand via /admin/backup-verify.
@@ -29,7 +29,7 @@
 import fs from 'fs';
 import path from 'path';
 import { auditLog } from '../middleware/audit.js';
-import { detectEncryptionMethod, smartDecrypt } from './portable-encryption.service.js';
+import { detectEncryptionMethod, smartDecrypt, verifyPassphraseFile } from './portable-encryption.service.js';
 import { verifyPartIntegrity } from './vmx-package.js';
 import { getSetting } from './admin.service.js';
 import { decrypt as decryptField } from '../utils/encryption.js';
@@ -110,8 +110,11 @@ async function verifyOneFile(
 ): Promise<BackupFileVerification> {
   const fileName = path.basename(filePath);
   const stat = fs.statSync(filePath);
-  const buffer = fs.readFileSync(filePath);
-  const method = detectEncryptionMethod(buffer);
+  // Only the header is read here: a passphrase file is decrypted as a stream.
+  const header = Buffer.alloc(Math.min(HEADER_SIZE, stat.size));
+  const fd = fs.openSync(filePath, 'r');
+  try { fs.readSync(fd, header, 0, header.length, 0); } finally { fs.closeSync(fd); }
+  const method = detectEncryptionMethod(header);
 
   const base: BackupFileVerification = {
     tenantId,
@@ -125,7 +128,7 @@ async function verifyOneFile(
 
   try {
     if (method === 'passphrase') {
-      const hdr = verifyPassphraseHeader(buffer);
+      const hdr = verifyPassphraseHeader(header);
       if (!hdr.ok) return { ...base, ok: false, error: hdr.error };
       // Header checks pass on a file truncated anywhere past byte 77 —
       // the GCM auth tag is only proven by decrypting. Scheduled
@@ -135,7 +138,7 @@ async function verifyOneFile(
       // the ambiguity recorded rather than a false alarm.
       if (passphrase) {
         try {
-          smartDecrypt(buffer, passphrase);
+          await verifyPassphraseFile(filePath, passphrase);
           return { ...base, depth: 'full', ok: true };
         } catch {
           return {
@@ -148,7 +151,7 @@ async function verifyOneFile(
     }
 
     // server_key path — full decrypt + parse.
-    const { data } = smartDecrypt(buffer);
+    const { data } = smartDecrypt(fs.readFileSync(filePath));
     const parsed = JSON.parse(data.toString()) as { metadata?: Record<string, unknown> };
     return { ...base, ok: true, metadata: parsed.metadata };
   } catch (err) {

@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // Types
 export * from './types/auth.js';
@@ -17,6 +17,7 @@ export * from './types/reconciliation-proof.js';
 export * from './types/reconciliation-signoff.js';
 export * from './types/client-banking.js';
 export * from './types/client-portal-activity.js';
+export * from './types/portal-profit-loss.js';
 export * from './types/client-rules-overview.js';
 export * from './types/tags.js';
 export * from './types/preferences.js';
@@ -54,6 +55,7 @@ export * from './schemas/conditional-rules.js';
 export * from './schemas/client-rules-overview.js';
 export * from './schemas/review-checks.js';
 export * from './schemas/company.js';
+export * from './schemas/form-layouts.js';
 export * from './schemas/intake-settings.js';
 export * from './schemas/document-drafts.js';
 export * from './schemas/document-reading.js';
@@ -66,6 +68,8 @@ export * from './schemas/preferences.js';
 export * from './schemas/items.js';
 export * from './schemas/inventory.js';
 export * from './schemas/price-levels.js';
+export * from './schemas/custom-fields.js';
+export * from './schemas/projects.js';
 export * from './schemas/payments.js';
 export * from './schemas/sales-docs.js';
 export * from './schemas/checks.js';
@@ -130,10 +134,12 @@ export * from './reports/registry.js';
 export * from './reports/letter-variables.js';
 export * from './reports/pack-filename.js';
 export * from './financial-statements/index.js';
+export * from './report-builder/index.js';
 export * from './tax-estimator/index.js';
 
 // Utils
 export * from './utils/money.js';
+export * from './utils/currency-amount.js';
 export * from './utils/dates.js';
 export * from './utils/calendar-date.js';
 export * from './utils/number-to-words.js';
@@ -147,3 +153,5 @@ export * from './utils/check-memo.js';
 export * from './utils/expression.js';
 export * from './utils/transaction-display.js';
 export * from './utils/recurrence.js';
+export * from './utils/import-digest.js';
+export * from './simple-mode/index.js';

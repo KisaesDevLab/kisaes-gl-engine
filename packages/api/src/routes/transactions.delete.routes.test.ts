@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 //
 // Soft delete over HTTP (P12 R7, capability txn-delete-v1):
 // DELETE /transactions/:id reverses a posted transaction exactly, hides it
@@ -142,7 +142,7 @@ describe('DELETE /transactions/:id — balances and visibility', () => {
     const revenueBefore = await balanceOf(revenueId);
     const summaryBefore = await registerService.getRegisterSummary(tenantId, bankId, { exact: true });
 
-    const txnId = await createDeposit('2026-03-02', '123.4567');
+    const txnId = await createDeposit('2026-03-02', '123.45');
     expect(await balanceOf(bankId)).not.toBe(bankBefore);
 
     const r = await call('DELETE', `/api/v1/transactions/${txnId}`, { reason: 'entered twice' });

@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Inventory reports (U-160, inventory-reports-v1) and reorder alerts (U-78,
@@ -36,9 +36,8 @@ function averageOf(onHand: Dec, value: Dec, lastCost: Dec): string {
 
 /** The cash-basis note of the valuation summary (N3, Q-P24m). */
 export const CASH_BASIS_NOTE = 'This report shows inventory at average cost as of the date (accrual). On cash basis, the balance sheet and '
-  + 'profit and loss add inventory as the bills that bought it are paid, and take it off as cost of goods sold as the sales that sold it '
-  + 'are settled: paid, written off, credited with a credit memo, or at once for a $0 sale, in proportion to the amount settled. So they '
-  + 'can differ from this report.';
+  + 'profit and loss add inventory on the date of the bill that bought it, paid or not, and take it off as cost of goods sold on the date of the sale '
+  + 'that sold it, paid or not (as QuickBooks Desktop does); the sale\'s income follows its payments. So they can differ from this report.';
 
 interface PartInfo {
   id: string; name: string; description: string | null; isActive: boolean; assetAccountId: string | null;
@@ -64,9 +63,9 @@ async function vendorNames(executor: DbOrTx, tenantId: string, ids: readonly (st
   return new Map(rows.map((r) => [r.id, r.name]));
 }
 
-async function scope(tenantId: string, companyId: string | undefined) {
-  await assertInventoryOn(db, tenantId, companyId);
-  return companyIdOf(db, tenantId, companyId);
+async function scope(tenantId: string, companyId: string | undefined, executor: DbOrTx = db) {
+  await assertInventoryOn(executor, tenantId, companyId);
+  return companyIdOf(executor, tenantId, companyId);
 }
 
 // ─── Valuation summary ───────────────────────────────────────────────
@@ -86,12 +85,13 @@ export interface ValuationSummary {
  * account (tagged inventory_asset or named by a part) the valuation, the
  * accrual GL balance as of the date (posted lines dated on or before it) and
  * difference = glBalance - valuation ("0.00" unless a journal entry posted to
- * the account directly).
+ * the account directly). `executor`: every read runs on it (Verify Data,
+ * U-12, reads it inside its one snapshot); default db.
  */
-export async function valuationSummary(tenantId: string, asOf: string, companyId?: string): Promise<ValuationSummary> {
-  const co = await scope(tenantId, companyId);
-  const parts = await partsOf(db, tenantId, co);
-  const stock = await stockAsOf(db, tenantId, co, parts.map((p) => p.id), asOf);
+export async function valuationSummary(tenantId: string, asOf: string, companyId?: string, executor: DbOrTx = db): Promise<ValuationSummary> {
+  const co = await scope(tenantId, companyId, executor);
+  const parts = await partsOf(executor, tenantId, co);
+  const stock = await stockAsOf(executor, tenantId, co, parts.map((p) => p.id), asOf);
   const zero = new Decimal(0);
   let total = zero;
   const byAccount = new Map<string, Dec>();
@@ -109,14 +109,14 @@ export async function valuationSummary(tenantId: string, asOf: string, companyId
   }));
 
   // The inventory asset accounts of the company: tagged, or named by a part.
-  const acctRows = await db.select({ id: accounts.id, name: accounts.name, companyId: accounts.companyId, systemTag: accounts.systemTag })
+  const acctRows = await executor.select({ id: accounts.id, name: accounts.name, companyId: accounts.companyId, systemTag: accounts.systemTag })
     .from(accounts).where(eq(accounts.tenantId, tenantId));
   const assetIds = new Set(parts.map((p) => p.assetAccountId).filter((v): v is string => !!v));
   const invAccounts = acctRows.filter((a) => (a.systemTag === INVENTORY_ASSET_TAG && (!a.companyId || a.companyId === co)) || assetIds.has(a.id))
     .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   const gl = new Map<string, Dec>();
   if (invAccounts.length > 0) {
-    const r = await db.execute(sql`
+    const r = await executor.execute(sql`
       SELECT jl.account_id::text AS account_id, COALESCE(SUM(jl.debit - jl.credit), 0)::text AS b
       FROM journal_lines jl JOIN transactions t ON t.id = jl.transaction_id
       WHERE jl.tenant_id = ${tenantId} AND t.status = 'posted' AND t.txn_date <= ${asOf}::date
@@ -125,14 +125,37 @@ export async function valuationSummary(tenantId: string, asOf: string, companyId
       GROUP BY jl.account_id`);
     for (const row of r.rows as Array<{ account_id: string; b: string }>) gl.set(row.account_id, new Decimal(row.b));
   }
-  const accts: ValuationAccount[] = invAccounts.map((a) => {
+  let accts: ValuationAccount[] = invAccounts.map((a) => {
     const valuation = byAccount.get(a.id) ?? zero;
     const glBalance = gl.get(a.id) ?? zero;
     return { accountId: a.id, name: a.name, valuation: money(valuation), glBalance: money(glBalance), difference: money(glBalance.minus(valuation)) };
   });
 
-  const [company] = await db.select({ method: companies.accountingMethod }).from(companies)
+  const [company] = await executor.select({ method: companies.accountingMethod, frozen: companies.inventoryFrozenThrough }).from(companies)
     .where(and(eq(companies.tenantId, tenantId), eq(companies.id, co))).limit(1);
+  // U-332 (imports-inventory-history-v1): before the inventory freeze date the imported history's inventory sits on
+  // "Inventory before conversion" (moved to the asset accounts by the opening entry on the freeze date), so the
+  // valuation is compared with the asset accounts and that account together, as one row.
+  // Only a company whose stock ledger has rows before that date (a history batch; an import without it starts on it).
+  const history = company?.frozen && asOf < company.frozen ? (await executor.execute(sql`SELECT 1 FROM inventory_movements
+    WHERE tenant_id = ${tenantId} AND company_id = ${co} AND movement_date < ${company.frozen}::date LIMIT 1`)).rows.length > 0 : false;
+  if (history) {
+    // The account the history batch posted to, by the id its result stores (historyAccounts.inventory, remapped by a
+    // tenant import), never by name: the owner may rename it, or name another account so.
+    const [hist] = (await executor.execute(sql`SELECT a.id::text AS id, a.name FROM import_batches b
+      JOIN accounts a ON a.tenant_id = b.tenant_id AND a.id::text = b.result->'historyAccounts'->>'inventory'
+      WHERE b.tenant_id = ${tenantId} AND b.company_id = ${co} AND b.status = 'committed'
+      ORDER BY b.committed_at DESC NULLS LAST, b.created_at DESC, b.id DESC LIMIT 1`)).rows as Array<{ id: string; name: string }>;
+    if (hist) {
+      const [hb] = (await executor.execute(sql`SELECT COALESCE(SUM(jl.debit - jl.credit), 0)::text AS b
+        FROM journal_lines jl JOIN transactions t ON t.id = jl.transaction_id
+        WHERE jl.tenant_id = ${tenantId} AND t.status = 'posted' AND t.txn_date <= ${asOf}::date
+          AND (t.company_id IS NULL OR t.company_id = ${co}) AND jl.account_id = ${hist.id}::uuid`)).rows as Array<{ b: string }>;
+      const glBalance = [...gl.values()].reduce((sum, v) => sum.plus(v), new Decimal(hb?.b ?? '0'));
+      accts = [{ accountId: hist.id, name: `${hist.name} and the inventory asset accounts`, valuation: money(total), glBalance: money(glBalance),
+        difference: money(glBalance.minus(total)) }];
+    }
+  }
   return {
     title: 'Inventory Valuation Summary', asOf, basis: 'accrual', rows, accounts: accts, totalValue: money(total),
     basisNote: company?.method === 'cash' ? CASH_BASIS_NOTE : null,

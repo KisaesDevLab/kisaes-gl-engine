@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { pgTable, uuid, varchar, text, decimal, boolean, date, timestamp, integer, index, uniqueIndex, jsonb } from 'drizzle-orm/pg-core';
 
@@ -29,7 +29,8 @@ export const payrollImportSessions = pgTable('payroll_import_sessions', {
   importMode: varchar('import_mode', { length: 20 }).notNull(), // 'employee_level' | 'prebuilt_je' | 'check_register'
   templateId: uuid('template_id'),
   originalFilename: varchar('original_filename', { length: 255 }).notNull(),
-  filePath: varchar('file_path', { length: 500 }).notNull(),
+  // NULL once the upload was discarded on post (U-251, migration 0281).
+  filePath: varchar('file_path', { length: 500 }),
   fileHash: varchar('file_hash', { length: 64 }).notNull(),
   companionFilename: varchar('companion_filename', { length: 255 }),
   companionFilePath: varchar('companion_file_path', { length: 500 }),
@@ -49,6 +50,8 @@ export const payrollImportSessions = pgTable('payroll_import_sessions', {
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
+  /** When the employee rows and the stored upload were discarded on post (U-251). */
+  detailDiscardedAt: timestamp('detail_discarded_at', { withTimezone: true }),
 }, (table) => ({
   tenantIdx: index('idx_payroll_sess_tenant').on(table.tenantId),
   companyStatusIdx: index('idx_payroll_sess_company_status').on(table.companyId, table.status),
@@ -74,7 +77,7 @@ export const payrollImportRows = pgTable('payroll_import_rows', {
   rowNumber: integer('row_number').notNull(),
   rawData: jsonb('raw_data'),
   mappedData: jsonb('mapped_data'),
-  validationStatus: varchar('validation_status', { length: 20 }).default('pending'), // pending, valid, warning, error
+  validationStatus: varchar('validation_status', { length: 20 }).default('pending'), // pending, valid, warning, error, skipped (dropped by the column mapping, U-252)
   validationMessages: jsonb('validation_messages'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({

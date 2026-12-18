@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { and, asc, desc, eq, inArray, isNull, lte, sql, type SQL } from 'drizzle-orm';
 import type {
@@ -276,7 +276,7 @@ export async function assertNotifyUsersInTenant(tenantId: string, ids: string[])
         eq(userTenantAccess.isActive, true),
         inArray(users.id, unique),
         eq(users.isActive, true),
-        sql`${users.userType} <> 'client'`,
+        sql`${users.userType} NOT IN ('client', 'agent')`,
       ),
     );
   const found = new Set(rows.map((r) => r.id));
@@ -1450,7 +1450,7 @@ export async function notifyStaffOfSubmission(
           eq(userTenantAccess.isActive, true),
           inArray(users.id, ids),
           eq(users.isActive, true),
-          sql`${users.userType} <> 'client'`,
+          sql`${users.userType} NOT IN ('client', 'agent')`,
         ),
       );
     if (recipients.length === 0) return { sent: 0, skipped: 'no_eligible_recipients' };

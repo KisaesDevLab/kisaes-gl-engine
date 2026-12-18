@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // security-audit is on every auth-path fail-open branch (HIBP,
 // Turnstile, rate-limit-redis). The coalescing window is the only
@@ -9,6 +9,7 @@
 // here.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import type { MockInstance } from 'vitest';
 
 vi.mock('../middleware/audit.js', () => ({
   auditLog: vi.fn(async () => undefined),
@@ -20,7 +21,7 @@ import { recordSecurityEvent, __internal } from './security-audit.js';
 const auditLogMock = auditLog as unknown as ReturnType<typeof vi.fn>;
 
 describe('recordSecurityEvent', () => {
-  let warnSpy: ReturnType<typeof vi.spyOn>;
+  let warnSpy: MockInstance<typeof console.warn>;
 
   beforeEach(() => {
     __internal.reset();

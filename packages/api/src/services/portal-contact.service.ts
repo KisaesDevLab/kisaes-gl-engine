@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
@@ -589,7 +589,7 @@ export async function bulkImport(
     inserted++;
   }
 
-  await auditLog(tenantId, 'create', 'portal_contact_bulk', 'bulk', null, { inserted, linked, skipped: skipped.length }, actorUserId);
+  await auditLog(tenantId, 'create', 'portal_contact_bulk', null, null, { inserted, linked, skipped: skipped.length }, actorUserId);
   return { inserted, linked, skipped };
 }
 

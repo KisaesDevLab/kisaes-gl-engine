@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { z } from 'zod';
 
@@ -92,6 +92,7 @@ export const batchGroupTxnTypeEnum = z.enum([
   'journal_entry',
 ]);
 
+// Whole cents (U-303) are checked per row by the services, so every bad row is listed.
 const batchAmountString = z.string().max(32);
 
 export const batchGroupRowSchema = z.object({

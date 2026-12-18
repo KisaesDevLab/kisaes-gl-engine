@@ -1884,6 +1884,300 @@
       "when": 1787500024380,
       "tag": "0268_bank_feed_accept_groups",
       "breakpoints": true
+    },
+    {
+      "idx": 269,
+      "version": "7",
+      "when": 1787600024380,
+      "tag": "0269_document_drafts_converted_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 270,
+      "version": "7",
+      "when": 1787700024380,
+      "tag": "0270_attachments_source_draft_key",
+      "breakpoints": true
+    },
+    {
+      "idx": 271,
+      "version": "7",
+      "when": 1787800024380,
+      "tag": "0271_reconciliation_begin_charges",
+      "breakpoints": true
+    },
+    {
+      "idx": 272,
+      "version": "7",
+      "when": 1787900024380,
+      "tag": "0272_reconciliations_one_in_progress",
+      "breakpoints": true
+    },
+    {
+      "idx": 273,
+      "version": "7",
+      "when": 1788000024380,
+      "tag": "0273_bank_feed_entry_changed",
+      "breakpoints": true
+    },
+    {
+      "idx": 274,
+      "version": "7",
+      "when": 1788100024380,
+      "tag": "0274_report_definitions",
+      "breakpoints": true
+    },
+    {
+      "idx": 275,
+      "version": "7",
+      "when": 1788200024380,
+      "tag": "0275_budgets_version",
+      "breakpoints": true
+    },
+    {
+      "idx": 276,
+      "version": "7",
+      "when": 1788200025380,
+      "tag": "0276_report_definitions_builder",
+      "breakpoints": true
+    },
+    {
+      "idx": 277,
+      "version": "7",
+      "when": 1788200026380,
+      "tag": "0277_ledger_stamp_applications",
+      "breakpoints": true
+    },
+    {
+      "idx": 278,
+      "version": "7",
+      "when": 1788200027380,
+      "tag": "0278_accounts_is_sensitive",
+      "breakpoints": true
+    },
+    {
+      "idx": 279,
+      "version": "7",
+      "when": 1788200028380,
+      "tag": "0279_users_recovery_key",
+      "breakpoints": true
+    },
+    {
+      "idx": 280,
+      "version": "7",
+      "when": 1788200029380,
+      "tag": "0280_company_1099_thresholds",
+      "breakpoints": true
+    },
+    {
+      "idx": 281,
+      "version": "7",
+      "when": 1788300029380,
+      "tag": "0281_payroll_detail_discard",
+      "breakpoints": true
+    },
+    {
+      "idx": 282,
+      "version": "7",
+      "when": 1788400029380,
+      "tag": "0282_import_batches",
+      "breakpoints": true
+    },
+    {
+      "idx": 283,
+      "version": "7",
+      "when": 1788500029380,
+      "tag": "0283_transfer_user_names",
+      "breakpoints": true
+    },
+    {
+      "idx": 284,
+      "version": "7",
+      "when": 1788600029380,
+      "tag": "0284_transfer_scrub_fixes",
+      "breakpoints": true
+    },
+    {
+      "idx": 285,
+      "version": "7",
+      "when": 1788700029380,
+      "tag": "0285_session_chains",
+      "breakpoints": true
+    },
+    {
+      "idx": 286,
+      "version": "7",
+      "when": 1788800029380,
+      "tag": "0286_record_stamps",
+      "breakpoints": true
+    },
+    {
+      "idx": 287,
+      "version": "7",
+      "when": 1788900029380,
+      "tag": "0287_record_stamps_rest",
+      "breakpoints": true
+    },
+    {
+      "idx": 288,
+      "version": "7",
+      "when": 1789000029380,
+      "tag": "0288_desktop_maintenance",
+      "breakpoints": true
+    },
+    {
+      "idx": 289,
+      "version": "7",
+      "when": 1789100029380,
+      "tag": "0289_change_feed",
+      "breakpoints": true
+    },
+    {
+      "idx": 290,
+      "version": "7",
+      "when": 1789200029380,
+      "tag": "0290_integrity_runs",
+      "breakpoints": true
+    },
+    {
+      "idx": 291,
+      "version": "7",
+      "when": 1795656606000,
+      "tag": "0291_mcp_oauth_connect",
+      "breakpoints": true
+    },
+    {
+      "idx": 292,
+      "version": "7",
+      "when": 1795756606000,
+      "tag": "0292_agent_principal",
+      "breakpoints": true
+    },
+    {
+      "idx": 293,
+      "version": "7",
+      "when": 1795856606000,
+      "tag": "0293_mcp_store",
+      "breakpoints": true
+    },
+    {
+      "idx": 294,
+      "version": "7",
+      "when": 1795956606000,
+      "tag": "0294_mcp_undo",
+      "breakpoints": true
+    },
+    {
+      "idx": 295,
+      "version": "7",
+      "when": 1796056606000,
+      "tag": "0295_outbox_origin",
+      "breakpoints": true
+    },
+    {
+      "idx": 296,
+      "version": "7",
+      "when": 1796156606000,
+      "tag": "0296_mcp_review_forced",
+      "breakpoints": true
+    },
+    {
+      "idx": 297,
+      "version": "7",
+      "when": 1796256606000,
+      "tag": "0297_import_batch_qbd_sdk",
+      "breakpoints": true
+    },
+    {
+      "idx": 298,
+      "version": "7",
+      "when": 1796356606000,
+      "tag": "0298_import_external_ids",
+      "breakpoints": true
+    },
+    {
+      "idx": 299,
+      "version": "7",
+      "when": 1796456606000,
+      "tag": "0299_inventory_frozen_through",
+      "breakpoints": true
+    },
+    {
+      "idx": 300,
+      "version": "7",
+      "when": 1796542000000,
+      "tag": "0300_vibe_auth",
+      "breakpoints": true
+    },
+    {
+      "idx": 301,
+      "version": "7",
+      "when": 1796542060000,
+      "tag": "0301_percent_splits_normalize",
+      "breakpoints": true
+    },
+    {
+      "idx": 302,
+      "version": "7",
+      "when": 1796542120000,
+      "tag": "0302_review_1099_threshold_by_year",
+      "breakpoints": true
+    },
+    {
+      "idx": 303,
+      "version": "7",
+      "when": 1796542180000,
+      "tag": "0303_tenant_firm_contact_mappings",
+      "breakpoints": true
+    },
+    {
+      "idx": 304,
+      "version": "7",
+      "when": 1796542240000,
+      "tag": "0304_session_secret_generation",
+      "breakpoints": true
+    },
+    {
+      "idx": 305,
+      "version": "7",
+      "when": 1796542300000,
+      "tag": "0305_custom_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 306,
+      "version": "7",
+      "when": 1796542360000,
+      "tag": "0306_form_layouts",
+      "breakpoints": true
+    },
+    {
+      "idx": 307,
+      "version": "7",
+      "when": 1796542420000,
+      "tag": "0307_item_groups",
+      "breakpoints": true
+    },
+    {
+      "idx": 308,
+      "version": "7",
+      "when": 1796542480000,
+      "tag": "0308_projects",
+      "breakpoints": true
+    },
+    {
+      "idx": 309,
+      "version": "7",
+      "when": 1796542540000,
+      "tag": "0309_simple_mode",
+      "breakpoints": true
+    },
+    {
+      "idx": 310,
+      "version": "7",
+      "when": 1796542600000,
+      "tag": "0310_reconciliation_lines_indexes",
+      "breakpoints": true
     }
   ]
 }

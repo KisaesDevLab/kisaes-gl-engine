@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { pgTable, uuid, varchar, text, jsonb, timestamp, index } from 'drizzle-orm/pg-core';
 
@@ -19,6 +19,9 @@ export const formEmailQueue = pgTable('form_email_queue', {
   subject: varchar('subject', { length: 500 }).notNull().default(''),
   body: text('body').notNull().default(''),
   userId: uuid('user_id'),
+  // A11 security review 2 (0295): set when an AI connection queued the message (as audit_log).
+  origin: varchar('origin', { length: 80 }),
+  actionId: uuid('action_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (table) => ({
   companyIdx: index('idx_form_email_queue_company').on(table.tenantId, table.companyId, table.createdAt),

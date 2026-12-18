@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import {
   bigint, pgTable, uuid, varchar, boolean, integer, timestamp, uniqueIndex, jsonb, text } from 'drizzle-orm/pg-core';
@@ -41,6 +41,9 @@ export const users = pgTable('users', {
   // permission templates/overrides — a supported feature, not gated
   // behind a commercial license. Portal contacts are not users and
   // live elsewhere.
+  // 'agent' (U-297, migration 0292) is a no-login principal the engine
+  // mints for an MCP connection: it owns one API key, never a session or
+  // password, and its role is read live on every request (api-key-auth.ts).
   userType: varchar('user_type', { length: 20 }).notNull().default('staff'),
   isActive: boolean('is_active').default(true),
   isSuperAdmin: boolean('is_super_admin').default(false),
@@ -69,6 +72,11 @@ export const users = pgTable('users', {
   // Peer screen share per-user override (D9). Tri-state: null inherits the
   // tenant setting; false blocks this user from sharing AND viewing.
   shareAllowed: boolean('share_allowed'),
+  // Desktop recovery key (U-23, migration 0279): SHA-256 hex of the
+  // normalised key, never the key. Null = no key.
+  recoveryKeyHash: varchar('recovery_key_hash', { length: 64 }),
+  // Must choose a new password before anything else (U-230, desktop only).
+  passwordChangeRequired: boolean('password_change_required').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({
@@ -99,4 +107,13 @@ export const sessions = pgTable('sessions', {
   // 0157); carried through refresh rotation → JWT auth_time.
   authTime: timestamp('auth_time', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
+  // Session chain (migration 0285, U-290): one id from sign-in through every
+  // refresh rotation; access tokens carry it as `sid`.
+  chainId: uuid('chain_id').notNull().defaultRandom(),
+  // LAN device fingerprint the chain was created from (NULL: host app, server).
+  deviceId: varchar('device_id', { length: 64 }),
+  // Fingerprint of the JWT_SECRET the session was issued under (migration
+  // 0304, session-secret-generation-v1); a refresh under another secret is
+  // refused. NULL: issued before 0304, refreshes and is stamped on rotation.
+  secretFp: varchar('secret_fp', { length: 64 }),
 });

@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // The LAST CLOSED MONTH rule (MODULE.md "Books readiness"), shared by the
 // readiness service and the P&L provider's default range end (R1 F5). Callers
@@ -113,7 +113,9 @@ export async function reconciliationStatus(
     for (const side of ['debit', 'credit'] as const) {
       const r = await buildAccountDetailReport(tenantId, '1900-01-01', dayBefore(window.start), {
         title: 'tax-estimator-readiness-prior', accountTypes: ['asset', 'liability'], normalSide: side,
-        companyId, accountIds: neverReconciled,
+        // 'gross': any activity on this side counts, even when the prior
+        // activity nets to zero (a card opened and paid off before the year).
+        companyId, accountIds: neverReconciled, summaryTotal: 'gross',
       });
       for (const row of r.data as unknown as Array<{ account_id: string }>) activeBefore.add(row.account_id);
     }

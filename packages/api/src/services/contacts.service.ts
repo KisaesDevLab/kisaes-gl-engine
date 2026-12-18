@@ -1,13 +1,15 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
+import { takeExpectedStamp, staleCondition, staleConflict, assertCurrentStamp, lockItemStamps } from './stale-context.js';
 import { eq, and, sql, count, or, inArray, getTableColumns, asc, desc, type SQL } from 'drizzle-orm';
 import type { CreateContactInput, UpdateContactInput, ContactFilters } from '@kis-books/shared';
 import { db } from '../db/index.js';
-import { contacts, accounts } from '../db/schema/index.js';
+import { contacts, accounts, projects } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import * as invoiceTemplates from './invoice-template.service.js';
+import * as customFieldsSvc from './custom-fields.service.js';
 import * as priceLevels from './price-levels.service.js';
 import * as salesTaxSvc from './sales-tax.service.js';
 import { auditLog } from '../middleware/audit.js';
@@ -15,6 +17,7 @@ import { claimIdempotency, recordIdempotentEntity } from './idempotency.service.
 import * as ledger from './ledger.service.js';
 import { guardMergeTransactions } from './merge-lock.service.js';
 import { repointDocumentContact } from './document-draft-contacts.js';
+import { repointDefinitionRefs } from './report-definition-refs.js';
 import { toCsvRow } from './export.service.js';
 import { escapeLike } from '../utils/sql-like.js';
 
@@ -78,8 +81,10 @@ export async function getBalances(tenantId: string, contactIds: string[], compan
   return out;
 }
 
-export async function list(tenantId: string, filters: ContactFilters, companyId?: string) {
+/** `ownOrShared` (company-scope-v2, an AI connection's company): only that company's contacts and the shared ones. */
+export async function list(tenantId: string, filters: ContactFilters, companyId?: string, ownOrShared?: string) {
   const conditions = [eq(contacts.tenantId, tenantId)];
+  if (ownOrShared) conditions.push(sql`(${contacts.companyId} IS NULL OR ${contacts.companyId} = ${ownOrShared})`);
 
   if (filters.contactType) {
     // 'both' contacts should appear in customer and vendor lists too
@@ -150,8 +155,10 @@ export async function getById(tenantId: string, id: string) {
 }
 
 /** getById plus the contact's open balances (U-38, GET /contacts/:id). */
-export async function getWithBalance(tenantId: string, id: string, companyId?: string) {
+export async function getWithBalance(tenantId: string, id: string, companyId?: string, ownOrShared?: string) {
   const contact = await getById(tenantId, id);
+  // company-scope-v2: another company's contact is 404 for an AI connection.
+  if (ownOrShared && contact.companyId && contact.companyId !== ownOrShared) throw AppError.notFound('Contact not found');
   const balance = (await getBalances(tenantId, [id], companyId)).get(id) ?? ZERO_BALANCE;
   return { ...contact, ...balance };
 }
@@ -172,9 +179,13 @@ export async function create(tenantId: string, input: CreateContactInput, userId
     await invoiceTemplates.assertInvoiceLayout(tx, tenantId, input.defaultInvoiceLayoutId, companyId);
     // Sales tax defaults (U-147): an active item/group and code of the company.
     await salesTaxSvc.assertTaxRefs(tx, tenantId, companyId ?? null, { defaultSalesTaxId: input.defaultSalesTaxId, taxCodeId: input.taxCodeId });
+    // Custom fields (custom-fields-v1): customer fields on customers, vendor fields on vendors.
+    const customValues = await customFieldsSvc.recordValues(tx, tenantId, companyId,
+      { kind: 'contact', contactType: input.contactType }, input.customValues, null);
     const [contact] = await tx.insert(contacts).values({
       tenantId,
       ...normalized,
+      customValues: customValues ?? null,
     }).returning();
 
     if (!contact) {
@@ -187,8 +198,20 @@ export async function create(tenantId: string, input: CreateContactInput, userId
   });
 }
 
+/** company-scope-v2: 404 for a contact stamped with another company (no `companyId`: no check). */
+export async function assertContactReadable(tenantId: string, id: string, companyId?: string): Promise<void> {
+  if (!companyId) return;
+  const [row] = await db.select({ companyId: contacts.companyId }).from(contacts)
+    .where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, id))).limit(1);
+  if (row?.companyId && row.companyId !== companyId) throw AppError.notFound('Contact not found');
+}
+
 export async function update(tenantId: string, id: string, input: UpdateContactInput, userId?: string, companyId?: string) {
   const existing = await getById(tenantId, id);
+  // Security PR after A11: as deactivate (PR-A3), a contact of another company in the tenant is 404, before any stamp.
+  if (companyId && existing.companyId && existing.companyId !== companyId) throw AppError.notFound('Contact not found');
+  const expectedStamp = takeExpectedStamp('contacts', id);
+  if (expectedStamp !== undefined) await assertCurrentStamp('contacts', id, expectedStamp, 'This contact', tenantId); // U-291
   if (input.priceLevelId && input.priceLevelId !== existing.priceLevelId) {
     await priceLevels.assertAssignable(db, tenantId, input.priceLevelId, companyId);
   }
@@ -202,23 +225,35 @@ export async function update(tenantId: string, id: string, input: UpdateContactI
     defaultSalesTaxId: input.defaultSalesTaxId && input.defaultSalesTaxId !== existing.defaultSalesTaxId ? input.defaultSalesTaxId : null,
     taxCodeId: input.taxCodeId && input.taxCodeId !== existing.taxCodeId ? input.taxCodeId : null,
   });
+  // Custom fields (custom-fields-v1): keys sent set or clear, the rest are kept.
+  const customValues = await customFieldsSvc.recordValues(db, tenantId, companyId ?? existing.companyId,
+    { kind: 'contact', contactType: input.contactType ?? existing.contactType }, input.customValues, existing.customValues);
   const normalized = {
     ...input,
+    customValues,
     email: input.email === '' ? null : input.email,
     updatedAt: new Date(),
   };
 
-  const [updated] = await db
-    .update(contacts)
-    .set(normalized)
-    .where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, id)))
-    .returning();
+  // U-300: one transaction, so an Idempotency-Key and the MCP step ledger record the edit with its audit row.
+  const [updated] = await db.transaction(async (tx) => {
+    const rows = await tx
+      .update(contacts)
+      .set(normalized)
+      .where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, id), staleCondition(contacts.updatedAt, expectedStamp)))
+      .returning();
+    if (rows[0]) {
+      await claimIdempotency(tx);
+      await recordIdempotentEntity(tx, 'contact', id);
+      await auditLog(tenantId, 'update', 'contact', id, existing, rows[0], userId, tx);
+    }
+    return rows;
+  });
 
+  if (!updated && expectedStamp !== undefined) throw staleConflict(null, 'This contact');
   if (!updated) {
     throw AppError.internal('Failed to update contact');
   }
-
-  await auditLog(tenantId, 'update', 'contact', id, existing, updated, userId);
   return updated;
 }
 
@@ -231,24 +266,41 @@ export async function bulkUpdateType(
   userId?: string,
 ): Promise<{ updated: number }> {
   if (ids.length === 0) return { updated: 0 };
-  const rows = await db
-    .update(contacts)
-    .set({ contactType, updatedAt: new Date() })
-    .where(and(eq(contacts.tenantId, tenantId), inArray(contacts.id, ids)))
-    .returning({ id: contacts.id });
-  // One audit entry for the batch — the individual ids are in the metadata.
-  await auditLog(tenantId, 'update', 'contact', 'bulk', null, { contactType, ids: rows.map((r) => r.id) }, userId);
-  return { updated: rows.length };
+  return db.transaction(async (tx) => {
+    // Bulk stamps (stale-all-v1): compared under the row locks; stale contacts
+    // are skipped and listed in the reply (P33 review S4).
+    const stale = await lockItemStamps(tx, 'contacts', ids, { tenantId });
+    const live = ids.filter((id) => !stale.has(id.toLowerCase()));
+    if (live.length === 0) return { updated: 0 };
+    const rows = await tx
+      .update(contacts)
+      .set({ contactType, updatedAt: new Date() })
+      .where(and(eq(contacts.tenantId, tenantId), inArray(contacts.id, live)))
+      .returning({ id: contacts.id });
+    // One audit entry for the batch — the individual ids are in the metadata.
+    // entity_id is a uuid: a batch row names no single contact (was 'bulk', a 500).
+    await auditLog(tenantId, 'update', 'contact', null, null, { contactType, ids: rows.map((r) => r.id) }, userId, tx);
+    return { updated: rows.length };
+  });
 }
 
-export async function deactivate(tenantId: string, id: string, userId?: string) {
+/**
+ * Makes a contact inactive. With `companyId` (the request's company), a
+ * contact stamped with another company of the tenant is 404 and stays
+ * active (PR-A3); a contact with no company is shared and allowed.
+ */
+export async function deactivate(tenantId: string, id: string, userId?: string, companyId?: string) {
   const existing = await getById(tenantId, id);
+  if (companyId && existing.companyId && existing.companyId !== companyId) throw AppError.notFound('Contact not found');
+  const expectedStamp = takeExpectedStamp('contacts', id);
+  if (expectedStamp !== undefined) await assertCurrentStamp('contacts', id, expectedStamp, 'This contact', tenantId); // U-291
 
   const [updated] = await db
     .update(contacts)
     .set({ isActive: false, updatedAt: new Date() })
-    .where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, id)))
+    .where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, id), staleCondition(contacts.updatedAt, expectedStamp)))
     .returning();
+  if (!updated && expectedStamp !== undefined) throw staleConflict(null, 'This contact');
 
   await auditLog(tenantId, 'update', 'contact', id, existing, updated, userId);
   return updated;
@@ -328,6 +380,8 @@ export async function merge(tenantId: string, sourceId: string, targetId: string
   // The audit row is written in the same transaction and lists the ids.
   const moved: Record<string, number> = {};
   await db.transaction(async (tx) => {
+    // Bulk stamps (stale-all-v1): both contacts are locked and compared first (P33 review S4).
+    await lockItemStamps(tx, 'contacts', [sourceId, targetId], { tenantId });
     const affected = await guardMergeTransactions(tx, tenantId, sql`
       SELECT id FROM transactions WHERE tenant_id = ${tenantId} AND contact_id = ${sourceId}
       UNION
@@ -337,6 +391,35 @@ export async function merge(tenantId: string, sourceId: string, targetId: string
       const r = await tx.execute(statement);
       moved[label] = r.rowCount ?? 0;
     };
+    // Projects (projects-v1, review B8, re-review RS7): right after the
+    // transactions are locked and before the repoints, the source's projects
+    // are locked FOR UPDATE. A posting that share-locked one has committed, so
+    // the repoint below sees its lines; a later posting waits and reads the
+    // project under the kept customer. Each moves to the kept customer (ids
+    // don't change, so saved reports stay valid), renamed "Name (2)", "Name
+    // (3)" ... when the kept customer has the name (Q-P47ai); the update bumps
+    // its stamp and writes its change-feed row.
+    const sourceProjects = await tx.select({ id: projects.id, name: projects.name }).from(projects)
+      .where(and(eq(projects.tenantId, tenantId), eq(projects.customerId, sourceId)))
+      .orderBy(projects.id).for('update');
+    if (sourceProjects.length > 0) {
+      const taken = new Set((await tx.select({ name: projects.name }).from(projects)
+        .where(and(eq(projects.tenantId, tenantId), eq(projects.customerId, targetId)))).map((r) => r.name.toLowerCase()));
+      const renamed: Array<{ id: string; from: string; to: string }> = [];
+      for (const p of [...sourceProjects].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))) {
+        let name = p.name;
+        for (let n = 2; taken.has(name.toLowerCase()); n++) {
+          const suffix = ` (${n})`;
+          name = `${p.name.slice(0, 100 - suffix.length)}${suffix}`;
+        }
+        taken.add(name.toLowerCase());
+        if (name !== p.name) renamed.push({ id: p.id, from: p.name, to: name });
+        await tx.update(projects).set({ customerId: targetId, name, updatedAt: new Date() })
+          .where(and(eq(projects.tenantId, tenantId), eq(projects.id, p.id)));
+      }
+      moved['projects'] = sourceProjects.length;
+      if (renamed.length > 0) moved['projectsRenamed'] = renamed.length;
+    }
     await repoint('transactions', sql`UPDATE transactions SET contact_id = ${targetId} WHERE tenant_id = ${tenantId} AND contact_id = ${sourceId}`);
     await repoint('journalLines', sql`UPDATE journal_lines SET contact_id = ${targetId} WHERE tenant_id = ${tenantId} AND contact_id = ${sourceId}`);
     await repoint('feedSuggested', sql`UPDATE bank_feed_items SET suggested_contact_id = ${targetId} WHERE tenant_id = ${tenantId} AND suggested_contact_id = ${sourceId}`);
@@ -352,6 +435,11 @@ export async function merge(tenantId: string, sourceId: string, targetId: string
     const docs = await repointDocumentContact(tx, tenantId, sourceId, targetId);
     moved['documentDrafts'] = docs.drafts;
     moved['vendorLayouts'] = docs.templates + docs.templatesMerged;
+    // Saved reports (memorized, builder and standard) that filtered on the duplicate now name the kept contact
+    // (report-refs-v1, Q-PRA2b); each gets the next version. Skipped: the kept contact is another company's.
+    const reports = await repointDefinitionRefs(tx, tenantId, 'contact', sourceId, targetId, userId);
+    moved['reportDefinitions'] = reports.updated;
+    if (reports.skipped > 0) moved['reportDefinitionsSkipped'] = reports.skipped;
     await tx
       .update(contacts)
       .set({ isActive: false, updatedAt: new Date() })
@@ -363,7 +451,14 @@ export async function merge(tenantId: string, sourceId: string, targetId: string
       closedPeriodOverride: affected.closedPeriodOverride,
     }, userId, tx);
   });
+  lastMergeMoved.set(target, moved);
   return target;
+}
+
+/** What a merge moved (projects-v1: moved.projects), for the route's response; keyed by the returned contact. */
+const lastMergeMoved = new WeakMap<object, Record<string, number>>();
+export function mergeMoved(result: object): Record<string, number> {
+  return lastMergeMoved.get(result) ?? {};
 }
 
 export async function getTransactionHistory(tenantId: string, contactId: string, pagination: { limit?: number; offset?: number }, companyId?: string) {

@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Import verification inside the import transaction, before COMMIT (U-05,
@@ -168,7 +168,7 @@ interface Failure {
 
 const FETCH = 1000;
 
-function sortTb(rows: TrialBalanceRow[]): TrialBalanceRow[] {
+export function sortTb(rows: TrialBalanceRow[]): TrialBalanceRow[] {
   return [...rows].sort((a, b) =>
     (a.companyId ?? '').localeCompare(b.companyId ?? '') || a.accountId.localeCompare(b.accountId)
     || a.status.localeCompare(b.status) || a.basis.localeCompare(b.basis));
@@ -250,8 +250,12 @@ export async function verifyImport(input: VerifyInput): Promise<VerificationSumm
   if (unbalanced !== manifest.unbalancedTransactions) failures.push({ check: 'unbalancedTransactions', expected: manifest.unbalancedTransactions, actual: unbalanced });
 
   // c2. References (M1): every imported row points inside the new scope, at an allowed user or a global row.
-  failures.push(...await verifyReferences(client, plan, newTenantId,
-    [...input.identity.matched, ...input.identity.created, ...input.identity.ghostIds, input.callerUserId], skippedTables));
+  // A transfer file's rows name only its names-only people (U-284 E6, S2): the importer is not an allowed
+  // reference there, so a crafted file can never credit the books to the person importing them.
+  const allowedUsers = manifest.options.transfer === true
+    ? [...input.identity.matched, ...input.identity.created, ...input.identity.ghostIds]
+    : [...input.identity.matched, ...input.identity.created, ...input.identity.ghostIds, input.callerUserId];
+  failures.push(...await verifyReferences(client, plan, newTenantId, allowedUsers, skippedTables));
 
   // c3. Re-encrypted values (M5): the stored ciphertext must decrypt to what the archive carried.
   for (const r of input.reencrypted) {
@@ -282,6 +286,7 @@ export async function verifyImport(input: VerifyInput): Promise<VerificationSumm
     if ((await userRowJson(client, id)) !== before) failures.push({ check: 'identity.matchedUnchanged', table: 'users' });
   }
   const createdSet = new Set(input.identity.created);
+  const readdressed = new Set(input.identity.agentsReaddressed);
   for (const u of input.archivedUsers) {
     const newId = idMap.get(u.id) ?? u.id.toLowerCase();
     if (!createdSet.has(newId)) continue;
@@ -296,9 +301,15 @@ export async function verifyImport(input: VerifyInput): Promise<VerificationSumm
     const live = JSON.parse(idMap.inverse(r.j)) as Record<string, unknown>;
     const archived = u as unknown as Record<string, unknown>;
     for (const c of USERS_PROJECTION) {
+      // An agent whose address was taken here got a new one (identity.ts, mcp-backup-v1).
+      if (c === 'email' && readdressed.has(newId)) {
+        if (u.user_type !== 'agent' || !/^agent-[0-9a-f-]{36}@agents\.invalid$/.test(String(live[c]))) failures.push({ check: 'identity.created.email', table: 'users' });
+        continue;
+      }
       const a = c === 'email' ? String(archived[c]).trim().toLowerCase() : archived[c];
       const l = live[c];
-      const same = c === 'id' ? String(l).toLowerCase() === String(a).toLowerCase() : sameJson(l, a ?? null);
+      // An agent's id was already given its connection's new id in the archived row (mcp-backup-v1): compare in archive terms.
+      const same = c === 'id' ? String(l).toLowerCase() === (idMap.getOld(String(a)) ?? String(a)).toLowerCase() : sameJson(l, a ?? null);
       if (!same && !(c === 'is_active' && a === null && l === true)) failures.push({ check: `identity.created.${c}`, table: 'users' });
     }
     const home = (await client.query('SELECT is_super_admin, tfa_enabled FROM users WHERE id = $1', [newId])).rows[0] as { is_super_admin: boolean; tfa_enabled: boolean };

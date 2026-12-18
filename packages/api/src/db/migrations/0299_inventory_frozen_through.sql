@@ -1,0 +1,15 @@
+-- Copyright 2026 Kisaes LLC
+-- Licensed under the PolyForm Internal Use License 1.0.0.
+-- See LICENSE and NOTICE.md for terms.
+--
+-- U-311 (imports-inventory-freeze-v1; ClientLedger P35.1): the company's
+-- inventory freeze date. The commit of a QuickBooks Desktop SDK package
+-- (import batch kind qbd_sdk) sets it to the package's last date, where the
+-- opening stock per item is posted from QuickBooks' own valuation. Stock
+-- movements dated on or before it can't be added, edited, voided or deleted
+-- (409 INVENTORY_FROZEN_BEFORE), so every costing walk starts after it from
+-- the imported figures. NULL (every existing company) = no freeze; the
+-- closing date's rules are separate and unchanged. Company data: a restore of
+-- the company brings back the value it had in the backup. Additive only: one
+-- nullable column, added without a table rewrite.
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS inventory_frozen_through date;

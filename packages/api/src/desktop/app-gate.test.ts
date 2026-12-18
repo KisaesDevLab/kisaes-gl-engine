@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // Loads the REAL app.ts in desktop and in server mode and checks where the
 // gate sits and what it does to the whole route table.
@@ -144,7 +144,8 @@ function mountPaths(app: Express): string[] {
     const suffix = '\\/?(?=\\/|$)';
     const src = l.regexp.source;
     if (!src.startsWith('^') || !src.endsWith(suffix)) throw new Error(`unparsed mount ${src}`);
-    out.add(src.slice(1, -suffix.length).split('\\/').join('/'));
+    // `\/` and `\.` are the only escapes a mount path here produces (/.well-known).
+    out.add(src.slice(1, -suffix.length).split('\\/').join('/').split('\\.').join('.'));
   }
   return [...out];
 }
@@ -189,12 +190,15 @@ describe('workspace allowlist (desktop/workspace.ts WORKSPACE_ALLOWED_PREFIXES)'
   // prefix is reachable from the workspace (which has no books) without any
   // other check, so it must be reviewed and added here. The tenants and
   // tenant-archives routers (U-05) carry owner-of-tenant checks of their own
-  // and refuse the workspace as a target.
+  // and refuse the workspace as a target. The coa-templates routes read
+  // templates only, never company data.
   const REVIEWED = [
     '/api/v1/auth -> authRouter',
     '/api/v1/auth/magic-link -> NOT_AVAILABLE_IN_DESKTOP',
     '/api/v1/auth/methods -> GET route',
     '/api/v1/auth/passkeys -> passkeyRouter',
+    '/api/v1/coa-templates -> coaTemplatesRouter',
+    '/api/v1/coa-templates/options -> GET route',
     '/api/v1/desktop -> desktopRouter',
     '/api/v1/tenant-archives -> tenantArchivesRouter',
     '/api/v1/tenants -> tenantsRouter',
@@ -208,8 +212,9 @@ describe('workspace allowlist (desktop/workspace.ts WORKSPACE_ALLOWED_PREFIXES)'
     const { desktopRouter } = await import('../routes/desktop.routes.js');
     const { tenantsRouter } = await import('../routes/tenants.routes.js');
     const { tenantArchivesRouter } = await import('../routes/tenant-archives.routes.js');
+    const { coaTemplatesRouter } = await import('../routes/coa-templates.routes.js');
     const { familyOf } = await import('./features.js');
-    expect(WORKSPACE_ALLOWED_PREFIXES).toEqual(['/api/v1/auth/', '/api/v1/tenants', '/api/v1/tenant-archives', '/api/v1/desktop/']);
+    expect(WORKSPACE_ALLOWED_PREFIXES).toEqual(['/api/v1/auth/', '/api/v1/tenants', '/api/v1/tenant-archives', '/api/v1/desktop/', '/api/v1/coa-templates/']);
 
     const suffix = '\\/?(?=\\/|$)';
     const found: string[] = [];
@@ -230,6 +235,7 @@ describe('workspace allowlist (desktop/workspace.ts WORKSPACE_ALLOWED_PREFIXES)'
       else if (isRouter(desktopRouter)) what = 'desktopRouter';
       else if (isRouter(tenantsRouter)) what = 'tenantsRouter';
       else if (isRouter(tenantArchivesRouter)) what = 'tenantArchivesRouter';
+      else if (isRouter(coaTemplatesRouter)) what = 'coaTemplatesRouter';
       else if (familyOf(p)?.prefix === p) what = 'NOT_AVAILABLE_IN_DESKTOP';
       else what = `UNREVIEWED ${l.name}`;
       found.push(`${p} -> ${what}`);

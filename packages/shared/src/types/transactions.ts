@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import type { PaymentMethod } from '../constants/payment-methods.js';
 
@@ -237,6 +237,24 @@ export interface JournalLineInput {
   // by the ledger core, round4(quantity x factor); callers never send it.
   unitId?: string | null;
   baseQuantity?: string | null;
+  // Custom line fields (custom-fields-v1): the line's value map keyed by field
+  // id. undefined = not sent; persisted on journal_lines.custom_values after
+  // the ledger checks it against the company's line fields.
+  customValues?: Record<string, string | boolean | null> | null;
+  // Projects (projects-v1, U-35): the line's project. undefined = not sent
+  // (an edit whose lines all leave it out keeps the stored projects on the
+  // lines that match); null = none. A sales document's lines take its header
+  // project. Persisted on journal_lines.project_id.
+  projectId?: string | null;
+  // Group items (item-groups-v1, U-339): the line's group on an invoice,
+  // sales receipt or credit memo; the header also carries groupQuantity and
+  // printMembers. Persisted on journal_lines.group_key / group_role /
+  // group_quantity / group_print_members; a header line is stored with
+  // unit_price_source 'group'. The ledger checks the structure (400
+  // GROUP_INVALID) and refuses groups on other types (400 GROUP_NOT_ALLOWED).
+  group?: { key: number; role: 'header' | 'member' } | null;
+  groupQuantity?: string | null;
+  printMembers?: boolean | null;
 }
 
 export interface CreateJournalEntryInput {
@@ -252,6 +270,10 @@ export interface CreateJournalEntryInput {
   /** Post an automatic reversing entry on this date, after txnDate (U-61). */
   reverseOn?: string | null;
   lines: JournalLineInput[];
+  /** PUT only (custom-fields-v1): the lines sent carry every custom value the document keeps. */
+  customValuesComplete?: boolean;
+  /** PUT only (projects-v1): the lines sent carry every project the document keeps. */
+  projectsComplete?: boolean;
 }
 
 export interface ExpenseLineItem {
@@ -268,6 +290,10 @@ export interface ExpenseLineItem {
   unitId?: string | null;
   quantity?: string | null;
   unitPrice?: string | null;
+  /** Custom line fields (custom-fields-v1). */
+  customValues?: Record<string, string | boolean | null> | null;
+  /** projects-v1: the line's project (null = none; left out keeps stored projects on an edit). */
+  projectId?: string | null;
 }
 
 export interface CreateExpenseInput {
@@ -283,6 +309,10 @@ export interface CreateExpenseInput {
   lines?: ExpenseLineItem[];
   memo?: string;
   tags?: string[];
+  /** PUT only (custom-fields-v1): the lines sent carry every custom value the document keeps. */
+  customValuesComplete?: boolean;
+  /** PUT only (projects-v1): the lines sent carry every project the document keeps. */
+  projectsComplete?: boolean;
 }
 
 export interface CreateTransferInput {
@@ -305,15 +335,21 @@ export interface CreateDepositInput {
     contactId?: string | null;
     // The item this line deposits (U-52) or the vendor credit it refunds (U-54).
     sourceTransactionId?: string;
+    /** projects-v1: the line's project (null = none; left out keeps stored projects on an edit). */
+    projectId?: string | null;
   }>;
   memo?: string;
   // Cash kept back from the deposit (U-53).
   cashBack?: { accountId: string; amount: string; memo?: string } | null;
   // Every line amount an exact decimal string (the desktop app sends it).
   strictAmounts?: boolean;
+  /** PUT only (projects-v1): the lines sent carry every project the deposit keeps. */
+  projectsComplete?: boolean;
 }
 
 export interface BulkUpdateTransactionsInput {
+  /** Per-item stamps (U-291): transaction id -> updatedAt as read; stale ones are skipped. */
+  stamps?: Record<string, string>;
   txnIds: string[];
   /** Null clears the payee; a contact id assigns it. */
   setPayeeContactId?: string | null;
@@ -344,7 +380,7 @@ export interface BulkUpdateTransactionsInput {
 export interface BulkUpdateTransactionsResult {
   updated: number;
   /** Transactions left untouched, with the reason (split, void, locked…). */
-  skipped: Array<{ id: string; reason: string }>;
+  skipped: Array<{ id: string; reason: string; updatedAt?: string | null }>;
 }
 
 export interface CreateCashSaleInput {
@@ -370,12 +406,16 @@ export interface CreateCashSaleInput {
   warnOnly?: boolean;
   /** Waiting to be printed (U-113). */
   printLater?: boolean;
+  /** PUT only (item-groups-v1): the lines sent are every line the sale keeps, groups included. */
+  groupLinesComplete?: boolean;
 }
 
 export interface CreateInvoiceInput {
   txnDate: string;
   dueDate?: string;
   contactId: string;
+  /** projects-v1: the invoice's project (null = none; left out on an edit keeps the stored one). */
+  projectId?: string | null;
   /** A PAYMENT_TERMS code (U-125); omitted: the client's, else the company's. */
   paymentTerms?: string;
   /** Net days for custom terms (U-125). */
@@ -403,6 +443,14 @@ export interface CreateInvoiceInput {
     markupPercent?: string;
     /** The line's sales tax code (U-147). */
     taxCodeId?: string | null;
+    /** Custom line fields (custom-fields-v1): the line's value map keyed by field id. */
+    customValues?: Record<string, string | boolean | null> | null;
+    /** projects-v1: the line's project (null = none; left out keeps stored projects on an edit). */
+    projectId?: string | null;
+    /** Group items (item-groups-v1): the line's group; the header also takes groupQuantity and printMembers. */
+    group?: { key: number; role: 'header' | 'member' };
+    groupQuantity?: string;
+    printMembers?: boolean;
   }>;
   /** The document's sales tax item or group (U-147); null = none; omitted = the client's, else the company's default. */
   salesTaxId?: string | null;
@@ -432,6 +480,12 @@ export interface CreateInvoiceInput {
   releaseBillableSourceLineIds?: string[];
   /** PUT only (invoice-pricing-lines-v1): the lines sent are every line the invoice keeps. */
   pricingLinesComplete?: boolean;
+  /** PUT only (custom-fields-v1): the lines sent carry every custom value the document keeps. */
+  customValuesComplete?: boolean;
+  /** PUT only (projects-v1): the lines sent carry every project the document keeps. */
+  projectsComplete?: boolean;
+  /** PUT only (item-groups-v1): the lines sent are every line the document keeps, groups included (else 409 GROUP_LINES_MISSING). */
+  groupLinesComplete?: boolean;
 }
 
 export interface RecordPaymentInput {

@@ -1,8 +1,10 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { z } from 'zod';
+import { customValuesSchema } from './custom-fields.js';
+import { currencyAmountIssue } from '../utils/currency-amount.js';
 import { sortBySchema, sortDirSchema } from './list-view.js';
 
 const contactTypes = ['customer', 'vendor', 'both'] as const;
@@ -40,11 +42,14 @@ export const createContactSchema = z.object({
   defaultDiscountPercent: z.string().regex(/^\d{1,2}(\.\d{1,4})?$/, 'A percent with at most 4 decimal places')
     .refine((v) => /[1-9]/.test(v), 'The discount percent must be greater than 0').nullish(),
   defaultDiscountDays: z.number().int().min(0).max(365).nullish(),
-  openingBalance: z.string().default('0'),
+  openingBalance: z.string().superRefine(currencyAmountIssue).default('0'),
   openingBalanceDate: z.string().nullish(),
   defaultExpenseAccountId: z.string().uuid().nullish(),
   // The client's price level (U-40, price-levels-v1); null clears it.
   priceLevelId: z.string().uuid().nullish(),
+  // Custom fields (custom-fields-v1): values keyed by field id; a key sent
+  // sets or (null / "") clears that value, keys left out keep theirs.
+  customValues: customValuesSchema.optional(),
   // Suggested markup on the client's billable costs (U-128, billable-costs-v1),
   // a percent ("10" = 10 %), 0 to 1000, at most 4 places; null clears it.
   defaultMarkupPercent: markupPercentSchema.nullish(),
@@ -97,6 +102,9 @@ export const updateContactSchema = z.object({
   defaultExpenseAccountId: z.string().uuid().nullish(),
   // The client's price level (U-40, price-levels-v1); null clears it.
   priceLevelId: z.string().uuid().nullish(),
+  // Custom fields (custom-fields-v1): values keyed by field id; a key sent
+  // sets or (null / "") clears that value, keys left out keep theirs.
+  customValues: customValuesSchema.optional(),
   // Suggested markup on the client's billable costs (U-128, billable-costs-v1),
   // a percent ("10" = 10 %), 0 to 1000, at most 4 places; null clears it.
   defaultMarkupPercent: markupPercentSchema.nullish(),

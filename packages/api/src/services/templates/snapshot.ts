@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * A posted transaction as a template draft (U-62): "Save as Template" from
@@ -26,7 +26,8 @@ import type { DbOrTx } from '../../db/index.js';
 import { journalLines, transactionTags, transactions } from '../../db/schema/index.js';
 import { AppError } from '../../utils/errors.js';
 import { depositGroupingRefused, validateDraft } from './draft.js';
-import { isDerivedRole } from '../inventory-costing.service.js';
+import { hasInventoryPart, isDerivedRole } from '../inventory-costing.service.js';
+import { assertNoHiddenLines, hiddenAccountIds } from '../visibility.js';
 
 const Decimal = DecimalLib.default || DecimalLib;
 
@@ -37,6 +38,19 @@ export type SnapshotResult =
 const pos = (v: string | null | undefined) => new Decimal(v ?? '0').greaterThan(0);
 const s4 = (v: string | null | undefined) => new Decimal(v ?? '0').toFixed(4);
 const optStr = (v: string | null | undefined) => (v === null || v === undefined ? {} : { description: v });
+
+/**
+ * Sensitive accounts (U-33): 403 SENSITIVE_ACCOUNT when any line of the
+ * source transaction is on an account hidden from the current viewer, so a
+ * transaction the viewer can't open can't be copied into a template either.
+ */
+export async function assertSourceVisible(exec: DbOrTx, tenantId: string, txnId: string): Promise<void> {
+  const hidden = await hiddenAccountIds();
+  if (hidden.length === 0) return;
+  const rows = await exec.select({ accountId: journalLines.accountId }).from(journalLines)
+    .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId)));
+  await assertNoHiddenLines(rows.map((r) => r.accountId));
+}
 
 export interface SourceTxn {
   id: string;
@@ -72,7 +86,8 @@ export async function snapshotTransaction(
   )).orderBy(asc(journalLines.lineOrder));
   // A document that moves inventory (U-157, Q-P24q) is not memorized: its
   // costing lines are derived and its copy would post them again.
-  if (lines.some((l) => l.inventoryMovementId || isDerivedRole(l.lineRole))) {
+  if (lines.some((l) => l.inventoryMovementId || isDerivedRole(l.lineRole))
+    || await hasInventoryPart(exec, tenantId, lines.map((l) => l.itemId))) {
     throw AppError.conflict('A transaction with inventory items can not be memorized. Enter it again instead.', 'INVENTORY_DOCUMENT');
   }
   const headerTags = (await exec.select({ tagId: transactionTags.tagId }).from(transactionTags)
@@ -90,7 +105,7 @@ export async function snapshotTransaction(
       const bank = credits[0]!;
       const items = debits.map((l) => ({
         amount: s4(l.debit), ...optStr(l.description), tagId: l.tagId ?? null,
-        ...(l.contactId ? { contactId: l.contactId } : {}), isBillable: l.isBillable === true,
+        ...(l.contactId ? { contactId: l.contactId } : {}), ...(l.projectId ? { projectId: l.projectId } : {}), isBillable: l.isBillable === true,
       }));
       if (txn.printStatus) {
         const payee = txn.payeeNameOnCheck?.trim();
@@ -144,7 +159,7 @@ export async function snapshotTransaction(
             amount: pos(l.debit) ? new Decimal(l.debit).negated().toFixed(4) : s4(l.credit),
             ...optStr(l.description),
             tagId: l.tagId ?? null,
-            ...(l.contactId ? { contactId: l.contactId } : {}),
+            ...(l.contactId ? { contactId: l.contactId } : {}), ...(l.projectId ? { projectId: l.projectId } : {}),
           })),
           ...(cashBack[0]
             ? { cashBack: { accountId: cashBack[0].accountId, amount: s4(cashBack[0].debit), ...(cashBack[0].description ? { memo: cashBack[0].description } : {}) } }
@@ -175,7 +190,7 @@ export async function snapshotTransaction(
           ...(txn.isAdjusting ? { isAdjusting: true } : {}),
           lines: lines.map((l) => ({
             accountId: l.accountId, debit: s4(l.debit), credit: s4(l.credit), ...optStr(l.description),
-            tagId: l.tagId ?? null, ...(l.contactId ? { contactId: l.contactId } : {}),
+            tagId: l.tagId ?? null, ...(l.contactId ? { contactId: l.contactId } : {}), ...(l.projectId ? { projectId: l.projectId } : {}),
           })),
         },
       };
@@ -203,6 +218,7 @@ export async function snapshotForCreate(exec: DbOrTx, tenantId: string, companyI
   if (txn.status !== 'posted') {
     throw new AppError(400, 'A void or deleted transaction can’t be saved as a template.', 'TEMPLATE_SOURCE_INVALID');
   }
+  await assertSourceVisible(exec, tenantId, txn.id);
   const snap = await snapshotTransaction(exec, tenantId, txn);
   if (snap.kind === 'legacy' && snap.reason === 'DEPOSIT_GROUPING') throw depositGroupingRefused();
   return { txn, snap };

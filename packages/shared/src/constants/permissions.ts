@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import type { AccessLevel, ResourceDef } from '../types/permissions.js';
 
@@ -13,6 +13,10 @@ import type { AccessLevel, ResourceDef } from '../types/permissions.js';
 //   - the `requireResource(<key>)` guards on each domain router
 //
 // `writable: false` = read-only surface (only none/view apply).
+// `elevated: true` = role defaults grant it only to super admin, owner,
+// accountant and a bookkeeper with no permission row; readonly and unknown
+// roles never hold it by default (see resolveEffectivePermissions). A
+// template or override that lists the key grants it.
 export const PERMISSION_GROUPS = [
   'Transactions',
   'Sales',
@@ -53,6 +57,11 @@ export const PERMISSION_RESOURCES = [
   { key: 'daily_sales', label: 'Daily Sales (POS)', group: 'Banking', writable: true },
   // Reporting
   { key: 'reports', label: 'Reports', group: 'Reporting', writable: false },
+  // U-227 report areas: a report also needs read on the area its data
+  // belongs to (A/R reports invoices, A/P reports bills, ...). This key
+  // covers the statements, ledgers, journal, account reports, packs and
+  // Ask. A template without it takes its Reports level.
+  { key: 'financial_reports', label: 'Financial reports', group: 'Reporting', writable: false, inheritsFrom: 'reports' },
   { key: 'budgets', label: 'Budgets', group: 'Reporting', writable: true },
   { key: 'dashboard', label: 'Dashboard', group: 'Reporting', writable: false },
   // Trial Balance — one resource covering the whole TB module router
@@ -70,6 +79,9 @@ export const PERMISSION_RESOURCES = [
   { key: 'company_settings', label: 'Company Settings', group: 'Manage', writable: true },
   { key: 'ai_chat', label: 'AI Assistant', group: 'Manage', writable: true },
   { key: 'audit_log', label: 'Audit Log', group: 'Manage', writable: false },
+  // U-33: see the accounts an Admin marked sensitive, and their
+  // sub-accounts. Elevated: see the note at the top of the file.
+  { key: 'sensitive_accounts', label: 'Sensitive accounts', group: 'Manage', writable: false, elevated: true },
 ] as const satisfies readonly ResourceDef[];
 
 export type ResourceKey = typeof PERMISSION_RESOURCES[number]['key'];

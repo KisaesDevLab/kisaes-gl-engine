@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Document drafts (U-92, U-92a, U-92b; document-drafts-v1,
@@ -64,6 +64,13 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 /** The window of the vendor + amount duplicate rule, in days either side (U-92b). */
 export const DUPLICATE_WINDOW_DAYS = 60;
+
+/**
+ * The window of the amount rule when no vendor is known (U-99,
+ * document-duplicates-no-vendor-v1): any vendor's posted document matches,
+ * so the window is narrower than the vendor rule's.
+ */
+export const DUPLICATE_WINDOW_DAYS_NO_VENDOR = 7;
 
 /**
  * SQL for a normalized document reference: leading zeros of every digit run
@@ -355,6 +362,8 @@ export async function update(
     if (input.docDate !== undefined) set['docDate'] = input.docDate;
     set['updatedAt'] = NEXT_UPDATED_AT(sql`${documentDrafts.updatedAt}`);
     const [after] = await tx.update(documentDrafts).set(set as Partial<typeof documentDrafts.$inferInsert>).where(eq(documentDrafts.id, before.id)).returning();
+    // U-300: the reading, its Idempotency-Key and the MCP step commit together.
+    await claimAndRecord(tx, 'document_draft', before.id);
     await auditLog(tenantId, 'update', 'document_draft', before.id, auditImage(before), auditImage(after!), userId, tx);
     return toDto(after!);
   });
@@ -400,8 +409,16 @@ export interface DuplicateMatch {
   /** 'transaction': a posted bill, expense or check; 'draft': another live draft. */
   source: 'transaction' | 'draft';
   id: string;
-  /** 'reference': same vendor and normalized reference; 'amount_date': same vendor, same total, dates within 60 days. */
+  /**
+   * 'reference': same normalized reference; 'amount_date': same total, dates
+   * within 60 days (same vendor) or within 7 days (`noVendor`).
+   */
   reason: 'reference' | 'amount_date';
+  /**
+   * true: the check had no vendor, so the match may be any vendor's
+   * (document-duplicates-no-vendor-v1); false: the same vendor's.
+   */
+  noVendor: boolean;
   txnType: string | null;
   kind: string | null;
   date: string | null;
@@ -420,16 +437,19 @@ interface DuplicateProbe {
 }
 
 /**
- * Posted bills, expenses and checks of the vendor in the company (or
+ * Posted bills (open ones too), expenses and checks in the company (or
  * tenant-wide) that are neither void nor deleted, matching by normalized
  * reference or by exact total (numeric) with the date within
- * DUPLICATE_WINDOW_DAYS.
+ * DUPLICATE_WINDOW_DAYS. With a vendor, only that vendor's; without one
+ * (U-99, document-duplicates-no-vendor-v1), any vendor's, with the amount
+ * rule's window narrowed to DUPLICATE_WINDOW_DAYS_NO_VENDOR.
  */
 async function transactionMatches(exec: Tx | typeof db, tenantId: string, companyId: string, p: DuplicateProbe): Promise<DuplicateMatch[]> {
-  if (!p.contactId) return [];
+  const noVendor = !p.contactId;
+  const days = noVendor ? DUPLICATE_WINDOW_DAYS_NO_VENDOR : DUPLICATE_WINDOW_DAYS;
   const ref = normalizedRefSql(sql`${p.reference}::text`);
   const amountRule = p.total && p.date
-    ? sql`(t.total = (${p.total})::numeric AND t.txn_date BETWEEN (${p.date})::date - ${DUPLICATE_WINDOW_DAYS}::int AND (${p.date})::date + ${DUPLICATE_WINDOW_DAYS}::int)`
+    ? sql`(t.total = (${p.total})::numeric AND t.txn_date BETWEEN (${p.date})::date - ${days}::int AND (${p.date})::date + ${days}::int)`
     : sql`false`;
   const r = await exec.execute(sql`SELECT t.id, t.txn_type, t.txn_date::text AS date, t.total::text AS total,
       ${TXN_REFERENCE_SQL} AS reference,
@@ -439,19 +459,23 @@ async function transactionMatches(exec: Tx | typeof db, tenantId: string, compan
       AND (t.company_id = ${companyId} OR t.company_id IS NULL)
       AND t.txn_type IN ('bill', 'expense')
       AND t.status NOT IN ('void', 'deleted')
-      AND t.contact_id = ${p.contactId}
+      ${noVendor ? sql`` : sql`AND t.contact_id = ${p.contactId}`}
       ${p.excludeTransactionId ? sql`AND t.id <> ${p.excludeTransactionId}` : sql``}
       AND ((${ref} <> '' AND ${normalizedRefSql(TXN_REFERENCE_SQL)} = ${ref}) OR ${amountRule})
     ORDER BY t.txn_date DESC, t.id
     LIMIT 20`);
   return (r.rows as Array<{ id: string; txn_type: string; date: string | null; total: string | null; reference: string | null; ref_match: boolean }>)
     .map((x) => ({
-      source: 'transaction' as const, id: x.id, reason: x.ref_match ? 'reference' as const : 'amount_date' as const,
+      source: 'transaction' as const, id: x.id, reason: x.ref_match ? 'reference' as const : 'amount_date' as const, noVendor,
       txnType: x.txn_type, kind: null, date: x.date, total: x.total, reference: x.reference,
     }));
 }
 
-/** Other live drafts of the vendor in the company, by the same two rules. */
+/**
+ * Other live drafts of the vendor in the company, by the same two rules.
+ * Empty without a vendor (U-99 widens only the posted check; these never
+ * block).
+ */
 async function draftMatches(exec: Tx | typeof db, tenantId: string, companyId: string, p: DuplicateProbe): Promise<DuplicateMatch[]> {
   if (!p.contactId) return [];
   const ref = normalizedRefSql(sql`${p.reference}::text`);
@@ -470,7 +494,7 @@ async function draftMatches(exec: Tx | typeof db, tenantId: string, companyId: s
     LIMIT 20`);
   return (r.rows as Array<{ id: string; kind: string; date: string | null; total: string | null; reference: string | null; ref_match: boolean }>)
     .map((x) => ({
-      source: 'draft' as const, id: x.id, reason: x.ref_match ? 'reference' as const : 'amount_date' as const,
+      source: 'draft' as const, id: x.id, reason: x.ref_match ? 'reference' as const : 'amount_date' as const, noVendor: false,
       txnType: null, kind: x.kind, date: x.date, total: x.total, reference: x.reference,
     }));
 }
@@ -478,7 +502,9 @@ async function draftMatches(exec: Tx | typeof db, tenantId: string, companyId: s
 /**
  * GET /document-drafts/:id/duplicates: posted documents and other live
  * drafts that may be the same document, from the draft's vendor
- * (suggestedContactId), reference, total and date. Empty without a vendor.
+ * (suggestedContactId), reference, total and date. Without a vendor, posted
+ * documents of any vendor by reference or by total within 7 days (U-99);
+ * other drafts need a vendor.
  */
 export async function duplicates(tenantId: string, companyId: string, id: string): Promise<{ matches: DuplicateMatch[] }> {
   if (!UUID_RE.test(id)) throw notFound();
@@ -522,7 +548,8 @@ export function parseConvertBody(kind: DocumentConvertKind, body: Record<string,
  *   3. the vendor must be tenant-wide or the company's (404), then is
  *      serialized with a transaction-scoped advisory lock on
  *      company + vendor, so two computers converting copies of one
- *      invoice run one after the other;
+ *      invoice run one after the other (no vendor: the company's
+ *      no-vendor lock, U-99);
  *   4. the body posts through the kind's service on this transaction
  *      (closed period 423 / 403 at the ledger's closing-date check);
  *   5. the duplicate check runs on the posted row (its vendor, total,
@@ -530,7 +557,9 @@ export function parseConvertBody(kind: DocumentConvertKind, body: Record<string,
  *      expense or check of the vendor that matches and is not in
  *      acknowledgeDuplicateOf is 409 POSSIBLE_DUPLICATE {matches,
  *      draftMatches} and the posting rolls back; other live drafts that
- *      match (draftMatches) are listed but never block;
+ *      match (draftMatches) are listed but never block. Without a vendor,
+ *      any vendor's posted bill, expense or check with the reference or the
+ *      same total within 7 days (U-99, document-duplicates-no-vendor-v1);
  *   6. the draft's file is relinked to the new record (one audit row each),
  *      except files on its key that another live draft reads;
  *   7. the draft is marked converted, with an audit row.
@@ -557,8 +586,10 @@ export async function convert(
       // The vendor must be tenant-wide or this company's (404), before it
       // names a lock or a posting.
       await assertContactInScope(tx, tenantId, companyId, contactId);
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${companyId}:${contactId}`}, 0))`);
     }
+    // No vendor: the company's no-vendor lock (U-99), so two vendorless
+    // converts of one document run one after the other too.
+    await vendorAdvisoryLock(tx, companyId, contactId);
 
     let txnId: string;
     switch (input.kind) {
@@ -580,7 +611,9 @@ export async function convert(
       }
     }
 
-    if (contactId) {
+    {
+      // Without a vendor the check still runs, over any vendor's posted
+      // documents (U-99, document-duplicates-no-vendor-v1).
       const probe = await postedProbe(tx, tenantId, txnId, before.docReference);
       const matches = await transactionMatches(tx, tenantId, companyId, { ...probe, contactId, excludeTransactionId: txnId });
       const acknowledged = new Set(input.acknowledgeDuplicateOf.map((x) => x.toLowerCase()));
@@ -623,6 +656,50 @@ export async function convert(
     }, userId, tx);
     return { draft: toDto(after!), transactionId: txnId };
   });
+}
+
+/**
+ * The convert duplicate check for an entry a bank feed accept is about to
+ * post with this draft (U-185, feed-accept-draft-duplicates-v1), on the
+ * caller's transaction and before anything posts. The probe is what the
+ * accept will post: `contactId` the row's contact, else the draft's
+ * suggested vendor; `total` and `date` the row's amount and date; the
+ * draft's own reference. Returns the posted bills and expenses of that
+ * vendor that match (transactionMatches) and are not in `acknowledged`.
+ * Without a vendor, any vendor's posted documents with the reference or the
+ * same total within 7 days (U-99, document-duplicates-no-vendor-v1).
+ *
+ * The caller takes vendorAdvisoryLock for the vendor (null: the company's
+ * no-vendor lock) first, in vendorLockKey order across a request, so an
+ * accept and a convert of two copies of one invoice run one after the
+ * other, as two converts do.
+ */
+export async function feedPostDuplicates(
+  tx: Tx, tenantId: string, companyId: string, draft: DocumentDraftRow,
+  posted: { contactId: string | null; total: string; date: string }, acknowledged: readonly string[],
+): Promise<DuplicateMatch[]> {
+  const matches = await transactionMatches(tx, tenantId, companyId, {
+    contactId: posted.contactId,
+    reference: draft.docReference,
+    total: sql`${posted.total}::text`,
+    date: sql`${posted.date}::text`,
+  });
+  const ack = new Set(acknowledged.map((x) => x.toLowerCase()));
+  return matches.filter((m) => !ack.has(m.id.toLowerCase()));
+}
+
+/**
+ * The key of the company + vendor advisory lock; no vendor (null) is the
+ * company's own no-vendor key (U-99), which no vendor id can equal. Callers
+ * taking several locks take them in ascending key order.
+ */
+export function vendorLockKey(companyId: string, contactId: string | null): string {
+  return `${companyId}:${contactId ?? '-'}`;
+}
+
+/** The company + vendor advisory lock convert takes before its duplicate check (transaction-scoped). */
+export async function vendorAdvisoryLock(tx: Tx, companyId: string, contactId: string | null): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${vendorLockKey(companyId, contactId)}, 0))`);
 }
 
 /** The duplicate probe of a posted row as the engine stored it: total, date and reference. */
@@ -748,41 +825,119 @@ export async function attach(
     if (target.status !== 'posted') {
       throw AppError.conflict('This transaction is not posted (it may be void). Choose another one.', 'TRANSACTION_NOT_POSTED', { status: target.status });
     }
-
-    if (!before.attachmentId) {
-      throw AppError.unprocessableEntity('This document\'s file was deleted.', 'DOCUMENT_FILE_MISSING');
-    }
-    // The key's rows in id order, then the own file among them (review L-3).
-    const file = await attachmentService.lockDraftFile(tx, tenantId, before.attachmentId);
-    if (!file) throw AppError.unprocessableEntity('This document\'s file was deleted.', 'DOCUMENT_FILE_MISSING');
-    if (file.companyId !== null && file.companyId !== companyId) throw AppError.notFound('Attachment not found');
-    const onTarget = file.attachableType === fileType && file.attachableId === target.id;
-    if (!onTarget) {
-      if (file.attachableType !== 'draft') {
-        throw AppError.unprocessableEntity('This document\'s file is already filed on another record.', 'ATTACHMENT_NOT_DRAFT');
-      }
-      const moved = await attachmentService.relinkDraftAttachments(tx, tenantId, file.attachableId, fileType, target.id, userId, companyId, { exceptDraftId: before.id });
-      if (!moved.includes(before.attachmentId)) {
-        throw AppError.conflict('This file is being read as another document.', 'ATTACHMENT_IN_USE');
-      }
-    }
-
-    const hook = isTest() ? __documentDraftTestHooks.afterAttachRelink : undefined;
-    if (hook) await hook({ draftId: before.id, transactionId: target.id });
-
-    const [after] = await tx.update(documentDrafts).set({
-      status: 'converted',
-      convertedTransactionId: target.id,
-      convertedType: target.txn_type,
-      convertedAt: sql`clock_timestamp()`,
-      convertedBy: userId,
-      updatedAt: NEXT_UPDATED_AT(sql`${documentDrafts.updatedAt}`),
-    }).where(eq(documentDrafts.id, before.id)).returning();
-    await auditLog(tenantId, 'update', 'document_draft', before.id, auditImage(before), {
-      ...auditImage(after!), attached: true,
-    }, userId, tx);
-    return { draft: toDto(after!), transactionId: target.id };
+    return attachLockedInTx(tx, tenantId, companyId, userId, before, { id: target.id, txnType: target.txn_type, fileType });
   });
+}
+
+/**
+ * Steps 4-6 of attach() on the caller's transaction: the draft `before` is
+ * already locked and checked (live, not stale, not a statement, permission)
+ * and the target locked, posted and attachable. Moves the draft key's files
+ * to the target, marks the draft converted onto it and audits it
+ * (`attached: true`, plus `extraAudit`). Refusals: DOCUMENT_FILE_MISSING,
+ * 404 for another company's file, ATTACHMENT_NOT_DRAFT, ATTACHMENT_IN_USE.
+ * Claims no Idempotency-Key: the caller owns the request's key.
+ */
+export async function attachLockedInTx(
+  tx: Tx, tenantId: string, companyId: string, userId: string | undefined, before: DocumentDraftRow,
+  target: { id: string; txnType: string; fileType?: string }, extraAudit: Record<string, unknown> = {},
+): Promise<{ draft: DocumentDraftDto; transactionId: string }> {
+  const fileType = target.fileType ?? attachableTypeOfTarget(target.txnType);
+  if (!before.attachmentId) {
+    throw AppError.unprocessableEntity('This document\'s file was deleted.', 'DOCUMENT_FILE_MISSING');
+  }
+  // The key's rows in id order, then the own file among them (review L-3).
+  const file = await attachmentService.lockDraftFile(tx, tenantId, before.attachmentId);
+  if (!file) throw AppError.unprocessableEntity('This document\'s file was deleted.', 'DOCUMENT_FILE_MISSING');
+  if (file.companyId !== null && file.companyId !== companyId) throw AppError.notFound('Attachment not found');
+  const onTarget = file.attachableType === fileType && file.attachableId === target.id;
+  if (!onTarget) {
+    if (file.attachableType !== 'draft') {
+      throw AppError.unprocessableEntity('This document\'s file is already filed on another record.', 'ATTACHMENT_NOT_DRAFT');
+    }
+    const moved = await attachmentService.relinkDraftAttachments(tx, tenantId, file.attachableId, fileType, target.id, userId, companyId, { exceptDraftId: before.id });
+    if (!moved.includes(before.attachmentId)) {
+      throw AppError.conflict('This file is being read as another document.', 'ATTACHMENT_IN_USE');
+    }
+  }
+
+  const hook = isTest() ? __documentDraftTestHooks.afterAttachRelink : undefined;
+  if (hook) await hook({ draftId: before.id, transactionId: target.id });
+
+  const [after] = await tx.update(documentDrafts).set({
+    status: 'converted',
+    convertedTransactionId: target.id,
+    convertedType: target.txnType,
+    convertedAt: sql`clock_timestamp()`,
+    convertedBy: userId ?? null,
+    updatedAt: NEXT_UPDATED_AT(sql`${documentDrafts.updatedAt}`),
+  }).where(eq(documentDrafts.id, before.id)).returning();
+  await auditLog(tenantId, 'update', 'document_draft', before.id, auditImage(before), {
+    ...auditImage(after!), attached: true, ...extraAudit,
+  }, userId, tx);
+  return { draft: toDto(after!), transactionId: target.id };
+}
+
+/**
+ * Locks a draft for an attach by another request's transaction (the bank
+ * feed accept, feed-accept-draft-v1) and checks what attach() checks on the
+ * draft before it touches the target: 404 (not this company's), 403
+ * PERMISSION_DENIED (`canKind`), 409 DOCUMENT_DRAFT_CLOSED
+ * (details.transactionId), 409 STALE (details.updatedAt), 400
+ * INVALID_KIND (a statement), and the file: 422 DOCUMENT_FILE_MISSING, 404
+ * another company's, 422 ATTACHMENT_NOT_DRAFT (filed on a record). The file
+ * is read, not locked (attachLockedInTx locks it after the target, the
+ * attach lock order).
+ *
+ * The caller keeps its transaction after a refusal (the row fails, others
+ * post), so a draft that is not live is refused from an unlocked read and
+ * never locked (U-182): a lock held on a converted draft would wait on, and
+ * deadlock with, a delete of its entry (which locks the entry, then its
+ * converted drafts). Only a live draft is locked, and every check runs again
+ * under the lock.
+ */
+export async function lockDraftForAttach(
+  tx: Tx, tenantId: string, companyId: string, id: string, expectedUpdatedAt: string,
+  canKind: (kind: DocumentDraftKind) => Promise<boolean>,
+): Promise<DocumentDraftRow> {
+  if (!UUID_RE.test(id)) throw notFound();
+  const [seen] = await tx.select().from(documentDrafts).where(scopeOf(tenantId, companyId, id));
+  if (!seen) throw notFound();
+  if (!(await canKind(seen.kind))) throw AppError.forbidden('You do not have permission for this feature', 'PERMISSION_DENIED');
+  if (!isLive(seen.status)) throw closed(seen);
+  const before = await lockDraft(tx, tenantId, companyId, id);
+  if (!(await canKind(before.kind))) throw AppError.forbidden('You do not have permission for this feature', 'PERMISSION_DENIED');
+  if (!isLive(before.status)) throw closed(before);
+  assertNotStale(before, expectedUpdatedAt);
+  assertNotStatement(before);
+  if (!before.attachmentId) throw AppError.unprocessableEntity('This document\'s file was deleted.', 'DOCUMENT_FILE_MISSING');
+  const f = await tx.execute(sql`SELECT attachable_type, company_id FROM attachments
+    WHERE tenant_id = ${tenantId} AND id = ${before.attachmentId}`);
+  const file = f.rows[0] as { attachable_type: string; company_id: string | null } | undefined;
+  if (!file) throw AppError.unprocessableEntity('This document\'s file was deleted.', 'DOCUMENT_FILE_MISSING');
+  if (file.company_id !== null && file.company_id !== companyId) throw AppError.notFound('Attachment not found');
+  if (file.attachable_type !== 'draft') {
+    throw AppError.unprocessableEntity('This document\'s file is already filed on another record.', 'ATTACHMENT_NOT_DRAFT');
+  }
+  return before;
+}
+
+/**
+ * Whether a document may be filed on a transaction of `txnType` by this
+ * request: a type files are stored on (TXN_ATTACHABLE_TYPES) the request
+ * may reach (`canAttachType`, else 422 TARGET_NOT_ATTACHABLE) and change
+ * (`canTarget` on resourceOfTarget, else 403 PERMISSION_DENIED).
+ */
+export async function assertAttachableTarget(
+  txnType: string,
+  canTarget: (resource: ResourceKey) => Promise<boolean>,
+  canAttachType: (txnType: string) => Promise<boolean>,
+): Promise<void> {
+  if (!(await canAttachType(txnType))) throw notAttachable(txnType);
+  if (!(await canTarget(resourceOfTarget(txnType)))) {
+    throw AppError.forbidden('You do not have permission for this feature', 'PERMISSION_DENIED');
+  }
+  if (!attachmentService.TXN_ATTACHABLE_TYPES.has(txnType)) throw notAttachable(txnType);
 }
 
 /** The attach response: the draft and the transaction it is filed on, as now. */

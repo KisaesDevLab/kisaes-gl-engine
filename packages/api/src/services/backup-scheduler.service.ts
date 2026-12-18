@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { db } from '../db/index.js';
 import { tenants } from '../db/schema/index.js';
@@ -9,12 +9,14 @@ import { decrypt as decryptField } from '../utils/encryption.js';
 import {
   createBackup,
   createSystemBackup,
+  catchUpRemoteBackups,
   purgeExpiredLocalBackups,
   purgeExpiredRemoteBackups,
   type GfsRetentionConfig,
 } from './backup.service.js';
 import { recordSchedulerTick } from '../utils/metrics.js';
-import { sweepStaleRuns } from './backup-run-log.service.js';
+import { recordScheduleBlocked, sweepStaleRuns } from './backup-run-log.service.js';
+import { deliverPendingFiles, pendingFileCount } from './restore-files.js';
 import { log } from '../utils/logger.js';
 
 const CHECK_INTERVAL_MS = 60 * 60 * 1000; // 60 minutes
@@ -53,6 +55,11 @@ async function runBackupCycle(): Promise<void> {
     // cycle's advisory lock; non-throwing by design.
     await sweepStaleRuns();
 
+    // Documents of a restore that could not be put in place yet.
+    if (pendingFileCount() > 0) {
+      const r = await deliverPendingFiles();
+      console.log(`[Backup Scheduler] Restored documents still waiting: ${r.waiting}`);
+    }
     const fullSchedule = await getSetting('backup_schedule');
     const dbSchedule = await getSetting('backup_db_schedule');
 
@@ -72,9 +79,17 @@ async function runBackupCycle(): Promise<void> {
     const encryptedPassphrase = await getSetting('backup_scheduled_passphrase');
     if (!encryptedPassphrase) {
       console.warn('[Backup Scheduler] No backup passphrase configured. Set one in Admin → System Settings. Skipping.');
+      await recordScheduleBlocked('Scheduled backups are not running: no backup passphrase is set (Admin → System Settings).');
       return;
     }
-    const passphrase = decryptField(encryptedPassphrase);
+    let passphrase: string;
+    try {
+      passphrase = decryptField(encryptedPassphrase);
+    } catch {
+      console.error('[Backup Scheduler] The stored backup passphrase cannot be read with this server’s key. Skipping.');
+      await recordScheduleBlocked('Scheduled backups are not running: the stored backup passphrase cannot be read on this server. Enter the original recovery key, or set the passphrase again (Admin → System Settings).');
+      return;
+    }
 
     if (fullDue) {
       console.log(`[Backup Scheduler] Full backup is due (schedule: ${fullSchedule})`);
@@ -176,6 +191,17 @@ async function runBackupCycle(): Promise<void> {
   }
 }
 
+/** One tick: the backups that are due, then whatever has not reached the off-site storage yet. */
+async function runTick(): Promise<void> {
+  await runBackupCycle();
+  try {
+    const late = await catchUpRemoteBackups();
+    if (late.uploaded + late.failed > 0) console.log(`[Backup Scheduler] Off-site catch-up: ${late.uploaded} sent, ${late.failed} failed`);
+  } catch (err) {
+    log.error({ component: 'backup-scheduler', event: 'catch_up_failed', message: err instanceof Error ? err.message : String(err) });
+  }
+}
+
 export function startBackupScheduler(): void {
   console.log('[Backup Scheduler] Registered (checks every 60 min, first check in 5 min)');
 
@@ -186,7 +212,7 @@ export function startBackupScheduler(): void {
   // frees it at connection close.
   const lockedRun = async () => {
     const { withSchedulerLock } = await import('../utils/scheduler-lock.js');
-    await withSchedulerLock('backup-scheduler', runBackupCycle);
+    await withSchedulerLock('backup-scheduler', runTick);
   };
 
   // Initial check after delay
