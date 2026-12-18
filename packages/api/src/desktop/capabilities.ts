@@ -641,8 +641,9 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    */
   'item-types-v1',
   /**
-   * Inventory asset account (U-156): turning inventory on adopts the active other-current-asset account named "Inventory Asset" or
-   * creates it, tags it system_tag inventory_asset and makes sure a cost of goods sold account exists. The tagged account and the
+   * Inventory asset account (U-156): turning inventory on adopts the active other-current-asset account named "Inventory Asset", else
+   * the one such untagged account named "Inventory" or "… Inventory" (a chart template's; not when two or more match), or
+   * creates "Inventory Asset", tags it system_tag inventory_asset and makes sure a cost of goods sold account exists. The tagged account and the
    * accounts parts name (active parts, and inactive parts with stock movements) can't be deactivated, merged away or change type (409 ACCOUNT_IN_USE).
    */
   'inventory-account-v1',

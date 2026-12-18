@@ -240,7 +240,8 @@ function captureClosingPassword(req: import('express').Request, res: import('exp
 companyRouter.put('/settings', requireCompanySettingsWrite, expectStamp('companies', (req) => req.companyId, { precheck: true }), closingPasswordLimiter, captureClosingPassword, validate(updateCompanySettingsSchema), describe({
   summary: 'Update company settings',
   description: 'Response {settings}. inventoryEnabled (company-inventory-flag-v1, NULL stored = off): true adopts the active other-current-asset '
-    + 'account named "Inventory Asset" or creates it, tags it inventory_asset (inventory-account-v1) and makes sure a cost of goods sold account '
+    + 'account named "Inventory Asset", else the one such account named "Inventory" or ending in " Inventory" (not when two or more match), '
+    + 'or creates "Inventory Asset", tags it inventory_asset (inventory-account-v1) and makes sure a cost of goods sold account '
     + 'exists; false while any item still has stock or value is 409 INVENTORY_IN_USE. '
     + 'lockDate (closing-date-admin-v1, U-229): in desktop mode a change is for the company owner or a super admin only (in server mode: anyone with company settings update, with the closing date password when one is set; never an AI connection), 403 CLOSING_DATE_ADMIN_ONLY '
     + 'for anyone else (nothing saved); an unchanged lockDate and the other settings still save with company_settings update. '
