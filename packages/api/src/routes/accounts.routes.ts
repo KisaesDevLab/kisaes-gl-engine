@@ -17,6 +17,8 @@ import { firms, firmUsers, tenantFirmAssignments } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import { validate } from '../middleware/validate.js';
 import { describe } from '../middleware/describe.js';
+import { closingPasswordLimiter } from '../middleware/closing-password-limiter.js';
+import { lockContextMiddleware } from '../services/lock-context.js';
 import { idempotent } from '../middleware/idempotent.js';
 import * as accountsService from '../services/accounts.service.js';
 import { aiOriginOf } from '../services/ai-origin.js';
@@ -90,12 +92,31 @@ const INVENTORY_ACCOUNT_NOTE = 'An account inventory needs (the inventory asset 
   + 'item names: an active item, or an inactive one with stock movements) can not be made inactive, deleted, merged away or change its type: '
   + '409 ACCOUNT_IN_USE (details.accountId or details.itemIds).';
 
-accountsRouter.post('/merge', expectItemStamps('accounts', 'refuse'), validate(mergeAccountsSchema), describe({
-  summary: 'Merge an account into another',
-  description: `Response {account}. ${INVENTORY_ACCOUNT_NOTE}`,
+// Account merge (account-merge-v1, U-31): the source's postings and every
+// reference move to the target in one transaction. A moved line dated on or
+// before the closing date makes it a closed-period edit (U-47): 423
+// TB_PERIOD_LOCKED without `closingPassword`, 403 CLOSING_PASSWORD_INVALID
+// when wrong (rate limited, 429); nothing changes either way.
+const mergeAccountsBodyDoc = mergeAccountsSchema.extend({
+  closingPassword: z.string().optional().describe('closing-date password (closing-password-v1); needed when a moved transaction is in a closed period; never stored or echoed'),
+});
+
+accountsRouter.post('/merge', companyContext, expectItemStamps('accounts', 'refuse'), closingPasswordLimiter, lockContextMiddleware, validate(mergeAccountsSchema), describe({
+  summary: 'Merge an account into another (moves postings and references; account-merge-v1)',
+  description: 'account-merge-v1 (U-31): the source account\'s journal lines and every record that names it (defaults, items, '
+    + 'bank rules, templates, budgets, saved reports, ...) move to the target in one transaction; both balances are '
+    + 'recomputed from posted lines; the source is made inactive (name and number unchanged). Response {account (the '
+    + 'target), moved: {"<table>.<column>": n}, dropped: {"<table>.<column>": n} (source rows whose key the target already '
+    + 'had), transactions: n, closedPeriodOverride: boolean}. Refused before anything changes: the same account, '
+    + 'different types, or one shared and one company account (400, ACCOUNT_MERGE_COMPANY); a bank or card source into '
+    + 'another kind (400 ACCOUNT_MERGE_REGISTER); a target under the source (400 ACCOUNT_MERGE_DESCENDANT); a built-in '
+    + 'account on either side (409 ACCOUNT_MERGE_SYSTEM); a source with reconciliations, a bank connection, bank file '
+    + 'imports or statements (409 ACCOUNT_MERGE_RECONCILED {uses}); one hidden and one not (409 '
+    + `ACCOUNT_MERGE_SENSITIVE). Closing date: 423 TB_PERIOD_LOCKED / 403 CLOSING_PASSWORD_INVALID. ${INVENTORY_ACCOUNT_NOTE}`,
+  body: mergeAccountsBodyDoc,
 }), async (req, res) => {
-  const result = await accountsService.merge(req.tenantId, req.body.sourceId, req.body.targetId, req.userId);
-  res.json({ account: result });
+  const result = await accountsService.merge(req.tenantId, req.body.sourceId, req.body.targetId, req.userId, req.companyId);
+  res.json(result);
 });
 
 // Bulk inline edit (COA Bulk Edit table). Registered before the

@@ -16,6 +16,7 @@ import * as coaTemplatesService from './coa-templates.service.js';
 import { toCsvRow } from './export.service.js';
 import { escapeLike } from '../utils/sql-like.js';
 import { assertAccountNotInventory } from './inventory.service.js';
+import { mergeAccounts } from './account-merge.service.js';
 import { isBankDetailType } from './bank-account-types.js';
 import { hiddenAccountIds, isHiddenAccount, visibleAccount } from './visibility.js';
 
@@ -691,32 +692,13 @@ export async function exportToCsv(tenantId: string): Promise<string> {
   return header + rows;
 }
 
-export async function merge(tenantId: string, sourceId: string, targetId: string, userId?: string) {
-  const source = await getById(tenantId, sourceId);
-  const target = await getById(tenantId, targetId);
-  // Inventory accounts (U-156, S12): 409 ACCOUNT_IN_USE.
-  await assertAccountNotInventory(db, tenantId, [sourceId]);
-
-  if (source.isSystem) {
-    throw AppError.badRequest('Cannot merge a system account');
-  }
-
-  if (source.accountType !== target.accountType) {
-    throw AppError.badRequest('Cannot merge accounts of different types');
-  }
-
-  // Re-point journal_lines will be done when journal_lines table exists (Phase 4)
-  // For now, just deactivate the source. Bulk stamps (stale-all-v1) are
-  // compared under the row locks, in the same transaction (P33 review S4).
-  await db.transaction(async (tx) => {
-    await lockItemStamps(tx, 'accounts', [sourceId, targetId], { tenantId });
-    await tx
-      .update(accounts)
-      .set({ isActive: false, updatedAt: new Date() })
-      .where(and(eq(accounts.tenantId, tenantId), eq(accounts.id, sourceId)));
-    await auditLog(tenantId, 'update', 'account', sourceId, source, { merged_into: targetId }, userId, tx);
-  });
-  return target;
+/**
+ * Merge the source account into the target (account-merge-v1, U-31): its
+ * postings and every reference move to the target in one transaction, under
+ * the closing date; the source is made inactive. See account-merge.service.ts.
+ */
+export async function merge(tenantId: string, sourceId: string, targetId: string, userId?: string, companyId?: string | null) {
+  return mergeAccounts(tenantId, sourceId, targetId, { userId, companyId });
 }
 
 export async function getAccountLedger(tenantId: string, accountId: string, filters: { limit?: number; offset?: number }, companyId?: string | null) {
