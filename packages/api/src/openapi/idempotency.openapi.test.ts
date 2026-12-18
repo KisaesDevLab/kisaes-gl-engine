@@ -155,6 +155,9 @@ export const IDEMPOTENCY_TXN_REINSTATE_V1_ROUTES = ['post /api/v1/transactions/{
 /** Keyed by transaction-dimensions-v1 (U-342): the dimension-only edit. */
 export const IDEMPOTENCY_TXN_DIMENSIONS_V1_ROUTES = ['patch /api/v1/transactions/{id}/dimensions'];
 
+/** Keyed by account-merge-v1 (U-31): the account merge. */
+export const IDEMPOTENCY_ACCOUNT_MERGE_V1_ROUTES = ['post /api/v1/accounts/merge'];
+
 /** Keyed by sales-doc-email-v1, with idempotency-v1's contract (U-144). */
 export const IDEMPOTENCY_SALES_DOC_EMAIL_V1_ROUTES = [
   'post /api/v1/credit-memos/{id}/email',
@@ -274,7 +277,7 @@ const ALL_KEYED_ROUTES = [
   ...IDEMPOTENCY_PAY_BILLS_V1_ROUTES, ...IDEMPOTENCY_CHECK_PRINT_V1_ROUTES, ...IDEMPOTENCY_INVOICE_V1_ROUTES,
   ...IDEMPOTENCY_INVOICE_EMAIL_V1_ROUTES, ...IDEMPOTENCY_RECEIVE_PAYMENT_V1_ROUTES, ...IDEMPOTENCY_CREDIT_MEMO_V1_ROUTES, ...IDEMPOTENCY_CUSTOMER_STATEMENTS_V1_ROUTES,
   ...IDEMPOTENCY_FINANCE_CHARGES_V1_ROUTES, ...IDEMPOTENCY_SALES_DOC_EMAIL_V1_ROUTES, ...IDEMPOTENCY_MCP_STEP_LEDGER_V1_ROUTES,
-  ...IDEMPOTENCY_TXN_REINSTATE_V1_ROUTES, ...IDEMPOTENCY_TXN_DIMENSIONS_V1_ROUTES,
+  ...IDEMPOTENCY_TXN_REINSTATE_V1_ROUTES, ...IDEMPOTENCY_TXN_DIMENSIONS_V1_ROUTES, ...IDEMPOTENCY_ACCOUNT_MERGE_V1_ROUTES,
 ].sort();
 
 let paths: Paths;

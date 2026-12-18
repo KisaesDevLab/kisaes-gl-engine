@@ -1378,7 +1378,7 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * STALE_VERSION). The merge's audit row counts them: after.moved.reportDefinitions (and reportDefinitionsSkipped when
    * any); each rewritten report also gets its own audit row in the merge's transaction (action update, entity
    * report_definition, the merging user; before / after {kind, reportKey, groupId, version}, after adding reason
-   * "merged", mergedKind contact | tag, mergedFrom, mergedInto; never the definition body). Account merge (it moves no lines yet) and items (no merge) are unchanged. (2) Missing references: GET
+   * "merged", mergedKind contact | tag, mergedFrom, mergedInto; never the definition body). POST /accounts/merge does the same for accounts since account-merge-v1; items (no merge) are unchanged. (2) Missing references: GET
    * /report-builder/definitions and /definitions/:id rows add `missing: [{path, nodeId|null, field, kind: account |
    * contact | item | tag | tagGroup | budget, ids, reason: deleted | merged, mergedInto?: {id, label}}]`: deleted, ids no
    * longer rows of this tenant visible to the company (a deleted tag, tag group or budget); merged, a contact or tag
@@ -2939,4 +2939,32 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * /api/v1/accounts/export adds a last column, Description.
    */
   'accounts-import-description-v1',
+  /**
+   * Account merge moves postings and references (U-31; no migration). POST /accounts/merge {sourceId, targetId,
+   * closingPassword?} moves the source's journal lines (as they are: a transaction with lines on both accounts keeps
+   * them separate) and every record that names it to the target, in one transaction: sub-accounts, company defaults,
+   * contacts' default expense account, items, bank rules and feed suggestions, AI history, templates, accruals,
+   * payroll mappings, firm TB, tax and statement mappings, client statement layouts, saved reports (report-refs-v1) and document drafts. Budgets
+   * of both accounts in the same budget and period are added (exact decimal); a unique mapping the target already has
+   * keeps the target's and drops the source's. Both balances are recomputed from posted lines; the source ends inactive
+   * with no lines and a zero balance, its name and number unchanged. Closing date as merge-closing-date-v1: 423
+   * TB_PERIOD_LOCKED / 403 CLOSING_PASSWORD_INVALID; the audit row (entity account, after.merged_into, moved, dropped,
+   * balances, transactions, closedPeriodOverride) is written in the same transaction. Response {account, moved,
+   * dropped, transactions, closedPeriodOverride}: moved may add report_definitions.skipped and fs_company_layouts.skipped
+   * (a statement line keeps the empty merged account when the layout already places the target), dropped may add
+   * tax_est_account_treatment_splits.treatment_id. Keyed by account id: check settings keep the higher next check number
+   * and the target's layout; equity roles and other JSON keep the target's entry; id lists name the target once. Budgets
+   * holding the source get version + 1 (U-203). Idempotency-Key with idempotency-v1's contract (a replay
+   * without a stored reply sends {account} alone). A transaction saved to the
+   * source while the merge ran: 409 RETRY, nothing changed. Refusals, before any write: 400 (same account, different types),
+   * 400 ACCOUNT_MERGE_COMPANY (one shared and one company account), 400 ACCOUNT_MERGE_REGISTER (a bank or card register
+   * with any other kind, either way), 400 ACCOUNT_MERGE_DESCENDANT (the target is under the source), 409
+   * ACCOUNT_MERGE_INACTIVE_TARGET (the kept account is inactive), 409 ACCOUNT_MERGE_SYSTEM
+   * (either is built in; was 400 for a system source before), 409 ACCOUNT_IN_USE (an inventory source, or an
+   * inventory asset account as the target), 409 ACCOUNT_MERGE_RECONCILED {uses} (the source has reconciliations, a
+   * bank connection, bank file imports or statements), 409 ACCOUNT_MERGE_FIRM_RULE (a firm-wide rule shared with other
+   * clients names the source; the merge writes only this tenant's rows), 409 ACCOUNT_MERGE_SENSITIVE (one hidden, one
+   * not), 409 STALE (stamps). Without this flag the route only made the source inactive.
+   */
+  'account-merge-v1',
 ];
