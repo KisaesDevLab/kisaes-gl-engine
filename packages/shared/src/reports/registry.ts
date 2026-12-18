@@ -45,6 +45,9 @@ export interface ReportOptionSpec {
   // financial-statements: pick a saved financial-statements report (its
   // layout, style and settings); rendered live for the pack's period.
   financialStatements?: boolean;
+  // memorized-report: pick a saved report (report_definitions) of the pack's
+  // company, and whether it keeps its own dates (report-packs-memorized-v1).
+  memorized?: boolean;
   // Comparison modes this report supports (mirrors the standalone report's
   // Compare selector). Present only when `compare` is true.
   compareModes?: ReportCompareMode[];
@@ -149,6 +152,26 @@ export const REPORT_CATALOG: ReportDef[] = [
     orientation: 'portrait',
     options: { tagFilter: true },
   },
+  // project-reports-v1 (U-341): Project Profitability on the pack's basis;
+  // Unbilled Costs as of the pack's end date.
+  {
+    id: 'project-profitability',
+    label: 'Project Profitability',
+    group: 'Projects',
+    endpoint: 'project-profitability',
+    temporal: 'date-range',
+    orientation: 'landscape',
+    options: { basis: true },
+  },
+  {
+    id: 'unbilled-costs',
+    label: 'Unbilled Costs',
+    group: 'Projects',
+    endpoint: 'unbilled-costs',
+    temporal: 'as-of',
+    orientation: 'landscape',
+    options: {},
+  },
   {
     id: 'transaction-list',
     label: 'Transaction List',
@@ -192,7 +215,17 @@ export const REPORT_CATALOG: ReportDef[] = [
   // Financial Statements (FINANCIAL_STATEMENTS_V1): the report-ready statements
   // built in the Financial Statements builder, rendered live from the books.
   { id: 'financial-statements', label: 'Financial Statements', group: 'Financial Statements', endpoint: 'financial-statements', temporal: 'date-range', orientation: 'portrait', kind: 'document', options: { financialStatements: true } },
+  // Memorized reports (report-packs-memorized-v1, ClientLedger U-336): a saved
+  // report of the pack's company (`definitionId`, a report_definitions row).
+  // ClientLedger draws every kind; the Online renderer draws builder reports
+  // without period or compare columns and standard reports of the curated
+  // table set above, with the pack's period, and records any other as skipped
+  // ("Made in ClientLedger only").
+  { id: 'memorized-report', label: 'Memorized Report', group: 'Memorized Reports', endpoint: 'memorized-report', temporal: 'date-range', orientation: 'portrait', kind: 'document', options: { memorized: true } },
 ];
+
+/** The pack section that names a saved report (report-packs-memorized-v1). */
+export const MEMORIZED_REPORT_ID = 'memorized-report';
 
 /** Report ids that need the Financial Statements flags (TRIAL_BALANCE_V1 + FINANCIAL_STATEMENTS_V1). */
 export const FINANCIAL_STATEMENT_REPORT_IDS: readonly string[] = ['financial-statements'];
@@ -324,6 +357,12 @@ export const reportPackItemOptionsSchema = z
     // keep its own period (default: follow the pack's period).
     fsReportId: z.string().uuid().optional(),
     fsOwnPeriod: z.boolean().optional(),
+    // memorized-report (report-packs-memorized-v1): the saved report
+    // (report_definitions id, same company; required on that section and
+    // refused on any other), and whether it keeps its own dates (default:
+    // follow the pack's period).
+    definitionId: z.string().uuid().optional(),
+    ownPeriod: z.boolean().optional(),
   })
   .strict();
 

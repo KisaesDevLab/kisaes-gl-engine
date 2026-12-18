@@ -7,6 +7,7 @@ import { eq, and } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { companies, accountantCompanyExclusions } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
+import { cachedAccess } from '../services/access-cache.js';
 import { drainCounts } from '../desktop/maintenance.js';
 import { assertNoImportRunning } from '../services/imports/import-fence.js';
 
@@ -15,6 +16,13 @@ declare global {
   namespace Express {
     interface Request {
       companyId: string;
+      /**
+       * What companyContext() last resolved the company from (tenant, user,
+       * requested company): a later run with the same inputs reuses
+       * req.companyId; different inputs (a route checking another company)
+       * resolve again.
+       */
+      companyContextKey?: string;
     }
   }
 }
@@ -25,9 +33,25 @@ declare global {
  * Must be used AFTER the authenticate middleware.
  */
 export async function companyContext(req: Request, _res: Response, next: NextFunction) {
+  // Once per request for the same inputs (several routers share a mount,
+  // five on /api/v1/reports, and each ran this again). The import fence
+  // below uses baseUrl + path, the full path either way.
+  const key = companyContextKey(req);
+  if (req.companyContextKey === key) {
+    next();
+    return;
+  }
+  req.companyContextKey = undefined;
   req.companyId = await resolveRequestCompanyId(req);
   await assertNoImportRunningForRequest(req);
+  req.companyContextKey = key;
   next();
+}
+
+function companyContextKey(req: Request): string {
+  const requested = (req.headers['x-company-id'] as string | undefined)
+    || (req.query['_company'] as string | undefined) || '';
+  return `${req.tenantId ?? ''}|${req.userId ?? ''}|${requested}`;
 }
 
 /**
@@ -70,7 +94,14 @@ export async function resolveRequestCompanyId(req: Request): Promise<string> {
   // Accept company ID from header or query param (direct-navigation PDF exports).
   const headerCompanyId = (req.headers['x-company-id'] as string | undefined)
     || (req.query['_company'] as string | undefined);
+  // Remembered for a few seconds (services/access-cache.ts); a refusal is not.
+  return cachedAccess(
+    `company|${req.tenantId}|${req.userId ?? ''}|${req.isSuperAdmin ? 'sa' : ''}|${headerCompanyId ?? ''}`,
+    () => lookUpCompanyId(req, headerCompanyId),
+  );
+}
 
+async function lookUpCompanyId(req: Request, headerCompanyId: string | undefined): Promise<string> {
   // Admin → "exclude this accountant from company X" (accountant_company_
   // exclusions). Historically this only filtered GET /company/list, so an
   // excluded user could still send X-Company-Id and work in the company.

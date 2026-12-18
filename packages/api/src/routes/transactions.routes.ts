@@ -9,7 +9,7 @@ import {
   createJournalEntrySchema, createExpenseSchema, createTransferSchema,
   createDepositSchema, createCashSaleSchema, createCreditMemoSchema,
   createCustomerRefundSchema, voidTransactionSchema, deleteTransactionSchema, transactionFiltersSchema,
-  bulkUpdateTransactionsSchema, transactionRangeReportSchema, can,
+  bulkUpdateTransactionsSchema, transactionRangeReportSchema, dimensionEditSchema, can,
 } from '@kis-books/shared';
 import { authenticate, requireSessionAuth } from '../middleware/auth.js';
 import { sql } from 'drizzle-orm';
@@ -23,6 +23,9 @@ import { describe } from '../middleware/describe.js';
 import { idempotent } from '../middleware/idempotent.js';
 import { apDocumentPermission, apDocumentResource } from '../middleware/ap-document-permission.js';
 import * as ledger from '../services/ledger.service.js';
+import * as dimensionEdit from '../services/dimension-edit.service.js';
+import { DIMENSION_EDIT_TYPES } from '../services/dimension-edit.service.js';
+import { txnResource } from '../services/templates/permissions.js';
 import * as pdfService from '../services/pdf.service.js';
 import * as emailService from '../services/email.service.js';
 import * as journalEntryService from '../services/journal-entry.service.js';
@@ -43,6 +46,8 @@ import { auditLog } from '../middleware/audit.js';
 import * as featureFlags from '../services/feature-flags.service.js';
 import { INVENTORY_ROUTE_NOTE } from '../services/inventory-costing.service.js';
 import { inventoryWarningsContext } from '../services/inventory-warnings-context.js';
+import { copyingStoredDocument, parseEditBody } from '../services/stored-subcent.js';
+import { HISTORICAL_EDIT_NOTE, HISTORICAL_EXPENSE_EDIT_NOTE, SOURCE_NOTE, recordResponseDoc } from '../services/imports/historical-lock.js';
 
 export const transactionsRouter = Router();
 transactionsRouter.use(authenticate);
@@ -249,7 +254,9 @@ transactionsRouter.post('/', keyedCreate, describe({
 
 transactionsRouter.put('/:id', apDocumentPermission('update'), keyedById, expectStamp('transactions'), describe({
   summary: 'Edit a transaction (body per txnType; deposit, transfer, expense and journal entry documented)',
-  description: INVENTORY_ROUTE_NOTE + ' ' + 'Response 200 `{transaction}`; a deposit adds `clearingWouldGoNegative` (boolean). A deposit edit on a transaction that is not a deposit is 404. ' +
+  description: HISTORICAL_EDIT_NOTE + ' ' + HISTORICAL_EXPENSE_EDIT_NOTE + ' ' + 'imports-historical-typed-v2: an imported transfer (txnType transfer) '
+    + 'takes the header-only edit: txnDate, fromAccountId (its credit line), toAccountId (its debit line) and amount (its total) sent back as stored; '
+    + 'memo is written; anything else is 409 IMPORT_HISTORICAL_LOCKED {changed}. ' + INVENTORY_ROUTE_NOTE + ' ' + 'Response 200 `{transaction}`; a deposit adds `clearingWouldGoNegative` (boolean). A deposit edit on a transaction that is not a deposit is 404. ' +
     'A journal entry edit: reverseOn omitted keeps the automatic reversal on its stored date (re-posted there when the edit changes it), null removes it, ' +
     'a date moves or creates it; replacing or removing a reversal changed since it was created is 409 REVERSAL_EDITED. ' +
     'ledger-guards-v1: a deposit edit that sends a linked line (payment or vendor refund) back without its sourceTransactionId while keeping an unlinked line on that account is 409 DEPOSIT_LINKS_DROPPED (details.sourceTransactionIds); ' +
@@ -274,16 +281,16 @@ transactionsRouter.put('/:id', apDocumentPermission('update'), keyedById, expect
 
   switch (txnType) {
     case 'journal_entry':
-      result = await journalEntryService.updateJournalEntry(req.tenantId, txnId, createJournalEntrySchema.parse(body), req.userId, req.companyId);
+      result = await journalEntryService.updateJournalEntry(req.tenantId, txnId, parseEditBody(createJournalEntrySchema, body), req.userId, req.companyId);
       break;
     case 'expense':
-      result = await expenseService.updateExpense(req.tenantId, txnId, createExpenseSchema.parse(body), req.userId, req.companyId);
+      result = await expenseService.updateExpense(req.tenantId, txnId, parseEditBody(createExpenseSchema, body), req.userId, req.companyId);
       break;
     case 'transfer':
-      result = await transferService.updateTransfer(req.tenantId, txnId, createTransferSchema.parse(body), req.userId, req.companyId);
+      result = await transferService.updateTransfer(req.tenantId, txnId, parseEditBody(createTransferSchema, body), req.userId, req.companyId);
       break;
     case 'deposit': {
-      const deposit = await depositService.updateDepositWithWarnings(req.tenantId, txnId, createDepositSchema.parse(body), req.userId, req.companyId);
+      const deposit = await depositService.updateDepositWithWarnings(req.tenantId, txnId, parseEditBody(createDepositSchema, body), req.userId, req.companyId);
       res.json({ transaction: deposit.transaction, clearingWouldGoNegative: deposit.clearingWouldGoNegative });
       return;
     }
@@ -303,6 +310,57 @@ transactionsRouter.put('/:id', apDocumentPermission('update'), keyedById, expect
   }
 
   res.json({ transaction: result });
+});
+
+// U-342 (transaction-dimensions-v1): the permission of the stored type's own
+// screen (an invoice needs invoices, a bill bills, a printed check checks...),
+// never a type from the body; ahead of idempotent(), so a replay is checked too.
+async function storedTypePermission(req: Request, _res: Response, next: NextFunction) {
+  const id = req.params['id'] ?? '';
+  if (z.string().uuid().safeParse(id).success) {
+    const [row] = (await db.execute(sql`SELECT txn_type, print_status FROM transactions WHERE tenant_id = ${req.tenantId} AND id = ${id}`)).rows as Array<{ txn_type: string; print_status: string | null }>;
+    if (row && !can(await resolvePermissionsForRequest(req), txnResource(row.txn_type, row.print_status), 'update')) {
+      throw AppError.forbidden('You do not have permission for this feature', 'PERMISSION_DENIED');
+    }
+  }
+  next();
+}
+
+// The stale stamp is required here (the edit runs on a document the caller read).
+function requireStampField(req: Request, _res: Response, next: NextFunction) {
+  const body = req.body as Record<string, unknown> | undefined;
+  if (!body || typeof body !== 'object' || typeof body['expectedUpdatedAt'] !== 'string') {
+    throw AppError.badRequest('expectedUpdatedAt is required: the transaction\'s updatedAt as you read it', 'VALIDATION_ERROR', { path: 'expectedUpdatedAt' });
+  }
+  next();
+}
+
+transactionsRouter.patch('/:id/dimensions', storedTypePermission, keyedById, requireStampField, expectStamp('transactions'), validate(dimensionEditSchema), describe({
+  summary: 'Change only the tags and custom line values of a transaction (transaction-dimensions-v1)',
+  description: 'U-342. Body {expectedUpdatedAt (required), tagIds?, projectId?, lines: [{lineId, tagId?, customValues?, projectId?}], overrideConfirmed?}; '
+    + 'closingPassword, as on every edit. Strict, so every other field is 400. Writes only the given lines in place (ids from GET stay valid): '
+    + 'tagId (null clears), customValues (the line\'s whole map, null clears; checked as a full edit). Nothing that posts changes '
+    + '(accounts, amounts, dates, contacts, lines, tax rows, applications, billable links, costing, reconciliation), so it works on '
+    + 'paid, reconciled, deposited and inventory documents. Types: ' + DIMENSION_EDIT_TYPES.join(', ') + '; any other is 400 '
+    + 'DIMENSION_EDIT_UNSUPPORTED, an AJE 400 TB_AJE_ROUTE; customValues on a deposit and tagIds on a type whose header tags come from '
+    + 'its lines (all but invoices, sales receipts, credit memos and printed checks) are 400 DIMENSION_EDIT_UNSUPPORTED. Editable lines: '
+    + 'the form lines GET shows (not A/R, A/P, Sales Tax Payable, a deposit\'s or sales document\'s head, a check\'s pay-from, derived '
+    + 'costing lines or void reversals) and an invoice\'s billed-cost lines; any other line id is 400 VALIDATION_ERROR. A billed '
+    + 'cost\'s markup line follows its cost line; derived costing lines take the tag of their movement\'s first item line. '
+    + 'tagIds replaces the header-only tags. A void transaction is 400; deleted or another company\'s is 404; stale 409 STALE. '
+    + 'The closing date applies to the transaction\'s date (closing-date password, audited override; AI connections 423). '
+    + 'projects-v1: projectId (a sales document\'s project, null clears; written on every line) and lines[].projectId (other types; '
+    + 'a line with no contact takes the project\'s customer, another contact is 400 PROJECT_CUSTOMER_MISMATCH; a newly chosen inactive '
+    + 'project 400 PROJECT_INACTIVE; a billed cost whose project differs from its invoice\'s 400 PROJECT_MISMATCH, none stays allowed); '
+    + 'derived costing lines follow their item line\'s project. '
+    + 'Imported history (U-322): tags are written; customValues or a projectId is 409 IMPORT_HISTORICAL_LOCKED {changed}. Needs the stored type\'s '
+    + 'own permission. Audited (via dimension_edit, each changed line before and after). Response 200 {transaction}.',
+  body: dimensionEditSchema,
+  params: z.object({ id: z.string().uuid() }),
+  response: recordResponseDoc('transaction'),
+}), async (req, res) => {
+  const txn = await dimensionEdit.editDimensions(req.tenantId, req.params['id']!, req.body, req.userId, req.companyId);
+  res.json({ transaction: txn });
 });
 
 transactionsRouter.get('/:id/pdf', async (req, res) => {
@@ -373,7 +431,14 @@ transactionsRouter.get('/reinstate-support', describe({
   res.json(reinstate.reinstateSupport());
 });
 
-transactionsRouter.get('/:id', async (req, res) => {
+transactionsRouter.get('/:id', describe({
+  summary: 'Get a transaction (journal entry, deposit, check, expense, transfer and any other kind) with its lines',
+  description: `Response {transaction}. ${SOURCE_NOTE}`,
+  params: z.object({ id: z.string().uuid() }),
+  response: recordResponseDoc('transaction'),
+}), async (req, res) => {
+  // An id that is not a uuid names no transaction: 404, not a database error.
+  if (!z.string().uuid().safeParse(req.params['id']).success) throw AppError.notFound('Transaction not found');
   const txn = await transactionReport.getTransactionDetail(req.tenantId, req.params['id']!, req.companyId);
   res.json({ transaction: txn });
 });
@@ -510,6 +575,7 @@ transactionsRouter.post('/:id/duplicate', apDocumentPermission('create'), async 
       txnType: original.txnType,
     });
   }
+  const { groupFieldsOf } = await import('../services/invoice.service.js');
   const lines = original.lines.map((l) => ({
     accountId: l.accountId,
     debit: l.debit,
@@ -524,9 +590,26 @@ transactionsRouter.post('/:id/duplicate', apDocumentPermission('create'), async 
     ...(l.quantity ? { quantity: l.quantity } : {}),
     ...(l.unitPrice ? { unitPrice: l.unitPrice } : {}),
     ...(l.unitId ? { unitId: l.unitId } : {}),
+    // The same line fields as the invoice duplicate (item-groups-v1, review B3):
+    // tax fields, tag, service date, price source and discount percent, and
+    // the group key, role, quantity and print snapshot. A billed cost's copy
+    // is a plain line (U-128 S4).
+    isTaxable: l.isTaxable ?? false,
+    ...(l.taxRate ? { taxRate: l.taxRate } : {}),
+    taxCodeId: l.taxCodeId ?? null,
+    ...(l.taxAmount ? { taxAmount: l.taxAmount } : {}),
+    tagId: l.tagId ?? null,
+    ...(l.serviceDate ? { serviceDate: l.serviceDate } : {}),
+    discountPercent: l.discountPercent ?? null,
+    unitPriceSource: l.unitPriceSource === 'billable_cost' ? 'input' : l.unitPriceSource ?? null,
+    ...groupFieldsOf(l),
+    // projects-v1 (RS3): the line's project and custom values come along.
+    projectId: l.projectId ?? null,
+    customValues: l.customValues ?? null,
   }));
 
-  const result = await ledger.postTransaction(req.tenantId, {
+  // The copy keeps the original's amounts as stored (server mode: stored-subcent.ts).
+  const result = await copyingStoredDocument(() => ledger.postTransaction(req.tenantId, {
     txnType: original.txnType as any,
     txnDate: new Date().toISOString().split('T')[0]!,
     contactId: original.contactId || undefined,
@@ -534,8 +617,10 @@ transactionsRouter.post('/:id/duplicate', apDocumentPermission('create'), async 
     total: original.total || undefined,
     // A duplicated adjusting entry is still adjusting (U-60).
     isAdjusting: original.isAdjusting === true,
+    // A sales document's project comes along (RS3); an inactive one posts with a warning (Q-P47af).
+    projectId: original.projectId ?? null,
     lines,
-  }, req.userId, req.companyId);
+  }, req.userId, req.companyId, undefined, { copy: true }));
 
   // A billed cost's lines are copied as plain lines (U-128 S4): warnings says so.
   const { billableCopyWarnings } = await import('../services/invoice.service.js');

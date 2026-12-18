@@ -21,7 +21,7 @@ import { AppError } from '../utils/errors.js';
 import { parseLimit, parseOffset } from '../utils/pagination.js';
 import { log } from '../utils/logger.js';
 import { describe } from '../middleware/describe.js';
-import { reenterViewer } from '../services/visibility.js';
+import { hiddenAccountIds, notOnHiddenTransaction, reenterViewer } from '../services/visibility.js';
 import { idempotent } from '../middleware/idempotent.js';
 import { assertAgentFileStep } from '../services/mcp-step-ledger.js';
 
@@ -347,7 +347,12 @@ attachmentsRouter.get('/library', async (req, res) => {
   const limit = parseLimit(req.query['limit'], 100, 500);
   const offset = parseOffset(req.query['offset']);
 
-  const where = and(eq(attachments.tenantId, req.tenantId), attachmentService.companyScope(req.companyId));
+  // Sensitive accounts (U-33): files on a transaction touching a hidden account are left out (and out of total).
+  const where = and(
+    eq(attachments.tenantId, req.tenantId),
+    attachmentService.companyScope(req.companyId),
+    notOnHiddenTransaction(await hiddenAccountIds(), attachments.attachableId),
+  );
 
   const [rows, totalRows] = await Promise.all([
     db

@@ -13,7 +13,17 @@
 //              conflict, keep_checks / discard restore exact states, closed
 //              period, charges kept.
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
+import { _setOwnerOnlyGatesForTests } from '../services/owner-only-gates.js';
+
+// The owner-only rules asserted in this file are the desktop product's (owner-only-gates.ts). The tests
+// named "server mode" switch to the MyBooks Online rule for their own duration.
+beforeAll(() => _setOwnerOnlyGatesForTests(true));
+afterAll(() => _setOwnerOnlyGatesForTests(null));
+async function inServerMode<T>(fn: () => Promise<T>): Promise<T> {
+  _setOwnerOnlyGatesForTests(false);
+  try { return await fn(); } finally { _setOwnerOnlyGatesForTests(true); }
+}
 import 'express-async-errors';
 import express from 'express';
 import http from 'http';
@@ -611,6 +621,13 @@ describe('reconciliation undo v2 (U-190)', () => {
     const res = await request('POST', `/banking/reconciliations/${id}/undo`, ctx.accountantToken, {});
     expect(res.status).toBe(403);
     expect(res.json.error.code).toBe('RECONCILE_ADMIN_REQUIRED');
+  });
+
+  it('server mode: an accountant with banking write may undo, as before U-190', async () => {
+    const { id } = await finishJanuary();
+    const res = await inServerMode(() => request('POST', `/banking/reconciliations/${id}/undo`, ctx.accountantToken, {}));
+    expect(res.status, JSON.stringify(res.json)).toBe(200);
+    expect(res.json.mode).toBe('clear_checks');
   });
 
   it('only the latest: 409 RECONCILIATION_NOT_LATEST', async () => {

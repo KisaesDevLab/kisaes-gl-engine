@@ -377,7 +377,7 @@ authRouter.get('/me', authenticate, async (req, res) => {
   // Resolved from role (+ template/overrides for bookkeepers).
   const permissionService = await import('../services/permission.service.js');
   const permissions = await permissionService.getEffectivePermissions(
-    req.tenantId, req.userId, req.userRole, req.userType, !!req.isSuperAdmin,
+    req.tenantId, req.userId, req.userRole, req.userType, !!req.isSuperAdmin, req.principalKind === 'agent',
   );
   // Firm member access rights: owner-parity elevations on the ACTIVE tenant
   // and delegated-admin capabilities across firms. Membership-derived only

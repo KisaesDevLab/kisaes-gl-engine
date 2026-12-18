@@ -67,6 +67,8 @@ export interface CreatedSets {
   items: string[];
   tags: string[];
   tagGroups: string[];
+  /** projects-v1 (RS8): projects the history import made from QuickBooks jobs. */
+  projects: string[];
   /**
    * U-275: import_external_ids rows deleted with the batch: those it wrote, and those of any batch naming a
    * record it deletes. The map is the import's own bookkeeping: it never blocks an undo.
@@ -84,7 +86,7 @@ export interface CommitStamps {
   accountsAfter?: Record<string, { name: string; accountType: string; detailType: string | null; description: string | null; parentId: string | null }>;
 }
 
-export const CREATED_TABLES = ['transactions', 'accounts', 'contacts', 'items', 'tags', 'tag_groups'] as const;
+export const CREATED_TABLES = ['transactions', 'accounts', 'contacts', 'items', 'tags', 'tag_groups', 'projects'] as const;
 
 export async function loadCreatedSets(ex: DbOrTx, tenantId: string, batchId: string, lock = false): Promise<CreatedSets> {
   const ids = async (table: string, forUpdate = false) => ((await ex.execute(sql.raw(
@@ -96,16 +98,18 @@ export async function loadCreatedSets(ex: DbOrTx, tenantId: string, batchId: str
   // P31 review S5: with `lock`, the master records the batch created are locked too, before the
   // blocker sweep. A posting updates its accounts' stored balance (and a tag is a foreign key), so a
   // posting on one of them waits for the undo: it either committed first (the sweep sees it) or
-  // finds the account gone (updateAccountBalances refuses). Contacts and items have no foreign keys;
-  // the lock does not stop a posting on them.
+  // finds the account gone (updateAccountBalances refuses). Items have no foreign keys; contacts have
+  // one since projects-v1 (projects.customer_id, RESTRICT), and the batch's projects are locked here
+  // (RS8): a posting that names one either committed first (the sweep sees its line) or, as its
+  // share-lock waits, finds the project gone (400 not found).
   const sets = {
     txns, lines,
     accounts: await ids('accounts', lock), contacts: await ids('contacts', lock), items: await ids('items', lock),
-    tags: await ids('tags', lock), tagGroups: await ids('tag_groups', lock),
+    tags: await ids('tags', lock), tagGroups: await ids('tag_groups', lock), projects: await ids('projects', lock),
   };
   const { externalIdRowsForUndo } = await import('./import-external-ids.service.js');
   const externalIds = await externalIdRowsForUndo(ex, tenantId, batchId,
-    [...sets.txns, ...sets.accounts, ...sets.contacts, ...sets.items, ...sets.tags, ...sets.tagGroups]);
+    [...sets.txns, ...sets.accounts, ...sets.contacts, ...sets.items, ...sets.tags, ...sets.tagGroups, ...sets.projects]);
   return { ...sets, externalIds };
 }
 
@@ -308,8 +312,8 @@ export async function findUndoBlockers(
   const inT = new Set(T);
   const dead = await linkRows(ex, tenantId, T, blockers);
 
-  const all = [...created.txns, ...created.lines, ...created.accounts, ...created.contacts, ...created.items, ...created.tags, ...created.tagGroups];
-  const masters = new Set([...created.accounts, ...created.contacts, ...created.items, ...created.tags, ...created.tagGroups]);
+  const all = [...created.txns, ...created.lines, ...created.accounts, ...created.contacts, ...created.items, ...created.tags, ...created.tagGroups, ...created.projects];
+  const masters = new Set([...created.accounts, ...created.contacts, ...created.items, ...created.tags, ...created.tagGroups, ...created.projects]);
   if (all.length > 0) {
     // The ids to look for, in a temporary table of this transaction (a 50k-line batch would make an id list megabytes long).
     await ex.execute(sql.raw('CREATE TEMP TABLE IF NOT EXISTS undo_ids (id uuid PRIMARY KEY) ON COMMIT DROP'));
@@ -384,7 +388,7 @@ export async function findUndoBlockers(
     for (const e of edited) blockers.push({ kind: 'transactions', id: e.id, reason: 'edited' });
   }
   // A created master record changed since the commit.
-  for (const [table, ids] of [['accounts', created.accounts], ['contacts', created.contacts], ['items', created.items], ['tags', created.tags], ['tag_groups', created.tagGroups]] as const) {
+  for (const [table, ids] of [['accounts', created.accounts], ['contacts', created.contacts], ['items', created.items], ['tags', created.tags], ['tag_groups', created.tagGroups], ['projects', created.projects]] as const) {
     const max = stamps.updatedMax?.[table];
     if (ids.length === 0 || !max) continue;
     // accounts.updated_at moves with every balance change; balances are checked by the line sweep instead.
@@ -451,7 +455,7 @@ export async function takeCommitStamps(tx: Tx, tenantId: string, batchId: string
     SELECT MAX(jl.created_at)::text AS m FROM journal_lines jl JOIN transactions t ON t.id = jl.transaction_id
     WHERE t.tenant_id = ${tenantId} AND t.import_batch_id = ${batchId}`)).rows as Array<{ m: string | null }>;
   const updatedMax: Record<string, string | null> = {};
-  for (const table of ['accounts', 'contacts', 'items', 'tags', 'tag_groups']) {
+  for (const table of ['accounts', 'contacts', 'items', 'tags', 'tag_groups', 'projects']) {
     const r = (await tx.execute(sql.raw(`SELECT GREATEST(MAX(updated_at), now())::text AS m FROM ${table} WHERE tenant_id = '${tenantId}' AND import_batch_id = '${batchId}'`))).rows as Array<{ m: string | null }>;
     updatedMax[table] = r[0]?.m ?? null;
   }
@@ -489,6 +493,7 @@ export async function beforeImages(tx: Tx, tenantId: string, created: CreatedSet
     items: await rows('items', created.items),
     tags: await rows('tags', created.tags),
     tag_groups: await rows('tag_groups', created.tagGroups),
+    projects: await rows('projects', created.projects),
   };
 }
 
@@ -554,6 +559,8 @@ export async function deleteBatchRows(tx: Tx, tenantId: string, created: Created
     await deleteIds(tx, 'transactions', 'id', T, tenantId);
   }
   await deleteIds(tx, 'items', 'id', created.items, tenantId);
+  // projects-v1 (RS8): after the transactions (their RESTRICT FKs) and before contacts (projects.customer_id).
+  await deleteIds(tx, 'projects', 'id', created.projects, tenantId);
   await deleteIds(tx, 'contacts', 'id', created.contacts, tenantId);
   await deleteIds(tx, 'tags', 'id', created.tags, tenantId);
   await deleteIds(tx, 'tag_groups', 'id', created.tagGroups, tenantId);
