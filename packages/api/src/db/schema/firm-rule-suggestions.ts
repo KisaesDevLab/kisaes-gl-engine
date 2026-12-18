@@ -5,7 +5,7 @@
 import { pgTable, uuid, integer, decimal, varchar, timestamp, unique } from 'drizzle-orm/pg-core';
 import { firms } from './firms.js';
 
-// Suggested Global rules (migration 0304). The firm's thresholds; no row
+// Suggested Global rules (migration 0312). The firm's thresholds; no row
 // means the defaults (RULE_SUGGESTION_DEFAULTS in @kis-books/shared).
 export const firmRuleSuggestionSettings = pgTable('firm_rule_suggestion_settings', {
   firmId: uuid('firm_id').primaryKey().references(() => firms.id, { onDelete: 'cascade' }),

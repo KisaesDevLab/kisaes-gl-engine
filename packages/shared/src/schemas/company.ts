@@ -33,6 +33,9 @@ export const updateCompanySchema = z.object({
   currency: z.string().length(3).optional(),
   dateFormat: z.string().max(20).optional(),
   categoryFilterMode: z.enum(categoryFilterModes).optional(),
+  // Simple Mode (U-343, simple-mode-v1): true also sets accountingMethod to
+  // cash; false leaves the method as it is.
+  simpleMode: z.boolean().optional(),
 });
 
 export const updateCompanySettingsSchema = z.object({
@@ -52,6 +55,9 @@ export const updateCompanySettingsSchema = z.object({
   // Per-company AI chat assistant opt-in (tier 2 of two-tier consent —
   // see AI_CHAT_SUPPORT_PLAN.md §8.1).
   chatSupportEnabled: z.boolean().optional(),
+  // Simple Mode (U-343, simple-mode-v1): true also sets accountingMethod to
+  // cash; false leaves the method as it is.
+  simpleMode: z.boolean().optional(),
   // Default account for early-payment discounts taken in Pay Bills
   // (U-101, bill-discounts-v1). An account of this company; null clears it.
   billDiscountAccountId: z.string().uuid().nullable().optional(),

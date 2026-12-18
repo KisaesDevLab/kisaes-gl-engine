@@ -54,6 +54,7 @@
  * builders as a live create). Names, memos and amounts are never logged.
  */
 
+import { isTenantFenced, runTenantJob } from '../tenant-portability/tenant-fence.js';
 import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { nextRecurrenceDate, type TemplateDraft } from '@kis-books/shared';
@@ -71,6 +72,7 @@ import { runWithoutOverride } from '../lock-context.js';
 import { hiddenAccountIds, runWithoutViewer } from '../visibility.js';
 import { andVisibleTemplate, visibleTemplate } from './visibility.js';
 import { postLegacyClone } from '../recurring.service.js';
+import { copyingStoredDocument } from '../stored-subcent.js';
 import { draftRefs, draftTotal } from './draft.js';
 import { ownerMayPost, templateResource, type OwnerPermissionCache } from './permissions.js';
 import { autoUnsupported, replayDraft } from './replay.js';
@@ -416,9 +418,10 @@ async function legacyOccurrence(
 
   let txn: { id: string };
   try {
-    const posted = await postLegacyClone(actor.tenantId, {
+    // The clone keeps the source document's amounts as stored (server mode: stored-subcent.ts).
+    const posted = await copyingStoredDocument(() => postLegacyClone(actor.tenantId, {
       id: sched?.id ?? tpl.id, templateTransactionId: tpl.sourceTransactionId!, nextOccurrence: date,
-    });
+    }));
     if (!posted) throw AppError.internal('The recurring copy posted nothing');
     txn = posted;
   } catch (err) {
@@ -1001,15 +1004,19 @@ export async function processAllDueSchedules(): Promise<{ processed: number; tot
   for (const row of res.rows as Array<{ tenant_id: string; company_id: string | null; n: number }>) {
     total += Number(row.n);
     if (budget <= 0) continue;
+    // U-05 E5b: a company being deleted is skipped this tick, and the delete waits for a run under way (tenant-delete-v1).
+    if (isTenantFenced(row.tenant_id)) continue;
     const actor: Actor = { tenantId: row.tenant_id, companyId: row.company_id };
     const owners: OwnerPermissionCache = new Map();
     try {
-      for (let i = 0; i < 50 && budget > 0; i++) {
-        const { result, postedNow, handled } = await runDueInternal(actor, { asOf: today, limit: Math.min(500, budget) }, owners);
-        processed += postedNow;
-        budget -= handled;
-        if (!result.more) break;
-      }
+      await runTenantJob(row.tenant_id, async () => {
+        for (let i = 0; i < 50 && budget > 0; i++) {
+          const { result, postedNow, handled } = await runDueInternal(actor, { asOf: today, limit: Math.min(500, budget) }, owners);
+          processed += postedNow;
+          budget -= handled;
+          if (!result.more) break;
+        }
+      });
     } catch (err) {
       log.error({
         component: 'recurring-run', event: 'scope_failed', tenantId: row.tenant_id,

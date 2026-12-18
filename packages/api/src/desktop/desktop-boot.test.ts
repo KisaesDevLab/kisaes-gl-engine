@@ -204,6 +204,19 @@ describe('desktop startup refusals', () => {
       await stopEngine(e);
     }
   }, BOOT_TIMEOUT_MS);
+
+  it('an invalid SIMPLE_MODE_POLICY is fatal before the preflight (U-349)', async () => {
+    const e = spawnEngine({ SIMPLE_MODE_POLICY: '{"exempt":[],"blocked":["payslip"]', DATABASE_URL: urlFor('unused') });
+    try {
+      expect(await e.ready).toEqual({ exitCode: 78 });
+      expect(fatalLine(e)).toMatchObject({
+        code: 'SIMPLE_MODE_POLICY_INVALID',
+        message: expect.stringContaining('SIMPLE_MODE_POLICY'),
+      });
+    } finally {
+      await stopEngine(e);
+    }
+  }, BOOT_TIMEOUT_MS);
 });
 
 // --- a running desktop engine ---------------------------------------------

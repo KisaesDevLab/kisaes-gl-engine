@@ -589,7 +589,7 @@ export async function bulkImport(
     inserted++;
   }
 
-  await auditLog(tenantId, 'create', 'portal_contact_bulk', 'bulk', null, { inserted, linked, skipped: skipped.length }, actorUserId);
+  await auditLog(tenantId, 'create', 'portal_contact_bulk', null, null, { inserted, linked, skipped: skipped.length }, actorUserId);
   return { inserted, linked, skipped };
 }
 

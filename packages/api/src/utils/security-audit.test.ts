@@ -9,6 +9,7 @@
 // here.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import type { MockInstance } from 'vitest';
 
 vi.mock('../middleware/audit.js', () => ({
   auditLog: vi.fn(async () => undefined),
@@ -20,7 +21,7 @@ import { recordSecurityEvent, __internal } from './security-audit.js';
 const auditLogMock = auditLog as unknown as ReturnType<typeof vi.fn>;
 
 describe('recordSecurityEvent', () => {
-  let warnSpy: ReturnType<typeof vi.spyOn>;
+  let warnSpy: MockInstance<typeof console.warn>;
 
   beforeEach(() => {
     __internal.reset();

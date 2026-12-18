@@ -14,6 +14,10 @@
  *      memo and statement numbers; check numbers; vendor credit numbers) or
  *      for the inventory costing lock: FOR NO KEY UPDATE, this module;
  *   4. inventory items (id order);
+ *   4a. projects (projects-v1): FOR SHARE in id order, beside the units,
+ *      after the document rows and before journal_lines; a contact merge
+ *      takes the source's projects FOR UPDATE right after its document
+ *      guard, before it repoints anything;
  *   5. journal_lines, whose triggers take the company's gl_version_stamps
  *      row (0144, 0277) until commit;
  *   6. account and other balance rows (id order);

@@ -641,8 +641,9 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    */
   'item-types-v1',
   /**
-   * Inventory asset account (U-156): turning inventory on adopts the active other-current-asset account named "Inventory Asset" or
-   * creates it, tags it system_tag inventory_asset and makes sure a cost of goods sold account exists. The tagged account and the
+   * Inventory asset account (U-156): turning inventory on adopts the active other-current-asset account named "Inventory Asset", else
+   * the one such untagged account named "Inventory" or "… Inventory" (a chart template's; not when two or more match), or
+   * creates "Inventory Asset", tags it system_tag inventory_asset and makes sure a cost of goods sold account exists. The tagged account and the
    * accounts parts name (active parts, and inactive parts with stock movements) can't be deactivated, merged away or change type (409 ACCOUNT_IN_USE).
    */
   'inventory-account-v1',
@@ -770,7 +771,8 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * below 0 (previews too), never for the posting's own inflow; parts on a new or edited document while inventory is off are 400
    * INVENTORY_OFF (an edit of only the memo of an older document with parts included); a return linked to a sale sold below 0 comes back
    * at relief + the correction attributed to it (its own returns cure its short units first), never below 0;
-   * cash-basis COGS and inventory relief follow every settlement (payment, write-off, applied credit memo, $0 sale, Q-PR4a);
+   * cash-basis COGS and inventory relief followed every settlement (payment, write-off, applied credit memo, $0 sale, Q-PR4a; since
+   * U-335 cash-basis-cogs-on-sale-v1 they stay on the sale's or credit memo's own date);
    * valuation detail rows carry expenseKind; adjustment lines with opposite-sign quantity and value, and part lines with more than 2
    * decimals, are 400 VALIDATION_ERROR.
    */
@@ -956,7 +958,8 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
   'reconcile-begin-v1',
   /**
    * POST /banking/reconciliations/:id/undo {mode?: clear_checks | keep_checks | discard, closingPassword?} (U-190):
-   * owner only (403 RECONCILE_ADMIN_REQUIRED); 409 RECONCILIATION_NOT_LATEST, RECONCILIATION_IN_PROGRESS,
+   * owner only in desktop mode (403 RECONCILE_ADMIN_REQUIRED; in server mode banking write decides,
+   * owner-only-gates.ts); 409 RECONCILIATION_NOT_LATEST, RECONCILIATION_IN_PROGRESS,
    * RECONCILIATION_NOT_COMPLETE; closed period needs the closing password (423 TB_PERIOD_LOCKED), override audited;
    * posted charges stay; one audit row {undo: {mode}} with the cleared line ids before.
    */
@@ -1375,7 +1378,7 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * STALE_VERSION). The merge's audit row counts them: after.moved.reportDefinitions (and reportDefinitionsSkipped when
    * any); each rewritten report also gets its own audit row in the merge's transaction (action update, entity
    * report_definition, the merging user; before / after {kind, reportKey, groupId, version}, after adding reason
-   * "merged", mergedKind contact | tag, mergedFrom, mergedInto; never the definition body). Account merge (it moves no lines yet) and items (no merge) are unchanged. (2) Missing references: GET
+   * "merged", mergedKind contact | tag, mergedFrom, mergedInto; never the definition body). POST /accounts/merge does the same for accounts since account-merge-v1; items (no merge) are unchanged. (2) Missing references: GET
    * /report-builder/definitions and /definitions/:id rows add `missing: [{path, nodeId|null, field, kind: account |
    * contact | item | tag | tagGroup | budget, ids, reason: deleted | merged, mergedInto?: {id, label}}]`: deleted, ids no
    * longer rows of this tenant visible to the company (a deleted tag, tag group or budget); merged, a contact or tag
@@ -1511,7 +1514,8 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
   'temp-password-v1',
   /**
    * U-229 (ClientLedger P29, Q-155): the closing date and its password are for the company owner or a super admin
-   * only, on the server too. PUT /company/settings with a changed lockDate: anyone else gets 403
+   * only. Desktop mode only since owner-only-gates.ts: in server mode company_settings update (and the current
+   * password when one is set) decides again, except for an AI connection. PUT /company/settings with a changed lockDate: anyone else gets 403
    * CLOSING_DATE_ADMIN_ONLY before any password check, and nothing is saved (an unchanged lockDate and the other
    * settings still save with company_settings update; a closingPassword sent with an unchanged date is ignored for
    * them). PUT /company/closing-password: 403 CLOSING_DATE_ADMIN_ONLY when a password is set (before currentPassword
@@ -1654,7 +1658,8 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * undone batch frees both. Upload takes role post|reference (reference files are never posted). Other refusals: 409
    * IMPORT_SESSION_IN_BATCH, IMPORT_TERMINAL, IMPORT_HAS_ERRORS, IMPORT_COMPANY_NOT_EMPTY, IMPORT_FISCAL_YEAR_LOCKED,
    * IMPORT_BATCH_UNDONE, IMPORT_BATCH_NOT_COMMITTED; 400 IMPORT_SOURCE_MISMATCH, IMPORT_BATCH_EMPTY. Rights: commit and
-   * undo need the owner role or super admin (403 IMPORT_ADMIN_REQUIRED); /api/v1/imports is in REFUSE_PREFIXES (403
+   * undo need the owner role or super admin in desktop mode (403 IMPORT_ADMIN_REQUIRED; server mode: any staff
+   * member the routes admit, owner-only-gates.ts); /api/v1/imports is in REFUSE_PREFIXES (403
    * SENSITIVE_HIDDEN for a viewer with any hidden account). The old POST /imports/:id/commit runs as a one-session batch
    * (kind single), synchronously; a failure posts nothing.
    */
@@ -1677,7 +1682,7 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * by display name; a missing one is created (contactsCreated). Session result documents {invoice, credit_memo, bill,
    * vendor_credit}; batch result historyAccounts {ar, ap} and redirectedAccountKeys. Undo removes all of it and restores
    * the document counters. Without open-item files nothing changes. POST /imports/:id/commit (not dryRun) now needs the
-   * owner role or super admin (403 IMPORT_ADMIN_REQUIRED).
+   * owner role or super admin (403 IMPORT_ADMIN_REQUIRED), in desktop mode.
    */
   'qbd-open-items-v1',
   /**
@@ -1786,6 +1791,35 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * imports-batch-v1; never overlap-checked.
    */
   'imports-transactions-v1',
+  /**
+   * U-351 (ClientLedger P51.1 E1; no migration). The transactions file (imports-transactions-v1) also takes type check
+   * (aliases expense, card charge, card_charge, withdrawal), deposit and transfer, one row per line, with a bank_account
+   * column (a header field: the account paid from or deposited to; a transfer's from-account; line_account is its
+   * to-account and a transfer is one row). Cash lines are above zero (IMPORT_AMOUNT_NOT_POSITIVE), whole cents, an
+   * account and no item. Upload row errors: IMPORT_MISSING_FIELD bank_account, IMPORT_FIELD_NOT_ALLOWED (bank_account on
+   * another kind; due_date; number on a deposit or transfer; name, line_description or line_tag on a transfer; a deposit
+   * line on Payments Clearing, Undeposited Funds, A/R or A/P), IMPORT_CHECK_NUMBER_INVALID (digits, 1-999999999),
+   * IMPORT_MISSING_FIELD name (a numbered check from a bank account), IMPORT_TRANSFER_LINES, IMPORT_ACCOUNT_KIND (a
+   * check from a bank or card account, a deposit to and a transfer from a bank account, a transfer to another bank or
+   * card account), IMPORT_CHECK_NUMBER_USED
+   * (held by any non-deleted entry on the account, void included, or an earlier row; not when the row duplicates that
+   * entry), IMPORT_UNKNOWN_REF bank_account. A numbered check from a bank account posts through the check service with
+   * its number; any other check (no number; a card account, where the number is the reference, txnNumber) through the
+   * expense service, never taking a check number; a deposit through the deposit service (strictAmounts, the name on each
+   * line); a transfer through the transfer service. Payees: a check prefers a vendor and a deposit a customer ('both'
+   * next), then any single contact of the name. preview.duplicates [{rowNumber, transactionId}]: live entries of the same
+   * type (expense, deposit, transfer), bank account (and to-account), date, exact total and check number (when the row
+   * has one), one row each in row order; preview.newPayees [{name, contactType vendor|customer, rows}] (also on GET
+   * /imports/:id). Batch option skipDuplicates: the commit matches again under the import lock and does not post them
+   * (session result skipped, skippedRows); off, they post, except a numbered check whose number is used (422
+   * IMPORT_CHECK_NUMBER_USED {rowNumber, field number}, checked again at commit). Commit body createPayees: true creates
+   * the new payees (vendor for a check, customer for a deposit, the name's first row deciding) in the commit transaction
+   * (result payeesCreated); without it such a row fails 422 IMPORT_UNKNOWN_REF {field name}. Undo puts each bank
+   * account's check counter back while it still reads what the commit left (priorValues.counters.checks), deletes the
+   * payees it created, and keeps (instead of being blocked by) a created payee that something else uses or that was
+   * edited since. Invoices, bills and journal entries are unchanged.
+   */
+  'imports-transactions-cash-v1',
   /**
    * U-273 (ClientLedger P31 combined review fixes; no migration). Verify computes the tie-out under the company import
    * lock, in the transaction that marks the batch verified and deletes its rows (409 IMPORT_BUSY is now answered before
@@ -2115,9 +2149,22 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * values, opening balances, batch imports, fixed split rules) answer the same code with the field path. "10.5000" is
    * accepted. Rates, quantities, unit prices, percents and matching thresholds keep 4 places. Void, delete, reinstate and
    * tenant import copy stored lines and are not refused. Verify Data (full) adds SUBCENT_AMOUNT (warning, found and never
-   * rewritten) with detail {table, columns, description}.
+   * rewritten) with detail {table, columns, description}. Server mode only (CL_MODE unset, services/stored-subcent.ts): an
+   * amount that is ALREADY stored may be kept. An edit (PUT /transactions/:id for a journal entry, expense, transfer or
+   * deposit; PUT /bills/:id, /vendor-credits/:id, /checks/:id) may send a stored line (same account, debit and credit) or a
+   * stored document amount back unchanged; Duplicate and the recurring copy of a stored document carry its amounts. A new
+   * or changed sub-cent amount is refused as above. Paying such a bill in server mode: a whole-cent payment that leaves less
+   * than a cent writes that remainder off to the bill discount account (DISCOUNT_ACCOUNT_REQUIRED without one; discountTotal
+   * includes it) and the bill closes; the bank line stays whole cents. Desktop mode keeps the strict rule.
    */
   'whole-cent-postings-v1',
+  /**
+   * MyBooks walkthrough 2026-12-04 (no migration). POST /banking/feed/import takes an optional multipart field moneyOut:
+   * "negative" (the file writes money out as a negative amount, as most banks do) flips each amount of the single amount
+   * column, since the feed stores money out positive; "positive" keeps them. Omitted keeps them, as before. Anything else
+   * is 400 VALIDATION_ERROR. A debit/credit column pair and OFX/QFX files are unchanged.
+   */
+  'bank-csv-sign-v1',
   /**
    * ClientLedger checkpoint PR-A3 (no migration). (1) Once any compensation reversal is recorded for an action, a forward
    * step of it is 409 MCP_ACTION_MISMATCH {reason: 'compensating'} (at the gate and under the row lock in the posting
@@ -2268,7 +2315,9 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * edit, void or delete that would add or change a stock movement dated on or before it (old or new date) is 409
    * INVENTORY_FROZEN_BEFORE {date} "Stock history up to <date> came from the imported books and can't change. Date
    * this after <date>." (no password lifts it; INVENTORY_PERIOD_CLOSED is checked first and is unchanged); postings
-   * without inventory parts are not affected. Costing walks never start on or before it, and the tenant-import
+   * without inventory parts are not affected. Imported sales and purchase documents keep their inventory parts on the
+   * lines (itemId, quantity, unitPrice) with no stock movement: editing one is the same 409 whatever the new date;
+   * a void or delete moves no stock and is allowed. Costing walks never start on or before it, and the tenant-import
    * re-walk keeps the figures of rows on or before it (as for the closing date). The package's opening stock rows
    * post exactly as given: value at quantity 0 stays in the asset (no residual), quantity and value may have opposite
    * signs, and a sold-short opening row is never corrected (a later receipt's correction is on the receipt); U-276's
@@ -2306,7 +2355,619 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    */
   'imports-tieout-v2',
   /**
-   * MyBooks owner Q&A 2026-12-03/04 (migration 0304). Suggested Global rules: GET /firms/{firmId}/rule-suggestions (firm
+   * ClientLedger P35.1 engine review fixes A (no migration). Stage (POST /imports/batches/:id/stage): sha256 must be the
+   * SHA-256 of the exact bytes of the body's top-level part value (422 IMPORT_STAGE_HASH_MISMATCH {seq}); the route has
+   * its own 2 MiB (+64 KiB envelope) body limit (413 IMPORT_STAGE_TOO_LARGE); a package holds at most 4,000,000 rows and
+   * 2 GiB of parts (413 IMPORT_PACKAGE_TOO_LARGE {seq, rowCount, bytes, maxRows, maxBytes}); staged dates (a transaction's
+   * or link's date, a control's asOf) are 1900-01-01..today+1y (422 IMPORT_STAGE_DATE_OUT_OF_RANGE {seq, partType, index, field, date, min, max});
+   * only the batch's creator or an owner/super admin stages (403 IMPORT_ADMIN_REQUIRED). Commit of a qbd_sdk batch:
+   * backupRef required (400 IMPORT_BACKUP_REQUIRED); staged seqs exactly 0..N-1 and, with the optional body package
+   * {chunks, chunksSha256 = SHA-256 of the chunks' sha256 hex concatenated in seq order}, N and that hash (422
+   * IMPORT_PACKAGE_INCOMPLETE {reason gap|count|hash, chunks, expectedChunks?, missingSeqs?}). GET, commit and DELETE
+   * /imports/:id refuse a package session (409 IMPORT_BATCH_KIND_MISMATCH {sessionId, kind, batchId}). Tie-out v2: one
+   * run per batch (409 IMPORT_BUSY {batchId, operation tieout}), a statement timeout (503 TIEOUT_TIMEOUT); the drill-down
+   * (transactions?check=digest|open_doc) reads the stored tie-out (409 TIEOUT_NOT_RUN when none). A stored batch error
+   * keeps only allowlisted detail keys. GET /imports/company-state and /imports/external-ids need read on Bulk Import.
+   * The tenant-list import fence runs after the permission guard (accounts, contacts, tags) and guards items too.
+   */
+  'imports-review-fixes-v2',
+  /**
+   * ClientLedger P35.1 engine review fixes B (no migration). The package's last date (session dateTo: the opening stock
+   * date, the inventory freeze date, the tie-out's last control date; valuation, open_doc and trial-balance controls at
+   * the last date use it) is its latest NON-VOID transaction date; a non-void transaction after today (the latest
+   * calendar date anywhere, UTC+14) is 422 IMPORT_DATE_IN_FUTURE at stage {seq, partType, index, field, date, today,
+   * sourceId} and at the commit's precheck {rowNumber, part, seq, rowInChunk, sourceId, field, date, today}. Commit
+   * precheck and job: accountMap "create" on a systemRole account row is 422 IMPORT_ACCOUNT_MAP_SYSTEM_ROLE (row named,
+   * field accountMap); two inventory_valuation rows of one item at the last date are 422 IMPORT_DUPLICATE_SOURCE_ID
+   * (part controls, field key). An imported A/R application in its own payment (no inRef, or inRef = fromRef) dated
+   * the payment's date is that payment's own (applied_date null); any other is dated its link date, which must be on or
+   * after both documents (422 IMPORT_LINK_DATE). A vendor refund's deposit A/P line carries the vendor credit
+   * (source_transaction_id). A commit or undo rolled back by a deadlock, a lock timeout or the import fence not freeing
+   * in time is stored as IMPORT_RETRY (status 409, details {retryable: true}): commit again. The import fence is a lock:
+   * a posting of a company while its commit or undo job runs is 409 IMPORT_RUNNING (details may be {} when no batch is
+   * marked). returnOf naming an imported sale is 409 INVENTORY_RETURN_IMPORTED {lineIndex, transactionId}. A matched
+   * contact made "both" is audited. The digest rules are documented (packages/shared/src/utils/import-digest.ts) with
+   * golden "rule:" cases appended to packages/shared/fixtures/import-digest-golden.json (format unchanged).
+   */
+  'imports-review-fixes-v3',
+  /**
+   * U-05 E5b (ClientLedger P35.1; no migration). Safe company delete: POST /api/v1/tenants/{id}/delete {confirmName,
+   * archive: {path, sha256}, passphrase, closingPassword?} -> 200 {tenantId, archiveId, archiveSha256, deletedAt,
+   * deletedRows: {table: n}, accessRowsRemoved, filesPending}. Desktop host app only (path on the engine's disk; LAN: host
+   * only); the owner of the company or a super admin, never an AI connection (403 TENANT_OWNER_REQUIRED /
+   * AGENT_NOT_ALLOWED). The engine re-hashes the backup (422 ARCHIVE_HASH_MISMATCH), opens and verifies every part with
+   * the passphrase (the import's codes), and needs it to be a full backup of this company (409 ARCHIVE_NOT_ELIGIBLE
+   * {reasons, warningCodes?, serverFeatureTables?}) made by this schema whose fingerprint (rows, digests, trial balance)
+   * equals the live company under table locks (409 ARCHIVE_STALE {reason: schema|changed, tables?}). Refusals: 409
+   * WORKSPACE_TENANT, SWITCH_TENANT_FIRST (the caller's session company), LAST_COMPANY, USERS_HOMED_IN_TENANT,
+   * IMPORT_RUNNING (a commit or undo), TENANT_BUSY (a backup job; {reason: 'in-flight'} requests, 'jobs-running'
+   * background jobs that outlast the 5 s drain, 'locks' busy tables: taken NOWAIT and retried briefly, never waited on),
+   * 503 MAINTENANCE (another session's hold; the holder may delete), 422 CONFIRM_NAME_MISMATCH (trimmed,
+   * case-sensitive), 403 CLOSING_PASSWORD_REQUIRED / CLOSING_PASSWORD_INVALID (any company of it with a closing-date
+   * password; wrong ones count toward the per-user closing-password limit every posting route shares: 429
+   * CLOSING_PASSWORD_RATE_LIMIT after 10 in 15 minutes; no other refusal counts). A backup saved in the company's own
+   * upload folders is refused (409 ARCHIVE_NOT_ELIGIBLE {reasons: ['archive-in-company-folder']}); the backup is hashed
+   * from one handle held until COMMIT and a file changed or replaced at the path meanwhile is 422 ARCHIVE_HASH_MISMATCH.
+   * The hold, the jobs and the closing-date password are checked again under the locks. One transaction over every
+   * table with tenant_id (read from the catalog), the child tables, cross-tenant columns and access rows; users are
+   * never deleted; any failure changes nothing (500 DELETE_INCOMPLETE). An error reported by COMMIT is settled by the
+   * tenants row (gone: 200); when it can't be read, 500 DELETE_INCOMPLETE {reason: 'commit-unknown'} and the sweep
+   * finishes or undoes it. While it runs the company is fenced (its sessions 409 TENANT_BUSY); afterwards 409
+   * TENANT_DELETED, across restarts too (the deleted ids are kept in UPLOAD_DIR/.tenant-deletes/deleted-tenants.json),
+   * and the change feed epoch rotates. Files go after commit, never through a symlink or junction out of the company's
+   * folders (its legacy <domain>/<id>/ folders included); a marker lets the sweep finish (filesPending > 0 then);
+   * backup files are never removed. A correct archive passphrase no longer clears earlier wrong ones (all archive
+   * routes).
+   * Audited as tenant_delete in the workspace: ids, archive and row counts, never a name or an amount.
+   */
+  'tenant-delete-v1',
+  /**
+   * ClientLedger P35.1 QA F11 (no migration). A transaction a history import posted (source import_historical, U-276)
+   * keeps its posting. PUT /invoices/:id, /credit-memos/:id, /sales-receipts/:id, /bills/:id, /vendor-credits/:id,
+   * /payments/:id and /transactions/:id (journal_entry, deposit) take a header-only edit: the body sends the document
+   * back as its GET reads it (same date, contact, posting header fields: terms, due date, sales tax and no
+   * useCurrentRates, deposit-to account, payment amount and applications; the same form lines
+   * in order: account (or the same itemId with accountId left out), itemId, amount (bills, credits, deposits; debit and
+   * credit on an entry) or quantity (left out = 1) and unitPrice (a line stored without either: quantity 1 and
+   * unitPrice = its amount), description (left out = none), and tax code, taxable, taxRate, name, service date, unit
+   * and deposit source when sent; numbers compare as decimals). The form lines are every line but the head
+   * (A/R, A/P, deposit-to), Sales Tax Payable and derived (lineRole) lines. Then only header fields are written: memo,
+   * number or reference (txnNumber, vendorInvoiceNumber, refNo), customerMessage, poNumber, internalNotes,
+   * hideZeroLines, layoutId, printLater, paymentMethod (receipt), billReceived, isAdjusting, and tags: tags are
+   * reporting only, so line tagId and header tagIds that differ are written (left out: kept), also through
+   * POST /transactions/bulk-update setTagId and the tag routes. A paid invoice takes the edit too; expectedUpdatedAt
+   * is checked (409 STALE). Every journal line amount, tax
+   * row, cost of goods pair, total, balance, term and application stays as imported, nothing is recomputed (the
+   * closing date still applies, audited). Any other edit is 409 IMPORT_HISTORICAL_LOCKED {transactionId, changed[]}
+   * "This entry came from your QuickBooks history. You can change its memo and reference; to change amounts, void it
+   * and enter a new one." (409 INVENTORY_FROZEN_BEFORE {date} as before for a document with inventory parts inside the
+   * freeze date); every other edit path (checks, expenses, transfers, PUT /transactions/:id cash_sale) is 409 too;
+   * POST /transactions/bulk-update skips them with reason import_historical for a category, source-account or payee
+   * change. Void
+   * and delete are unchanged. Read-back: GET /invoices/:id, /credit-memos/:id and /sales-receipts/:id add
+   * salesTaxRows [{salesTaxId, taxItemId, taxItemName, agencyId, agencyContactId, agencyName, rate, base, tax, taxCodeId}] (the
+   * posted sale rows, 4 places; negative on a credit memo), and an imported document with no sales tax of its own
+   * whose rows all name one reports it as salesTax (its members' rates and tax). subtotal, taxAmount, total and
+   * balanceDue are the posted figures. Every GET /:id record (invoice, credit memo, sales receipt, payment, bill
+   * payment, bill, vendor credit, /transactions/:id) reports source (import_historical, else null).
+   */
+  'imports-historical-edit-v1',
+  /**
+   * U-320 (part; ClientLedger P35.1b E1): checks and card charges import as typed documents. A staged txns row may be
+   * type expense: its head is its credit (or 0.00) line on a bank account (asset, a bank detail type) or a credit card
+   * (liability, detail credit_card): the one on header.payFromRef's account when staged, else the only such line,
+   * else the only one of them with an amount;
+   * posted last as the native check and expense writers put it; its total is what left that account (-head;
+   * header.total, when staged, must equal it: 422 IMPORT_HEADER_TOTAL_MISMATCH). An expense whose pay-from line can
+   * not be told posts as a journal entry labelled with origType, its lines as given, without check fields (its number,
+   * else its check number, is its reference). Its other lines post exactly as staged (a negative line too) and an
+   * inventory part keeps its item, quantity and rate (no stock moves; the valuation is the opening stock).
+   * header.isCheck: a check (is_check, paymentMethod check); header.checkNumber (an integer, with isCheck only): its
+   * number, print status hand_written, never checked for duplicates; each bank account's check counter moves to
+   * GREATEST(current, highest imported number + 1) at the end of the commit (a void check's number too, its bank
+   * account read from its 0.00 pay-from line; a number at the int4 limit leaves the counter as it is). 422 IMPORT_TYPED_DOC_MISMATCH naming the
+   * row for: an Accounts Receivable or Payable line, isCheck paid from a credit card, isCheck, checkNumber or
+   * payFromRef on another type, checkNumber without isCheck (payFromRef not staged: 422 IMPORT_REF_MISSING). Edits:
+   * PUT /checks/:id (an imported check) and PUT /transactions/:id txnType expense take the header-only edit of
+   * imports-historical-edit-v1 (form lines = every line but the pay-from line, none when that was its only line; the
+   * native line rules are not applied to the lines sent back): memo, txnNumber (expense), payeeNameOnCheck,
+   * payeeAddress, printedMemo, checkNumber (a changed number is checked for duplicates and advances the counter, as on
+   * any edit; txnNumber follows it when it held the old number) and tags are written (header tagIds must be this
+   * company's or shared, else 400 VALIDATION_ERROR before anything is written; the change is in the audit row);
+   * anything else, or printLater true, is 409 IMPORT_HISTORICAL_LOCKED {changed}.
+   */
+  'imports-historical-expense-v1',
+  /**
+   * U-330 (ClientLedger P35.1c E1; no migration): more typed history forms. A staged txns row may be type transfer: exactly
+   * two non-zero lines, a debit and a credit of the same amount, neither on Accounts Receivable or Payable; posted the
+   * debit (to-account) first, as Transfer writes it; total = the debit (header.total, when staged, must equal it: 422
+   * IMPORT_HEADER_TOTAL_MISMATCH). Type inventory_adjustment: its part lines keep their item and quantity change (a
+   * quantity-only line of 0.00 is kept), asset lines post to "Inventory before conversion" as on every history type,
+   * no stock moves; no Accounts Receivable or Payable line. header.billReceived (bill only): false posts an item receipt
+   * as a bill not received (in A/P and its open items for its total; Pay Bills refuses it with 409 BILL_NOT_RECEIVED
+   * until it is marked received through PUT /bills/:id billReceived true, a header-only edit that meets the closing date
+   * as any). header.depositToRef (deposit only): the account it went into; a credit card account makes it a card credit
+   * (as Record Card Credit posts it): its one debit (or 0.00) line on the card is the head, posted first, total = it;
+   * another account picks its head among that account's lines that could be one (several: the one equal to
+   * header.total). 422 IMPORT_TYPED_DOC_MISMATCH naming the row and field on any other shape (billReceived or
+   * depositToRef on another type, a card credit without exactly one debit line on its card). A statement charge stages
+   * as an invoice (no number when it has none). Edits: PUT /transactions/:id txnType transfer of an imported transfer
+   * takes the header-only edit (date, fromAccountId = its credit line, toAccountId = its debit line and amount = its
+   * total sent back as stored; memo written); PUT /inventory/adjustments/:id of an imported adjustment likewise (date,
+   * adjustmentAccountId and each line's item, quantityChange, valueChange and unit as GET reads them; memo written; no
+   * costing runs); anything else is 409 IMPORT_HISTORICAL_LOCKED {changed} (409 INVENTORY_FROZEN_BEFORE {date} for one with an
+   * inventory part inside the freeze date, as before). GET /inventory/adjustments/:id of an
+   * imported adjustment reports value = its posted value change (it has no stock movement).
+   */
+  'imports-historical-typed-v2',
+  /**
+   * ClientLedger P35.1b E0 (Q-360, Q-P351i): a QuickBooks Desktop SDK import with a history cutoff. POST
+   * /imports/batches (kind qbd_sdk) takes options.cutoffDate (YYYY-MM-DD), a fiscal year start: day 1 of the batch's
+   * fiscalYearStartMonth, else the company's fiscal year start month (else 422 IMPORT_CUTOFF_NOT_FY_START {field,
+   * cutoffDate, fiscalYearStartMonth}); another kind refuses it (400). The commit also refuses a package whose last date
+   * is before cutoff - 1 (422 IMPORT_CUTOFF_AFTER_LAST {field, cutoffDate, lastDate}). The package stages as any other:
+   * opening journal entries dated cutoff - 1, the documents open at cutoff - 1 under their own ids and dates (earlier
+   * than the cutoff), in-window payments linked to them, reconciled opening bank lines. The tie-out (v2) then counts its
+   * control dates from cutoff - 1 (firstDate = cutoff - 1, cutoffDate reported): every fiscal year-end from cutoff - 1
+   * up to before the last date, then the last date, and cutoff - 1 always; no control date before cutoff - 1 is
+   * compared or required. open_doc is compared at cutoff - 1 too when the package supplies rows dated then; cash_pl
+   * (information) is not_comparable on every date of such a batch.
+   */
+  'imports-cutoff-v1',
+  /**
+   * U-315 (ClientLedger P35.1b E2): digest version 2. POST /imports/batches (kind qbd_sdk) takes options.digestVersion
+   * 1 | 2 (absent = 1, stored on the batch; another kind refuses it, 400). A version 2 batch's digest controls are
+   * importDigestCanonicalV2 (packages/shared/src/utils/import-digest.ts; golden casesV2 in
+   * packages/shared/fixtures/import-digest-golden.json): "v2|" and each line "account,name,class,item,qty,amount,
+   * reconciled", item = the key set of the item posted on the line ("" when none), qty = the posted quantity, trim_scale
+   * ("" when none). The tie-out's digest check compares the batch's version (TieoutV2.digestVersion); version 2's key
+   * sets come from this batch's external id rows (a record it has none for, its keys kept from an earlier batch of the
+   * scope, takes the scope's rows). A batch with no digestVersion (every one staged before it) compares version 1
+   * exactly as before.
+   */
+  'imports-digest-v2',
+  /**
+   * U-331 (ClientLedger P35.1c E2; no migration): digest version 3 and the purchase-line name rule (Q-P351bd). POST
+   * /imports/batches (kind qbd_sdk) takes options.digestVersion 3. Its commit posts with no contact every line that is
+   * not on Accounts Receivable or Payable, of a bill (an item receipt too), vendor credit, expense (check or card
+   * charge) or card credit (a deposit whose header.depositToRef is a credit card account), whose staged contactRef is
+   * the row's own contactRef (the same source id, compared before jobs fold into their customer: a job is kept, and so
+   * is another customer). So a vendor is never repeated as its lines' customer, and a check to a customer loses that
+   * customer on its own lines. Journal entries (fallbacks included) and sales documents are unchanged. Its digest
+   * controls are importDigestCanonicalV3 (version 2's line format with the prefix "v3|", the rule applied; golden
+   * casesV3 in packages/shared/fixtures/import-digest-golden.json) and the tie-out compares them (TieoutV2.digestVersion
+   * 3). Version 1 and 2 batches post and compare exactly as before.
+   */
+  'imports-digest-v3',
+  /**
+   * U-332 (ClientLedger P35.1c E3; no migration): per-movement inventory history from an import. POST /imports/batches
+   * (kind qbd_sdk) takes options.inventoryHistory true (never with cutoffDate: 400). Its controls may carry
+   * inventory_movement rows: asOf = the movement date (on or before the last date), key = the part's sourceId,
+   * parentKey = the transaction's sourceId, quantity = the signed quantity change, amount = the signed value change
+   * (whole cents); several rows of one (transaction, item) are summed. The commit writes them as stock-ledger rows
+   * (inventory_movements) on their posted transactions: value given, no correction, no residual, kind by the posted
+   * type and the quantity's sign (fallback journal entries: adjust_qty, or adjust_value at quantity 0), running
+   * quantity, value and last cost in the engine's position order (date, the transaction's created_at, its id). An
+   * unknown or void transaction, an item that is not an inventory part of the package, or a date after the last date
+   * is 422 IMPORT_MOVEMENT_UNRESOLVED {part controls, field parentKey | key | asOf}. At every date the package gives
+   * inventory_valuation rows, each part's running quantity and value must equal them (a part left out: 0 and 0.00),
+   * else 422 IMPORT_VALUATION_MISMATCH {asOf}. The opening stock at the last date is then GL only: one journal entry per
+   * 500 parts dated the last date (no source id, so outside the digest), a line per part with a value on its inventory
+   * asset account (the part named, no quantity, no movement) and the offset on "Inventory before conversion": the
+   * ledger is the same as without history at every date; its part lines keep it frozen (edits, void and delete 409
+   * INVENTORY_FROZEN_BEFORE). A history document with movement rows is inside the freeze as any stock document: void and
+   * delete are 409 INVENTORY_FROZEN_BEFORE (a batch without the option is unchanged: its documents have no rows);
+   * header-only edits (U-322) run no costing. The freeze date (U-311), INVENTORY_RETURN_IMPORTED (now also for a sale whose row is a
+   * history row) and costing after the last date (seeded from the last history row) are unchanged. GET
+   * /inventory/reports valuation summary before the freeze date of a company with history rows compares the
+   * valuation with the inventory asset accounts and "Inventory before conversion" together as one accounts row. The
+   * tie-out's inventory check of such a batch compares every control date. Result historical.inventoryHistory
+   * {movements, valuationDates} (null without the option). Note for U-331 (imports-digest-v3): a check or card charge
+   * whose pay-from line can not be told posts as a journal entry, so its lines keep their names (the rule follows the
+   * posted type).
+   */
+  'imports-inventory-history-v1',
+  /**
+   * U-333 (ClientLedger P35.1c E4; no migration): the cash-basis check can gate verify. POST /imports/batches (kind
+   * qbd_sdk only; else 400) takes options.cashBasisCheck true: the tie-out's cash_pl check (cash-basis profit and loss
+   * per account, fiscal year to each control date) is then required: a date with no cash_pl rows is not_supplied
+   * (TIEOUT_CONTROL_MISSING) and a difference is TIEOUT_NOT_ZERO on verify (409), as for the other required checks.
+   * With cutoffDate it stays not_comparable and information only. Without the option nothing changes (information).
+   */
+  'imports-cash-check-v1',
+  /**
+   * U-334 (ClientLedger P35.1c; owner 2026-12-10; no migration): on cash basis a journal entry with an A/R or A/P line
+   * that payments (or credit memos) are applied to is counted once: its lines are spread over the applications at the
+   * payments' dates, scaled by its own A/R (or A/P) amount, as an invoice's or bill's are, and not passed through on its
+   * own date; what is not applied stays off cash, as an invoice's unpaid remainder. A journal entry with no
+   * applications passes through on its date as before. Every cash-basis report reads the one virtual ledger
+   * (cashBasisLinesWith: P&L, balance sheet, report builder, report lens, portal P&L, the trial balance workpaper, the
+   * import tie-out's cash_pl). Accrual reports, A/R and A/P aging and open items are unchanged.
+   */
+  'cash-basis-je-once-v1',
+  /**
+   * U-335 (ClientLedger P35.1c; owner 2026-12-10 "Match QuickBooks"; no migration): on cash basis an invoice's or
+   * credit memo's COGS and inventory lines (line roles cogs, inventory_relief, cost_correction, cost_residual) stay on
+   * the document's own date in full, paid or not, as QuickBooks Desktop's cash basis keeps them; its income and tax
+   * still follow the payments. Replaces Q-PR4a (they followed settlement: payments, write-offs, applied credit memos).
+   * One change in the virtual ledger (cashBasisLinesWith), so every cash-basis report agrees: P&L, balance sheet,
+   * report builder, report lens, Report Packs, portal P&L, the trial balance workpaper and the import tie-out's
+   * cash_pl. The inventory valuation's basisNote says so. Bills and vendor credits were unchanged (their lines
+   * followed their payments; since U-337 cash-basis-held-lines-v1 their inventory and costing lines stay on their
+   * date); accrual is untouched.
+   */
+  'cash-basis-cogs-on-sale-v1',
+  /**
+   * U-334 fix and U-337 (ClientLedger P35.1c; owner 2026-12-10 "Yes, bill date"; no migration): held lines on cash
+   * basis. (1) A settled journal entry (cash-basis-je-once-v1) keeps its balance-sheet lines (bank, card, equity, the
+   * other control account) on its own date; only its income and expense lines are spread over its applications,
+   * scaled by its A/R amount (its A/P amount when it has no A/R amount). An entry settled only by a credit memo is
+   * handled as an invoice is: the credit memo application is not cash, so its income and expense lines stay off cash
+   * while its balance-sheet lines (a refund check's bank line) stay on its date, and the cash-basis bank balance is the
+   * register's. An entry with both an A/R and an A/P amount spreads its income and expense over its A/R applications
+   * only; its A/P applications clear A/P (counted once). (2) A bill's or vendor credit's inventory lines (a line naming
+   * an inventory part, or on an inventory asset account) stay on its date, as QuickBooks Desktop keeps them, and its
+   * costing lines likewise; its expense lines still follow its payments (or a vendor refund). A vendor credit applied
+   * to a bill (in a bill payment) when either holds lines settles both at the payment's date, as cash would: the
+   * expense lines net (bill 300.00 less credit 50.00) and A/P clears; with neither holding lines the application is
+   * still not recognised (no cash moved). Each held amount sits on
+   * the document's control account (A/R or A/P) from its date until the applications clear it. One change in the
+   * virtual ledger (cashBasisLinesWith), so every cash-basis report agrees. The 1099 report scales a journal entry
+   * paid by bill payments by its A/P amount (not its total) and counts only its income and expense lines. Accrual,
+   * aging and open items are unchanged.
+   */
+  'cash-basis-held-lines-v1',
+  /**
+   * ClientLedger P37 security M4 (no migration, no route or response change). An agent principal (an AI / MCP
+   * connection, users.user_type 'agent', authenticated by its API key) never holds `sensitive_accounts` (or any other
+   * elevated right) from its role or a permission template: not as a bookkeeper with no permission row, not as an
+   * accountant (or a legacy owner agent, checked as one). Only an explicit override on its user_permissions row
+   * (PUT /company/users/{agentId}/permissions {overrides: {sensitive_accounts: 'view'}}) grants it, and only when its
+   * role would hold the right otherwise (a View-only agent never does). Note: a row with no template moves a
+   * bookkeeper onto the template path (every right it does not list is none); give an accountant agent the override,
+   * or a bookkeeper agent a template plus the override. Without the right the agent sees exactly what a person
+   * without it sees (sensitive-accounts-v1): marked accounts and their lines left out of lists, registers, searches
+   * and converted reports, 404 on a hidden account's routes, 403 SENSITIVE_ACCOUNT on a transaction touching one,
+   * 403 SENSITIVE_HIDDEN on unconverted report families, and a write touching one (an accepted MCP step included) is
+   * 403 SENSITIVE_ACCOUNT. People are unchanged.
+   */
+  'agent-sensitive-accounts-v1',
+  /**
+   * U-316 (ClientLedger P35.1b E3; no migration). The opening reconciliation of a staged package (imports-cleared-v1)
+   * takes the source's last bank statement date: a `reconciled` controls row may carry statementDate (YYYY-MM-DD; the
+   * latest asOf per key counts). The account's opening reconciliation is dated
+   * it (else, as before, the latest reconciled line); its amounts are unchanged (beginning 0, ending = the sum of the
+   * reconciled lines), so the next reconciliation begins from that balance after that date. A later control of the key
+   * without statementDate keeps the date an earlier one gave; accounts merged into one are dated the latest date given,
+   * each checked against its own source account's reconciled lines. A statementDate on an account that is not a bank
+   * or card, or that has no reconciled lines, is ignored. A statementDate before the latest reconciled line of its
+   * source account or after the package's last date, or on another kind of control, fails the commit with 422
+   * IMPORT_RECONCILED_DATE {rowNumber, part controls, field statementDate, statementDate?,
+   * latestLineDate?, lastDate?} and nothing posts. Result historical.reconciled gains statementDates (the accounts
+   * dated from one).
+   */
+  'imports-cleared-v2',
+  /**
+   * U-317 (ClientLedger P35.1b E4; no migration). A later import of the same source scope reuses the list records an
+   * earlier one mapped: at the commit of a qbd_sdk batch, an account (not a system-role row, not one the batch's
+   * accountMap names), contact, item, tag or tag group row whose (sourceType, sourceId) is in import_external_ids for
+   * the batch's source system and scope, mapped to a live record of that kind of this company (or shared), lands on that
+   * record before any number or name match: a record renamed in the source or in the books stays one record, and keeps
+   * its own name. A mapping whose record is gone falls back to the name match as before (the key then names the new
+   * record: externalIds.replaced). A mapped account of another type than the row's (accountType), or a mapped tag
+   * in another group than the row's (groupRef), is 422 IMPORT_LIST_ROW_INVALID naming the row and field; two rows
+   * landing on one mapped record are 422 (IMPORT_ACCOUNT_CLAIMED for accounts, IMPORT_LIST_ROW_INVALID field
+   * sourceId otherwise). A number or name match never takes a record mapped to a key of the scope (a new
+   * source record with a mapped record's old name becomes a record of its own; an item, whose name is unique, is 422
+   * IMPORT_LIST_ROW_INVALID {field name}). An accountMap entry (an account or "create") on a key mapped to another
+   * live account still fails the commit with 409 IMPORT_EXTERNAL_ID_CONFLICT, as before. Counted in result historical.lists: matchedByExternalId (all) and
+   * accountsMatchedByExternalId, contactsMatchedByExternalId, itemsMatchedByExternalId, tagsMatchedByExternalId,
+   * tagGroupsMatchedByExternalId (a reused account or contact also counts in accountsMatched or contactsMatched).
+   * Read the map beforehand with GET /imports/external-ids?sourceSystem=&sourceScope= (import-external-ids-v1).
+   */
+  'import-external-ids-v2',
+  /**
+   * U-318 (ClientLedger P35.1b E5; no migration). Personal data in staged packages. When the commit of a qbd_sdk batch
+   * succeeds, in its transaction, every staged `contact` list row keeps only kind, sourceType, sourceId, active,
+   * contactType, displayName, taxAgency and termsRef: company name, the contact person, email, phone, addresses, the
+   * vendor's account number, 1099 and notes leave the package (the contact records keep their own). Job and name rows
+   * carry no details and stay as staged, so the tie-out and its drill-down still name people. Result
+   * historical.stagedDetailsCleared {contacts, chunks}; one audit row (import_batch update, counts only). A failed
+   * commit clears nothing. A cleared chunk keeps its staged sha256 and digest (they no longer match its rows; nothing
+   * reads them after a commit). The engine's start-up recovery sweep (at every engine start, after interrupted batches
+   * are settled; a batch that can not be deleted is logged and left for the next start) also deletes every qbd_sdk batch still draft or failed whose
+   * last change is older than 30 days, with its package session and staged chunks, as DELETE /imports/batches/:id
+   * does (audited per batch: import_batch delete, reason expired, counts only).
+   */
+  'imports-staged-pii-v1',
+  /** A new or changed closing-date password needs at least 12 characters; an older shorter one still unlocks a closed period. */
+  'closing-password-min-12',
+  /**
+   * ClientLedger P37 (Q-SECe; no migration). A company backup carries the AI connection setup: the tenant archive
+   * (POST /tenant-export, /backup) now includes mcp_settings (the switches and Require review), mcp_connections,
+   * mcp_actions (Activity, every status) and their mcp_action_steps and mcp_action_reversals; agent users travel
+   * with the access rows as before. Never the keys: api_keys stays out, so no connection can act after a restore.
+   * A transfer file (transfer: true) leaves all five out (manifest omitted), as it does AI chat history: the
+   * accountant's company starts with AI connections off. Import (restore): an agent user (user_type 'agent') is
+   * never matched by email, and no existing agent is ever matched (a person row with an agent's address is
+   * ARCHIVE_CORRUPT); it is created under its connection's new id with a new agent-<uuid>@agents.invalid address, so a restore beside the company it came from gets connections of its own. In the
+   * import transaction, after verification: accepted | applying -> interrupted (audit reason restore), a removal
+   * still pending finishes (revoking cleared), undoing -> undo_partial, every connection gets needsConfirm true (audit
+   * mcp_connection update reason restore), each waiting / claimed / interrupted proposal is rebuilt from its remapped
+   * steps with the propose validator (steps, classes, refIds, accountIds, payload SHA-256); one that does not rebuild
+   * to its stored payload is rejected (reason restore_mismatch; it stays interrupted when part of it is in the books),
+   * and mcp_settings.generation rises. The desktop sees it as before: GET /mcp-connections rows needsConfirm true;
+   * the agent gate answers 403 MCP_OFF {reason: unconfirmed}; an Admin confirms with POST /mcp-connections/{id}/confirm
+   * (a new key, returned once). POST /mcp-actions/after-restore stays and is harmless after such an import. An
+   * archive made before this capability holds no mcp tables: the restored company starts with MCP off, as before.
+   * An engine without this capability refuses an archive made with it (ARCHIVE_TABLE_UNKNOWN mcp_*).
+   */
+  'mcp-backup-v1',
+  /**
+   * ClientLedger P37 (Q-P37fb4; migration 0304_session_secret_generation, additive + rollback). Each session row
+   * records a fingerprint of the JWT_SECRET it was issued under (sessions.secret_fp: HMAC-SHA256 of a fixed label keyed
+   * with the secret; the secret is never stored). POST /auth/refresh with a row from another secret is 401
+   * SESSION_SECRET_CHANGED and the row is spent, as every refused refresh. So once JWT_SECRET changes (the desktop moves
+   * it on after a full database restore) neither earlier access tokens nor earlier refresh tokens work, including a
+   * refresh token whose row came back with the restore. Sign-in, refresh and switch-tenant stamp the row; rows from
+   * before 0304 (NULL) still refresh once and their rotated row is stamped. Desktop start option
+   * CL_REVOKE_SESSIONS_ON_START=1 (set it only on the first engine start after a full database restore): the preflight
+   * deletes every session row in the database (all tenants) before the engine serves requests and logs one line
+   * {event: sessions_revoked, reason, count}; a failure is fatal SESSIONS_REVOKE_FAILED (exit 78); ignored in server
+   * mode. That also ends rows a backup from an engine without this capability holds (no fingerprint), which would
+   * otherwise refresh until they expire (7 days). Without the option a stale row still shows in GET /desktop/sessions
+   * and counts toward MAX_SESSIONS_PER_USER until it is used or expires. With an unchanged
+   * secret (the server) nothing changes; a server operator who rotates JWT_SECRET now signs everyone out at their
+   * next refresh (before, only access tokens were refused). Switch-tenant treats a prior refresh token from another
+   * secret as absent (its chain and auth time are not carried on; the row is still deleted). API keys (agent keys) and MCP OAuth tokens are not sessions: unchanged.
+   */
+  'session-secret-generation-v1',
+  /**
+   * ClientLedger P44 (U-336; no migration: item options are JSON). Report packs take memorized reports. GET /reports/catalog
+   * lists `memorized-report` (kind document, options.memorized). Its item options: definitionId (a live report_definitions row
+   * of the pack's company; required on that section, else 400 PACK_UNKNOWN_DEFINITION {index}, also for a deleted, unknown or
+   * other-company id) and ownPeriod (keep the report's own dates); either on any other section is 400 VALIDATION_ERROR. GET,
+   * POST, PUT and duplicate replies: every item carries `missing` (true for a memorized-report item whose saved report was
+   * deleted since). PUT /reports/packs/:id takes expectedUpdatedAt and DELETE takes ?expectedUpdatedAt (optional; required in
+   * LAN mode, stale(updatedAt)): 409 STALE {updatedAt} when the pack changed since; PUT's check, update and item replace are one
+   * transaction and updatedAt moves on by at least 1 ms. Pack CRUD and the catalog serve a viewer with hidden accounts (U-33
+   * converted rows; saving an item naming a hidden account is 403 SENSITIVE_ACCOUNT; a stored item naming one is read with
+   * hiddenRefs: true and without options.accountId, and the pack can't be replaced, copied or deleted by that viewer, 403
+   * SENSITIVE_DEFINITION); runs, run PDFs, templates and letters stay refused. LAN: pack CRUD is a workstation route; runs, worker health and templates stay host-only. Templates leave
+   * memorized-report sections out. Tenant archives remap options.definitionId with the report_definitions ids. The engine's
+   * own pack runs draw a memorized builder report without period or compare columns (as the requester) and a standard one of
+   * the curated table set whose saved options are only basis, dates, collapsed or header (pack period and tag, the saved
+   * basis); any other is recorded in errorJson.failures as {reportId, message: "Made in
+   * ClientLedger only", label, skipped: true} whatever onError says.
+   */
+  'report-packs-memorized-v1',
+  /**
+   * ClientLedger P47a (U-338; migration 0305). Custom fields: GET/POST /custom-fields, GET/PUT/DELETE /custom-fields/:id
+   * ({customField: {id, appliesTo customer | vendor | item | line, name, kind text | number | date | yes_no | choice, choices,
+   * lineForms, sortOrder, isArchived}}; writes need Company Settings; 15 active per appliesTo, 409 CUSTOM_FIELD_LIMIT /
+   * CUSTOM_FIELD_NAME_IN_USE / CUSTOM_FIELD_IN_USE; stale(updatedAt)). Values: customValues {fieldId: value} on contacts
+   * (customer / vendor fields by contact type) and items (keys sent set or, null / "", clear; others kept) and on the lines of
+   * invoices, sales receipts, credit memos, bills, vendor credits, checks, expenses and journal entries (a line is written as
+   * sent). Numbers are decimal strings (12.4), never money; dates YYYY-MM-DD; yes_no booleans; choice one of the choices. An
+   * archived field or removed choice keeps stored values, which may be sent back unchanged; else 400 VALIDATION_ERROR
+   * {fieldId, path}. A PUT whose lines send no customValues (an older client) keeps the stored values on lines
+   * with the same account, debit and credit (each stored line once, in order) and drops the rest with an audit note
+   * (custom_values, droppedValues); customValuesComplete: true makes the lines sent exact. On imported history (U-322) line
+   * values stay as imported, like amounts (Q-P47p,
+   * owner): sent, they must equal the stored ones, else 409 IMPORT_HISTORICAL_LOCKED (changed lines.N.customValues);
+   * edits of closed-period transactions need the closing-date password as any edit. Void,
+   * delete and reinstate reversals carry them. Report Builder: custom_field filter (in / not_in values, is_none) and
+   * group-by with customFieldId on line sources (line fields accrual only, 400 NOT_ON_CASH); saved reports list them as
+   * references (deleted = missing). Tenant archives and transfer files carry definitions and values with remapped ids.
+   */
+  'custom-fields-v1',
+  /**
+   * ClientLedger P47a (U-342; no migration). PATCH /transactions/:id/dimensions {expectedUpdatedAt (required), tagIds?,
+   * lines: [{lineId, tagId?, customValues?}], overrideConfirmed?} (strict): changes only line tags, header-only tags
+   * (invoices, sales receipts, credit memos, printed checks) and custom line values, in place, so it works on paid,
+   * reconciled, deposited and inventory documents (Q-P47y, Q-P47aj). Never an account, amount, date, contact or line.
+   * Types invoice, cash_sale, credit_memo, bill, vendor_credit, expense, journal_entry, deposit (tags only); others 400
+   * DIMENSION_EDIT_UNSUPPORTED, AJE 400 TB_AJE_ROUTE; a line outside the form lines GET shows (plus an invoice's billed
+   * costs; markups follow their cost) 400. Closing date of the document's date with the password; stale 409 STALE;
+   * imported history: tags written, customValues 409 IMPORT_HISTORICAL_LOCKED. Permission of the stored type. Audited
+   * (via dimension_edit). Derived costing lines take the tag of their movement's lowest line_order item line, also on a
+   * costing re-walk. Response 200 {transaction}.
+   */
+  'transaction-dimensions-v1',
+  /**
+   * ClientLedger P47b (U-340; migration 0306_form_layouts, additive + rollback). Layouts per form type: invoice_templates.form_type
+   * (invoice | sales_receipt | credit_memo | statement; existing rows invoice) with one default per company and form type.
+   * GET /company/invoice-layouts?formType= (default invoice; a form without layouts gets its "Standard" default, a copy of the
+   * invoice default with no design); POST takes formType (never changes) and design; PUT takes design; POST /:id/default makes it
+   * the default of its form type; names are unique per company and form type. Layout view adds formType and design.
+   * design (shared formDesignSchema, version 1; null = the standard form): title (40), headerFields and columns in print order
+   * ({key | customFieldId, shown, label (30), widthTenthsMm}), showShipTo, logoPosition right | center | left | none, accentColor,
+   * font sans | serif (IBM Plex), nudge {xTenthsMm, yTenthsMm} (±127, never off the sheet). Money columns (amount, openAmount,
+   * balance) and required header details always print; at most 8 columns and 5 header details print; widths in tenths of a mm,
+   * money no narrower than standard; 400 FORM_DESIGN_INVALID {problems: [{path, code, message}]}. Custom fields by id: a header
+   * detail names a customer field, a column a line field shown on that form (else CUSTOM_FIELD_WRONG_SCOPE); an id that isn't the
+   * company's is CUSTOM_FIELD_UNKNOWN unless the stored design already had it (deleted since: kept, not printed); archived ones
+   * are kept, don't print and don't count toward the limits. Unknown keys are 400 (clients drop keys they don't know). A design is kept in step with columns / showShipTo / showPoNumber / showTerms /
+   * accentColor both ways, so older clients read and write what prints. layoutId: invoices take invoice layouts; sales receipts
+   * and credit memos their own form's or (as before) an invoice layout; POST /customer-statement-runs takes layoutId (a statement
+   * layout; null = the statement default), stored per statement and returned as layoutId. Any other is 400
+   * INVOICE_LAYOUT_WRONG_FORM. A document without its own layout prints with its form's default, else the invoice default. New
+   * sales receipts and credit memos take the client's default invoice layout only while the company has no layout of their form.
+   * The engine's invoice and sales receipt PDF honours the design (title, details, columns, order, labels, custom field values, font family, nudge;
+   * it prints no logo, as before); credit memos and statements are printed by the client. Tenant archives and transfer files carry form types, designs
+   * (custom field ids remapped) and statement layouts.
+   */
+  'form-layouts-v2',
+  /**
+   * ClientLedger P47a (U-339; migration 0307_item_groups, additive + rollback; items_item_type_ck widened). Item kind
+   * group with members [{itemId, quantity}] (1 to 50 service, non_inventory, other_charge or inventory_part items, one
+   * level; the list replaces on PUT) and printMembers (the default). A line on an invoice, sales receipt or credit memo
+   * may carry group {key 1-32767, role header | member}; the header names the group item (a $0 line, unitPriceSource
+   * group, never taxed) with groupQuantity and printMembers (a snapshot; omitted: the item's default); members follow it
+   * under the same key and are priced like any other line; a discount right under a group takes groupAmount. Preview and GET
+   * return on each header groupAmount and groupRate (null unless exact to 4 places). A bad structure is 400 GROUP_INVALID
+   * {key, reason}; groups on any other type 400 GROUP_NOT_ALLOWED. Fail-closed: a full edit of a document with group
+   * lines that sends none is 409 GROUP_LINES_MISSING {keys} unless groupLinesComplete: true. A kind move to or from group
+   * while lines name the item, or a member becoming a group, discount or subtotal, is 409 ITEM_IN_USE. Copies keep groups.
+   */
+  'item-groups-v1',
+  /**
+   * ClientLedger P47c (U-35; migration 0308_projects, additive + rollback). Projects under customers:
+   * /projects {customerId, name (unique per customer), status not_started | in_progress | on_hold | done, projectTypeId,
+   * startDate, endDate, description, isActive} and the company list /project-types, under the contacts right. Sales documents
+   * (invoice, sales receipt, credit memo) carry one header projectId, stamped on every line (a differing line projectId is 400
+   * PROJECT_MISMATCH); other documents (bill, vendor credit, check, card charge, deposit, journal entry, AJE) take
+   * lines[].projectId on lines that name a customer. A project line with no contact takes the project's customer; another
+   * customer is 400 PROJECT_CUSTOMER_MISMATCH. A new inactive project is 400 PROJECT_INACTIVE; edits and copies that keep it
+   * pass. Keep rule (owner, as custom values): an edit that sends no projectId on any line (and no projectsComplete: true)
+   * keeps the stored projects: a sales document keeps its header project on every line (dropped, audited, when the customer
+   * changes); other documents pair billed lines first, then lines with the same account, debit, credit, contact and item, in
+   * line order; unpaired stored projects are dropped with one audit row naming them (droppedProjects). An explicit null, or
+   * projectsComplete: true, is exact. A billed cost whose new project differs from its invoice's is 400 PROJECT_MISMATCH (no
+   * project stays allowed). Derived COGS lines take the project of their part's lowest-line_order item line. A used project
+   * can't be deleted or moved to another customer (409 PROJECT_IN_USE); a customer merge moves the source's projects
+   * (renamed "Name (2)" on a clash, result moved.projects). Imported history keeps its projects (409
+   * IMPORT_HISTORICAL_LOCKED on a change). A bulk payee change or bank-feed rename that would move a sale off its
+   * project's customer skips that document (reason 'project'). /billable-costs?projectId=P lists P's and the customer's
+   * no-project costs; projectId=none only no-project costs. The dimension edit takes projectId and lines[].projectId.
+   */
+  'projects-v1',
+  /**
+   * ClientLedger P47c (U-341, no migration). GET /reports/project-profitability?start_date&end_date&basis: income, COGS,
+   * gross profit, expenses and net per project plus "No project", from the same lines as the Profit and Loss on either basis
+   * (the cash-basis ledger now carries each source line's project: payment shares of invoice and bill lines, held and costing
+   * lines keep theirs; balance-sheet offsets have none), so totals equal the P&L; payment discounts, write-offs and bad debt
+   * are under "No project" (footnote, Q-P47ad). GET /reports/unbilled-costs?as_of_date: billable costs dated on or before
+   * the date that no posted invoice dated on or before it bills, by customer then project (Q-P47ac; invoices right). Both in
+   * the report-pack catalog. Report Builder: group by and filter on `project` (ids; is_none = "No project"), both bases.
+   */
+  'project-reports-v1',
+  /**
+   * ClientLedger P47c (U-340a, no migration). Form designs (form-layouts-v2) take the header detail key `project` on
+   * invoices, sales receipts and credit memos (statements 400 FORM_DESIGN_INVALID NOT_FOR_FORM); it is never required and
+   * counts toward the 5 printed details like any other. The engine's invoice and sales receipt PDF prints it as
+   * "Project: <name>" (or its label) from the document's header projectId (projects-v1), the name alone as the customer
+   * prints; no project, no detail. Clients without this capability must not send the key (unknown keys are 400).
+   */
+  'form-layouts-project-v1',
+  /**
+   * MyBooks Simple Mode / ClientLedger ADD-13 (U-343; migration 0309_simple_mode, additive + rollback).
+   * companies.simple_mode (boolean, default false): money in / money out only for the company's business users.
+   * The company (GET /company, PUT /company) and its settings (GET / PUT /company/settings) carry `simpleMode`;
+   * writing it needs what any company settings write needs (company_settings update) and is audited with the company
+   * row. Turning it on also sets accountingMethod to cash in the same update, whatever method the request sends;
+   * turning it off leaves the method alone, and the method can be changed back afterwards. Transfer files leave it
+   * out (manifest `omitted` lists companies.simple_mode; a transfer file carrying it on is 422 ARCHIVE_CORRUPT), so
+   * the accountant always gets the full company; backups keep it. The engine itself restricts nothing on this flag: which callers
+   * it limits is the host's Simple Mode policy (simple-mode-policy-v1).
+   */
+  'simple-mode-v1',
+  /**
+   * MyBooks Simple Mode / ClientLedger ADD-13 (U-344; no migration). The host registers its Simple Mode policy at
+   * startup (registerSimpleModePolicy: exempt callers, blocked kinds, edits block | allow, report slugs or null);
+   * nothing registered refuses nothing. On a company with simpleMode on, a caller the policy does not exempt (exempt
+   * kinds: super_admin; firm_staff = active firm_admin / firm_staff of the firm assigned to the tenant; api_key = a plain
+   * API key, an AI connection key is judged as its user; owner = tenant role owner) gets 403 SIMPLE_MODE_RESTRICTED
+   * {details: {kind}} on a write whose kind the policy blocks: every write is classified by the record it makes or
+   * changes (services/simple-mode/routes.ts; /transactions by the body's or the stored txnType; a deposit with a
+   * sourceTransactionId line or a Payments Clearing line, a bank feed line posted to Payments Clearing and
+   * POST /banking/feed/:id/deposit are bank_deposit; feed matches and practice classification approvals and applies are
+   * bank_match; trial balance AJEs and practice accruals are journal_entry). A create is always refused; with edits
+   * 'block' so is a change, void, delete, send or apply of a stored record of a blocked kind; with edits 'allow' a PUT
+   * that changes a transaction into a blocked type is still refused. Reports (`/reports/<slug>`, POST /reports/email by reportKey, the report builder, budgets vs-actual)
+   * outside the policy's list are 403 SIMPLE_MODE_RESTRICTED {details: {report}}; report packs are not limited. Reads
+   * are never refused. MCP write tools are checked the same way, as the person behind the connection. GET /company
+   * adds company.simpleModeRestricted for the caller (false under a policy that refuses nothing). Scheduled and worker postings (no person) are never refused.
+   * A desktop host passes its policy in SIMPLE_MODE_POLICY instead (simple-mode-policy-env-v1).
+   */
+  'simple-mode-policy-v1',
+  /**
+   * Simple Mode impact (U-346; no migration). GET /company/simple-mode/impact returns {impact: {openInvoices, unpaidBills,
+   * activeItems, inventoryItemsOnHand}} for the active company: what Simple Mode would hide from business users, for the
+   * confirmation before turning it on. Counts only; nothing changes. Transactions and items with no company count toward
+   * every company of the tenant; inventory on hand is per company.
+   */
+  'simple-mode-impact-v1',
+  /**
+   * Bank feed line fields (U-350; no migration). POST /banking/feed/accept items and PUT /banking/feed/:id/categorize take
+   * `date` (YYYY-MM-DD, a real calendar day) and `checkNumber` (1-9 digits, null = none): the posted entry's date and check
+   * number only; the bank line keeps the bank's date and check number (matching, duplicates, reconcile, re-import). The
+   * closing date is checked on the posting date (into a closed period needs closingPassword, out of it does not); Undo
+   * fingerprints the entry as posted. Not with matchTransactionId (400). `contactId: null` posts with no payee (a staged or
+   * suggested one is not used), on accept and categorize. POST /banking/feed/bulk-set-contact `allWaiting: true` (opt-in;
+   * without it pending lines only, as before): every waiting line gets the payee (pending: suggested contact; assigned:
+   * staged contact), accounts already chosen are kept, a pending line with no account and no staged split gets the payee's
+   * account (GET /banking/feed/suggest-account: default 0.95, latest entry 0.80, matchType history; accountsFilled
+   * [{id, accountId, source}]). POST /banking/feed/bulk-set-tag is validated (1-500 uuids, tagId uuid | null) and takes
+   * `waitingOnly: true` (opt-in): pending lines get the suggested tag, assigned lines the staged tag (both posted by
+   * accept), posted / matched / excluded lines are skipped (skipped [{id, reason}]) and never re-tagged.
+   * POST /banking/feed/fill-payees {feedItemIds | allPending, bankConnectionId?, dryRun?}: waiting lines with no payee
+   * get one from trusted history, else an exact match of the cleaned name to exactly one active contact; never a new
+   * contact, never an account or amount ({proposals [{id, contactId, contactName, source: history | name}], filled,
+   * scanned, truncated}). POST /banking/feed/clean-names {feedItemIds | allPending, bankConnectionId?, afterId?}: the
+   * configured AI provider rewrites waiting lines' descriptions only, 500 a call ({cleaned, unchanged, failures,
+   * nextAfterId}); 409 AI_OFF {reason} when AI is off, 502 AI_UNAVAILABLE when every line failed. The built-in name
+   * cleaner (services/bank-cleaner.ts, no AI) names lines on import and re-clean after the check payee, cleanup rules and
+   * history; it never cuts a name below two words, keeps transfers and check numbers, and is on for a desktop install
+   * (FEED_NAME_CLEANER=builtin | legacy overrides; a server keeps the legacy names unless it opts in). Imports and
+   * re-cleans never call AI for names on a desktop install. GET /banking/feed `search` also matches the bank's original
+   * text (originalDescription), so a reference or code the cleaner dropped still finds the line.
+   */
+  'feed-fields-v1',
+  /**
+   * Simple Mode policy from the environment (U-349; no migration). In desktop mode the engine reads SIMPLE_MODE_POLICY
+   * at startup, before the preflight: JSON {"exempt": [...], "blocked": [...], "edits": "block" | "allow", "reports":
+   * [...] | null} (all four keys, no others; exempt and blocked kinds as in simple-mode-policy-v1) and registers it as
+   * the host's Simple Mode policy. Unset or blank: nothing is registered or reset. Anything else (bad JSON, a missing or
+   * extra key, an unknown kind) is fatal SIMPLE_MODE_POLICY_INVALID, exit 78, naming the variable. Ignored in server
+   * mode, where the host registers its policy in code. A client that needs Simple Mode enforced must see this flag:
+   * an older engine ignores the variable and refuses nothing.
+   */
+  'simple-mode-policy-env-v1',
+  /**
+   * Chart-of-accounts template read (no migration). GET /api/v1/coa-templates/:slug for any signed-in user:
+   * {slug, label, accounts: [{accountNumber, name, accountType, detailType, isSystem, systemTag}]}, the accounts the
+   * business type would seed; 404 for an unknown or hidden template (the same slugs /coa-templates/options lists).
+   * Read only; the super-admin /admin/coa-templates routes are unchanged. Desktop: also from a workspace session (no
+   * company open yet); /coa-templates/ is on the workspace allowlist (desktop/workspace.ts).
+   */
+  'coa-template-read-v1',
+  /**
+   * Account import descriptions (no migration; accounts.description exists). POST /api/v1/accounts/import rows take an
+   * optional `description` (string or null, the same rule as account create): stored on insert, and with updateExisting
+   * written to the matched account when the key is sent (null or blank clears; absent leaves it as it was). GET
+   * /api/v1/accounts/export adds a last column, Description.
+   */
+  'accounts-import-description-v1',
+  /**
+   * Account merge moves postings and references (U-31; no migration). POST /accounts/merge {sourceId, targetId,
+   * closingPassword?} moves the source's journal lines (as they are: a transaction with lines on both accounts keeps
+   * them separate) and every record that names it to the target, in one transaction: sub-accounts, company defaults,
+   * contacts' default expense account, items, bank rules and feed suggestions, AI history, templates, accruals,
+   * payroll mappings, firm TB, tax and statement mappings, client statement layouts, saved reports (report-refs-v1) and document drafts. Budgets
+   * of both accounts in the same budget and period are added (exact decimal); a unique mapping the target already has
+   * keeps the target's and drops the source's. Both balances are recomputed from posted lines; the source ends inactive
+   * with no lines and a zero balance, its name and number unchanged. Closing date as merge-closing-date-v1: 423
+   * TB_PERIOD_LOCKED / 403 CLOSING_PASSWORD_INVALID; the audit row (entity account, after.merged_into, moved, dropped,
+   * balances, transactions, closedPeriodOverride) is written in the same transaction. Response {account, moved,
+   * dropped, transactions, closedPeriodOverride}: moved may add report_definitions.skipped and fs_company_layouts.skipped
+   * (a statement line keeps the empty merged account when the layout already places the target), dropped may add
+   * tax_est_account_treatment_splits.treatment_id. Keyed by account id: check settings keep the higher next check number
+   * and the target's layout; equity roles and other JSON keep the target's entry; id lists name the target once. Budgets
+   * holding the source get version + 1 (U-203). Idempotency-Key with idempotency-v1's contract (a replay
+   * without a stored reply sends {account} alone). A transaction saved to the
+   * source while the merge ran: 409 RETRY, nothing changed. Refusals, before any write: 400 (same account, different types),
+   * 400 ACCOUNT_MERGE_COMPANY (one shared and one company account), 400 ACCOUNT_MERGE_REGISTER (a bank or card register
+   * with any other kind, either way), 400 ACCOUNT_MERGE_DESCENDANT (the target is under the source), 409
+   * ACCOUNT_MERGE_INACTIVE_TARGET (the kept account is inactive), 409 ACCOUNT_MERGE_SYSTEM
+   * (either is built in; was 400 for a system source before), 409 ACCOUNT_IN_USE (an inventory source, or an
+   * inventory asset account as the target), 409 ACCOUNT_MERGE_RECONCILED {uses} (the source has reconciliations, a
+   * bank connection, bank file imports or statements), 409 ACCOUNT_MERGE_FIRM_RULE (a firm-wide rule shared with other
+   * clients names the source; the merge writes only this tenant's rows), 409 ACCOUNT_MERGE_SENSITIVE (one hidden, one
+   * not), 409 STALE (stamps). Without this flag the route only made the source inactive.
+   */
+  'account-merge-v1',
+   * MyBooks owner Q&A 2026-12-03/04 (migration 0312). Suggested Global rules: GET /firms/{firmId}/rule-suggestions (firm
    * staff; limit, offset) analyses, for the firm's active clients the caller works with banking read and RULES_TIERED_V1
    * on, the bank lines a person categorized in the last `months` (one coded line, not voided or changed, not a transfer or
    * to a bank/card or sensitive account, |amount| >= minAmount) and the clients' own Mine/Firm rules. A payee key (1-3 words

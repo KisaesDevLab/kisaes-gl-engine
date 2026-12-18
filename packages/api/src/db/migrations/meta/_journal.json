@@ -2105,36 +2105,92 @@
     {
       "idx": 300,
       "version": "7",
-      "when": 1796456666000,
-      "tag": "0300_percent_splits_normalize",
+      "when": 1796542000000,
+      "tag": "0300_vibe_auth",
       "breakpoints": true
     },
     {
       "idx": 301,
       "version": "7",
-      "when": 1796543006000,
-      "tag": "0301_review_1099_threshold_by_year",
+      "when": 1796542060000,
+      "tag": "0301_percent_splits_normalize",
       "breakpoints": true
     },
     {
       "idx": 302,
       "version": "7",
-      "when": 1796900000000,
-      "tag": "0302_tenant_firm_contact_mappings",
+      "when": 1796542120000,
+      "tag": "0302_review_1099_threshold_by_year",
       "breakpoints": true
     },
     {
       "idx": 303,
       "version": "7",
-      "when": 1797000000000,
-      "tag": "0303_accounts_standard_tag",
+      "when": 1796542180000,
+      "tag": "0303_tenant_firm_contact_mappings",
       "breakpoints": true
     },
     {
       "idx": 304,
       "version": "7",
-      "when": 1797100000000,
-      "tag": "0304_firm_rule_suggestions",
+      "when": 1796542240000,
+      "tag": "0304_session_secret_generation",
+      "breakpoints": true
+    },
+    {
+      "idx": 305,
+      "version": "7",
+      "when": 1796542300000,
+      "tag": "0305_custom_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 306,
+      "version": "7",
+      "when": 1796542360000,
+      "tag": "0306_form_layouts",
+      "breakpoints": true
+    },
+    {
+      "idx": 307,
+      "version": "7",
+      "when": 1796542420000,
+      "tag": "0307_item_groups",
+      "breakpoints": true
+    },
+    {
+      "idx": 308,
+      "version": "7",
+      "when": 1796542480000,
+      "tag": "0308_projects",
+      "breakpoints": true
+    },
+    {
+      "idx": 309,
+      "version": "7",
+      "when": 1796542540000,
+      "tag": "0309_simple_mode",
+      "breakpoints": true
+    },
+    {
+      "idx": 310,
+      "version": "7",
+      "when": 1796542600000,
+      "tag": "0310_reconciliation_lines_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 311,
+      "version": "7",
+      "when": 1796542660000,
+      "tag": "0311_accounts_standard_tag",
+      "breakpoints": true
+    },
+    {
+      "idx": 312,
+      "version": "7",
+      "when": 1796542720000,
+      "tag": "0312_firm_rule_suggestions",
       "breakpoints": true
     }
   ]

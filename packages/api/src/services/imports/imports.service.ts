@@ -61,6 +61,10 @@ import * as generic from './adapters/generic.js';
 import { parseOpenItems, openItemsTotal } from './adapters/open-items.js';
 import { parseItems, parseInventoryValuation, valuationTotal } from './adapters/items.js';
 import { parseTransactionsFile } from './adapters/transactions.js';
+import {
+  isCash, cashAccountProblems, checkNumberProblems, findCashDuplicates, newPayeesOf, duplicatesList, checkNumberToPost,
+  checkNumberHeld, readCheckCounters, payeeKey, docTotal,
+} from './import-cash.js';
 import { INVENTORY_ASSET_TAG } from '../inventory.service.js';
 import { postTransaction } from '../ledger.service.js';
 import { importAmountText } from './import-amount.js';
@@ -930,6 +934,10 @@ export async function createSession(input: CreateSessionInput): Promise<{
   const preview = buildPreview(input.kind, parsed.parsed, allErrors, reportDate, input.options, parsed.rowCount);
   const accountMatches = await computeAccountMatches(db, input.tenantId, input.companyId, input.kind, parsed.parsed);
   if (accountMatches) preview.accountMatches = accountMatches;
+  // U-351: entries already in the books and payees the company doesn't have.
+  if (input.kind === 'transactions') {
+    Object.assign(preview, await cashPreview(input.tenantId, input.companyId, (parsed.parsed as CanonicalTxnDocument[]) ?? []));
+  }
   return { session, preview, validationErrors: allErrors };
 }
 
@@ -1232,6 +1240,9 @@ export async function getSession(
   const preview = buildPreview(session.kind, parsedRows, validationErrors, session.reportDate, session.options, row.rowCount);
   const accountMatches = await computeAccountMatches(db, tenantId, companyId, session.kind, parsedRows);
   if (accountMatches) preview.accountMatches = accountMatches;
+  if (session.kind === 'transactions') {
+    Object.assign(preview, await cashPreview(tenantId, companyId, (parsedRows as CanonicalTxnDocument[] | null) ?? []));
+  }
   return { session, validationErrors, preview };
 }
 
@@ -1399,7 +1410,14 @@ export interface BatchPriorValues {
   counters?: {
     invoice?: { before: number | null; after: number | null };
     creditMemo?: { before: number | null; after: number | null };
+    /** U-351: per bank account, check_settings.nextCheckNumbers[accountId] (null: the key was absent). */
+    checks?: Record<string, { before: number | null; after: number | null }>;
   };
+  /**
+   * U-351: the payees a transactions commit created (createPayees). Undo deletes each one nothing else uses; one
+   * used or edited since stays (it is no longer the batch's) instead of blocking the undo.
+   */
+  createdPayees?: string[];
   /**
    * U-265 (Q-77): existing contacts of the other kind the batch made 'both',
    * with their kind before. Undo puts it back while the contact is still 'both'.
@@ -1444,17 +1462,21 @@ export interface BatchShared {
   classMap: Map<string, { group?: string; tag: string }>;
   /** U-266: the batch's historyFrom: journal entries dated before it are not posted (counted). */
   historyFrom?: string;
+  /** U-351: the cash rows of a transactions file: skip duplicates (batch option), create new payees (commit flag). */
+  cash?: { skipDuplicates?: boolean; createPayees?: boolean };
 }
 
 export function newBatchShared(
   kinds: string[],
   opts: {
     strict?: boolean; accountMap?: Record<string, string>; classMap?: Record<string, { group?: string; tag: string }>;
-    historyFrom?: string;
+    historyFrom?: string; skipDuplicates?: boolean; createPayees?: boolean;
   } = {},
 ): BatchShared {
   return {
     ...(opts.historyFrom ? { historyFrom: opts.historyFrom } : {}),
+    ...(opts.skipDuplicates || opts.createPayees
+      ? { cash: { skipDuplicates: opts.skipDuplicates === true, createPayees: opts.createPayees === true } } : {}),
     openItems: { ar: kinds.includes('open_invoices'), ap: kinds.includes('unpaid_bills') },
     inventory: kinds.includes('inventory_valuation'),
     aliases: new Map(),
@@ -2887,7 +2909,7 @@ async function commitValuation(
 export const TXN_IMPORT_SOURCE = 'import_transactions';
 
 /** One reference a `transactions` file names that the company doesn't have. */
-interface TxnRefProblem { rowNumber: number; field: 'name' | 'line_account' | 'line_item' | 'line_tag'; reason: 'unknown' | 'ambiguous' | 'no_account' }
+interface TxnRefProblem { rowNumber: number; field: 'name' | 'line_account' | 'line_item' | 'line_tag' | 'bank_account'; reason: 'unknown' | 'ambiguous' | 'no_account' }
 
 /**
  * The company's names, accounts, items and tags as a `transactions` file names
@@ -2909,6 +2931,10 @@ async function txnLookups(
     .orderBy(asc(items.createdAt), asc(items.id));
   const tagRows = await ex.select({ id: tags.id, name: tags.name }).from(tags).where(eq(tags.tenantId, tenantId))
     .orderBy(asc(tags.createdAt), asc(tags.id));
+  // U-351: account kinds for the cash rules.
+  const acctKinds = new Map((await ex.select({ id: accounts.id, accountType: accounts.accountType, detailType: accounts.detailType, systemTag: accounts.systemTag })
+    .from(accounts).where(and(eq(accounts.tenantId, tenantId), or(eq(accounts.companyId, companyId), isNull(accounts.companyId)))))
+    .map((a) => [a.id, a] as const));
   const k = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
   const group = <T extends { id: string }>(rows: T[], key: (r: T) => string) => {
     const m = new Map<string, T[]>();
@@ -2920,9 +2946,19 @@ async function txnLookups(
   const tagsByName = new Map<string, string>();
   for (const t of tagRows) if (!tagsByName.has(k(t.name))) tagsByName.set(k(t.name), t.id);
 
-  /** A customer (invoice), vendor (bill) or any contact (journal entry); 'both' counts for either. */
+  /**
+   * A customer (invoice), vendor (bill) or any contact (journal entry); 'both' counts for either. U-351: a check
+   * prefers a vendor and a deposit a customer ('both' next, the oldest first), then any single contact of that name.
+   */
   const contact = (name: string, docType: TxnDocType): { id: string } | { reason: 'unknown' | 'ambiguous' } => {
     const all = byName.get(k(name)) ?? [];
+    if (docType === 'check' || docType === 'deposit' || docType === 'transfer') {
+      const prefer = docType === 'deposit' ? 'customer' : 'vendor';
+      const pick = all.find((c) => c.contactType === prefer) ?? all.find((c) => c.contactType === 'both');
+      if (pick) return { id: pick.id };
+      if (all.length === 0) return { reason: 'unknown' };
+      return all.length === 1 ? { id: all[0]!.id } : { reason: 'ambiguous' };
+    }
     const want = docType === 'invoice' ? 'customer' : docType === 'bill' ? 'vendor' : null;
     const fits = want ? all.filter((c) => c.contactType === want || c.contactType === 'both') : all;
     if (fits.length === 0) return { reason: 'unknown' };
@@ -2940,19 +2976,26 @@ async function txnLookups(
   };
   const account = (cell: string) => resolveAccount(/^\d/.test(cell.trim()) ? cell.trim() : null, cell.trim());
   const tag = (name: string) => tagsByName.get(k(name)) ?? null;
-  return { contact, item, account, tag };
+  const accountRow = (id: string) => acctKinds.get(id);
+  return { contact, item, account, tag, accountRow };
 }
 
 type TxnLookups = Awaited<ReturnType<typeof txnLookups>>;
 
-/** Every reference of the file the company doesn't have (row order). */
-function txnRefProblems(docs: CanonicalTxnDocument[], look: TxnLookups): TxnRefProblem[] {
+/**
+ * Every reference of the file the company doesn't have (row order). U-351: with `newPayeesOk`, a cash document's
+ * name with no contact is not one (it is a new payee: preview.newPayees, created by the commit with createPayees).
+ */
+function txnRefProblems(docs: CanonicalTxnDocument[], look: TxnLookups, opts: { newPayeesOk?: boolean } = {}): TxnRefProblem[] {
   const out: TxnRefProblem[] = [];
   for (const d of docs) {
     if (d.name) {
       const c = look.contact(d.name, d.docType);
-      if ('reason' in c) out.push({ rowNumber: d.rowNumber, field: 'name', reason: c.reason });
+      if ('reason' in c && !(opts.newPayeesOk && c.reason === 'unknown' && isCash(d))) {
+        out.push({ rowNumber: d.rowNumber, field: 'name', reason: c.reason });
+      }
     }
+    if (d.bankAccount && !look.account(d.bankAccount)) out.push({ rowNumber: d.rowNumber, field: 'bank_account', reason: 'unknown' });
     for (const l of d.lines) {
       if (l.account) {
         if (!look.account(l.account)) out.push({ rowNumber: l.rowNumber, field: 'line_account', reason: 'unknown' });
@@ -2984,15 +3027,39 @@ function unknownRefError(problems: TxnRefProblem[]): AppError {
   );
 }
 
-/** Upload-time row errors for unknown references (re-checked at commit, so a chart or name file in the same batch counts). */
+/**
+ * Upload-time row errors for unknown references (re-checked at commit, so a chart or name file in the same batch
+ * counts). U-351: a cash document's unknown payee is not one (preview.newPayees); the cash account kinds
+ * (IMPORT_ACCOUNT_KIND, IMPORT_FIELD_NOT_ALLOWED) and used check numbers (IMPORT_CHECK_NUMBER_USED) are.
+ */
 export async function validateTransactionRefs(tenantId: string, companyId: string, docs: CanonicalTxnDocument[]): Promise<ImportValidationError[]> {
-  const ctxLike = { tx: db as unknown as Tx, tenantId, companyId } as CommitSessionContext;
-  const { resolve } = await accountResolver(ctxLike);
-  const look = await txnLookups(db, tenantId, companyId, resolve);
-  return txnRefProblems(docs, look).map((p) => ({
+  const look = await uploadLookups(tenantId, companyId);
+  const refs: ImportValidationError[] = txnRefProblems(docs, look, { newPayeesOk: true }).map((p) => ({
     rowNumber: p.rowNumber, field: p.field, code: 'IMPORT_UNKNOWN_REF',
     message: `Row ${p.rowNumber}: the ${p.field.replace('line_', '')} ${p.reason === 'ambiguous' ? 'matches more than one record' : p.reason === 'no_account' ? 'has no purchase account; give line_account' : 'is not in this company'}.`,
   }));
+  if (!docs.some(isCash)) return refs;
+  const duplicates = await findCashDuplicates(db, tenantId, companyId, docs, look);
+  return [...refs, ...cashAccountProblems(docs, look), ...(await checkNumberProblems(db, tenantId, docs, look, duplicates))]
+    .sort((a, b) => a.rowNumber - b.rowNumber);
+}
+
+/** The lookups as an upload sees the company (no batch). */
+async function uploadLookups(tenantId: string, companyId: string): Promise<TxnLookups> {
+  const ctxLike = { tx: db as unknown as Tx, tenantId, companyId } as CommitSessionContext;
+  const { resolve } = await accountResolver(ctxLike);
+  return await txnLookups(db, tenantId, companyId, resolve);
+}
+
+/**
+ * U-351: preview.duplicates and preview.newPayees of a transactions file, against the company as it is now (both
+ * empty for a file with no cash rows).
+ */
+export async function cashPreview(tenantId: string, companyId: string, docs: CanonicalTxnDocument[]): Promise<Pick<ImportPreview, 'duplicates' | 'newPayees'>> {
+  if (!docs.some(isCash)) return { duplicates: [], newPayees: [] };
+  const look = await uploadLookups(tenantId, companyId);
+  const dups = await findCashDuplicates(db, tenantId, companyId, docs, look);
+  return { duplicates: duplicatesList(dups), newPayees: newPayeesOf(docs, look.contact) };
 }
 
 /**
@@ -3013,9 +3080,39 @@ async function commitTransactions(
   const { tx, tenantId, companyId, userId, batchId } = ctx;
   if (docs.length === 0) return { created: 0, skipped: 0, documents: {} };
   const { resolve } = await accountResolver(ctx);
-  const look = await txnLookups(tx, tenantId, companyId, resolve);
-  const problems = txnRefProblems(docs, look);
+  let look = await txnLookups(tx, tenantId, companyId, resolve);
+  const cashOpts = ctx.shared?.cash ?? {};
+  const problems = txnRefProblems(docs, look, { newPayeesOk: cashOpts.createPayees === true });
   if (problems.length > 0) throw unknownRefError(problems);
+
+  // U-351: the cash rules again, under the import lock, before anything posts.
+  const hasCash = docs.some(isCash);
+  const kindProblem = hasCash ? cashAccountProblems(docs, look)[0] : undefined;
+  if (kindProblem) {
+    throw AppError.unprocessableEntity(kindProblem.message, kindProblem.code, { rowNumber: kindProblem.rowNumber, field: kindProblem.field });
+  }
+  const duplicates = hasCash && cashOpts.skipDuplicates ? await findCashDuplicates(tx, tenantId, companyId, docs, look) : new Map<number, string>();
+  const skip = (d: CanonicalTxnDocument) => duplicates.has(d.rowNumber);
+  let payeesCreated = 0;
+  if (hasCash && cashOpts.createPayees) {
+    // New payees of the documents that post: vendor for a check, customer for a deposit, stamped with the batch.
+    const fresh = newPayeesOf(docs, look.contact, (d) => !skip(d));
+    for (const p of fresh) {
+      const [row] = await tx.insert(contacts).values({
+        tenantId, companyId, contactType: p.contactType, displayName: p.name, importBatchId: batchId,
+      }).returning({ id: contacts.id });
+      (ctx.priorValues.createdPayees ??= []).push(row!.id);
+      payeesCreated++;
+    }
+    if (fresh.length > 0) look = await txnLookups(tx, tenantId, companyId, resolve);
+  }
+  const numbered = docs.filter((d) => !skip(d)).map((d) => checkNumberToPost(d, look)).filter((c) => c !== null);
+  const checkAccounts = [...new Set(numbered.map((c) => c.bankId))];
+  if (checkAccounts.length > 0) {
+    const { lockCheckCounter } = await import('../check.service.js');
+    await lockCheckCounter(tx, tenantId, companyId);
+  }
+  const checksBefore = await readCheckCounters(tx, tenantId, companyId, checkAccounts);
 
   const claims = docs.some((d) => d.docType === 'invoice' && !d.number);
   const countersBefore = claims ? await readCounters(ctx) : null;
@@ -3025,15 +3122,19 @@ async function commitTransactions(
 
   const documents: Record<string, number> = {};
   const posted: string[] = [];
+  const skippedRows: number[] = [];
   const links: Array<{ id: string; sourceId: string }> = [];
   for (let i = 0; i < docs.length; i++) {
     const d = docs[i]!;
+    if (skip(d)) { skippedRows.push(d.rowNumber); continue; }
     const contactId = d.name ? (look.contact(d.name, d.docType) as { id: string }).id : undefined;
     const want = d.lines.reduce((s, l) => s.plus(l.amount), new Decimal(0));
     let id: string;
     let total: string;
     try {
-      if (d.docType === 'invoice') {
+      if (isCash(d)) {
+        ({ id, total } = await postCashDocument(ctx, d, look, contactId));
+      } else if (d.docType === 'invoice') {
         const input = {
           contactId: contactId!, txnDate: d.date, ...(d.dueDate ? { dueDate: d.dueDate } : {}), ...(d.memo ? { memo: d.memo } : {}),
           warnOnly: true, salesTaxId: null, ...(d.number ? { txnNumber: d.number } : {}),
@@ -3108,6 +3209,78 @@ async function commitTransactions(
       k.invoice = { before: k.invoice?.before ?? countersBefore.invoice, after: after.invoice };
     }
   }
+  // U-351: the bank accounts' check counters the numbered checks moved (undo puts each back while it still reads `after`).
+  if (checkAccounts.length > 0) {
+    const after = await readCheckCounters(tx, tenantId, companyId, checkAccounts);
+    for (const acct of checkAccounts) {
+      if (after[acct] === checksBefore[acct]) continue;
+      const checks = ((ctx.priorValues.counters ??= {}).checks ??= {});
+      checks[acct] = { before: checks[acct] ? checks[acct].before : checksBefore[acct] ?? null, after: after[acct] ?? null };
+    }
+  }
   ctx.progress('transactions', docs.length, docs.length);
-  return { created: posted.length, skipped: 0, documents };
+  return {
+    created: posted.length, skipped: skippedRows.length, documents,
+    ...(skippedRows.length > 0 ? { skippedRows } : {}), ...(payeesCreated > 0 ? { payeesCreated } : {}),
+  };
+}
+
+/**
+ * U-351: posts one cash document in the batch transaction. A numbered check from a bank account goes through the
+ * check service with its number (422 IMPORT_CHECK_NUMBER_USED when any entry on the account holds it, an earlier row
+ * of the file included); any other check (no number, or a card account: the number is its reference) through the
+ * expense service, which never takes a check number; a deposit through the deposit service with strictAmounts; a
+ * transfer through the transfer service.
+ */
+async function postCashDocument(
+  ctx: CommitSessionContext, d: CanonicalTxnDocument, look: TxnLookups, contactId: string | undefined,
+): Promise<{ id: string; total: string }> {
+  const { tx, tenantId, companyId, userId } = ctx;
+  const bankId = look.account(d.bankAccount!)!;
+  const amount = docTotal(d).toFixed(2);
+  const lineTag = (t?: string) => (t ? { tagId: look.tag(t) } : {});
+  if (d.docType === 'check') {
+    const numbered = checkNumberToPost(d, look);
+    if (numbered) {
+      if (await checkNumberHeld(tx, tenantId, numbered.bankId, numbered.number)) {
+        throw AppError.unprocessableEntity(`Row ${d.rowNumber}: check number ${numbered.number} is already used on this bank account.`,
+          'IMPORT_CHECK_NUMBER_USED', { rowNumber: d.rowNumber, field: 'number' });
+      }
+      const { createCheck } = await import('../check.service.js');
+      const check = await createCheck(tenantId, {
+        bankAccountId: bankId, ...(contactId ? { contactId } : {}), payeeNameOnCheck: d.name!.trim(), txnDate: d.date, amount,
+        ...(d.memo ? { memo: d.memo } : {}), printLater: false, checkNumber: numbered.number,
+        lines: d.lines.map((l) => ({
+          accountId: look.account(l.account!)!, amount: l.amount, ...(l.description ? { description: l.description } : {}), ...lineTag(l.tag),
+        })),
+      } as never, userId, companyId, tx);
+      return { id: check.id, total: String(check.total) };
+    }
+    const { createExpense } = await import('../expense.service.js');
+    const expense = await createExpense(tenantId, {
+      txnDate: d.date, payFromAccountId: bankId, ...(contactId ? { contactId } : {}), ...(d.memo ? { memo: d.memo } : {}),
+      // A card charge's number is its reference; a bank row reaching here has none (the importer never assigns a check number).
+      ...(d.number ? { txnNumber: d.number } : {}),
+      lines: d.lines.map((l) => ({
+        expenseAccountId: look.account(l.account!)!, amount: l.amount, ...(l.description ? { description: l.description } : {}), ...lineTag(l.tag),
+      })),
+    } as never, userId, companyId, tx);
+    return { id: expense.id, total: String(expense.total) };
+  }
+  if (d.docType === 'deposit') {
+    const { createDepositWithWarnings } = await import('../deposit.service.js');
+    const { transaction } = await createDepositWithWarnings(tenantId, {
+      txnDate: d.date, depositToAccountId: bankId, ...(d.memo ? { memo: d.memo } : {}), strictAmounts: true,
+      lines: d.lines.map((l) => ({
+        accountId: look.account(l.account!)!, amount: l.amount, ...(l.description ? { description: l.description } : {}), ...lineTag(l.tag),
+        ...(contactId ? { contactId } : {}),
+      })),
+    } as never, userId, companyId, tx);
+    return { id: transaction.id, total: String(transaction.total) };
+  }
+  const { createTransfer } = await import('../transfer.service.js');
+  const transfer = await createTransfer(tenantId, {
+    txnDate: d.date, fromAccountId: bankId, toAccountId: look.account(d.lines[0]!.account!)!, amount, ...(d.memo ? { memo: d.memo } : {}),
+  }, userId, companyId, tx);
+  return { id: transfer.id, total: String(transfer.total) };
 }

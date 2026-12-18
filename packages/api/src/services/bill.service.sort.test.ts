@@ -7,11 +7,12 @@
 // derives "overdue" from the due date, so the filter must match the column.
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { tenants, users, sessions, companies, accounts, auditLog, contacts, transactions, journalLines } from '../db/schema/index.js';
 import * as authService from './auth.service.js';
 import * as billService from './bill.service.js';
+import { buildUnpaidBills } from './ap-report.service.js';
 
 let tenantId = '';
 let userId = '';
@@ -74,5 +75,31 @@ describe('listBills — sort and status set', () => {
     expect((await vins({ billStatus: ['unpaid', 'paid'] })).sort()).toEqual(['A-1', 'A-2', 'Z-3']);
     // A single string still works the old exact way.
     expect(await vins({ billStatus: 'overdue' })).toEqual([]);
+  });
+});
+
+describe('dueOnOrBefore — a bill saved without a due date (U-348)', () => {
+  beforeEach(async () => {
+    // A-1 is dated 2026-09-01; without a due date it counts as due that day.
+    const cleared = await db.update(transactions).set({ dueDate: null })
+      .where(and(eq(transactions.tenantId, tenantId), eq(transactions.vendorInvoiceNumber, 'A-1'))).returning();
+    expect(cleared).toHaveLength(1);
+  });
+
+  const all = async (dueOnOrBefore: string) => ({
+    list: (await vins({ dueOnOrBefore })).sort(),
+    payable: (await billService.getPayableBills(tenantId, { dueOnOrBefore })).bills.map((b) => b.vendorInvoiceNumber).sort(),
+    report: (await buildUnpaidBills(tenantId, { dueOnOrBefore })).data.map((b) => b.vendor_invoice_number as string).sort(),
+  });
+
+  it('is due on its bill date in the bill list, Pay Bills and Unpaid Bills', async () => {
+    const due = ['A-1', 'Z-3'];
+    expect(await all('2026-09-01')).toEqual({ list: due, payable: due, report: due });
+  });
+
+  it('is not due before its bill date, and a real due date still wins', async () => {
+    // A-2 is dated 2026-09-02 but due 2099, so it never shows here.
+    expect(await all('2026-08-31')).toEqual({ list: ['Z-3'], payable: ['Z-3'], report: ['Z-3'] });
+    expect((await all('2026-12-31')).list).toEqual(['A-1', 'Z-3']);
   });
 });
