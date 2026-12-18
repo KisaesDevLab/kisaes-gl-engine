@@ -19,7 +19,7 @@ import { checkLockDate, type LockOverride } from './ledger.service.js';
 /** At most this many transaction ids are listed in one merge audit row. */
 export const MERGE_AUDIT_ID_CAP = 500;
 
-export type MergeKind = 'contact_merge' | 'tag_merge';
+export type MergeKind = 'contact_merge' | 'tag_merge' | 'account_merge';
 
 /** A capped id list for an audit image: the ids, the full count, and whether ids were cut off. */
 export interface AuditIdList {

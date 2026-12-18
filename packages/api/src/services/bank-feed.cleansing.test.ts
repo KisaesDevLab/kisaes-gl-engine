@@ -302,6 +302,28 @@ describe('importFromCsv — cleansing failures no longer break or silently degra
     await cleanDb();
   });
 
+  // bank-csv-sign-v1: the feed stores money out positive.
+  it('moneyOut "negative" flips the amount column; "positive" and omitted keep it', async () => {
+    catMock.categorizeFeedItemsBatch.mockImplementation(mapResult({ error: { code: 'ai_provider_failed', message: 'off', outage: true } }));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const csvFor = (tag: string) => [
+      'Date,Description,Amount',
+      `2026-06-01,ZZQX SIGN ${tag} FEE,-15.00`,
+      `2026-06-02,ZZQX SIGN ${tag} REFUND,40.25`,
+    ].join('\n');
+    const amounts = async (tag: string) => (await db.query.bankFeedItems.findMany({ where: eq(bankFeedItems.tenantId, tenantId) }))
+      .filter((r) => (r.originalDescription ?? '').includes(` ${tag} `))
+      .sort((x, y) => String(x.feedDate).localeCompare(String(y.feedDate)))
+      .map((r) => r.amount);
+
+    await bankFeedService.importFromCsv(tenantId, connectionId, csvFor('NEG'), { date: 0, description: 1, amount: 2 }, undefined, 'negative');
+    expect(await amounts('NEG')).toEqual(['15.0000', '-40.2500']); // fee is money out, refund money in
+    await bankFeedService.importFromCsv(tenantId, connectionId, csvFor('POS'), { date: 0, description: 1, amount: 2 }, undefined, 'positive');
+    expect(await amounts('POS')).toEqual(['-15.0000', '40.2500']);
+    await bankFeedService.importFromCsv(tenantId, connectionId, csvFor('OMIT'), { date: 0, description: 1, amount: 2 });
+    expect(await amounts('OMIT')).toEqual(['-15.0000', '40.2500']);
+  });
+
   it('imports every row with regex cleaning and reports the aggregate when the LLM fails', async () => {
     catMock.categorizeFeedItemsBatch.mockImplementation(
       mapResult({ error: { code: 'ai_provider_failed', message: 'LLM unreachable', outage: true } }),

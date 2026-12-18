@@ -17,7 +17,9 @@ import * as reportService from './report.service.js';
 import * as apReportService from './ap-report.service.js';
 import * as comparisonService from './report-comparison.service.js';
 import * as tbReports from './tb/tb-reports.service.js';
-import { extractDataAndColumns, buildHtmlTable } from '../routes/reports.routes.js';
+import { extractDataAndColumns, buildHtmlTable, projectProfitabilityExport, unbilledCostsExport } from '../routes/reports.routes.js';
+import { buildUnbilledCosts } from './billable-costs.service.js';
+import { hiddenAccountIds } from './visibility.js';
 
 /** Query-shaped params from resolveReportDates (start_date/end_date/as_of_date). */
 export type PackRenderParams = Record<string, string>;
@@ -221,6 +223,15 @@ export const REPORT_PACK_RENDERERS: Record<string, Renderer> = {
       ],
     };
   },
+
+  // project-reports-v1 (U-341): the same export rows as the standalone CSV / PDF.
+  'project-profitability': async (tenantId, companyId, params, opts) => projectProfitabilityExport(
+    await reportService.buildProjectProfitability(tenantId, params['start_date']!, params['end_date']!, opts.basis, companyId),
+  ),
+
+  'unbilled-costs': async (tenantId, companyId, params) => unbilledCostsExport(
+    await buildUnbilledCosts(tenantId, params['as_of_date']!, companyId, await hiddenAccountIds()),
+  ),
 
   // ── Trial Balance module family (TB Phase 12.9). The tb-reports
   // builders already return the respond()-ready object incl.

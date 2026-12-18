@@ -13,6 +13,7 @@
 // nothing below trusts a handler to check access.
 
 import crypto from 'crypto';
+import { refuseSimpleModeMcpCall } from '../services/simple-mode/guard.js';
 import type { Request, Response } from 'express';
 import { ZodError } from 'zod';
 import { and, desc, eq, isNull, or, sql } from 'drizzle-orm';
@@ -416,6 +417,11 @@ async function callTool(_req: Request, res: Response, call: CallEnv): Promise<vo
         write: tool.access.action !== 'read',
       });
       assertAccess(client, tool.access);
+      // U-344 (simple-mode-policy-v1): an MCP caller is judged as its user, never as a plain API key.
+      await refuseSimpleModeMcpCall(toolName, {
+        tenantId: client.tenantId, companyId: client.companyId, userId: auth.userId,
+        userRole: client.role, isSuperAdmin: client.isSuperAdmin, plainApiKey: false,
+      }, args);
       const ctx: ToolContext = { ...client, auth, userId: auth.userId };
       result = await tool.handler(args, ctx);
     }

@@ -259,7 +259,12 @@ export const reconciliationLines = pgTable('reconciliation_lines', {
   journalLineId: uuid('journal_line_id').notNull(),
   isCleared: boolean('is_cleared').default(false),
   clearedAt: timestamp('cleared_at', { withTimezone: true }),
-});
+}, (table) => ({
+  // Migration 0310 (scaling review): the register looks up each line's
+  // reconciliation; queries by reconciliation read its lines.
+  journalLineIdx: index('idx_recon_lines_journal_line').on(table.journalLineId),
+  reconciliationIdx: index('idx_recon_lines_reconciliation').on(table.reconciliationId),
+}));
 
 // Electronic sign-off on a completed reconciliation (migration 0214).
 // Preparer, then Reviewer (a different user, firm staff). `fingerprint` hashes

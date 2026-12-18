@@ -2,93 +2,16 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
-import puppeteer, { type Browser } from 'puppeteer';
+import { renderPdf } from './pdf-render.js';
 
 // VIBE_MYBOOKS_PRACTICE_BUILD_PLAN Phase 15.4 + 17.1 — small
 // Puppeteer wrapper used by W-9 confirmation PDFs and report
-// instance PDFs. Reuses a single headless browser across the
-// process to amortize the launch cost.
-
-let browserPromise: Promise<Browser> | null = null;
-
-async function getBrowser(): Promise<Browser> {
-  if (!browserPromise) {
-    browserPromise = puppeteer
-      .launch({
-        headless: true,
-        args: [
-          '--no-sandbox',
-          '--disable-setuid-sandbox',
-          '--disable-dev-shm-usage',
-        ],
-      })
-      .then((browser) => {
-        // If Chromium dies (OOM kill, crash), drop the cached promise so
-        // the next render relaunches instead of failing forever.
-        browser.on('disconnected', () => {
-          browserPromise = null;
-        });
-        return browser;
-      })
-      .catch((err) => {
-        // A failed launch must not be cached — otherwise every later
-        // PDF request rejects with the same stale error until restart.
-        browserPromise = null;
-        throw err;
-      });
-  }
-  return browserPromise;
-}
-
-// SSRF guard for the rendered page's subresource fetches (logo/image
-// URLs come from tenant-editable theme JSON). Only http(s) to
-// non-link-local hosts is allowed; cloud metadata endpoints are the
-// concrete target here. data:/about: stay allowed so setContent and
-// inline images keep working.
-function isBlockedHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (host === 'metadata.google.internal' || host === 'metadata.goog') return true;
-  if (host.startsWith('169.254.')) return true; // IPv4 link-local (AWS/GCP/Azure metadata)
-  if (host.startsWith('fe80:')) return true; // IPv6 link-local
-  if (host === 'fd00:ec2::254') return true; // AWS IMDSv2 IPv6
-  return false;
-}
+// instance PDFs. Renders on the process's shared headless browser
+// (pdf-browser.ts), which also limits concurrent renders.
 
 export async function htmlToPdf(html: string): Promise<Buffer> {
-  const browser = await getBrowser();
-  const page = await browser.newPage();
-  try {
-    await page.setRequestInterception(true);
-    page.on('request', (req) => {
-      try {
-        const url = new URL(req.url());
-        if (url.protocol === 'about:' || url.protocol === 'data:') {
-          void req.continue();
-          return;
-        }
-        if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-          void req.abort();
-          return;
-        }
-        if (isBlockedHost(url.hostname)) {
-          void req.abort();
-          return;
-        }
-        void req.continue();
-      } catch {
-        void req.abort();
-      }
-    });
-    await page.setContent(html, { waitUntil: 'load' });
-    const pdf = await page.pdf({
-      format: 'letter',
-      printBackground: true,
-      margin: { top: '0.75in', right: '0.75in', bottom: '0.75in', left: '0.75in' },
-    });
-    return Buffer.from(pdf);
-  } finally {
-    await page.close();
-  }
+  // 'web': a theme's logo may be an http(s) URL (pdf-render.ts mayLoad).
+  return renderPdf({ html, allow: 'web', margin: '0.75in' });
 }
 
 // Bare-bones HTML escape for the templates below — they take

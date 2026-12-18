@@ -22,7 +22,7 @@ import { positionDesc } from './inventory-position.js';
 
 /** The system tag of the inventory asset account (U-156). */
 export const INVENTORY_ASSET_TAG = 'inventory_asset';
-/** The name an existing account must have to be adopted, and the name of a created one. */
+/** The name adopted first, and the name of a created account. */
 export const INVENTORY_ASSET_NAME = 'Inventory Asset';
 export const DEFAULT_COGS_NAME = 'Cost of Goods Sold';
 
@@ -55,7 +55,12 @@ const accountScope = (tenantId: string, companyId: string | null | undefined) =>
  * account or makes one, and makes sure a COGS account exists. The asset
  * account is, in order: the account already tagged inventory_asset; the
  * active other-current-asset account named "Inventory Asset" (the oldest
- * when several carry the name); a new "Inventory Asset" account. It is
+ * when several carry the name); the one active, untagged other-current-asset
+ * account named "Inventory" or ending in " Inventory", as the industry
+ * chart templates name it ("Parts Inventory", "Retail Inventory"; skipped
+ * when two or more match, e.g. a farm's grain and livestock inventories); a
+ * new "Inventory Asset" account. An adopted account keeps its name and
+ * number. It is
  * tagged inventory_asset (not a system account: the ACCOUNT_IN_USE guards
  * keep it in place). The COGS account: the active cogs-type account named
  * "Cost of Goods Sold", else one of detail type cost_of_goods_sold, else a
@@ -69,10 +74,18 @@ export async function ensureInventoryAccounts(tx: DbOrTx, tenantId: string, comp
     .where(and(scope, eq(accounts.systemTag, INVENTORY_ASSET_TAG)))
     .orderBy(accounts.createdAt).limit(1);
   if (!asset) {
-    const [adopt] = await tx.select().from(accounts)
+    let [adopt] = await tx.select().from(accounts)
       .where(and(scope, eq(accounts.isActive, true), eq(accounts.accountType, 'asset'), eq(accounts.detailType, 'other_current_asset'),
         isNull(accounts.systemTag), sql`lower(${accounts.name}) = lower(${INVENTORY_ASSET_NAME})`))
       .orderBy(accounts.createdAt, accounts.id).limit(1);
+    if (!adopt) {
+      // A template's own inventory account, only when exactly one matches (limit 2 to tell one from several).
+      const named = await tx.select().from(accounts)
+        .where(and(scope, eq(accounts.isActive, true), eq(accounts.accountType, 'asset'), eq(accounts.detailType, 'other_current_asset'),
+          isNull(accounts.systemTag), or(sql`lower(${accounts.name}) = 'inventory'`, sql`lower(${accounts.name}) LIKE '% inventory'`)))
+        .limit(2);
+      if (named.length === 1) adopt = named[0];
+    }
     if (adopt) {
       [asset] = await tx.update(accounts).set({ systemTag: INVENTORY_ASSET_TAG, updatedAt: new Date() })
         .where(and(eq(accounts.tenantId, tenantId), eq(accounts.id, adopt.id))).returning();

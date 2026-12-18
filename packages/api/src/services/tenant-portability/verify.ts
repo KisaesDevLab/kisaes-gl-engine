@@ -286,6 +286,7 @@ export async function verifyImport(input: VerifyInput): Promise<VerificationSumm
     if ((await userRowJson(client, id)) !== before) failures.push({ check: 'identity.matchedUnchanged', table: 'users' });
   }
   const createdSet = new Set(input.identity.created);
+  const readdressed = new Set(input.identity.agentsReaddressed);
   for (const u of input.archivedUsers) {
     const newId = idMap.get(u.id) ?? u.id.toLowerCase();
     if (!createdSet.has(newId)) continue;
@@ -300,9 +301,15 @@ export async function verifyImport(input: VerifyInput): Promise<VerificationSumm
     const live = JSON.parse(idMap.inverse(r.j)) as Record<string, unknown>;
     const archived = u as unknown as Record<string, unknown>;
     for (const c of USERS_PROJECTION) {
+      // An agent whose address was taken here got a new one (identity.ts, mcp-backup-v1).
+      if (c === 'email' && readdressed.has(newId)) {
+        if (u.user_type !== 'agent' || !/^agent-[0-9a-f-]{36}@agents\.invalid$/.test(String(live[c]))) failures.push({ check: 'identity.created.email', table: 'users' });
+        continue;
+      }
       const a = c === 'email' ? String(archived[c]).trim().toLowerCase() : archived[c];
       const l = live[c];
-      const same = c === 'id' ? String(l).toLowerCase() === String(a).toLowerCase() : sameJson(l, a ?? null);
+      // An agent's id was already given its connection's new id in the archived row (mcp-backup-v1): compare in archive terms.
+      const same = c === 'id' ? String(l).toLowerCase() === (idMap.getOld(String(a)) ?? String(a)).toLowerCase() : sameJson(l, a ?? null);
       if (!same && !(c === 'is_active' && a === null && l === true)) failures.push({ check: `identity.created.${c}`, table: 'users' });
     }
     const home = (await client.query('SELECT is_super_admin, tfa_enabled FROM users WHERE id = $1', [newId])).rows[0] as { is_super_admin: boolean; tfa_enabled: boolean };

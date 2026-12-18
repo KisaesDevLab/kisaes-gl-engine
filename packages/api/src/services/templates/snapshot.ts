@@ -26,7 +26,7 @@ import type { DbOrTx } from '../../db/index.js';
 import { journalLines, transactionTags, transactions } from '../../db/schema/index.js';
 import { AppError } from '../../utils/errors.js';
 import { depositGroupingRefused, validateDraft } from './draft.js';
-import { isDerivedRole } from '../inventory-costing.service.js';
+import { hasInventoryPart, isDerivedRole } from '../inventory-costing.service.js';
 import { assertNoHiddenLines, hiddenAccountIds } from '../visibility.js';
 
 const Decimal = DecimalLib.default || DecimalLib;
@@ -86,7 +86,8 @@ export async function snapshotTransaction(
   )).orderBy(asc(journalLines.lineOrder));
   // A document that moves inventory (U-157, Q-P24q) is not memorized: its
   // costing lines are derived and its copy would post them again.
-  if (lines.some((l) => l.inventoryMovementId || isDerivedRole(l.lineRole))) {
+  if (lines.some((l) => l.inventoryMovementId || isDerivedRole(l.lineRole))
+    || await hasInventoryPart(exec, tenantId, lines.map((l) => l.itemId))) {
     throw AppError.conflict('A transaction with inventory items can not be memorized. Enter it again instead.', 'INVENTORY_DOCUMENT');
   }
   const headerTags = (await exec.select({ tagId: transactionTags.tagId }).from(transactionTags)
@@ -104,7 +105,7 @@ export async function snapshotTransaction(
       const bank = credits[0]!;
       const items = debits.map((l) => ({
         amount: s4(l.debit), ...optStr(l.description), tagId: l.tagId ?? null,
-        ...(l.contactId ? { contactId: l.contactId } : {}), isBillable: l.isBillable === true,
+        ...(l.contactId ? { contactId: l.contactId } : {}), ...(l.projectId ? { projectId: l.projectId } : {}), isBillable: l.isBillable === true,
       }));
       if (txn.printStatus) {
         const payee = txn.payeeNameOnCheck?.trim();
@@ -158,7 +159,7 @@ export async function snapshotTransaction(
             amount: pos(l.debit) ? new Decimal(l.debit).negated().toFixed(4) : s4(l.credit),
             ...optStr(l.description),
             tagId: l.tagId ?? null,
-            ...(l.contactId ? { contactId: l.contactId } : {}),
+            ...(l.contactId ? { contactId: l.contactId } : {}), ...(l.projectId ? { projectId: l.projectId } : {}),
           })),
           ...(cashBack[0]
             ? { cashBack: { accountId: cashBack[0].accountId, amount: s4(cashBack[0].debit), ...(cashBack[0].description ? { memo: cashBack[0].description } : {}) } }
@@ -189,7 +190,7 @@ export async function snapshotTransaction(
           ...(txn.isAdjusting ? { isAdjusting: true } : {}),
           lines: lines.map((l) => ({
             accountId: l.accountId, debit: s4(l.debit), credit: s4(l.credit), ...optStr(l.description),
-            tagId: l.tagId ?? null, ...(l.contactId ? { contactId: l.contactId } : {}),
+            tagId: l.tagId ?? null, ...(l.contactId ? { contactId: l.contactId } : {}), ...(l.projectId ? { projectId: l.projectId } : {}),
           })),
         },
       };

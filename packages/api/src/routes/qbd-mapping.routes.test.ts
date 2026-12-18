@@ -366,7 +366,9 @@ describe('U-265 QBD conversion with names, items and inventory', () => {
   });
 
   it('QuickBooks without account numbers, inventory turned on in settings: chart rows are the company\'s same-named accounts, history nets to 0.00 on both bases; undo exact', async () => {
-    // As the settings switch does: "Inventory Asset" (tagged) and "Cost of Goods Sold".
+    // As the settings switch does: "Inventory Asset" (tagged) and "Cost of Goods Sold". The default chart's own
+    // "Inventory" would be adopted instead (E1b), so it is dropped: this case is a chart with no inventory account.
+    await db.delete(accounts).where(and(eq(accounts.tenantId, c.tenantId), eq(accounts.name, 'Inventory')));
     await db.transaction(async (tx) => {
       await ensureInventoryAccounts(tx, c.tenantId, c.companyId, c.userId);
       await tx.update(companies).set({ inventoryEnabled: true }).where(eq(companies.id, c.companyId));

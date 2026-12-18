@@ -20,6 +20,7 @@ const createSystemBackup = vi.fn(async () => { throw new Error('disk full'); });
 vi.mock('./backup.service.js', () => ({
   createBackup,
   createSystemBackup,
+  catchUpRemoteBackups: vi.fn(async () => ({ uploaded: 0, failed: 0 })),
   purgeExpiredLocalBackups: vi.fn(async () => 0),
   purgeExpiredRemoteBackups: vi.fn(async () => 0),
 }));
