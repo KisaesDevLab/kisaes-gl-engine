@@ -408,8 +408,8 @@ describe('account merge refusals change nothing', () => {
     const co = (await account(s.bankId)).companyId;
     const stock = await newAccount(s.tenantId, co, 'Parts Inventory', 'asset', 'inventory');
     const prepaid = await newAccount(s.tenantId, co, 'Prepaid', 'asset', 'other_current_asset');
-    await db.execute(sql`INSERT INTO items (tenant_id, company_id, name, item_type, income_account_id, asset_account_id, is_active)
-      VALUES (${s.tenantId}, ${s.companyId}, ${'Widget ' + suffix()}, 'inventory_part', ${s.income}, ${stock.id}, true)`);
+    await db.execute(sql`INSERT INTO items (tenant_id, company_id, name, item_type, income_account_id, asset_account_id, cogs_account_id, is_active)
+      VALUES (${s.tenantId}, ${s.companyId}, ${'Widget ' + suffix()}, 'inventory_part', ${s.income}, ${stock.id}, ${s.other}, true)`);
     const r = await merge({ sourceId: prepaid.id, targetId: stock.id });
     expect([r.status, r.json.error.code]).toEqual([409, 'ACCOUNT_IN_USE']);
     expect((await account(prepaid.id)).isActive).toBe(true);
