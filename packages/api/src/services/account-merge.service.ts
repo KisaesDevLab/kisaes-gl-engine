@@ -127,6 +127,11 @@ async function refuseOrThrow(tx: Tx, tenantId: string, source: AccountRow, targe
       if (a.companyId && a.companyId !== companyId) throw AppError.notFound('Account not found');
     }
   }
+  // Inventory accounts (U-156, S12): 409 ACCOUNT_IN_USE, first (the inventory asset account is also built in,
+  // and may be a shared chart-template account adopted by turning inventory on).
+  await assertAccountNotInventory(tx, tenantId, [source.id]);
+  // An inventory asset account takes only inventory postings (INVENTORY_ACCOUNT_DIRECT): no merged lines either.
+  if (target.accountType === 'asset') await assertAccountNotInventory(tx, tenantId, [target.id]);
   if ((source.companyId ?? null) !== (target.companyId ?? null)) {
     throw new AppError(400, 'Both accounts must belong to the same company (or both be shared)', 'ACCOUNT_MERGE_COMPANY');
   }
@@ -136,10 +141,6 @@ async function refuseOrThrow(tx: Tx, tenantId: string, source: AccountRow, targe
   if (target.isActive === false) {
     throw AppError.conflict('Make the account you keep active first.', 'ACCOUNT_MERGE_INACTIVE_TARGET', { accountId: target.id });
   }
-  // Inventory accounts (U-156, S12): 409 ACCOUNT_IN_USE, first (the inventory asset account is also built in).
-  await assertAccountNotInventory(tx, tenantId, [source.id]);
-  // An inventory asset account takes only inventory postings (INVENTORY_ACCOUNT_DIRECT): no merged lines either.
-  if (target.accountType === 'asset') await assertAccountNotInventory(tx, tenantId, [target.id]);
   for (const a of [source, target]) {
     if (a.isSystem || a.systemTag) {
       throw AppError.conflict('A built-in account can not be merged, or merged into.', 'ACCOUNT_MERGE_SYSTEM', { accountId: a.id });
