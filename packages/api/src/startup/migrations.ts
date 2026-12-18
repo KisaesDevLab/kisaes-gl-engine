@@ -93,6 +93,11 @@ export async function applyMigrations(
   await drizzleMigrate(db, { migrationsFolder: folder });
 }
 
+/** Bring another database (not the server's own) to the current schema. */
+export async function migrateDatabase(dbi: Parameters<typeof drizzleMigrate>[0]): Promise<void> {
+  await drizzleMigrate(dbi, { migrationsFolder: defaultMigrationsFolder() });
+}
+
 /**
  * Default migrations folder. Exposed so callers (including tests) can
  * reach the resolved absolute path without re-deriving it.

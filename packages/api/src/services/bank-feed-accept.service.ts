@@ -476,7 +476,8 @@ export async function acceptFeedItems(
         failures.push(failureOf(id, err));
         continue;
       }
-      const closed = await closedPeriodFailure(tx, tenantId, row.feedDate, companyId, id);
+      // feed-fields-v1: the closing date is checked on the date the entry posts on.
+      const closed = await closedPeriodFailure(tx, tenantId, feed.postingDateOf(row, values), companyId, id);
       if (closed) { failures.push(closed); continue; }
       let draft: DocumentDraftRow | null;
       try {
@@ -507,7 +508,7 @@ export async function acceptFeedItems(
     const refused = new Set<string>();
     for (const { p, contactId } of dupChecks) {
       const matches = await draftService.feedPostDuplicates(tx, tenantId, companyId!, p.draft!, {
-        contactId, total: new Decimal(p.row.amount).abs().toFixed(4), date: p.row.feedDate,
+        contactId, total: new Decimal(p.row.amount).abs().toFixed(4), date: feed.postingDateOf(p.row, p.values),
       }, inputs.get(p.row.id)!.documentDraft?.acknowledgeDuplicateOf ?? []);
       if (matches.length === 0) continue;
       refused.add(p.row.id);

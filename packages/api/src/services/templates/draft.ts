@@ -25,7 +25,7 @@ import {
 } from '@kis-books/shared';
 import type { DbOrTx, Tx } from '../../db/index.js';
 import {
-  accounts, contacts, tags, dailySalesTemplates, dailySalesTemplateLines,
+  accounts, contacts, projects, tags, dailySalesTemplates, dailySalesTemplateLines,
   templateTransactions, templateTransactionLines,
 } from '../../db/schema/index.js';
 import { AppError } from '../../utils/errors.js';
@@ -180,6 +180,7 @@ export function checkLines(d: CheckTemplateDraft) {
     description: opt(l.description),
     tagId: l.tagId ?? null,
     contactId: l.contactId ?? null,
+    projectId: l.projectId ?? null,
     isBillable: l.isBillable === true,
   }));
 }
@@ -212,6 +213,7 @@ export function expenseInput(d: ExpenseTemplateDraft, txnDate: string) {
       description: opt(l.description),
       tagId: l.tagId ?? null,
       contactId: l.contactId ?? null,
+      projectId: l.projectId ?? null,
       isBillable: l.isBillable === true,
     })),
   };
@@ -229,6 +231,7 @@ export function depositInput(d: DepositTemplateDraft, txnDate: string) {
       description: opt(l.description),
       tagId: l.tagId ?? null,
       contactId: l.contactId ?? null,
+      projectId: l.projectId ?? null,
     })),
     cashBack: d.cashBack ? { accountId: d.cashBack.accountId, amount: d.cashBack.amount, memo: opt(d.cashBack.memo) } : null,
   };
@@ -251,6 +254,7 @@ export function journalEntryInput(d: JournalEntryTemplateDraft, txnDate: string)
       description: opt(l.description),
       tagId: l.tagId ?? null,
       contactId: l.contactId ?? null,
+      projectId: l.projectId ?? null,
       isTaxable: false,
       taxRate: '0',
       taxAmount: '0',
@@ -264,6 +268,8 @@ export interface DraftRefs {
   accountIds: string[];
   contactIds: string[];
   tagIds: string[];
+  /** projects-v1: the lines' projects. */
+  projectIds: string[];
 }
 
 const uniq = (xs: Array<string | null | undefined>): string[] => [...new Set(xs.filter((x): x is string => !!x))];
@@ -277,6 +283,7 @@ export function draftRefs(td: TemplateDraft): DraftRefs {
         accountIds: uniq([d.bankAccountId, ...d.lines.map((l) => l.accountId)]),
         contactIds: uniq([d.contactId, ...d.lines.map((l) => l.contactId)]),
         tagIds: uniq([...d.tagIds, ...d.lines.map((l) => l.tagId)]),
+        projectIds: uniq(d.lines.map((l) => l.projectId)),
       };
     }
     case 'expense': {
@@ -285,6 +292,7 @@ export function draftRefs(td: TemplateDraft): DraftRefs {
         accountIds: uniq([d.payFromAccountId, ...d.lines.map((l) => l.expenseAccountId)]),
         contactIds: uniq([d.contactId, ...d.lines.map((l) => l.contactId)]),
         tagIds: uniq([...d.tagIds, ...d.lines.map((l) => l.tagId)]),
+        projectIds: uniq(d.lines.map((l) => l.projectId)),
       };
     }
     case 'deposit': {
@@ -293,18 +301,20 @@ export function draftRefs(td: TemplateDraft): DraftRefs {
         accountIds: uniq([d.depositToAccountId, d.cashBack?.accountId, ...d.lines.map((l) => l.accountId)]),
         contactIds: uniq(d.lines.map((l) => l.contactId)),
         tagIds: uniq(d.lines.map((l) => l.tagId)),
+        projectIds: uniq(d.lines.map((l) => l.projectId)),
       };
     }
     case 'transfer':
-      return { accountIds: uniq([td.draft.fromAccountId, td.draft.toAccountId]), contactIds: [], tagIds: [] };
+      return { accountIds: uniq([td.draft.fromAccountId, td.draft.toAccountId]), contactIds: [], tagIds: [], projectIds: [] };
     case 'journal_entry':
       return {
         accountIds: uniq(td.draft.lines.map((l) => l.accountId)),
         contactIds: uniq(td.draft.lines.map((l) => l.contactId)),
         tagIds: uniq(td.draft.lines.map((l) => l.tagId)),
+        projectIds: uniq(td.draft.lines.map((l) => l.projectId)),
       };
     case 'daily_sales':
-      return { accountIds: [], contactIds: [], tagIds: uniq([td.draft.tagId, ...td.draft.values.map((v) => v.tagId)]) };
+      return { accountIds: [], contactIds: [], tagIds: uniq([td.draft.tagId, ...td.draft.values.map((v) => v.tagId)]), projectIds: [] };
   }
 }
 
@@ -334,6 +344,14 @@ export async function assertDraftRefsInScope(
       .where(and(eq(tags.tenantId, tenantId), inArray(tags.id, refs.tagIds)));
     if (rows.length !== refs.tagIds.length || rows.some((r) => !inScope(r.companyId, companyId))) {
       throw validation('One or more tags do not belong to this company');
+    }
+  }
+  if (refs.projectIds.length > 0) {
+    // projects-v1: projects are per company (never tenant-wide).
+    const rows = await tx.select({ id: projects.id, companyId: projects.companyId }).from(projects)
+      .where(and(eq(projects.tenantId, tenantId), inArray(projects.id, refs.projectIds)));
+    if (rows.length !== refs.projectIds.length || rows.some((r) => !companyId || r.companyId !== companyId)) {
+      throw validation('One or more projects do not belong to this company');
     }
   }
   if (td.kind === 'deposit') {
@@ -374,7 +392,7 @@ const EMPTY_HEADER: HeaderRow = {
 };
 
 const fix4 = (v: string) => exactAmount(v, 'amount').toFixed(4);
-const line0 = { debit: '0', credit: '0', isBillable: false, dailySalesLineId: null, contactId: null, tagId: null, description: null };
+const line0 = { debit: '0', credit: '0', isBillable: false, dailySalesLineId: null, contactId: null, tagId: null, description: null, projectId: null };
 
 /** The columns a draft is stored in; every kind column is set (others NULL). */
 export function draftToRows(td: TemplateDraft): DraftRows {
@@ -389,7 +407,7 @@ export function draftToRows(td: TemplateDraft): DraftRows {
         },
         lines: d.lines.map((l, i) => ({
           ...line0, lineOrder: i, accountId: l.accountId, amount: fix4(l.amount), description: l.description ?? null,
-          tagId: l.tagId ?? null, contactId: l.contactId ?? null, isBillable: l.isBillable === true,
+          tagId: l.tagId ?? null, contactId: l.contactId ?? null, projectId: l.projectId ?? null, isBillable: l.isBillable === true,
         })),
         tagIds: [...new Set(d.tagIds)],
       };
@@ -400,7 +418,7 @@ export function draftToRows(td: TemplateDraft): DraftRows {
         header: { ...EMPTY_HEADER, accountId: d.payFromAccountId, contactId: d.contactId ?? null, memo: d.memo ?? null },
         lines: d.lines.map((l, i) => ({
           ...line0, lineOrder: i, accountId: l.expenseAccountId, amount: fix4(l.amount), description: l.description ?? null,
-          tagId: l.tagId ?? null, contactId: l.contactId ?? null, isBillable: l.isBillable === true,
+          tagId: l.tagId ?? null, contactId: l.contactId ?? null, projectId: l.projectId ?? null, isBillable: l.isBillable === true,
         })),
         tagIds: [...new Set(d.tagIds)],
       };
@@ -416,7 +434,7 @@ export function draftToRows(td: TemplateDraft): DraftRows {
         },
         lines: d.lines.map((l, i) => ({
           ...line0, lineOrder: i, accountId: l.accountId, amount: fix4(l.amount), description: l.description ?? null,
-          tagId: l.tagId ?? null, contactId: l.contactId ?? null,
+          tagId: l.tagId ?? null, contactId: l.contactId ?? null, projectId: l.projectId ?? null,
         })),
         tagIds: [],
       };
@@ -435,7 +453,7 @@ export function draftToRows(td: TemplateDraft): DraftRows {
         header: { ...EMPTY_HEADER, memo: d.memo ?? null, basis: d.basis, isAdjusting: d.isAdjusting ?? null },
         lines: d.lines.map((l, i) => ({
           ...line0, lineOrder: i, accountId: l.accountId, debit: fix4(l.debit), credit: fix4(l.credit),
-          description: l.description ?? null, tagId: l.tagId ?? null, contactId: l.contactId ?? null,
+          description: l.description ?? null, tagId: l.tagId ?? null, contactId: l.contactId ?? null, projectId: l.projectId ?? null,
         })),
         tagIds: [],
       };
@@ -480,7 +498,7 @@ export function rowsToDraft(tpl: StoredHeader, lines: StoredLine[], tagIds: stri
           tagIds: [...tagIds].sort(),
           lines: ordered.map((l) => ({
             accountId: l.accountId!, amount: s4(l.amount), ...maybe('description', l.description),
-            tagId: l.tagId ?? null, ...maybe('contactId', l.contactId), isBillable: l.isBillable,
+            tagId: l.tagId ?? null, ...maybe('contactId', l.contactId), ...maybe('projectId', l.projectId), isBillable: l.isBillable,
           })),
         },
       };
@@ -494,7 +512,7 @@ export function rowsToDraft(tpl: StoredHeader, lines: StoredLine[], tagIds: stri
           tagIds: [...tagIds].sort(),
           lines: ordered.map((l) => ({
             expenseAccountId: l.accountId!, amount: s4(l.amount), ...maybe('description', l.description),
-            tagId: l.tagId ?? null, ...maybe('contactId', l.contactId), isBillable: l.isBillable,
+            tagId: l.tagId ?? null, ...maybe('contactId', l.contactId), ...maybe('projectId', l.projectId), isBillable: l.isBillable,
           })),
         },
       };
@@ -506,7 +524,7 @@ export function rowsToDraft(tpl: StoredHeader, lines: StoredLine[], tagIds: stri
           ...maybe('memo', tpl.memo),
           lines: ordered.map((l) => ({
             accountId: l.accountId!, amount: s4(l.amount), ...maybe('description', l.description),
-            tagId: l.tagId ?? null, ...maybe('contactId', l.contactId),
+            tagId: l.tagId ?? null, ...maybe('contactId', l.contactId), ...maybe('projectId', l.projectId),
           })),
           ...(tpl.cashBackAccountId
             ? { cashBack: { accountId: tpl.cashBackAccountId, amount: s4(tpl.cashBackAmount), ...maybe('memo', tpl.cashBackMemo) } }
@@ -527,7 +545,7 @@ export function rowsToDraft(tpl: StoredHeader, lines: StoredLine[], tagIds: stri
           ...maybe('isAdjusting', tpl.isAdjusting),
           lines: ordered.map((l) => ({
             accountId: l.accountId!, debit: s4(l.debit), credit: s4(l.credit), ...maybe('description', l.description),
-            tagId: l.tagId ?? null, ...maybe('contactId', l.contactId),
+            tagId: l.tagId ?? null, ...maybe('contactId', l.contactId), ...maybe('projectId', l.projectId),
           })),
         },
       };
@@ -578,13 +596,13 @@ export function draftHeader(td: TemplateDraft | null): { accountId: string | nul
 /** Which inactive or missing references a draft names (GET …/draft warnings). */
 export async function draftWarnings(
   exec: DbOrTx, tenantId: string, companyId: string | null, td: TemplateDraft,
-): Promise<Array<{ field: string; code: 'ACCOUNT_INACTIVE' | 'CONTACT_INACTIVE' | 'TAG_INACTIVE' | 'NOT_FOUND'; id: string }>> {
+): Promise<Array<{ field: string; code: 'ACCOUNT_INACTIVE' | 'CONTACT_INACTIVE' | 'TAG_INACTIVE' | 'PROJECT_INACTIVE' | 'NOT_FOUND'; id: string }>> {
   const refs = draftRefs(td);
-  const out: Array<{ field: string; code: 'ACCOUNT_INACTIVE' | 'CONTACT_INACTIVE' | 'TAG_INACTIVE' | 'NOT_FOUND'; id: string }> = [];
+  const out: Array<{ field: string; code: 'ACCOUNT_INACTIVE' | 'CONTACT_INACTIVE' | 'TAG_INACTIVE' | 'PROJECT_INACTIVE' | 'NOT_FOUND'; id: string }> = [];
   const check = async (
-    field: 'account' | 'contact' | 'tag', ids: string[],
+    field: 'account' | 'contact' | 'tag' | 'project', ids: string[],
     rows: Array<{ id: string; companyId: string | null; isActive: boolean | null }>,
-    inactiveCode: 'ACCOUNT_INACTIVE' | 'CONTACT_INACTIVE' | 'TAG_INACTIVE',
+    inactiveCode: 'ACCOUNT_INACTIVE' | 'CONTACT_INACTIVE' | 'TAG_INACTIVE' | 'PROJECT_INACTIVE',
   ) => {
     const byId = new Map(rows.map((r) => [r.id, r]));
     for (const id of ids) {
@@ -604,6 +622,12 @@ export async function draftWarnings(
   if (refs.tagIds.length) {
     await check('tag', refs.tagIds, await exec.select({ id: tags.id, companyId: tags.companyId, isActive: tags.isActive })
       .from(tags).where(and(eq(tags.tenantId, tenantId), inArray(tags.id, refs.tagIds))), 'TAG_INACTIVE');
+  }
+  if (refs.projectIds.length) {
+    // projects-v1: a project of another company is NOT_FOUND (inScope never matches a NULL company for projects).
+    const rows = await exec.select({ id: projects.id, companyId: projects.companyId, isActive: projects.isActive })
+      .from(projects).where(and(eq(projects.tenantId, tenantId), inArray(projects.id, refs.projectIds)));
+    await check('project', refs.projectIds, rows.map((r) => ({ ...r, companyId: r.companyId ?? '' })), 'PROJECT_INACTIVE');
   }
   return out;
 }

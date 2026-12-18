@@ -185,7 +185,7 @@ export async function resolvePackScopeForUser(tenantId: string, userId: string):
     .where(and(eq(userTenantAccess.userId, userId), eq(userTenantAccess.tenantId, tenantId)))
     .limit(1);
   if (!superAdmin && (!access || access.isActive === false)) throw notAvailable();
-  const perms = await permissionService.getEffectivePermissions(tenantId, userId, access?.role ?? 'owner', 'staff', superAdmin);
+  const perms = await permissionService.getEffectivePermissions(tenantId, userId, access?.role ?? 'owner', 'staff', superAdmin, u.userType === 'agent');
   if (!can(perms, 'tax_estimator', 'read')) throw notAvailable();
   return resolvePackScope(tenantId, userId, superAdmin);
 }

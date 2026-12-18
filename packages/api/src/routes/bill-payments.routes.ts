@@ -14,6 +14,7 @@ import { closingPasswordLimiter } from '../middleware/closing-password-limiter.j
 import { lockContextMiddleware } from '../services/lock-context.js';
 import { idempotent } from '../middleware/idempotent.js';
 import * as billPaymentService from '../services/bill-payment.service.js';
+import { SOURCE_NOTE, recordResponseDoc } from '../services/imports/historical-lock.js';
 
 export const billPaymentsRouter = Router();
 billPaymentsRouter.use(authenticate);
@@ -64,7 +65,10 @@ billPaymentsRouter.post('/', closingPasswordLimiter, lockContextMiddleware, idem
   summary: 'Pay bills',
   description: `Response 201 {payments}: one payment per vendor, each with billsPaid, creditsApplied, netPayment (the cash) and discountTotal. ${closedPeriodNote} ` +
     'Only posted bills and credits: otherwise 400 BILL_NOT_PAYABLE / CREDIT_NOT_AVAILABLE; ' +
-    'a bill not marked received is 409 BILL_NOT_RECEIVED (bill-received-v1). Amounts are compared exactly (no tolerance). ' + payRules,
+    'a bill not marked received is 409 BILL_NOT_RECEIVED (bill-received-v1). Amounts are compared exactly (no tolerance). '
+    + 'Server mode: when a whole-cent payment leaves less than a cent on a bill stored with a sub-cent balance (data saved before '
+    + 'whole cents), that remainder is written off to the discount account (DISCOUNT_ACCOUNT_REQUIRED without one) and the bill '
+    + 'closes; discountTotal includes it. ' + payRules,
   body: payBillsSchema.extend({ closingPassword: closingPasswordDoc, overrideConfirmed: z.boolean().optional() }),
 }), async (req, res) => {
   const result = await billPaymentService.payBills(req.tenantId, req.body, req.userId, req.companyId);
@@ -90,11 +94,12 @@ billPaymentsRouter.get('/posting-defaults', describe({
 
 billPaymentsRouter.get('/:id', describe({
   summary: 'Get a bill payment',
-  description: 'Response {payment} with billApplications (amount = cash, discountAmount) and creditApplications. ' +
+  description: SOURCE_NOTE + ' ' + 'Response {payment} with billApplications (amount = cash, discountAmount) and creditApplications. ' +
     'Each bill application carries `bill` and each credit application `credit` (the vendor credit): ' +
     '{txnNumber, vendorInvoiceNumber, txnDate, total (decimal string)} or null (U-108, check-reprint-audit-v1). ' +
     'A payment of another company is 404 (U-104).',
   params: z.object({ id: z.string().uuid() }),
+  response: recordResponseDoc('payment'),
 }), async (req, res) => {
   const payment = await billPaymentService.getBillPayment(req.tenantId, req.params['id']!, req.companyId);
   res.json({ payment });

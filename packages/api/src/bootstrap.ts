@@ -189,6 +189,20 @@ async function startDesktop(token: string | null): Promise<void> {
     desktopFatal('ENV_MISSING', `missing required environment variables: ${missing.join(', ')}`);
   }
 
+  // The host's Simple Mode policy (SIMPLE_MODE_POLICY, U-349): registered
+  // before anything serves requests; an invalid value is fatal (exit 78).
+  // Unset leaves whatever policy is registered (none: refuses nothing).
+  {
+    const { applySimpleModePolicyFromEnv } = await import('./desktop/simple-mode-policy-env.js');
+    const { DesktopConfigError } = await import('./desktop/profile.js');
+    try {
+      applySimpleModePolicyFromEnv(process.env, true);
+    } catch (err) {
+      if (err instanceof DesktopConfigError) desktopFatal(err.code, err.message);
+      throw err;
+    }
+  }
+
   // env.ts reports its own validation failure as a fatal line in desktop mode.
   await import('./config/env.js');
   const { runDesktopPreflight } = await import('./startup/preflight.js');

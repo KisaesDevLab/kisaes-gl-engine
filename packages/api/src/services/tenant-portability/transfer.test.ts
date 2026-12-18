@@ -93,8 +93,8 @@ async function seed(): Promise<typeof s> {
   tenants.push(home);
   const firmId = await user(home, `firm-${stamp}@cpa.example.test`, 'Firm Staff');
   const firm2Id = await user(home, `firm2-${stamp}@cpa.example.test`, 'Firm Staff Two');
-  const companyId = (await q<{ id: string }>(`INSERT INTO companies (tenant_id, business_name, entity_type, setup_complete, smtp_host, smtp_user, ai_disclosure_accepted_by, check_settings)
-    VALUES ($1, 'XFER Co', 'llc', true, $2, $3, $4, $5::jsonb) RETURNING id`,
+  const companyId = (await q<{ id: string }>(`INSERT INTO companies (tenant_id, business_name, entity_type, setup_complete, smtp_host, smtp_user, ai_disclosure_accepted_by, check_settings, simple_mode)
+    VALUES ($1, 'XFER Co', 'llc', true, $2, $3, $4, $5::jsonb, true) RETURNING id`,
   [tenantId, SMTP_HOST, SMTP_USER, ownerId, JSON.stringify({ format: 'voucher', bankName: 'First Bank', routingNumber: ROUTING, accountNumber: ACCOUNT_NO, fractionalRouting: '1-2/110' })]))[0]!.id;
   await q(`INSERT INTO portal_settings_per_company (company_id, bill_pay_notify_user_id) VALUES ($1, $2)`, [companyId, bookId]);
   const acct = async (name: string, type: string, sensitive = false) =>
@@ -271,7 +271,7 @@ describe('transfer export (U-284)', () => {
     expect(m.identity.parts[IDENTITY_ENTRIES.users]!.rows).toBe(0);
     expect(m.identity.parts[IDENTITY_ENTRIES.access]!.rows).toBe(0);
     for (const t of ['check_signatures', 'check_signature_users', 'bank_link_keys', 'chat_conversations', 'chat_messages', 'mcp_request_log',
-      'companies.smtp_host', 'companies.smtp_user', 'transactions.print_signature_id']) expect(m.omitted).toContain(t);
+      'companies.smtp_host', 'companies.smtp_user', 'transactions.print_signature_id', 'companies.simple_mode']) expect(m.omitted).toContain(t);
     const names = (await reader.readPart(tablePartName('transfer_user_names'), m.tables.find((t) => t.name === 'transfer_user_names')!.bytes)).toString('utf8');
     expect(names).toContain('"display_name":"Olive Owner"');
     expect(names).toContain('"display_name":"Bob Books"');
@@ -321,6 +321,8 @@ describe('transfer import (U-284)', () => {
     expect((await q<{ p: string | null }>(`SELECT print_signature_id AS p FROM transactions WHERE tenant_id = $1 AND txn_type = 'check'`, [r.tenantId]))[0]!.p).toBeNull();
     expect((await q(`SELECT 1 FROM accounts WHERE tenant_id = $1 AND is_sensitive`, [r.tenantId])).length).toBe(1);
     expect((await q<{ s: string | null }>(`SELECT smtp_user AS s FROM companies WHERE tenant_id = $1`, [r.tenantId]))[0]!.s).toBeNull();
+    // Simple Mode (U-343): the accountant gets the full company.
+    expect((await q<{ m: boolean }>(`SELECT simple_mode AS m FROM companies WHERE tenant_id = $1`, [r.tenantId]))[0]!.m).toBe(false);
   }, 180_000);
 
   it('its normal export imports elsewhere for another non-super-admin and restores on a desktop; the names stay (T1)', async () => {
@@ -446,6 +448,24 @@ describe('P32 review fixes (U-284 E6)', () => {
       const err = await expectCode(runImport({ filePath: crafted, passphrase: PASS, callerUserId: s.firmId, transferOnly: true }), 'ARCHIVE_CORRUPT');
       expect(err.details, c.column).toMatchObject({ omitted: c.column });
     }
+  }, 240_000);
+
+  it('U-343: a transfer file carrying simple_mode on is ARCHIVE_CORRUPT; a backup keeps it on', async () => {
+    const crafted = path.join(work, 'u343-simple-mode.zip');
+    let edited = false;
+    await rewriteParts(transfer.path, crafted, (part, lines) => {
+      if (part !== tablePartName('companies')) return undefined;
+      const next = lines.map((l) => l.replace(/"simple_mode":false/, '"simple_mode":true'));
+      edited = next.join('\n') !== lines.join('\n');
+      return next;
+    }, (m) => { m.omitted = (m.omitted ?? []).filter((o) => o !== 'companies.simple_mode'); });
+    expect(edited).toBe(true);
+    const err = await expectCode(runImport({ filePath: crafted, passphrase: PASS, callerUserId: s.firmId, transferOnly: true }), 'ARCHIVE_CORRUPT');
+    expect(err.details).toMatchObject({ omitted: 'companies.simple_mode' });
+    const backup = await runExport(s.tenantId, s.ownerId, { passphrase: PASS });
+    const b = await runImport({ filePath: backup.path, passphrase: PASS, callerUserId: s.firmId });
+    tenants.push(b.tenantId);
+    expect((await q<{ m: boolean }>(`SELECT simple_mode AS m FROM companies WHERE tenant_id = $1`, [b.tenantId]))[0]!.m).toBe(true);
   }, 240_000);
 
   it('S2: a transfer file cannot credit its rows to the person importing it', async () => {

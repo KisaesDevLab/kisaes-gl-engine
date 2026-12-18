@@ -29,6 +29,7 @@ import { AppError } from '../utils/errors.js';
 import { INVENTORY_PREVIEW_NOTE, INVENTORY_ROUTE_NOTE } from '../services/inventory-costing.service.js';
 import { inventoryWarningsContext } from '../services/inventory-warnings-context.js';
 import { mcpRawBodyVerify } from '../services/mcp-step-ledger.js';
+import { HISTORICAL_EDIT_NOTE, SOURCE_NOTE, recordResponseDoc } from '../services/imports/historical-lock.js';
 
 export const invoicesRouter = Router();
 invoicesRouter.use(authenticate);
@@ -70,6 +71,12 @@ const pricingRules = 'Pricing (invoice-pricing-v1, item-kinds-sales-v1, price-le
   + 'know items would drop them): send every non-A/R, non-tax line back, a discount as {itemId, discountPercent} or {itemId, unitPrice}, a subtotal as {itemId}. '
   + 'pricingLinesComplete: true (PUT, invoice-pricing-lines-v1) says the lines sent are every line the invoice keeps, so a discount or subtotal left out was '
   + 'removed on purpose and the check is skipped. '
+  + 'Group items (item-groups-v1): a line may carry group {key 1-32767, role header | member}. The header names a group item (amount 0.00, unitPriceSource group, '
+  + 'never taxed) with groupQuantity (above 0, at most 4 places; omitted 1) and printMembers (a snapshot; omitted, the item\'s default); its 1 to 50 members '
+  + 'follow it under the same key (never a group, discount, subtotal or billable cost) and are priced like any other line. A discount right under a group takes the '
+  + 'group amount. Preview and GET return each line\'s group and, on a header, groupQuantity, printMembers, groupAmount (the members\' sum) and groupRate '
+  + '(groupAmount / groupQuantity, null unless exact to 4 places). A bad structure is 400 GROUP_INVALID {key, reason}. A PUT on a document with group lines '
+  + 'that sends no line with group is 409 GROUP_LINES_MISSING {keys} and nothing changes, unless groupLinesComplete: true. '
   + 'Golden cases: packages/shared/fixtures/invoice-golden.json pricingCases.';
 
 const billableRules = 'Billable costs (billable-costs-v1, U-128): a line {billableSourceLineId (GET /billable-costs sourceLineId), accountId (required: the income account the cost credits), '
@@ -132,10 +139,11 @@ invoicesRouter.post('/preview', validate(previewInvoiceSchema), describe({
 
 invoicesRouter.get('/:id', describe({
   summary: 'Get an invoice',
-  description: 'Response {invoice}: the transaction with its lines (serviceDate, itemId, taxRate, taxAmount, accountSystemTag: the systemTag of the line account, so accounts_receivable and sales_tax_payable mark the engine own A/R and tax lines), poNumber, customerMessage, hideZeroLines, '
+  description: SOURCE_NOTE + ' ' + 'Response {invoice}: the transaction with its lines (serviceDate, itemId, taxRate, taxAmount, accountSystemTag: the systemTag of the line account, so accounts_receivable and sales_tax_payable mark the engine own A/R and tax lines), poNumber, customerMessage, hideZeroLines, '
     + 'tagIds and sendHistory [{id, method: printed|email|pdf, recipients, sentAt, userId}] oldest first (kept across edits). '
     + 'An invoice of another company is 404; another transaction type is 400.',
   params: idParams,
+  response: recordResponseDoc('invoice', { salesTaxRows: true }),
 }), async (req, res) => {
   const invoice = await invoiceService.getInvoice(req.tenantId, req.params['id']!, req.companyId);
   res.json({ invoice });
@@ -151,7 +159,7 @@ const keyedInvoiceById = (successStatus: 200 | 201) => idempotent({
 
 invoicesRouter.put('/:id', closingPasswordLimiter, lockContextMiddleware, keyedInvoiceById(200), validate(createInvoiceSchema), describe({
   summary: 'Edit an invoice',
-  description: 'Response 200 {invoice, warnings} as committed (its updatedAt is the next expectedUpdatedAt). expectedUpdatedAt (invoice-edit-v1): mismatch 409 STALE '
+  description: HISTORICAL_EDIT_NOTE + ' ' + 'Response 200 {invoice, warnings} as committed (its updatedAt is the next expectedUpdatedAt). expectedUpdatedAt (invoice-edit-v1): mismatch 409 STALE '
     + '(details.updatedAt), nothing changes. A void or paid invoice is 400; one of another company 404. Terms: an omitted paymentTerms keeps the invoice\'s; the due date '
     + 'is recomputed when the date or the terms change (unless dueDate is sent), else kept. Omitted poNumber, customerMessage, hideZeroLines, internalNotes, tagIds and '
     + 'printLater keep their values. A finance-charge invoice (finance-charges-v1) keeps its client: a contactId change is 409 '
