@@ -67,10 +67,12 @@ async function registerTenant(label: string) {
   return user;
 }
 
+// Numbers no starter chart uses: a random 5-digit number sometimes hit one (23505).
+let accountSeq = 0;
 async function addAccount(tenantId: string, name: string, opts: { type?: 'expense' | 'asset'; detail?: string; sensitive?: boolean } = {}) {
   const [row] = await db.insert(accounts).values({
     tenantId, name, accountType: opts.type ?? 'expense', detailType: opts.detail ?? 'other_expense',
-    accountNumber: String(60000 + Math.floor(Math.random() * 30000)), isSensitive: opts.sensitive ?? false,
+    accountNumber: String(9_900_000 + ++accountSeq), isSensitive: opts.sensitive ?? false,
   }).returning();
   return row!.id;
 }
