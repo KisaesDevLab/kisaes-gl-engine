@@ -5617,6 +5617,100 @@
         "x-stale": "n-a"
       }
     },
+    "/api/v1/admin/recovery/practice": {
+      "get": {
+        "operationId": "get_api_v1_admin_recovery_practice",
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "admin"
+        ],
+        "x-lan": "host"
+      },
+      "post": {
+        "operationId": "post_api_v1_admin_recovery_practice",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "passphrase": {
+                    "maxLength": 1024,
+                    "type": "string"
+                  },
+                  "recoveryKey": {
+                    "maxLength": 200,
+                    "type": "string"
+                  },
+                  "source": {
+                    "default": "offsite",
+                    "enum": [
+                      "offsite",
+                      "local"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "admin"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/admin/recovery/readiness": {
+      "get": {
+        "operationId": "get_api_v1_admin_recovery_readiness",
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "admin"
+        ],
+        "x-lan": "host"
+      }
+    },
     "/api/v1/admin/registration-config": {
       "get": {
         "operationId": "get_api_v1_admin_registration_config",

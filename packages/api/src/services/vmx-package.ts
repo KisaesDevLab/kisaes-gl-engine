@@ -21,7 +21,7 @@ import crypto from 'crypto';
 import archiver from 'archiver';
 import * as unzipper from 'unzipper';
 import { isNdjsonDump, decodeSystemDump } from './system-dump-codec.js';
-import { GcmFileWriter, backupTempPath, type ByteSink, type EncryptedSpool } from './backup-stream.js';
+import { GcmFileWriter, backupTempPath, decryptGcmStream, type ByteSink, type EncryptedSpool } from './backup-stream.js';
 import {
   PACKAGE_SALT_LENGTH,
   derivePackageKey,
@@ -89,6 +89,31 @@ async function bufferEntryBounded(
     stream.on('error', reject);
   });
 }
+
+/** An entry's bytes as they are read, up to `maxBytes` (the same guard as bufferEntryBounded). */
+async function* entryStream(file: UnzipperEntry, maxBytes: number): AsyncGenerator<Buffer> {
+  if (typeof file.stream !== 'function') { yield await bufferEntryBounded(file, maxBytes); return; }
+  let total = 0;
+  for await (const chunk of file.stream() as AsyncIterable<Buffer>) {
+    total += chunk.length;
+    if (total > maxBytes) throw new PackageEntryTooLargeError(file.path);
+    yield chunk;
+  }
+}
+
+/** How a reader hands over the data payload. */
+export interface ReadPackageOptions {
+  /**
+   * Receives the payload's plaintext piece by piece; `data` is then undefined.
+   * Without it the payload is parsed into one object, which a large backup
+   * does not fit in memory for. Nothing received may be used until the read
+   * call returns.
+   */
+  dataSink?: ByteSink;
+}
+
+/** A streamed payload is not held in memory, so only a runaway entry is refused. */
+const MAX_STREAMED_DATA_BYTES = 64 * 1024 * 1024 * 1024;
 
 export interface PackageAttachment {
   id: string;
@@ -269,7 +294,7 @@ export function isPackageFormat(buf: Buffer): boolean {
  * eagerly (data has no binaries, so it's small); attachments are decrypted
  * lazily via the returned generator.
  */
-export async function readTenantPackage(source: string | Buffer, passphrase: string): Promise<OpenedPackage> {
+export async function readTenantPackage(source: string | Buffer, passphrase: string, opts: ReadPackageOptions = {}): Promise<OpenedPackage> {
   const directory = typeof source === 'string'
     ? await unzipper.Open.file(source)
     : await unzipper.Open.buffer(source);
@@ -306,16 +331,21 @@ export async function readTenantPackage(source: string | Buffer, passphrase: str
 
   const dataFile = find('data.ndjson.enc') ?? find('data.json.enc');
   if (!dataFile) throw new Error('Package is missing its data payload');
-  let dataBuf: Buffer;
-  try {
-    dataBuf = decryptEntry(key, await bufferEntryBounded(dataFile));
-  } catch (err) {
-    if (err instanceof PackageEntryTooLargeError) throw err;
-    throw new Error('Incorrect passphrase or corrupted package');
+  let data: unknown;
+  if (opts.dataSink) {
+    await decryptGcmStream(entryStream(dataFile, MAX_STREAMED_DATA_BYTES), key, opts.dataSink, 'Incorrect passphrase or corrupted package');
+  } else {
+    let dataBuf: Buffer;
+    try {
+      dataBuf = decryptEntry(key, await bufferEntryBounded(dataFile));
+    } catch (err) {
+      if (err instanceof PackageEntryTooLargeError) throw err;
+      throw new Error('Incorrect passphrase or corrupted package');
+    }
+    // NDJSON dumps parse line-by-line from the buffer (large-DB safe); a plain
+    // .toString() on a >512 MiB buffer throws the same string-length error.
+    data = isNdjsonDump(dataBuf) ? decodeSystemDump(dataBuf) : JSON.parse(dataBuf.toString('utf8'));
   }
-  // NDJSON dumps parse line-by-line from the buffer (large-DB safe); a plain
-  // .toString() on a >512 MiB buffer throws the same string-length error.
-  const data = isNdjsonDump(dataBuf) ? decodeSystemDump(dataBuf) : JSON.parse(dataBuf.toString('utf8'));
 
   const attachmentEntries = directory.files.filter(
     (f) => f.path.startsWith('attachments/') && f.path.endsWith('.enc'),
@@ -670,7 +700,7 @@ export async function openAndVerifyPart(filePath: string, passphrase: string): P
   const part = await openPart(filePath, passphrase);
   if (part === null) {
     // Classic single-file package — prove the passphrase the classic way.
-    await readTenantPackage(filePath, passphrase);
+    await readTenantPackage(filePath, passphrase, { dataSink: async () => undefined });
     const manifest = await peekPackageManifest(filePath);
     return { multipart: null, hasSeries: false, series: null, manifest };
   }
@@ -767,7 +797,7 @@ export async function verifyPartIntegrity(
 }> {
   const part = await openPart(filePath, passphrase);
   if (part === null) {
-    await readTenantPackage(filePath, passphrase);
+    await readTenantPackage(filePath, passphrase, { dataSink: async () => undefined });
     return { multipart: null, hasSeries: false, entriesTotal: 1, entriesChecked: 1, bytesChecked: 0 };
   }
   let bytesChecked = 0;
@@ -798,7 +828,7 @@ export async function verifyPartIntegrity(
  * validate it: passphrase, per-part inventories, series completeness
  * (every part present exactly once), and per-entry hashes on consumption.
  */
-export async function readTenantPackageMulti(paths: string[], passphrase: string): Promise<OpenedMultiPackage> {
+export async function readTenantPackageMulti(paths: string[], passphrase: string, opts: ReadPackageOptions = {}): Promise<OpenedMultiPackage> {
   if (paths.length === 0) throw new Error('No backup files provided');
 
   const first = await openPart(paths[0]!, passphrase);
@@ -806,7 +836,7 @@ export async function readTenantPackageMulti(paths: string[], passphrase: string
     if (paths.length > 1) {
       throw new Error('Multiple files provided but the first is not a multi-part backup');
     }
-    const classic = await readTenantPackage(paths[0]!, passphrase);
+    const classic = await readTenantPackage(paths[0]!, passphrase, opts);
     return {
       manifest: classic.manifest,
       series: null,
@@ -892,24 +922,28 @@ export async function readTenantPackageMulti(paths: string[], passphrase: string
       if (seg && seg.base === 'data') dataChunks.push({ k: seg.k, n: seg.n, part: p, name: e.name });
     }
   }
-  let dataBuf: Buffer;
+  // Each piece is verified before it is handed over.
+  const pieces: Buffer[] = [];
+  const take: ByteSink = opts.dataSink ?? (async (piece) => { pieces.push(piece); });
   if (wholeData) {
-    dataBuf = await readVerified(wholeData.part, wholeData.name);
+    await take(await readVerified(wholeData.part, wholeData.name));
   } else if (dataChunks.length > 0) {
     const n = dataChunks[0]!.n;
     if (dataChunks.length !== n || new Set(dataChunks.map((c) => c.k)).size !== n) {
       throw new Error('Data payload segments are incomplete');
     }
     dataChunks.sort((a, b) => a.k - b.k);
-    const bufs: Buffer[] = [];
-    for (const c of dataChunks) bufs.push(await readVerified(c.part, c.name));
-    dataBuf = Buffer.concat(bufs);
+    for (const c of dataChunks) await take(await readVerified(c.part, c.name));
   } else {
     throw new Error('Backup is missing its data payload');
   }
   // NDJSON dumps (large-DB safe) are parsed line-by-line from the buffer;
   // toString() on a >512 MiB buffer would itself throw the string-length error.
-  const data = isNdjsonDump(dataBuf) ? decodeSystemDump(dataBuf) : JSON.parse(dataBuf.toString('utf8'));
+  let data: unknown;
+  if (!opts.dataSink) {
+    const dataBuf = pieces.length === 1 ? pieces[0]! : Buffer.concat(pieces);
+    data = isNdjsonDump(dataBuf) ? decodeSystemDump(dataBuf) : JSON.parse(dataBuf.toString('utf8'));
+  }
 
   // Attachment iteration plan: whole entries yield directly; segmented ones
   // reassemble (segments are written contiguously, so at most one attachment
@@ -926,21 +960,33 @@ export async function readTenantPackageMulti(paths: string[], passphrase: string
 
   async function* attachments(): AsyncGenerator<PackageAttachment> {
     const pending = new Map<string, { of: number; got: Map<number, Buffer> }>();
+    const damaged = new Set<string>();
     for (const p of orderedParts) {
       for (const e of p.inventory) {
         if (!e.name.startsWith('attachments/')) continue;
         const seg = parseSegName(e.name);
         if (!seg) {
           const id = e.name.slice('attachments/'.length, -'.enc'.length);
-          yield { id, buffer: await readVerified(p, e.name) };
+          // One damaged file must not cost the ones after it.
+          let whole: PackageAttachment;
+          try { whole = { id, buffer: await readVerified(p, e.name) }; } catch (err) { whole = { id, buffer: Buffer.alloc(0), error: err instanceof Error ? err.message : String(err) }; }
+          yield whole;
           continue;
         }
         const id = seg.base.slice('attachments/'.length);
+        if (damaged.has(id)) continue;
         let st = pending.get(id);
         if (!st) { st = { of: seg.n, got: new Map() }; pending.set(id, st); }
         if (st.of !== seg.n) throw new Error(`Attachment ${id}: inconsistent segment counts`);
         if (st.got.has(seg.k)) throw new Error(`Attachment ${id}: duplicate segment ${seg.k}`);
-        st.got.set(seg.k, await readVerified(p, e.name));
+        let piece: Buffer;
+        try { piece = await readVerified(p, e.name); } catch (err) {
+          damaged.add(id);
+          pending.delete(id);
+          yield { id, buffer: Buffer.alloc(0), error: err instanceof Error ? err.message : String(err) };
+          continue;
+        }
+        st.got.set(seg.k, piece);
         if (st.got.size === st.of) {
           const bufs: Buffer[] = [];
           for (let k = 1; k <= st.of; k++) {

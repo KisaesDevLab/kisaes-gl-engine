@@ -1296,6 +1296,8 @@ export async function importAsNewTenant(
   ensureDir(tenantUploadDir);
   for await (const af of attachments) {
     try {
+      // A damaged file is left out (and logged), never written as an empty one.
+      if (af.error) throw new Error(af.error);
       const oldId = af.id;
       const newId = remap(oldId);
       if (!newId) continue;
