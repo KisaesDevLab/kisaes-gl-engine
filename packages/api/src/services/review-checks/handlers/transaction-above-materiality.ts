@@ -7,7 +7,7 @@ import type { FindingDraft } from '@kis-books/shared';
 import { db } from '../../../db/index.js';
 import type { CheckHandler } from './index.js';
 import { periodDateClause } from './period.js';
-import { money, summaryLine } from './present.js';
+import { money, summaryLine, txnTypeLabel } from './present.js';
 
 // `transaction_above_materiality` — single transaction at or
 // above the materiality threshold. Default $10,000; per-tenant
@@ -35,7 +35,7 @@ export const handler: CheckHandler = async (tenantId, companyId, params): Promis
     checkKey: 'transaction_above_materiality',
     transactionId: r.id,
     payload: {
-      summary: summaryLine(r.txn_date, r.payee ?? r.txn_type, money(r.total)),
+      summary: summaryLine(r.txn_date, r.payee ?? txnTypeLabel(r.txn_type), money(r.total)),
       total: r.total,
       txnType: r.txn_type,
       txnDate: r.txn_date,
