@@ -22,6 +22,22 @@
  *
  * The batch's own job runs inside runAsImportJob and passes for its company.
  *
+ * P35.1 review E-M3: the status is a marker, the lock is the fence. A
+ * posting of a company (checkLockDate inside its database transaction) takes
+ * the company's import fence key SHARED for the rest of its transaction, with
+ * pg_try_advisory_xact_lock_shared: it never waits, so it can not deadlock
+ * with the row locks it already holds (the posting lock order,
+ * company-row-lock.ts); while the job holds the key, or waits for it, the
+ * posting is 409 IMPORT_RUNNING. The commit and undo jobs take the key
+ * EXCLUSIVE as the first lock after the company import lock
+ * (holdImportFenceExclusive), waiting at most importFenceLimits.waitMs for
+ * the postings already under way to finish (past it: 55P03, stored as
+ * IMPORT_RETRY); the job holds no row lock while it waits. The key is its own
+ * (`import-fence:<companyId>`), not the company import lock
+ * (`import-batch:<companyId>`), so a posting never makes an import claim,
+ * verify or settle answer busy. A posting with no company (visible in every
+ * company) takes no key: the status read fences it.
+ *
  * A leaf module (database, errors, AsyncLocalStorage only) so the ledger and
  * the HTTP middleware can import it without a cycle through the batch service.
  */
@@ -87,6 +103,32 @@ export async function runningImportBatch(
   return row ? { id: row.id, companyId: row.company_id, status: row.status } : null;
 }
 
+/** E-M3: the company's import fence key (not the company import lock `import-batch:<companyId>`). */
+export function importFenceKey(companyId: string): string {
+  return `import-fence:${companyId}`;
+}
+
+/** E-M3: how long a commit or undo job waits for the postings under way (mutable for tests only). */
+export const importFenceLimits = { waitMs: 30_000 };
+
+/** E-M3: the fence key shared, for the rest of the caller's transaction; false (at once) while a job holds or waits for it. */
+async function tryImportFenceShared(tx: DbOrTx, companyId: string): Promise<boolean> {
+  const r = await tx.execute(sql`SELECT pg_try_advisory_xact_lock_shared(hashtextextended(${importFenceKey(companyId)}, 0)) AS ok`);
+  return (r.rows as Array<{ ok: boolean }>)[0]?.ok === true;
+}
+
+/**
+ * E-M3: the commit or undo job takes the fence key exclusive for the rest of its transaction, as its first lock after
+ * the company import lock (it holds no row lock yet), waiting at most importFenceLimits.waitMs for the postings under
+ * way: past it Postgres answers 55P03 and the job stores IMPORT_RETRY. The transaction's lock_timeout is restored.
+ */
+export async function holdImportFenceExclusive(tx: DbOrTx, companyId: string): Promise<void> {
+  const prior = String((await tx.execute(sql`SELECT current_setting('lock_timeout') AS v`)).rows[0]?.['v'] ?? '0');
+  await tx.execute(sql`SELECT set_config('lock_timeout', ${`${Math.max(1, Math.round(importFenceLimits.waitMs))}ms`}, true)`);
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${importFenceKey(companyId)}, 0))`);
+  await tx.execute(sql`SELECT set_config('lock_timeout', ${prior}, true)`);
+}
+
 /**
  * 409 IMPORT_RUNNING {batchId, status} while an import batch of the company
  * is committing or undoing, unless the caller is that batch's own job (which
@@ -96,6 +138,11 @@ export async function assertNoImportRunning(ex: DbOrTx, tenantId: string, compan
   const job = jobStore.getStore();
   if (job && job.tenantId === tenantId && companyId && job.companyId === companyId) return;
   const own = job && job.tenantId === tenantId ? job.batchId : undefined;
+  // E-M3: inside a posting's transaction, the company's fence key shared until it commits (never waiting).
+  if (ex !== db && companyId && !(await tryImportFenceShared(ex, companyId))) {
+    const holder = await runningImportBatch(ex, tenantId, companyId, own);
+    throw importRunning(holder ? { batchId: holder.id, status: holder.status } : {});
+  }
   let running = await runningImportBatch(ex, tenantId, companyId, own);
   if (!running) return;
   // Only outside a caller's transaction (the HTTP check): settling deletes rows in its own transaction,

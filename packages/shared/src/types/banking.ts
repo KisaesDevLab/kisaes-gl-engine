@@ -143,7 +143,8 @@ export interface BankFeedFilters {
 
 export interface CategorizeInput {
   accountId: string;
-  contactId?: string;
+  // feed-fields-v1: null posts with no payee (a suggested one is not used).
+  contactId?: string | null;
   memo?: string;
   // ADR 0XY §6 — tag stamped onto the categorized transaction's
   // user-side journal line. Typically sourced from a matching bank
@@ -153,6 +154,10 @@ export interface CategorizeInput {
   // U-164 (feed-exact-v1): the owner's split lines; they must add up
   // exactly to the item's |amount|. Omitted = one line on accountId.
   splits?: FeedSplitLine[];
+  // feed-fields-v1: the posted entry's date (YYYY-MM-DD) and check number
+  // (digits; null = none). Omitted = the bank line's own.
+  date?: string;
+  checkNumber?: string | null;
 }
 
 export interface FeedSplitLine {
