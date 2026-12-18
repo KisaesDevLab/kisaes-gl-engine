@@ -288,7 +288,11 @@ export function recurringInvoiceLines(lines: readonly StoredInvoiceLine[], arAcc
         isTaxable: l.isTaxable ?? false,
         ...(salesTax ? { taxCodeId: l.taxCodeId ?? null } : { taxRate: l.taxRate ?? '0' }),
         tagId: l.tagId ?? null,
+        // Group items (item-groups-v1, review B3): members keep their key.
+        ...(l.group ? { group: l.group } : {}),
       };
+      // A group header (read by its role, re-review RS1): its key, quantity and print snapshot; $0.
+      if (l.group?.role === 'header') return [{ ...base, ...invoiceService.groupFieldsOf(l) }];
       if (l.itemId && l.discountPercent) return [{ ...base, discountPercent: l.discountPercent }];
       if (l.itemId && l.unitPriceSource === 'none') return [base]; // a subtotal: shown only
       if (signed.isZero() && !l.itemId) return [];
@@ -345,6 +349,9 @@ export async function postLegacyClone(
         ...(l.itemId && l.quantity ? { quantity: l.quantity } : {}),
         ...(l.itemId && l.unitPrice ? { unitPrice: l.unitPrice } : {}),
         ...(l.itemId && l.unitId ? { unitId: l.unitId } : {}),
+        // projects-v1 (RS3): the line's project and customer come along.
+        projectId: l.projectId ?? null,
+        contactId: l.contactId ?? null,
       }));
 
     if (expenseLines.length === 0) {
@@ -398,6 +405,8 @@ export async function postLegacyClone(
       paymentTerms: template.paymentTerms || undefined,
       memo: template.memo || undefined,
       ...(salesTaxId ? { salesTaxId } : {}),
+      // projects-v1 (RS3): the template's project; an inactive one posts with a warning (Q-P47af).
+      projectId: template.projectId ?? null,
       lines: revenueLines,
     } as Parameters<typeof invoiceService.createInvoice>[1], undefined, template.companyId || undefined);
   } else {
@@ -427,6 +436,13 @@ export async function postLegacyClone(
       ...(l.itemId && l.quantity ? { quantity: l.quantity } : {}),
       ...(l.itemId && l.unitPrice ? { unitPrice: l.unitPrice } : {}),
         ...(l.itemId && l.unitId ? { unitId: l.unitId } : {}),
+      // As the invoice duplicate (re-review RS1): the price source and discount
+      // percent, and the group key, role, quantity and print snapshot (U-339).
+      unitPriceSource: l.unitPriceSource ?? null,
+      discountPercent: l.discountPercent ?? null,
+      ...invoiceService.groupFieldsOf(l),
+      // projects-v1 (RS3): the line's project (a sales document's lines take the header's).
+      projectId: l.projectId ?? null,
     }));
 
     const input = {
@@ -443,6 +459,8 @@ export async function postLegacyClone(
       source: 'recurring',
       sourceId: sched.id,
       salesTaxId: template.salesTaxId ?? null,
+      // projects-v1 (RS3): a sales document's project; recurringScheduleId copies keep it even when inactive.
+      projectId: template.projectId ?? null,
       lines,
     };
     const companyId = template.companyId || undefined;

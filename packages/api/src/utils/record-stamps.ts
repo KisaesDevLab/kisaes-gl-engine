@@ -51,6 +51,10 @@ export const STAMP_HEADERS: Readonly<Record<string, readonly string[]>> = {
   je_templates: [],
   unit_sets: [],
   price_levels: [],
+  // 0305 (custom-fields-v1)
+  custom_fields: [],
+  projects: [],
+  project_types: [],
 };
 
 export const STAMP_CHILDREN: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>> = {
@@ -68,6 +72,8 @@ export const STAMP_CHILDREN: Readonly<Record<string, ReadonlyArray<readonly [str
   je_template_lines: [['je_templates', 'template_id']],
   unit_set_units: [['unit_sets', 'unit_set_id']],
   price_level_items: [['price_levels', 'price_level_id']],
+  // 0307 (U-339): a group item's members move the group item's stamp.
+  item_group_members: [['items', 'group_item_id']],
   // attachments: the link (attachable_type, attachable_id) only; contacts or transactions.
 };
 

@@ -132,6 +132,7 @@ export const IDEMPOTENCY_MCP_STEP_LEDGER_V1_ROUTES = [
   'post /api/v1/bill-captures/{id}/enter',
   'post /api/v1/practice/conditional-rules',
   'post /api/v1/price-levels',
+  'post /api/v1/custom-fields',
   'put /api/v1/accounts/{id}',
   'put /api/v1/contacts/{id}',
   'put /api/v1/daily-sales/entries/{id}',
@@ -139,6 +140,10 @@ export const IDEMPOTENCY_MCP_STEP_LEDGER_V1_ROUTES = [
   'put /api/v1/items/{id}',
   'put /api/v1/practice/conditional-rules/{id}',
   'put /api/v1/price-levels/{id}',
+  'put /api/v1/custom-fields/{id}',
+  // projects-v1 (U-35).
+  'post /api/v1/projects', 'put /api/v1/projects/{id}',
+  'post /api/v1/project-types', 'put /api/v1/project-types/{id}',
   'put /api/v1/tags/transactions/{id}',
   'put /api/v1/tags/{id}',
   'put /api/v1/unit-sets/{id}',
@@ -146,6 +151,12 @@ export const IDEMPOTENCY_MCP_STEP_LEDGER_V1_ROUTES = [
 
 /** U-301 (txn-reinstate-v1). */
 export const IDEMPOTENCY_TXN_REINSTATE_V1_ROUTES = ['post /api/v1/transactions/{id}/reinstate'];
+
+/** Keyed by transaction-dimensions-v1 (U-342): the dimension-only edit. */
+export const IDEMPOTENCY_TXN_DIMENSIONS_V1_ROUTES = ['patch /api/v1/transactions/{id}/dimensions'];
+
+/** Keyed by account-merge-v1 (U-31): the account merge. */
+export const IDEMPOTENCY_ACCOUNT_MERGE_V1_ROUTES = ['post /api/v1/accounts/merge'];
 
 /** Keyed by sales-doc-email-v1, with idempotency-v1's contract (U-144). */
 export const IDEMPOTENCY_SALES_DOC_EMAIL_V1_ROUTES = [
@@ -266,7 +277,7 @@ const ALL_KEYED_ROUTES = [
   ...IDEMPOTENCY_PAY_BILLS_V1_ROUTES, ...IDEMPOTENCY_CHECK_PRINT_V1_ROUTES, ...IDEMPOTENCY_INVOICE_V1_ROUTES,
   ...IDEMPOTENCY_INVOICE_EMAIL_V1_ROUTES, ...IDEMPOTENCY_RECEIVE_PAYMENT_V1_ROUTES, ...IDEMPOTENCY_CREDIT_MEMO_V1_ROUTES, ...IDEMPOTENCY_CUSTOMER_STATEMENTS_V1_ROUTES,
   ...IDEMPOTENCY_FINANCE_CHARGES_V1_ROUTES, ...IDEMPOTENCY_SALES_DOC_EMAIL_V1_ROUTES, ...IDEMPOTENCY_MCP_STEP_LEDGER_V1_ROUTES,
-  ...IDEMPOTENCY_TXN_REINSTATE_V1_ROUTES,
+  ...IDEMPOTENCY_TXN_REINSTATE_V1_ROUTES, ...IDEMPOTENCY_TXN_DIMENSIONS_V1_ROUTES, ...IDEMPOTENCY_ACCOUNT_MERGE_V1_ROUTES,
 ].sort();
 
 let paths: Paths;

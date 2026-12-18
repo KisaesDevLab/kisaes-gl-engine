@@ -7,6 +7,7 @@ import pg from 'pg';
 import { env } from '../config/env.js';
 import * as schema from './schema/index.js';
 import { isDesktop } from '../desktop/profile.js';
+import { resolveConnectTimeoutMs } from './pool-timeout.js';
 
 /**
  * Desktop: a pool connection is closed after this many uses (P33 review M7).
@@ -21,7 +22,12 @@ export const DESKTOP_POOL_MAX_USES = 1000;
 
 const pool = new pg.Pool({
   connectionString: env.DATABASE_URL,
-  max: 20,
+  // DB_POOL_MAX, default 20 (U-345: the desktop app sets a smaller cap).
+  max: env.DB_POOL_MAX,
+  // DB_CONNECT_TIMEOUT_MS (U-345b): with a small pool, a request that waits
+  // for a connection gives up after this long (503 DB_BUSY) instead of
+  // hanging. Unset: 30 s on desktop; 0 (no limit) on a server, as before.
+  connectionTimeoutMillis: resolveConnectTimeoutMs(env.DB_CONNECT_TIMEOUT_MS, isDesktop()),
   // Desktop only (U-291, stale-all-v1): every connection starts with
   // mybooks.desktop = on, which turns on the record-stamp triggers (and,
   // from U-294, the change feed). The server appliance never sets it.
