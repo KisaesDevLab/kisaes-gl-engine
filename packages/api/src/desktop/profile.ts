@@ -46,6 +46,8 @@ export interface DesktopProfile {
   offline: OfflineSetting;
   lan: boolean;
   requireNonSuperuser: boolean;
+  /** CL_REVOKE_SESSIONS_ON_START=1: preflight deletes every session row (session-secret-generation-v1). */
+  revokeSessionsOnStart: boolean;
 }
 
 /** Configuration error: bootstrap prints one fatal JSON line and exits 78. */
@@ -145,6 +147,7 @@ function serverProfile(env: NodeJS.ProcessEnv): DesktopProfile {
     offline: 'off',
     lan: false,
     requireNonSuperuser: false,
+    revokeSessionsOnStart: false,
   };
 }
 
@@ -299,6 +302,7 @@ export function loadDesktopProfile(env: NodeJS.ProcessEnv = process.env): Deskto
     offline: offlineRaw,
     lan,
     requireNonSuperuser: env['CL_REQUIRE_NON_SUPERUSER'] === '1',
+    revokeSessionsOnStart: env['CL_REVOKE_SESSIONS_ON_START'] === '1',
   };
   return current;
 }

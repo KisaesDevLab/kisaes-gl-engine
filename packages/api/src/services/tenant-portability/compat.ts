@@ -40,6 +40,12 @@ export const SALES_TAX_LIABILITY_SCHEMA_VERSION = 254;
 
 /** Schema version after 0261 (sale positions on stock rows, U-157): an older archive's import re-walk is an upgrade step (U-283). */
 export const INVENTORY_POSITION_SCHEMA_VERSION = 262;
+/**
+ * Schema version after 0301: an older archive's percentage splits (conditional
+ * rules, staged feed items) within the old 0.01 tolerance get the migration's
+ * normalization (percent_splits_normalize_tenant) on import, so they post.
+ */
+export const PERCENT_SPLITS_NORMALIZE_SCHEMA_VERSION = 302;
 
 /** Archive tables that no longer exist live: skipped with a warning when the archive predates `droppedIn`. */
 export const DROPPED_TABLES: Record<string, { droppedIn: number }> = {};
@@ -80,17 +86,19 @@ export const RELAXED_COLUMNS: Record<string, { relaxedIn: number }> = {
  * 0238 (U-101): a bill payment application may carry no cash when its
  * early-payment discount is positive (amount >= 0 AND amount + discount > 0).
  * 0258 (U-39b): items.item_type takes 'inventory_part'.
+ * 0307 (U-339): items.item_type takes 'group'.
+ * A constraint widened more than once lists every widening, oldest first.
  */
-export const WIDENED_CHECKS: Record<string, { widenedIn: number }> = {
-  'document_drafts.document_drafts_kind_ck': { widenedIn: 236 },
-  'bill_payment_applications.chk_bpa_amount_positive': { widenedIn: 239 },
-  'items.items_item_type_ck': { widenedIn: 259 },
+export const WIDENED_CHECKS: Record<string, ReadonlyArray<{ widenedIn: number }>> = {
+  'document_drafts.document_drafts_kind_ck': [{ widenedIn: 236 }],
+  'bill_payment_applications.chk_bpa_amount_positive': [{ widenedIn: 239 }],
+  'items.items_item_type_ck': [{ widenedIn: 259 }, { widenedIn: 308 }],
   // U-118 / U-119 (0276): report_definitions.kind adds 'builder'.
-  'report_definitions.report_definitions_kind_check': { widenedIn: 277 },
+  'report_definitions.report_definitions_kind_check': [{ widenedIn: 277 }],
   // U-297 (0292): users.user_type adds 'agent' (an AI connection).
-  'users.users_user_type_check': { widenedIn: 293 },
+  'users.users_user_type_check': [{ widenedIn: 293 }],
   // U-274 (0297): import_batches.kind adds 'qbd_sdk'.
-  'import_batches.import_batches_kind_chk': { widenedIn: 298 },
+  'import_batches.import_batches_kind_chk': [{ widenedIn: 298 }],
 };
 
 /**

@@ -44,7 +44,7 @@ import { archiveDir } from '../services/tenant-portability/export.service.js';
 import { runImport, runTestRestore } from '../services/tenant-portability/import.service.js';
 import { ArchiveError } from '../services/tenant-portability/errors.js';
 import { registerPassphrase, releasePassphrase } from '../services/tenant-portability/archive-crypto.js';
-import { assertPassphraseAttemptAllowed, clearPassphraseFailures, recordPassphraseFailure } from '../services/tenant-portability/passphrase-limiter.js';
+import { assertPassphraseAttemptAllowed, recordPassphraseFailure } from '../services/tenant-portability/passphrase-limiter.js';
 import { getTenantCreationEligibility } from '../services/auth.service.js';
 import { assertTenantOwner } from './tenants.routes.js';
 
@@ -246,7 +246,6 @@ tenantArchivesRouter.post('/import', requireSessionAuth,  requireMaintenanceInLa
   const job = startJob('import', null, userId, async (progress) => {
     try {
       const result = await runImport({ filePath, passphrase: body.passphrase, name: body.name, callerUserId: userId, resetIntakeSettings: body.resetIntakeSettings, resetDocumentDrafts: body.resetDocumentDrafts, transferOnly: body.transferOnly }, progress);
-      clearPassphraseFailures(userId);
       // Desktop (U-294): every change-feed client reloads after an import.
       if (isDesktop()) await rotateFeedEpoch();
       return result;
@@ -327,7 +326,6 @@ tenantArchivesRouter.post('/test-restore', requireSessionAuth, requireTestRestor
           await assertTenantOwner({ userId, isSuperAdmin: false } as Request, sourceTenantId);
         },
       }, progress);
-      clearPassphraseFailures(userId);
       return result;
     } catch (err) {
       if (err instanceof ArchiveError && err.code === 'ARCHIVE_PASSPHRASE_INVALID') recordPassphraseFailure(userId);

@@ -347,7 +347,8 @@ function describeEdit(
     if ('tagId' in after) parts.push(after['tagId'] ? 'tag changed' : 'tag removed');
     return parts.join('; ') || null;
   }
-  if (after['reconciledPartialEdit']) return 'Category or tag changed (reconciled transaction)';
+  // Rows written before U-347 carry no after-image beyond the flag.
+  if (after['reconciledPartialEdit'] && !Array.isArray(after['lines'])) return 'Category or tag changed (reconciled transaction)';
 
   const changed = (k: string) => before !== null && k in after && String(before[k] ?? '') !== String(after[k] ?? '');
   if (before === null) {
@@ -364,7 +365,8 @@ function describeEdit(
       .filter((n): n is string => !!n))];
     parts.push(accts.length > 0 ? `saved with ${accts.slice(0, 4).join(', ')}${accts.length > 4 ? ', …' : ''}` : 'lines saved');
   }
-  return parts.join('; ') || null;
+  const text = parts.join('; ') || null;
+  return after['reconciledPartialEdit'] ? `${text ?? 'Changed'} (reconciled transaction)` : text;
 }
 
 function fieldLabel(k: string): string {

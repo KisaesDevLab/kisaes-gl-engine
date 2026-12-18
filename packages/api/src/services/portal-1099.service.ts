@@ -181,8 +181,27 @@ export async function ytdTotalsByBoxExact(
       WINDOW w AS (PARTITION BY app.bill_id ORDER BY pay.txn_date, app.created_at, app.id
                    ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
     ),
+    je_ctl AS (
+      -- U-334 (cash-basis-je-once): a journal entry that bill payments are
+      -- applied to is scaled against its own A/P amount, not its total, as the
+      -- cash-basis ledger scales it. One with an A/R amount is spread over its
+      -- A/R applications there (rule 3e), so its A/P payments report nothing.
+      SELECT jl.transaction_id AS id,
+        SUM(CASE WHEN a.system_tag = 'accounts_payable' OR a.detail_type = 'accounts_payable'
+                 THEN jl.credit::numeric - jl.debit::numeric ELSE 0::numeric END) AS ap,
+        SUM(CASE WHEN a.system_tag = 'accounts_receivable' OR a.detail_type = 'accounts_receivable'
+                 THEN jl.debit::numeric - jl.credit::numeric ELSE 0::numeric END) AS ar
+      FROM journal_lines jl
+      JOIN transactions je ON je.id = jl.transaction_id AND je.tenant_id = ${tenantId} AND je.txn_type = 'journal_entry'
+      JOIN accounts a ON a.id = jl.account_id AND a.tenant_id = ${tenantId}
+      WHERE jl.tenant_id = ${tenantId} AND jl.is_void_reversal = false
+        AND jl.transaction_id IN (SELECT bill_id FROM ap_run)
+      GROUP BY jl.transaction_id
+    ),
     bill_bucket AS (
-      -- A paid bill's non-A/P lines by 1099 box (unmapped lines by account).
+      -- A paid bill's non-A/P lines by 1099 box (unmapped lines by account);
+      -- a journal entry's income and expense lines only (its balance-sheet
+      -- lines stay on its date on cash basis, rule 3e).
       SELECT bl.transaction_id AS bill_id,
         COALESCE(m.form_box, 'acct:' || bl.account_id::text) AS bucket, m.form_box,
         bool_and(COALESCE(a.system_tag = 'sales_tax_payable', false)) AS is_tax,
@@ -193,6 +212,8 @@ export async function ytdTotalsByBoxExact(
       WHERE bl.tenant_id = ${tenantId} AND bl.is_void_reversal = false
         AND a.system_tag IS DISTINCT FROM 'accounts_payable' AND a.detail_type IS DISTINCT FROM 'accounts_payable'
         AND bl.transaction_id IN (SELECT bill_id FROM ap_run)
+        AND (NOT EXISTS (SELECT 1 FROM je_ctl j WHERE j.id = bl.transaction_id)
+             OR a.account_type IN ('revenue', 'other_revenue', 'expense', 'other_expense', 'cogs'))
       GROUP BY bl.transaction_id, COALESCE(m.form_box, 'acct:' || bl.account_id::text), m.form_box
     ),
     bp_src AS (
@@ -203,14 +224,17 @@ export async function ytdTotalsByBoxExact(
                AND s.p_prev % 0.01 = 0 AND s.doc_total % 0.01 = 0 THEN 2 ELSE 4 END AS sc
       FROM (
         SELECT r.app_id, pay.contact_id, bb.bucket, bb.form_box, bb.is_tax, bb.net, r.p_k, r.p_prev,
-          bill.total::numeric AS doc_total
+          CASE WHEN bill.txn_type = 'journal_entry' THEN j.ap ELSE bill.total::numeric END AS doc_total
         FROM ap_run r
         JOIN transactions pay ON pay.id = r.payment_id AND pay.tenant_id = ${tenantId}
           AND pay.txn_date >= ${yearStart} AND pay.txn_date <= ${yearEnd} AND ${companyPay}
         JOIN transactions bill ON bill.id = r.bill_id AND bill.tenant_id = ${tenantId}
-          AND bill.status = 'posted' AND NULLIF(bill.total::numeric, 0) IS NOT NULL
+          AND bill.status = 'posted'
+        LEFT JOIN je_ctl j ON j.id = bill.id AND bill.txn_type = 'journal_entry'
         JOIN bill_bucket bb ON bb.bill_id = bill.id
         WHERE pay.contact_id IS NOT NULL
+          AND NULLIF(CASE WHEN bill.txn_type = 'journal_entry' THEN j.ap ELSE bill.total::numeric END, 0) IS NOT NULL
+          AND (bill.txn_type <> 'journal_entry' OR j.ar = 0)
       ) s
     ),
     bp_x AS (

@@ -47,6 +47,11 @@ describe('buildB2S3Config', () => {
     expect(cfg.region).toBe('custom-region');
   });
 
+  it('does not let the us-east-1 a form filled in outweigh the host name', () => {
+    const cfg = buildB2S3Config({ bucket: 'b', endpoint: 's3.us-west-004.backblazeb2.com', keyId: 'k', applicationKey: 'a', region: 'us-east-1' });
+    expect(cfg.region).toBe('us-west-004');
+  });
+
   it('falls back to a placeholder region for unparseable endpoints', () => {
     const cfg = buildB2S3Config({
       bucket: 'b',

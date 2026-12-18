@@ -770,6 +770,8 @@ describe('every ledger rule records a step', () => {
     'POST /api/v1/attachments/{id}/link': 'needs an unlinked attachment',
     'POST /api/v1/attachments/{id}/unlink': 'needs a linked attachment',
     'POST /api/v1/customer-statement-runs': 'needs customers with open balances',
+    'PATCH /api/v1/transactions/{id}/dimensions': 'dimension edit (U-342): needs a posted document and its line ids (agent fixture not written yet; '
+      + 'its closed-period 423 is in dimension-edit.routes.test.ts)',
   };
   it('every ledger rule is run as an agent above or listed with its reason (A11 review E3)', async () => {
     const { MCP_AGENT_RULES } = await import('../desktop/route-classes.js');

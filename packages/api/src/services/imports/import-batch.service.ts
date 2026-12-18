@@ -35,17 +35,20 @@ import { db, type DbOrTx, type Tx } from '../../db/index.js';
 import { importBatches, importSessions, importRows, transactions, companies, accounts } from '../../db/schema/index.js';
 import { importStagedRowSchemas, type ImportCommitResult } from '@kis-books/shared';
 import { AppError } from '../../utils/errors.js';
+import { isRetryable } from '../../utils/deadlock.js';
 import { claimAndRecord } from '../idempotency.service.js';
 import { runWithoutIdempotency } from '../idempotency-context.js';
 import { runWithLockContext, clearLockContextSecrets } from '../lock-context.js';
 import { checkLockDate, type LockDateContext, type LockOverride } from '../ledger.service.js';
 import { auditLog, auditLogMany } from '../../middleware/audit.js';
+import { errorSummaryForLog } from '../../utils/log-safe.js';
 import {
   loadCreatedSets, findUndoBlockers, deleteBatchRows, beforeImages, takeCommitStamps, type CommitStamps, type UndoBlocker, type DeadLinks,
 } from './import-undo.service.js';
-import { runAsImportJob, setStaleImportSettler } from './import-fence.js';
+import { runAsImportJob, setStaleImportSettler, holdImportFenceExclusive } from './import-fence.js';
+import { IMPORT_STAGE_PART_MAX_BYTES } from '../../middleware/import-stage-body.js';
 import { assertScopeNotCommitted } from './import-external-ids.service.js';
-import { commitHistoricalPackage, packageFacts, assertTxnCap, checkPackageRows } from './import-historical.service.js';
+import { commitHistoricalPackage, packageFacts, assertTxnCap, checkPackageRows, latestToday } from './import-historical.service.js';
 import {
   sortSessionsForCommit, commitSessionInBatch, assertNotAlreadyCommitted, assertNoCommittedOverlap,
   toSessionDto, newBatchShared, batchSharedResult, loadParsedRows, assertValuationNotNeeded, type BatchPriorValues,
@@ -79,6 +82,48 @@ export interface BatchOptions {
   packageSha256?: string;
   /** U-275: kind qbd_sdk only, required: the source scope of its external ids (the QuickBooks company file). */
   sourceScope?: string;
+  /** imports-cutoff-v1: kind qbd_sdk only: history from this fiscal year start; the tie-out starts at cutoff - 1. */
+  cutoffDate?: string;
+  /** U-315: kind qbd_sdk only: the digest version of its digest controls (absent = 1). U-331: 3 also posts the purchase-line name rule. */
+  digestVersion?: 1 | 2 | 3;
+  /** U-332: kind qbd_sdk only, no cutoffDate: the package's inventory_movement controls become the stock history. */
+  inventoryHistory?: boolean;
+  /** U-333: kind qbd_sdk only: the tie-out's cash_pl check gates verify (not with cutoffDate). */
+  cashBasisCheck?: boolean;
+  /** U-351: cash rows of a transactions file that match an entry already in the books are not posted (result skippedRows). */
+  skipDuplicates?: boolean;
+}
+
+/** YYYY-MM-DD plus n days. */
+function addDays(d: string, n: number): string {
+  const t = new Date(`${d}T00:00:00Z`);
+  t.setUTCDate(t.getUTCDate() + n);
+  return t.toISOString().slice(0, 10);
+}
+
+/**
+ * imports-cutoff-v1: a qbd_sdk batch's cutoffDate is a fiscal year start (day 1 of the fiscal year start month: the
+ * batch's fiscalYearStartMonth, else the company's); 422 IMPORT_CUTOFF_NOT_FY_START {cutoffDate, fiscalYearStartMonth}.
+ * With the package's last date, it is not after it less a day (the opening entries are dated cutoff - 1): 422
+ * IMPORT_CUTOFF_AFTER_LAST {cutoffDate, lastDate}.
+ */
+async function assertCutoff(ex: DbOrTx, tenantId: string, companyId: string, options: BatchOptions, lastDate?: string | null): Promise<void> {
+  const cutoff = options.cutoffDate;
+  if (!cutoff) return;
+  let month = options.fiscalYearStartMonth;
+  if (month === undefined) {
+    const [co] = await ex.select({ m: companies.fiscalYearStartMonth }).from(companies)
+      .where(and(eq(companies.tenantId, tenantId), eq(companies.id, companyId)));
+    month = co?.m ?? 1;
+  }
+  if (Number(cutoff.slice(5, 7)) !== month || cutoff.slice(8, 10) !== '01') {
+    throw AppError.unprocessableEntity('The history cutoff must be the first day of a fiscal year.', 'IMPORT_CUTOFF_NOT_FY_START',
+      { field: 'options.cutoffDate', cutoffDate: cutoff, fiscalYearStartMonth: month });
+  }
+  if (lastDate && lastDate < addDays(cutoff, -1)) {
+    throw AppError.unprocessableEntity('The package ends before its history cutoff.', 'IMPORT_CUTOFF_AFTER_LAST',
+      { field: 'options.cutoffDate', cutoffDate: cutoff, lastDate });
+  }
 }
 
 /**
@@ -91,6 +136,9 @@ async function assertBatchScopeFree(ex: DbOrTx, b: { tenantId: string; companyId
   if (!scope) return;
   await assertScopeNotCommitted(ex, b.tenantId, b.companyId, b.sourceSystem, scope, b.id);
 }
+
+/** P35.1 review E-M2: the stored code of a commit or undo rolled back by a deadlock or lock timeout (retryable). */
+export const IMPORT_RETRY = 'IMPORT_RETRY';
 
 export interface BatchError {
   code: string;
@@ -350,13 +398,17 @@ async function assertInventoryReady(tenantId: string, companyId: string, session
  * INVENTORY_PERIOD_CLOSED when the opening stock date (the package's last
  * date) is on or before the closing date (no password lifts it).
  */
-async function assertPackageReady(tenantId: string, companyId: string, sessions: SessionRow[]): Promise<void> {
+async function assertPackageReady(
+  tenantId: string, companyId: string, sessions: SessionRow[], manifest?: PackageManifest, accountMap?: Record<string, string>,
+): Promise<void> {
   const pkg = sessions.find((s) => s.kind === QBD_SDK_PACKAGE_KIND);
   if (!pkg || pkg.rowCount === 0) throw AppError.badRequest('Nothing was staged for this import.', 'IMPORT_BATCH_EMPTY');
+  await assertPackageComplete(db, pkg.id, manifest);
   const facts = await packageFacts(db, pkg.id);
   assertTxnCap(facts.txns);
-  // Review S6: the list and control refusals, named by row, before the 202 (the job runs them again).
-  await checkPackageRows(db, pkg.id, pkg.dateTo);
+  // Review S6: the list and control refusals, named by row, before the 202 (the job runs them again). E-S6: a last
+  // date after today, E-M1: "create" for a system-role account.
+  await checkPackageRows(db, pkg.id, pkg.dateTo, accountMap);
   if (!facts.inventoryParts && !facts.valuation) return;
   const [co] = await db.select({ on: companies.inventoryEnabled, lockDate: companies.lockDate }).from(companies)
     .where(and(eq(companies.tenantId, tenantId), eq(companies.id, companyId)));
@@ -370,6 +422,33 @@ async function assertPackageReady(tenantId: string, companyId: string, sessions:
       'INVENTORY_PERIOD_CLOSED', { closingDate: lockDate, sessionId: pkg.id },
     );
   }
+}
+
+/** P35.1 review E-S1: a qbd_sdk commit's package manifest (importPackageManifestSchema). */
+export interface PackageManifest { chunks: number; chunksSha256: string }
+
+/**
+ * P35.1 review E-S1: the staged chunks are the whole package. Always: their seqs are exactly 0..N-1 (no gap,
+ * none missing at the start). With a manifest: N is manifest.chunks and the SHA-256 of the chunks' sha256 values
+ * concatenated in seq order is manifest.chunksSha256 (a missing last chunk is seen only this way). 422
+ * IMPORT_PACKAGE_INCOMPLETE {reason gap|count|hash, chunks, expectedChunks?, missingSeqs? (up to 20)}.
+ */
+export async function assertPackageComplete(ex: DbOrTx, sessionId: string, manifest?: PackageManifest): Promise<void> {
+  const r = await ex.execute(sql`SELECT count(*)::int AS n, min(row_no)::int AS lo, max(row_no)::int AS hi
+    FROM import_rows WHERE session_id = ${sessionId}::uuid`);
+  const { n, lo, hi } = (r.rows as Array<{ n: number; lo: number | null; hi: number | null }>)[0]!;
+  const incomplete = (reason: 'gap' | 'count' | 'hash', extra: Record<string, unknown>) => AppError.unprocessableEntity(
+    'The staged package is not complete. Stage it again.', 'IMPORT_PACKAGE_INCOMPLETE', { reason, chunks: n, ...extra });
+  if (n > 0 && (lo !== 0 || hi !== n - 1)) {
+    const m = await ex.execute(sql`SELECT s::int AS seq FROM generate_series(0, ${hi}::int) s
+      WHERE NOT EXISTS (SELECT 1 FROM import_rows r WHERE r.session_id = ${sessionId}::uuid AND r.row_no = s) ORDER BY s LIMIT 20`);
+    throw incomplete('gap', { missingSeqs: (m.rows as Array<{ seq: number }>).map((x) => x.seq) });
+  }
+  if (!manifest) return;
+  if (manifest.chunks !== n) throw incomplete('count', { expectedChunks: manifest.chunks });
+  const h = await ex.execute(sql`SELECT encode(sha256(convert_to(COALESCE(string_agg(data->>'sha256', '' ORDER BY row_no), ''), 'UTF8')), 'hex') AS sha
+    FROM import_rows WHERE session_id = ${sessionId}::uuid`);
+  if ((h.rows as Array<{ sha: string }>)[0]?.sha !== manifest.chunksSha256) throw incomplete('hash', { expectedChunks: manifest.chunks });
 }
 
 // ── Dates (U-266, qbd-dates-v1) ───────────────────────────────────
@@ -542,7 +621,8 @@ export async function createBatch(tenantId: string, companyId: string, userId: s
     if (input.sourceSystem !== 'quickbooks_desktop') {
       throw AppError.badRequest('A QuickBooks Desktop SDK import comes from QuickBooks Desktop.', 'IMPORT_SOURCE_MISMATCH');
     }
-  } else if (ids.length === 0 || options.packageSha256 !== undefined || options.sourceScope !== undefined) {
+  } else if (ids.length === 0 || options.packageSha256 !== undefined || options.sourceScope !== undefined || options.cutoffDate !== undefined
+    || options.digestVersion !== undefined || options.inventoryHistory !== undefined || options.cashBasisCheck !== undefined) {
     throw AppError.badRequest('An import groups one or more uploaded files.', 'IMPORT_BATCH_KIND_MISMATCH');
   }
   return await db.transaction(async (tx) => {
@@ -573,6 +653,7 @@ export async function createBatch(tenantId: string, companyId: string, userId: s
     }
     await assertAccountMap(tx, tenantId, companyId, options.accountMap);
     await assertBatchDates(tx, sessions, options);
+    await assertCutoff(tx, tenantId, companyId, options);
     const [b] = await tx.insert(importBatches).values({
       tenantId, companyId, sourceSystem: input.sourceSystem, kind: input.kind, status: 'draft',
       options: options as never,
@@ -605,8 +686,66 @@ export interface StageChunkResult {
   package: { chunks: number; rowCount: number; dateFrom: string | null; dateTo: string | null };
 }
 
-/** The most bytes one staged chunk may hold (its canonical JSON). */
-export const STAGE_CHUNK_MAX_BYTES = 2 * 1024 * 1024;
+/** The most bytes one staged chunk's part may hold (its JSON as sent; the stage route's parser enforces it too). */
+export const STAGE_CHUNK_MAX_BYTES = IMPORT_STAGE_PART_MAX_BYTES;
+
+/**
+ * P35.1 review E-S2: the most one package may stage in total (running sums kept on the package session, so a
+ * batch can not grow without bound chunk by chunk): 413 IMPORT_PACKAGE_TOO_LARGE. Sized well above the
+ * largest package the desktop builds (100,000 transactions, 500,000 list rows, a digest control per transaction).
+ */
+export const STAGE_PACKAGE_MAX_ROWS = 4_000_000;
+export const STAGE_PACKAGE_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+/** The caps in force (mutable for tests only). */
+export const stageLimits = { maxRows: STAGE_PACKAGE_MAX_ROWS, maxBytes: STAGE_PACKAGE_MAX_BYTES };
+
+/** P35.1 review E-S4: the earliest staged date (a later bound is today + 1 year, see stagedDateBounds). */
+export const STAGE_MIN_DATE = '1900-01-01';
+
+/** The staged date bounds: 1900-01-01 .. today (UTC) + 1 year. */
+export function stagedDateBounds(now = new Date()): { min: string; max: string } {
+  const max = new Date(Date.UTC(now.getUTCFullYear() + 1, now.getUTCMonth(), now.getUTCDate()));
+  // 29 February + 1 year rolls to 1 March: still a calendar date.
+  return { min: STAGE_MIN_DATE, max: max.toISOString().slice(0, 10) };
+}
+
+/**
+ * The staged dates that set the package's range and the tie-out's control dates: a transaction's or a link's date,
+ * a control's asOf (top level of a row). A due date (txns header) is a document's term, not a posting date: unbounded.
+ */
+const STAGED_DATE_FIELDS = ['date', 'asOf'] as const;
+
+/**
+ * P35.1 review E-S4: every staged date in 1900-01-01 .. today + 1 year (a year 1000-9999 date made thousands of
+ * tie-out control dates, a year 9999 or < 1000 one a 500): 422 IMPORT_STAGE_DATE_OUT_OF_RANGE {seq, partType,
+ * index, field, date, min, max} for the first one outside, and nothing of the chunk is kept.
+ */
+function assertStagedDates(input: StageChunkInput, now = new Date()): void {
+  const { min, max } = stagedDateBounds(now);
+  input.part.rows.forEach((row, index) => {
+    for (const field of STAGED_DATE_FIELDS) {
+      const d = row[field];
+      if (typeof d !== 'string') continue;
+      if (d < min || d > max) {
+        throw AppError.unprocessableEntity(`A date in chunk ${input.seq} is outside ${min} to ${max}.`, 'IMPORT_STAGE_DATE_OUT_OF_RANGE',
+          { seq: input.seq, partType: input.part.type, index, field, date: d, min, max });
+      }
+    }
+  });
+}
+
+/** What the stage route measured of the request's `part` (middleware/import-stage-body.ts) and who sends it. */
+export interface StageRequestFacts {
+  /** SHA-256 of the exact `part` bytes received. */
+  partSha256: string;
+  /** Their length. */
+  partBytes: number;
+  /** An import admin (owner, super admin) may stage into any draft of the company; others only into their own. */
+  mayStageAny: boolean;
+}
+
+/** Running totals of a package session (import_sessions.options). */
+interface PackageTotals { stagedBytes?: number }
 
 /** What import_rows.data holds for a staged chunk (row_no = seq). */
 interface StagedChunk {
@@ -655,26 +794,44 @@ function assertStagedRows(input: StageChunkInput): void {
  * packages (409 IMPORT_PERIOD_OVERLAP) as each chunk arrives.
  */
 export async function stageChunk(
-  tenantId: string, companyId: string, userId: string, batchId: string, input: StageChunkInput,
+  tenantId: string, companyId: string, userId: string, batchId: string, input: StageChunkInput, facts: StageRequestFacts,
 ): Promise<StageChunkResult> {
   const digest = crypto.createHash('sha256').update(canonicalJson(input.part), 'utf8').digest('hex');
-  const bytes = Buffer.byteLength(JSON.stringify(input.part), 'utf8');
+  const bytes = facts.partBytes;
   if (bytes > STAGE_CHUNK_MAX_BYTES) {
     throw new AppError(413, `A staged chunk may hold at most ${STAGE_CHUNK_MAX_BYTES} bytes; send smaller chunks.`,
       'IMPORT_STAGE_TOO_LARGE', { seq: input.seq, bytes, maxBytes: STAGE_CHUNK_MAX_BYTES });
   }
+  // P35.1 review E-S1: the chunk's sha256 is the SHA-256 of the exact part bytes received.
+  if (input.sha256 !== facts.partSha256) {
+    throw AppError.unprocessableEntity(`Chunk ${input.seq} does not match its sha256; send it again.`, 'IMPORT_STAGE_HASH_MISMATCH',
+      { seq: input.seq });
+  }
   assertStagedRows(input);
+  assertStagedDates(input);
   let dateFrom: string | null = null;
   let dateTo: string | null = null;
   if (input.part.type === 'txns') {
-    for (const r of input.part.rows) {
+    const today = latestToday();
+    for (const [index, r] of input.part.rows.entries()) {
       const d = r['date'] as string;
       if (dateFrom === null || d < dateFrom) dateFrom = d;
+      // P35.1 review E-S6: the package's last date (dateTo: the opening stock date, the inventory freeze date and the
+      // tie-out's last control date) is its latest transaction that is not a void, and is never after today.
+      if (r['voided'] === true) continue;
+      if (d > today) {
+        throw AppError.unprocessableEntity(`A transaction in chunk ${input.seq} is dated after today (${today}); the package's last date can not be in the future.`,
+          'IMPORT_DATE_IN_FUTURE', { seq: input.seq, partType: 'txns', index, field: 'date', date: d, today, sourceId: String(r['sourceId'] ?? '') });
+      }
       if (dateTo === null || d > dateTo) dateTo = d;
     }
   }
   return await db.transaction(async (tx) => {
     const b = await loadBatch(tx, tenantId, companyId, batchId, true);
+    // P35.1 review E-S1: only the person who started the import, or an import admin, adds to it.
+    if (!facts.mayStageAny && b.createdBy !== userId) {
+      throw AppError.forbidden('Only the person who started this import, or a company administrator, can add to it.', 'IMPORT_ADMIN_REQUIRED');
+    }
     if (b.kind !== 'qbd_sdk') {
       throw AppError.conflict('Only a QuickBooks Desktop SDK import takes staged chunks.', 'IMPORT_BATCH_KIND_MISMATCH',
         { batchId, kind: b.kind });
@@ -716,8 +873,17 @@ export async function stageChunk(
     if (!duplicate) {
       const from = dateFrom && (!session.dateFrom || dateFrom < session.dateFrom) ? dateFrom : session.dateFrom;
       const to = dateTo && (!session.dateTo || dateTo > session.dateTo) ? dateTo : session.dateTo;
+      // P35.1 review E-S2: the package's running rows and bytes, under the batch row lock.
+      const totals = (session.options as PackageTotals | null) ?? {};
+      const rowCount = session.rowCount + input.part.rows.length;
+      const stagedBytes = (totals.stagedBytes ?? 0) + bytes;
+      if (rowCount > stageLimits.maxRows || stagedBytes > stageLimits.maxBytes) {
+        throw new AppError(413, 'This package is larger than one import takes.', 'IMPORT_PACKAGE_TOO_LARGE', {
+          seq: input.seq, rowCount, bytes: stagedBytes, maxRows: stageLimits.maxRows, maxBytes: stageLimits.maxBytes,
+        });
+      }
       [current] = await tx.update(importSessions).set({
-        rowCount: session.rowCount + input.part.rows.length, dateFrom: from, dateTo: to, updatedAt: new Date(),
+        rowCount, dateFrom: from, dateTo: to, options: { ...totals, stagedBytes } as never, updatedAt: new Date(),
       }).where(eq(importSessions.id, session.id)).returning() as [SessionRow];
       // The package's dates against committed journals and packages, as each chunk widens them.
       await assertNoCommittedOverlap(tx, tenantId, companyId, current.sourceSystem, current.dateFrom, current.dateTo, [current.id]);
@@ -754,21 +920,74 @@ export async function deleteBatch(tenantId: string, companyId: string, userId: s
       throw AppError.conflict(`This import is ${b.status}; only a draft or failed import can be deleted.`, 'IMPORT_BATCH_NOT_DRAFT',
         { batchId: id, status: b.status });
     }
-    const sessions = await tx.select({ id: importSessions.id, rowCount: importSessions.rowCount }).from(importSessions)
-      .where(and(eq(importSessions.batchId, id), eq(importSessions.tenantId, tenantId))).for('update');
-    const ids = sessions.map((s) => s.id);
-    let chunks = 0;
-    if (ids.length > 0) {
-      chunks = (await tx.delete(importRows).where(inArray(importRows.sessionId, ids)).returning({ n: importRows.rowNo })).length;
-      await tx.delete(importSessions).where(inArray(importSessions.id, ids));
-    }
-    await tx.delete(importBatches).where(and(eq(importBatches.id, id), eq(importBatches.tenantId, tenantId)));
+    const { chunks, rows } = await removeStagedBatch(tx, tenantId, id);
     await auditLog(tenantId, 'delete', 'import_batch', id, { kind: b.kind, status: b.status }, {
-      deleted: true, chunks, rows: sessions.reduce((s, x) => s + x.rowCount, 0), companyId,
+      deleted: true, chunks, rows, companyId,
     }, userId, tx);
     progressByBatch.delete(id);
     return { batchId: id, deleted: true as const };
   });
+}
+
+/** A draft or failed qbd_sdk batch with its package session and staged chunks, under the caller's batch row lock. */
+async function removeStagedBatch(tx: Tx, tenantId: string, id: string): Promise<{ chunks: number; rows: number }> {
+  const sessions = await tx.select({ id: importSessions.id, rowCount: importSessions.rowCount }).from(importSessions)
+    .where(and(eq(importSessions.batchId, id), eq(importSessions.tenantId, tenantId))).for('update');
+  const ids = sessions.map((s) => s.id);
+  let chunks = 0;
+  if (ids.length > 0) {
+    chunks = (await tx.delete(importRows).where(inArray(importRows.sessionId, ids)).returning({ n: importRows.rowNo })).length;
+    await tx.delete(importSessions).where(inArray(importSessions.id, ids));
+  }
+  await tx.delete(importBatches).where(and(eq(importBatches.id, id), eq(importBatches.tenantId, tenantId)));
+  return { chunks, rows: sessions.reduce((s, x) => s + x.rowCount, 0) };
+}
+
+/** U-318: a staged package left uncommitted this long (no chunk, commit or change since) is deleted. */
+export const STALE_DRAFT_DAYS = 30;
+
+/**
+ * U-318 (imports-staged-pii-v1): the recovery sweep's purge of staged packages nobody finished. Every qbd_sdk batch
+ * still draft or failed whose last change is older than `days` goes with its package session and staged chunks (as
+ * DELETE /imports/batches/:id: nothing was posted by it). A batch locked right now is left for the next sweep.
+ * Audited per batch (kind, status, counts; never row content). Returns how many went.
+ */
+export async function purgeStaleDrafts(days = STALE_DRAFT_DAYS): Promise<number> {
+  const stale = await db.select({ id: importBatches.id, tenantId: importBatches.tenantId, companyId: importBatches.companyId })
+    .from(importBatches).where(and(
+      eq(importBatches.kind, 'qbd_sdk'), inArray(importBatches.status, ['draft', 'failed']),
+      sql`${importBatches.updatedAt} < now() - make_interval(days => ${days})`,
+    ));
+  let purged = 0;
+  let failed = 0;
+  for (const s of stale) {
+    // One batch's failure (a lock, a lost connection) never stops the sweep: it is retried at the next start.
+    let done = false;
+    try {
+      done = await db.transaction(async (tx) => {
+      const [b] = await tx.select({ status: importBatches.status }).from(importBatches).where(and(
+        eq(importBatches.id, s.id), eq(importBatches.tenantId, s.tenantId), eq(importBatches.kind, 'qbd_sdk'),
+        inArray(importBatches.status, ['draft', 'failed']),
+        sql`${importBatches.updatedAt} < now() - make_interval(days => ${days})`,
+      )).for('update', { skipLocked: true });
+      if (!b) return false;
+      const { chunks, rows } = await removeStagedBatch(tx, s.tenantId, s.id);
+      await auditLog(s.tenantId, 'delete', 'import_batch', s.id, { kind: 'qbd_sdk', status: b.status }, {
+        deleted: true, reason: 'expired', days, chunks, rows, companyId: s.companyId,
+      }, undefined, tx);
+      return true;
+      });
+    } catch (e) {
+      failed++;
+      console.error('[imports] an unfinished staged import could not be deleted; it is retried at the next start:', errorSummaryForLog(e));
+    }
+    if (done) {
+      progressByBatch.delete(s.id);
+      purged++;
+    }
+  }
+  if (failed > 0) console.error(`[imports] stale staged imports: ${purged} deleted, ${failed} left for the next start`);
+  return purged;
 }
 
 // ── Company state for a preflight (U-274) ─────────────────────────
@@ -881,6 +1100,8 @@ export interface CommitRequest {
   userId: string;
   batchId: string;
   backupRef?: string | null;
+  /** P35.1 review E-S1: a qbd_sdk commit's optional package manifest. */
+  manifest?: PackageManifest;
   /** The closed-period context the job posts with (copied; the request's own is wiped when it answers). */
   lockContext?: LockDateContext;
   /** Set by the synchronous closed-period check (U-262): audited once, by the job, for the whole batch. */
@@ -891,6 +1112,8 @@ export interface CommitRequest {
    * from POST /imports/batches is strict.
    */
   legacy?: boolean;
+  /** U-351: create the payees of cash rows the company doesn't have (commit body createPayees). */
+  createPayees?: boolean;
 }
 
 // ── Closed periods (U-262) ────────────────────────────────────────
@@ -957,7 +1180,7 @@ async function auditBatchOverride(tx: Tx, req: CommitRequest, operation: 'commit
  * Everything checked before the claim, outside any transaction: the batch
  * state, the sessions, the re-import refusals and the company options.
  */
-async function precheckCommit(tenantId: string, companyId: string, b: BatchRow, sessions: SessionRow[]): Promise<void> {
+async function precheckCommit(tenantId: string, companyId: string, b: BatchRow, sessions: SessionRow[], manifest?: PackageManifest): Promise<void> {
   if (b.status === 'committed') {
     throw AppError.conflict('This import was already committed.', 'IMPORT_ALREADY_COMMITTED', {
       batchId: b.id, sessionId: null, committedAt: b.committedAt ? b.committedAt.toISOString() : null,
@@ -976,7 +1199,11 @@ async function precheckCommit(tenantId: string, companyId: string, b: BatchRow, 
   assertNoBlockingErrors(sessions.filter((s) => s.role === 'post'));
   await assertSessionsImportable(db, tenantId, companyId, sessions);
   await assertBatchScopeFree(db, b);
-  if (b.kind === 'qbd_sdk') await assertPackageReady(tenantId, companyId, sessions);
+  if (b.kind === 'qbd_sdk') {
+    await assertPackageReady(tenantId, companyId, sessions, manifest, ((b.options as BatchOptions | null) ?? {}).accountMap);
+    await assertCutoff(db, tenantId, companyId, (b.options as BatchOptions | null) ?? {},
+      sessions.find((s) => s.kind === QBD_SDK_PACKAGE_KIND)?.dateTo ?? null);
+  }
   await assertInventoryReady(tenantId, companyId, sessions);
   const options = (b.options as BatchOptions | null) ?? {};
   await assertBatchDates(db, sessions, options);
@@ -1014,6 +1241,12 @@ async function claimForCommit(req: CommitRequest): Promise<void> {
       }
       throw busy({ batchId: b.id, status: b.status });
     }
+    // P35.1 review E-S1: the package is checked whole again under the batch row lock (no chunk can arrive now).
+    if (b.kind === 'qbd_sdk') {
+      const [pkg] = await tx.select({ id: importSessions.id }).from(importSessions)
+        .where(and(eq(importSessions.batchId, b.id), eq(importSessions.kind, QBD_SDK_PACKAGE_KIND))).limit(1);
+      if (pkg) await assertPackageComplete(tx, pkg.id, req.manifest);
+    }
     await tx.update(importBatches).set({
       status: 'committing', error: null, backupRef: req.backupRef ?? b.backupRef ?? null, updatedAt: new Date(),
     }).where(eq(importBatches.id, req.batchId));
@@ -1026,7 +1259,11 @@ export async function startCommit(req: CommitRequest): Promise<{ batchId: string
   await settleStaleBatches(req.tenantId, req.companyId);
   const b = await loadBatch(db, req.tenantId, req.companyId, req.batchId);
   const sessions = await loadSessions(db, req.batchId);
-  await precheckCommit(req.tenantId, req.companyId, b, sessions);
+  await precheckCommit(req.tenantId, req.companyId, b, sessions, req.manifest);
+  // P35.1 review E-S7: a qbd_sdk batch is never undone (its undo is the restore of the backup taken first).
+  if (b.kind === 'qbd_sdk' && !req.backupRef) {
+    throw AppError.badRequest('Back up the company before this import, and send the name of the backup.', 'IMPORT_BACKUP_REQUIRED', { batchId: b.id });
+  }
   await assertNoOtherBatchRunning(req.tenantId, req.companyId, req.batchId);
   req.override = await closedPeriodCheck(req, earliestPostingDate(sessions, ((b.options as BatchOptions | null) ?? {}).historyFrom));
   // Marked running before the claim commits, so no moment shows it 'committing' with no job here (S6).
@@ -1104,12 +1341,41 @@ export function storedErrorMessage(code: string, rowNumber?: number): string {
   return `The import stopped${rowNumber !== undefined ? ` at row ${rowNumber}` : ''} (${code}).`;
 }
 
+/**
+ * P35.1 review E-M5: the detail keys a stored batch error keeps (positions, ids, codes, counts, dates and the
+ * mapping lists the desktop maps from: source account keys, valuation item names and balances, file names); every
+ * other key a service put in its error's details is dropped (an original message, a lower layer's names, memos or
+ * amounts), since the stored error is kept in the company file, its backups and transfer files.
+ */
+export const STORED_ERROR_DETAIL_KEYS: ReadonlySet<string> = new Set([
+  'part', 'seq', 'rowInChunk', 'sourceId', 'field', 'partType', 'index', 'path', 'errors', 'errorCount', 'lineIndex',
+  'sessionId', 'sessionIds', 'batchId', 'status', 'kind', 'reason', 'code', 'check', 'chunks', 'expectedChunks', 'missingSeqs',
+  'unmappedAccountKeys', 'unmappedCount', 'accounts', 'keys', 'refs', 'refCount', 'rows', 'rowCount', 'files', 'blockers', 'blockerCount',
+  'conversionDate', 'historyFrom', 'lastDate', 'closingDate', 'date', 'asOf', 'from', 'to', 'min', 'max', 'count', 'committedAt',
+  'accountId', 'itemId', 'contactId', 'transactionId', 'txnId', 'lineId', 'txnType', 'sourceScope', 'sourceSystem', 'sourceType',
+  'entityKind', 'entityId', 'existingSessionId', 'existingTransactionId', 'reconciliationId', 'statementDate', 'latestLineDate', 'saleDate', 'lockDate',
+  'canOverride', 'closingPasswordRequired', 'operation', 'cap', 'maxRows', 'maxBytes', 'bytes', 'today', 'retryable',
+  // U-265: the valuation's item mapping list (source item names, as unmappedAccountKeys): the desktop maps from it.
+  'items', 'itemCount',
+]);
+
+export function storedErrorDetails(details: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(details)) if (STORED_ERROR_DETAIL_KEYS.has(k)) out[k] = v;
+  return out;
+}
+
 function errorOf(e: unknown, sessionId: string | null): BatchError {
   const pgCode = (e as { code?: unknown; cause?: { code?: unknown } } | null)?.cause?.code ?? (e as { code?: unknown })?.code;
   const constraint = String((e as { constraint?: unknown; cause?: { constraint?: unknown } })?.cause?.constraint
     ?? (e as { constraint?: unknown })?.constraint ?? '');
   if (pgCode === '23505' && constraint.includes('row_hash')) {
     return { code: 'IMPORT_ALREADY_COMMITTED', message: 'This file was already imported into this company.', status: 409, ...(sessionId ? { sessionId } : {}) };
+  }
+  // P35.1 review E-M2: a deadlock or a lock wait past lock_timeout (or the import fence not free in time) rolled the
+  // whole commit back through no fault of the package: retryable, commit it again.
+  if (isRetryable(e)) {
+    return { code: IMPORT_RETRY, message: storedErrorMessage(IMPORT_RETRY), status: 409, ...(sessionId ? { sessionId } : {}), details: { retryable: true } };
   }
   if (e instanceof AppError) {
     const details = e.details ?? {};
@@ -1118,7 +1384,7 @@ function errorOf(e: unknown, sessionId: string | null): BatchError {
     const field = typeof details['field'] === 'string' ? details['field'] as string : undefined;
     // accountKey (a source account name or number) goes with the message (M6); the
     // mapping lists (unmappedAccountKeys, accounts[].sourceKey) stay: the desktop maps from them.
-    const { rowNumber: _r, failedAtIndex: _f, originalError: _o, accountKey: _k, ...rest } = details as Record<string, unknown>;
+    const rest = storedErrorDetails(details as Record<string, unknown>);
     const code = e.code ?? 'IMPORT_POST_FAILED';
     return {
       code,
@@ -1137,6 +1403,10 @@ function errorOf(e: unknown, sessionId: string | null): BatchError {
 function toAppError(err: BatchError, original: unknown): unknown {
   if (original instanceof AppError) return original;
   if (err.code === 'IMPORT_ALREADY_COMMITTED') return new AppError(409, err.message, err.code, err.details);
+  if (err.code === IMPORT_RETRY) {
+    return new AppError(409, 'Someone else was changing the same records at the same moment. Nothing was imported; commit the import again.',
+      IMPORT_RETRY, err.details);
+  }
   return original;
 }
 
@@ -1150,6 +1420,8 @@ export async function runCommitJob(req: CommitRequest): Promise<Record<string, I
   let currentSession: string | null = null;
   const run = async () => db.transaction(async (tx) => {
     if (!(await tryCompanyImportLock(tx, companyId))) throw busy();
+    // P35.1 review E-M3: the fence key exclusive: postings under way finish first, later ones are refused.
+    await holdImportFenceExclusive(tx, companyId);
     const b = await loadBatch(tx, tenantId, companyId, batchId);
     const options = (b.options as BatchOptions | null) ?? {};
     const sessions = sortSessionsForCommit(await loadSessions(tx, batchId, true));
@@ -1180,6 +1452,7 @@ export async function runCommitJob(req: CommitRequest): Promise<Record<string, I
     // U-264: open-item files in the batch send A/R and A/P history to the before-conversion accounts.
     const shared = newBatchShared(posting.map((s) => s.kind), {
       strict: !req.legacy, accountMap: options.accountMap, classMap: options.classMap, historyFrom: options.historyFrom,
+      skipDuplicates: options.skipDuplicates, createPayees: req.createPayees,
     });
     // U-276: a package's inventory asset history goes to "Inventory before conversion" (its opening stock clears it).
     if (b.kind === 'qbd_sdk') shared.inventory = true;
@@ -1199,6 +1472,8 @@ export async function runCommitJob(req: CommitRequest): Promise<Record<string, I
         ? await runAsImportJob({ tenantId, companyId, batchId, kind: b.kind }, () => commitHistoricalPackage(sessionCtx, {
           sessionId: s.id, sourceSystem: b.sourceSystem, sourceScope: options.sourceScope ?? '', lastDate: s.dateTo,
           ...(options.accountMap ? { accountMap: options.accountMap } : {}),
+          ...(options.digestVersion === 3 ? { purchaseLineNames: true } : {}),
+          ...(options.inventoryHistory === true ? { inventoryHistory: true } : {}),
         }))
         : await commitSessionInBatch(sessionCtx, s);
       results[s.id] = r;
@@ -1338,6 +1613,24 @@ function undoBlocked(blockers: UndoBlocker[]): AppError {
     'IMPORT_UNDO_BLOCKED', { blockers: blockers.slice(0, 100), blockerCount: blockers.length });
 }
 
+/**
+ * U-351: the payees a transactions commit created (priorValues.createdPayees) never block an undo. One that a
+ * record outside the batch points at, or that was edited since, is kept (returned in `kept`); its blockers go.
+ * Every other blocker stays: other batch kinds, and other records of this one, fail closed as before.
+ */
+function keepUsedPayees<T extends { blockers: UndoBlocker[] }>(found: T, createdPayees: string[] | undefined): T & { kept: string[] } {
+  const soft = new Set(createdPayees ?? []);
+  if (soft.size === 0) return { ...found, kept: [] };
+  const hits = (b: UndoBlocker) => (b.target && soft.has(b.target) ? b.target : b.kind === 'contacts' && soft.has(b.id) ? b.id : null);
+  const kept = new Set<string>();
+  const blockers = found.blockers.filter((b) => {
+    const id = hits(b);
+    if (id) kept.add(id);
+    return !id;
+  });
+  return { ...found, blockers, kept: [...kept] };
+}
+
 /** The earliest date of a transaction the batch posted (the undo changes balances from then on). */
 async function earliestBatchTxnDate(ex: DbOrTx, tenantId: string, batchId: string): Promise<string | null> {
   const r = await ex.execute(sql`SELECT MIN(txn_date)::text AS d FROM transactions WHERE tenant_id = ${tenantId} AND import_batch_id = ${batchId}`);
@@ -1367,10 +1660,11 @@ export async function startUndo(req: CommitRequest): Promise<{ batchId: string }
   }
   await assertNoOtherBatchRunning(req.tenantId, req.companyId, req.batchId);
   req.override = await closedPeriodCheck(req, await earliestBatchTxnDate(db, req.tenantId, req.batchId));
-  const stamps = ((b.priorValues as BatchPriorValues | null) ?? {}).stamps ?? {};
+  const prior0 = (b.priorValues as BatchPriorValues | null) ?? {};
+  const stamps = prior0.stamps ?? {};
   await db.transaction(async (tx) => {
     const created = await loadCreatedSets(tx, req.tenantId, req.batchId);
-    const { blockers } = await findUndoBlockers(tx, req.tenantId, req.batchId, created, stamps);
+    const { blockers } = keepUsedPayees(await findUndoBlockers(tx, req.tenantId, req.batchId, created, stamps), prior0.createdPayees);
     if (blockers.length > 0) throw undoBlocked(blockers);
   });
   const mine = !progressByBatch.has(req.batchId);
@@ -1404,13 +1698,21 @@ export async function runUndoJob(req: CommitRequest): Promise<void> {
   const jobCtx = jobLockContext(req);
   const run = () => db.transaction(async (tx) => {
     if (!(await tryCompanyImportLock(tx, companyId))) throw busy();
+    // P35.1 review E-M3: as the commit job.
+    await holdImportFenceExclusive(tx, companyId);
     const b = await loadBatch(tx, tenantId, companyId, batchId, true);
     const prior = (b.priorValues as BatchPriorValues | null) ?? {};
     setProgress(batchId, 'checking', 0, 3);
     // Lock the batch's transactions first, then look for blockers (review B2).
     const created = await loadCreatedSets(tx, tenantId, batchId, true);
-    const { blockers, dead } = await findUndoBlockers(tx, tenantId, batchId, created, prior.stamps ?? {});
+    const { blockers, dead, kept } = keepUsedPayees(await findUndoBlockers(tx, tenantId, batchId, created, prior.stamps ?? {}), prior.createdPayees);
     if (blockers.length > 0) throw undoBlocked(blockers);
+    // U-351: a payee the commit created that something else uses (or that was edited) stays, as the company's own.
+    if (kept.length > 0) {
+      created.contacts = created.contacts.filter((id) => !kept.includes(id));
+      await tx.execute(sql`UPDATE contacts SET import_batch_id = NULL WHERE tenant_id = ${tenantId} AND import_batch_id = ${batchId}
+        AND id = ANY(${`{${kept.join(',')}}`}::uuid[])`);
+    }
     // The closed-period rule for every date the undo changes (the request's context; one audit row below).
     const dates = (await tx.execute(sql`SELECT DISTINCT txn_date::text AS d FROM transactions WHERE tenant_id = ${tenantId} AND import_batch_id = ${batchId}`)).rows as Array<{ d: string }>;
     for (const { d } of dates) await checkLockDate(tx, tenantId, d, companyId, undefined, { deferAudit: true });
@@ -1447,6 +1749,16 @@ export async function runUndoJob(req: CommitRequest): Promise<void> {
     if (inv && inv.after !== null) {
       await tx.execute(sql`UPDATE companies SET invoice_next_number = ${inv.before}, updated_at = now()
         WHERE tenant_id = ${tenantId} AND id = ${companyId} AND invoice_next_number = ${inv.after}`);
+    }
+    // U-351: each bank account's check counter numbered imported checks moved, while it still reads `after`.
+    for (const [acct, c] of Object.entries(prior.counters?.checks ?? {})) {
+      if (c.after === null) continue;
+      await tx.execute(c.before === null
+        ? sql`UPDATE companies SET check_settings = check_settings #- ARRAY['nextCheckNumbers', ${acct}]::text[], updated_at = now()
+            WHERE tenant_id = ${tenantId} AND id = ${companyId} AND (check_settings->'nextCheckNumbers'->>${acct}) = ${String(c.after)}`
+        : sql`UPDATE companies SET check_settings = jsonb_set(check_settings, ARRAY['nextCheckNumbers', ${acct}]::text[], to_jsonb(${c.before}::int)),
+              updated_at = now()
+            WHERE tenant_id = ${tenantId} AND id = ${companyId} AND (check_settings->'nextCheckNumbers'->>${acct}) = ${String(c.after)}`);
     }
     const cm = prior.counters?.creditMemo;
     if (cm && cm.after !== null) {

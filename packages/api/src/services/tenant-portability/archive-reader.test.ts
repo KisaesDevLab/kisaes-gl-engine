@@ -361,7 +361,7 @@ describe('schema compatibility (MT7, B8)', () => {
   });
 
   it('0235 statement kind (U-94): an older document_drafts archive restores unchanged; a newer one is refused', async () => {
-    expect(WIDENED_CHECKS['document_drafts.document_drafts_kind_ck']).toEqual({ widenedIn: 236 });
+    expect(WIDENED_CHECKS['document_drafts.document_drafts_kind_ck']).toEqual([{ widenedIn: 236 }]);
     const fwd = readFileSync(path.join(MIGRATIONS, '0235_document_drafts_statement_kind.sql'), 'utf8');
     expect(fwd).toContain('ADD CONSTRAINT document_drafts_kind_ck');
     // The live constraint is the widened one.
@@ -386,7 +386,7 @@ describe('schema compatibility (MT7, B8)', () => {
       ...Object.values(DROPPED_COLUMNS).map((d) => d.droppedIn),
       ...Object.values(BACKFILL).map((d) => d.addedIn),
       ...Object.values(RELAXED_COLUMNS).map((d) => d.relaxedIn),
-      ...Object.values(WIDENED_CHECKS).map((d) => d.widenedIn),
+      ...Object.values(WIDENED_CHECKS).flatMap((list) => list.map((d) => d.widenedIn)),
       ...Object.values(TYPE_CHANGES).map((d) => d.changedIn),
       ...Object.values(DROPPED_INDEXES).map((d) => d.droppedIn),
     ]);

@@ -50,7 +50,8 @@ async function claimAjeNumber(tx: Tx, tenantId: string, companyId: string, fisca
   return next - 1;
 }
 
-export async function createAje(tenantId: string, companyId: string, input: AjeInput, userId?: string) {
+// copy (projects-v1, Q-P47af): a duplicate or reversal keeps its lines' projects even when one is now inactive.
+export async function createAje(tenantId: string, companyId: string, input: AjeInput, userId?: string, opts: { copy?: boolean } = {}) {
   const fiscalYear = await fiscalYearFor(tenantId, companyId, input.txnDate);
   return db.transaction(async (tx) => {
     const ajeNumber = await claimAjeNumber(tx, tenantId, companyId, fiscalYear);
@@ -60,7 +61,7 @@ export async function createAje(tenantId: string, companyId: string, input: AjeI
       memo: input.memo,
       basis: input.basis ?? 'both',
       lines: input.lines,
-    }, userId, companyId, tx);
+    }, userId, companyId, tx, { copy: opts.copy === true });
     await tx.update(transactions).set({ ajeNumber })
       .where(eq(transactions.id, txn.id));
     return { ...txn, ajeNumber, ajeNumberLabel: formatAjeNumber(ajeNumber) };
@@ -75,6 +76,7 @@ export async function updateAje(tenantId: string, companyId: string, txnId: stri
     memo: input.memo,
     basis: input.basis ?? 'both',
     lines: input.lines,
+    projectsComplete: input.projectsComplete, // projects-v1
   }, userId, companyId);
   return txn;
 }
@@ -130,11 +132,13 @@ export async function reverseAje(tenantId: string, companyId: string, txnId: str
       credit: l.debit ?? '0',
       description: l.description ?? undefined,
       tagId: l.tagId,
+      projectId: l.projectId, // projects-v1: the copy keeps each line's project
+      customValues: l.customValues ?? undefined, // and its custom values (RS3)
       isTaxable: false,
       taxRate: '0',
       taxAmount: '0',
     })),
-  }, userId);
+  }, userId, { copy: true });
 }
 
 export async function duplicateAje(tenantId: string, companyId: string, txnId: string, userId?: string) {
@@ -150,11 +154,13 @@ export async function duplicateAje(tenantId: string, companyId: string, txnId: s
       credit: l.credit ?? '0',
       description: l.description ?? undefined,
       tagId: l.tagId,
+      projectId: l.projectId, // projects-v1: the copy keeps each line's project
+      customValues: l.customValues ?? undefined, // and its custom values (RS3)
       isTaxable: false,
       taxRate: '0',
       taxAmount: '0',
     })),
-  }, userId);
+  }, userId, { copy: true });
 }
 
 export const AJE_SORT_KEYS = ['ajeNumber', 'txnDate', 'memo', 'basis', 'total', 'status'] as const;
