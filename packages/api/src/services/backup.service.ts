@@ -10,21 +10,26 @@ import { db, type Tx } from '../db/index.js';
 import { AppError } from '../utils/errors.js';
 import { log } from '../utils/logger.js';
 import { auditLog } from '../middleware/audit.js';
-import { openPassphraseFile, smartDecrypt } from './portable-encryption.service.js';
+import { openPassphraseFile } from './portable-encryption.service.js';
 import { getSetting, setSetting } from './admin.service.js';
 import { decrypt as decryptField } from '../utils/encryption.js';
 import type { StorageProvider } from './storage/storage-provider.interface.js';
 import { tenantStorageKey } from './storage/storage-keys.js';
 import { getProviderForTenant } from './storage/storage-provider.factory.js';
-import { writeTenantPackage, writeTenantPackageMulti, MAX_PACKAGE_ENTRY_BYTES, type PackageAttachment } from './vmx-package.js';
+import { isPackageFormat, writeTenantPackage, writeTenantPackageMulti, MAX_PACKAGE_ENTRY_BYTES, type PackageAttachment } from './vmx-package.js';
+import { openRestoreBundle } from './restore-bundle.js';
 import { SystemDumpWriter } from './system-dump-codec.js';
 import { EncryptedSpool, TextBlocks, backupTempPath, cursorRows, removeStaleBackupTemps, type ByteSink } from './backup-stream.js';
+import { collectServerSettings } from './server-settings-copy.js';
+import { groupIntoSets, newestSets, setNameOf } from './backup-sets.js';
 import { getSystemBackupTablePlan } from './backup-table-plan.js';
-import { FILE_EXPORT_REGISTRY, encodeFileEntryId } from './backup-file-registry.js';
+import { FILE_EXPORT_REGISTRY, encodeFileEntryId, encodeUploadEntryId } from './backup-file-registry.js';
 import {
   startBackupRun,
   finishBackupRun,
   updateRunRemote,
+  recordLateUpload,
+  lastWholeBackups,
   type BackupRunKind,
   type BackupRunTrigger,
   type DestinationResult,
@@ -33,11 +38,20 @@ import {
 const BACKUP_DIR = process.env['BACKUP_DIR'] || '/data/backups';
 const APP_VERSION = '0.3.0';
 
-// Cap on total attachment bytes bundled into a system backup, so a very large
-// attachment store can't produce a runaway archive. Attachments beyond the cap
-// are skipped and recorded in the package manifest + audit log (never silently).
-const MAX_SYSTEM_BACKUP_ATTACHMENT_BYTES =
-  Number(process.env['BACKUP_MAX_ATTACHMENT_BYTES']) || 10 * 1024 * 1024 * 1024; // 10 GB
+// An operator can cap the documents in one backup. By default only the disk
+// limits them: documents left out of a backup are lost with the server. What
+// does not fit is named in the manifest and the run is marked as partial.
+const MAX_BACKUP_FILE_BYTES = Number(process.env['BACKUP_MAX_ATTACHMENT_BYTES']) || Infinity;
+/** Left free for the database and everything else on the disk. */
+const DISK_RESERVE_BYTES = 1024 * 1024 * 1024;
+
+/** How many bytes of documents may go into a backup written to `dir`. */
+async function fileBytesAllowed(dir: string): Promise<number> {
+  try {
+    const st = await fs.promises.statfs(dir);
+    return Math.min(MAX_BACKUP_FILE_BYTES, Math.max(0, st.bavail * st.bsize - DISK_RESERVE_BYTES));
+  } catch { return MAX_BACKUP_FILE_BYTES; }
+}
 
 /** The longest JSON text a restore can parse (V8's string limit). */
 const MAX_JSON_DUMP_BYTES = 0x1fffffe8;
@@ -116,24 +130,19 @@ function mirrorDestination(m: MirrorResult): DestinationResult {
 /** Map an uploadBackupToRemote result to the run-log destination shape.
  *  "No remote provider configured" is NOT a failure — it means the
  *  destination doesn't exist, so it must never downgrade a run. */
-function remoteDestination(r: { success: boolean; error?: string }): DestinationResult {
+function remoteDestination(r: RemoteUploadResult): DestinationResult {
   if (r.success) return { configured: true, ok: true };
   if (r.error === 'No remote provider configured') return { configured: false };
-  return { configured: true, ok: false, error: r.error ?? 'Unknown error' };
+  return { configured: true, ok: false, error: r.error ?? 'Unknown error', ...(r.skipped ? { skipped: r.skipped } : {}) };
 }
 
-/** Destination record for an artifact intentionally kept local-only by the
- *  remote-upload size ceiling. Only counts against the run (partial) when a
- *  remote provider is actually configured — otherwise nothing was lost. */
-async function sizeCapRemoteDestination(): Promise<DestinationResult> {
-  let configured = false;
-  try {
-    configured = (await getSystemRemoteProvider()) !== null;
-  } catch { /* treat as unconfigured */ }
-  if (!configured) return { configured: false, skipped: 'size_cap' };
+/** Documents that did not make it into the backup: the run must not look like a full success. */
+function filesDestination(c: BundleFileCounters): DestinationResult {
+  if (c.skipped.length === 0) return { configured: true, ok: true, copied: c.bundledCount };
+  const first = c.skipped[0]!;
   return {
-    configured: true, ok: false, skipped: 'size_cap',
-    error: 'Artifact exceeds the remote-replication size ceiling; kept local only',
+    configured: true, ok: false, copied: c.bundledCount, failed: c.skipped.length,
+    error: `${c.skipped.length} document(s) are not in this backup, e.g. ${first.table}: ${first.reason}`,
   };
 }
 
@@ -257,8 +266,13 @@ async function* bundleFileSource(opts: {
    * prior release backed up successfully.
    */
   perEntryMaxBytes?: number;
+  /** Where the backup is written; its free space limits the files. */
+  outDir: string;
+  /** Also take every file of the upload folder that no row names (system backups). */
+  sweepUploads?: boolean;
 }): AsyncGenerator<PackageAttachment> {
   const { refs, counters, perEntryMaxBytes } = opts;
+  const maxBytes = await fileBytesAllowed(opts.outDir);
   const uploadDir = process.env['UPLOAD_DIR'] || '/data/uploads';
   const providerByTenant = new Map<string, StorageProvider>();
   const providerFor = async (tenantId: string): Promise<StorageProvider> => {
@@ -278,6 +292,14 @@ async function* bundleFileSource(opts: {
       } catch { /* skip unreadable */ }
     }
     return null;
+  };
+
+  // Files already in the backup, as paths under the upload folder.
+  const taken = new Set<string>();
+  const take = (p: string | null) => {
+    if (!p) return;
+    const rel = path.isAbsolute(p) && !p.startsWith('/uploads/') ? path.relative(uploadDir, p) : p.replace(/^\/uploads\//, '');
+    taken.add(rel.split(path.sep).join('/'));
   };
 
   for (const entry of FILE_EXPORT_REGISTRY) {
@@ -308,12 +330,14 @@ async function* bundleFileSource(opts: {
           counters.skipped.push({ id: rowId, table: entry.table, reason: 'file exceeds per-entry restore limit' });
           continue;
         }
-        if (counters.bundledBytes + buf.length > MAX_SYSTEM_BACKUP_ATTACHMENT_BYTES) {
-          counters.skipped.push({ id: rowId, table: entry.table, reason: 'total size cap reached' });
+        if (counters.bundledBytes + buf.length > maxBytes) {
+          counters.skipped.push({ id: rowId, table: entry.table, reason: 'no room left for it (disk space, or BACKUP_MAX_ATTACHMENT_BYTES)' });
           continue;
         }
         counters.bundledBytes += buf.length;
         counters.bundledCount += 1;
+        take(fp);
+        take(storageKey);
         yield { id: rowId, buffer: buf };
         continue;
       }
@@ -345,15 +369,49 @@ async function* bundleFileSource(opts: {
           counters.skipped.push({ id: entryId, table: entry.table, reason: 'file exceeds per-entry restore limit' });
           continue;
         }
-        if (counters.bundledBytes + buf.length > MAX_SYSTEM_BACKUP_ATTACHMENT_BYTES) {
-          counters.skipped.push({ id: entryId, table: entry.table, reason: 'total size cap reached' });
+        if (counters.bundledBytes + buf.length > maxBytes) {
+          counters.skipped.push({ id: entryId, table: entry.table, reason: 'no room left for it (disk space, or BACKUP_MAX_ATTACHMENT_BYTES)' });
           continue;
         }
         counters.bundledBytes += buf.length;
         counters.bundledCount += 1;
+        take(key);
         yield { id: entryId, buffer: buf };
       }
     }
+  }
+
+  if (!opts.sweepUploads) return;
+  for (const rel of listUploads(uploadDir)) {
+    if (taken.has(rel)) continue;
+    const id = encodeUploadEntryId(rel);
+    let buf: Buffer;
+    try {
+      buf = await fs.promises.readFile(path.join(uploadDir, rel));
+    } catch (err) {
+      // Deleted since it was listed: nothing to back up.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') counters.skipped.push({ id, table: 'uploads', reason: `${rel}: ${err instanceof Error ? err.message : String(err)}` });
+      continue;
+    }
+    if (counters.bundledBytes + buf.length > maxBytes) {
+      counters.skipped.push({ id, table: 'uploads', reason: `${rel}: no room left for it (disk space, or BACKUP_MAX_ATTACHMENT_BYTES)` });
+      continue;
+    }
+    counters.bundledBytes += buf.length;
+    counters.bundledCount += 1;
+    yield { id, buffer: buf };
+  }
+}
+
+/** Every regular file under the upload folder. Names that start with a dot are working files (restores, caches). */
+function* listUploads(root: string, rel = ''): Generator<string> {
+  let entries: fs.Dirent[];
+  try { entries = fs.readdirSync(path.join(root, rel), { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    if (e.name.startsWith('.')) continue;
+    const p = rel ? `${rel}/${e.name}` : e.name;
+    if (e.isDirectory()) yield* listUploads(root, p);
+    else if (e.isFile()) yield p;
   }
 }
 
@@ -470,7 +528,7 @@ async function createBackupInner(
       filePath,
       passphrase,
       writeDump,
-      bundleFileSource({ refs, counters, perEntryMaxBytes: MAX_PACKAGE_ENTRY_BYTES - 1024 * 1024 }),
+      bundleFileSource({ refs, counters, outDir: dir, perEntryMaxBytes: MAX_PACKAGE_ENTRY_BYTES - 1024 * 1024 }),
       {
         backup_type: 'tenant',
         source_version: APP_VERSION,
@@ -482,23 +540,11 @@ async function createBackupInner(
       console.warn(`[Backup] Tenant backup ${fileName}: bundled ${counters.bundledCount} file(s), skipped ${counters.skipped.length}.`);
     }
 
-    // Same remote-upload ceiling as system-backup parts: past it the file
-    // stays local-only instead of readFileSync throwing (>2 GiB) or
-    // buffering a multi-GB archive in RAM. The skip is SURFACED — in the
-    // response and the audit log — so an operator with offsite backups
-    // configured never silently loses replication.
-    const REMOTE_UPLOAD_MAX = 500 * 1024 * 1024;
-    const remoteSkipped = result.size > REMOTE_UPLOAD_MAX;
-    if (!remoteSkipped) {
-      uploadBackupFileToRemote(fileName, filePath, tenantId)
-        .then((r) => updateRunRemote(runId, remoteDestination(r)))
-        .catch((err) => {
-          console.error('[Backup] Remote upload failed (non-fatal):', err.message);
-        });
-    } else {
-      console.warn(`[Backup] Tenant package ${fileName} is ${result.size} bytes (> ${REMOTE_UPLOAD_MAX}); kept local only.`);
-      void sizeCapRemoteDestination().then((d) => updateRunRemote(runId, d)).catch(() => undefined);
-    }
+    uploadBackupFileToRemote(fileName, filePath, tenantId)
+      .then((r) => updateRunRemote(runId, remoteDestination(r)))
+      .catch((err) => {
+        console.error('[Backup] Remote upload failed (non-fatal):', err.message);
+      });
     const mirrorRes = await mirrorBackupFiles([filePath]);
 
     await auditLog(
@@ -510,7 +556,6 @@ async function createBackupInner(
       {
         fileName, size: result.size, tableCount, rowCount: totalRows,
         format: 'v3-portable-vmx', filesBundled: counters.bundledCount, filesSkipped: counters.skipped.length,
-        remoteUpload: remoteSkipped ? 'skipped_size_cap' : 'attempted',
       },
       userId,
     );
@@ -519,15 +564,15 @@ async function createBackupInner(
       status: 'success',
       sizeBytes: result.size,
       artifactName: fileName,
-      destinations: { local: { configured: true, ok: true }, mirror: mirrorDestination(mirrorRes) },
+      destinations: { local: { configured: true, ok: true }, mirror: mirrorDestination(mirrorRes), files: filesDestination(counters) },
     });
 
     return {
       backupId,
       fileName,
       size: result.size,
-      ...(remoteSkipped
-        ? { warning: 'Backup exceeds the 500 MB remote-replication ceiling and was kept local-only — download and store it offsite manually.' }
+      ...(counters.skipped.length > 0
+        ? { warning: `${counters.skipped.length} document(s) could not be read and are not in this backup.` }
         : {}),
     };
   }
@@ -587,6 +632,8 @@ export interface SystemBackupResult {
   size: number;
   partCount: number;
   files: Array<{ fileName: string; size: number; partIndex: number }>;
+  /** Documents that could not be put into the backup. */
+  filesSkipped?: number;
 }
 
 export async function createSystemBackup(
@@ -647,10 +694,12 @@ async function createSystemBackupInner(
   // need to know the original recovery key to decrypt it, which matches
   // the existing threat model.
   const dataDir = process.env['DATA_DIR'] || '/data';
-  const installationFiles: { sentinel: string | null; hostId: string | null; envRecovery: string | null } = {
+  const installationFiles: { sentinel: string | null; hostId: string | null; envRecovery: string | null; settings: Record<string, string> } = {
     sentinel: null,
     hostId: null,
     envRecovery: null,
+    // What the operator typed into .env, to be shown on a new server.
+    settings: collectServerSettings(),
   };
   try {
     const sp = path.join(dataDir, '.sentinel');
@@ -664,6 +713,8 @@ async function createSystemBackupInner(
     const rp = path.join(dataDir, '.env.recovery');
     if (fs.existsSync(rp)) installationFiles.envRecovery = fs.readFileSync(rp).toString('base64');
   } catch { /* non-fatal */ }
+
+  if (opts?.includeAttachments) await makeRoomForBackup(dir);
 
   const refs = new BundleFileRefs();
   const counts = { tenants: 0, users: 0, transactions: 0 };
@@ -729,7 +780,11 @@ async function createSystemBackupInner(
             if (tenantId === null) {
               nullRows += 1;
               await out.globalRow(table, json);
-            } else if (known.has(tenantId)) { // a row of no existing tenant is left out
+            } else if (!known.has(tenantId)) {
+              // Its company is gone, or is being created right now. Kept all the same: a backup does not judge.
+              nullRows += 1;
+              await out.globalRow(table, json);
+            } else {
               refs.add(table, row, tenantId);
               if (table === 'transactions') counts.transactions += 1;
               await out.tenantRow(tenantId, table, json);
@@ -788,7 +843,7 @@ async function createSystemBackupInner(
         // Payload comes from dataSpool (NDJSON); `data` is unused for it.
         data: null,
         dataSpool: spool,
-        attachments: bundleFileSource({ refs, counters }),
+        attachments: bundleFileSource({ refs, counters, outDir: dir, sweepUploads: true }),
         partMaxBytes,
         manifestMeta: {
           backup_type: 'system',
@@ -808,11 +863,7 @@ async function createSystemBackupInner(
       console.warn(`[Backup] System backup ${baseName}: bundled ${counters.bundledCount} file(s) (${counters.bundledBytes} bytes), skipped ${counters.skipped.length}:`, counters.skipped.slice(0, 10));
     }
 
-    // Ship every part off-site. Parts are bounded by partMaxBytes, so unlike
-    // the previous monolithic .vmx there is no "too big to upload" case at
-    // the default budget; the guard below only trips if an operator raises
-    // BACKUP_PART_MAX_MB past the in-memory upload ceiling.
-    const REMOTE_UPLOAD_MAX = 500 * 1024 * 1024;
+    // Ship every part off-site.
     // Compute the GFS tiers ONCE so every part of this multi-part set shares
     // them — otherwise only the first part earns weekly/monthly/yearly and
     // GFS purges the siblings, leaving an unrestorable partial set.
@@ -822,11 +873,6 @@ async function createSystemBackupInner(
     // is downgraded to partial with the first error surfaced.
     const partUploads: Array<Promise<DestinationResult>> = [];
     for (const f of multi.files) {
-      if (f.size > REMOTE_UPLOAD_MAX) {
-        console.warn(`[Backup] Part ${f.fileName} is ${f.size} bytes (> ${REMOTE_UPLOAD_MAX}); kept local only. Lower BACKUP_PART_MAX_MB to keep parts remotable.`);
-        partUploads.push(sizeCapRemoteDestination());
-        continue;
-      }
       partUploads.push(
         uploadBackupFileToRemote(f.fileName, f.path, '_system', partTiers)
           .then(remoteDestination)
@@ -870,12 +916,14 @@ async function createSystemBackupInner(
       destinations: {
         local: { configured: true, ok: true, partCount: multi.partCount },
         mirror: mirrorDestination(mirrorRes),
+        files: filesDestination(counters),
       },
     });
 
     return {
       backupId,
       fileName: multi.files[0]!.fileName,
+      filesSkipped: counters.skipped.length,
       size: multi.totalSize,
       partCount: multi.partCount,
       files: multi.files.map((f) => ({ fileName: f.fileName, size: f.size, partIndex: f.partIndex })),
@@ -992,13 +1040,18 @@ export async function deleteBackup(tenantId: string, fileName: string, userId?: 
   await auditLog(tenantId, 'delete', 'backup', null, { fileName }, null, userId);
 }
 
+async function firstBytes(filePath: string): Promise<Buffer> {
+  const h = await fs.promises.open(filePath, 'r');
+  try { return (await h.read(Buffer.alloc(4), 0, 4, 0)).buffer; } finally { await h.close(); }
+}
+
 /**
  * Validate and optionally restore a backup file.
  * Supports both passphrase-encrypted (new .vmb) and server-key encrypted (old .kbk) formats.
  */
 export async function restoreFromBackup(
   tenantId: string,
-  fileBuffer: Buffer,
+  filePath: string,
   passphrase?: string,
   userId?: string,
 ): Promise<{
@@ -1018,30 +1071,12 @@ export async function restoreFromBackup(
       transaction_count?: number; tenant_count?: number; user_count?: number;
       source_version?: string; appVersion?: string;
     }
-    let content: { metadata?: BackupMeta };
-    let method: 'passphrase' | 'server_key';
-    const { isPackageFormat, readTenantPackage } = await import('./vmx-package.js');
-    if (isPackageFormat(fileBuffer)) {
-      // .vmx package (ZIP) — the format createBackup emits when attachments
-      // are included and listBackups advertises. Validate by opening the
-      // encrypted data entry; attachments are not extracted here.
-      if (!passphrase) throw AppError.badRequest('Passphrase is required for .vmx packages');
-      const pkg = await readTenantPackage(fileBuffer, passphrase);
-      content = (pkg.data ?? {}) as { metadata?: BackupMeta };
-      method = 'passphrase';
-    } else {
-      const out = smartDecrypt(fileBuffer, passphrase);
-      method = out.method;
-      // Reject implausibly large decrypted blobs before JSON.parse allocates
-      // another copy. AES-GCM doesn't expand its input, so a file that
-      // decrypts to >500MB was either produced by malformed tooling or a
-      // future compressed format — either way we don't want to parse it.
-      if (out.data.length > 500 * 1024 * 1024) {
-        throw AppError.badRequest('Backup payload exceeds size limit');
-      }
-      content = JSON.parse(out.data.toString()) as { metadata?: BackupMeta };
-    }
-    const metadata: BackupMeta = content.metadata ?? {};
+    if (isPackageFormat(await firstBytes(filePath)) && !passphrase) throw AppError.badRequest('Passphrase is required for .vmx packages');
+    // The whole content is decrypted and read, so "validated" means it can be.
+    const bundle = await openRestoreBundle([filePath], passphrase, path.join(process.env['UPLOAD_DIR'] || '/data/uploads', '.restore-tmp'));
+    await bundle.dispose();
+    const method = bundle.method;
+    const metadata = bundle.metadata as BackupMeta;
 
     const validFormats = [
       'kis-books-backup-v1',
@@ -1189,20 +1224,24 @@ export interface BackupManifestEntry {
 async function getManifest(): Promise<BackupManifestEntry[]> {
   const raw = await getSetting('backup_remote_manifest');
   if (!raw) return [];
-  try { return JSON.parse(raw); } catch { return []; }
+  // A damaged list must not read as empty: the next write would forget every backup in it.
+  return JSON.parse(raw) as BackupManifestEntry[];
 }
 
 async function saveManifest(manifest: BackupManifestEntry[]): Promise<void> {
   await setSetting('backup_remote_manifest', JSON.stringify(manifest));
 }
 
-// The manifest is a single JSON blob under one settings key. Concurrent
-// uploads (e.g. every part of a multi-part backup fired at once) each do a
-// read-modify-write, so without serialization all-but-one entry is lost.
-// This in-process promise chain makes the read-modify-write atomic.
+// The manifest is a single JSON value that uploads and purges read, change and
+// write back, in the API and in the worker. One at a time in this process by
+// the promise chain, and across processes by a Postgres lock.
 let _manifestChain: Promise<unknown> = Promise.resolve();
 function withManifestLock<T>(fn: () => Promise<T>): Promise<T> {
-  const run = _manifestChain.then(fn, fn);
+  const locked = () => db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('backup-remote-manifest')::bigint)`);
+    return fn();
+  });
+  const run = _manifestChain.then(locked, locked);
   _manifestChain = run.then(() => undefined, () => undefined);
   return run;
 }
@@ -1248,33 +1287,60 @@ function computeBackupTiers(date: Date, existingManifest: BackupManifestEntry[])
 
 // ─── Remote Backup Operations ────────────────────────────────────
 
+export interface RemoteUploadResult { success: boolean; error?: string; skipped?: string }
+
+/** Providers without streamed uploads take the whole file in memory. */
+const BUFFERED_UPLOAD_MAX = 500 * 1024 * 1024;
+const UPLOAD_ATTEMPTS = 4;
+/** Pauses between attempts; a test sets them to 0. */
+export const uploadRetry = { baseMs: 3000 };
+
+/** Send one finished backup file off-site, look it up there, and only then record it. */
 export async function uploadBackupToRemote(
-  fileName: string, data: Buffer, tenantId: string,
+  fileName: string, source: Buffer | { path: string }, tenantId: string,
   // When set, ALL parts of one backup share these tiers — computing tiers
   // per part would give only the first part the weekly/monthly/yearly tiers
   // and let GFS purge the sibling parts, breaking the multi-part set.
   sharedTiers?: string[],
-): Promise<{ success: boolean; error?: string }> {
+): Promise<RemoteUploadResult> {
   const provider = await getSystemRemoteProvider();
   if (!provider) return { success: false, error: 'No remote provider configured' };
 
   try {
+    const size = Buffer.isBuffer(source) ? source.length : (await fs.promises.stat(source.path)).size;
+    if (!Buffer.isBuffer(source) && !provider.uploadFile && size > BUFFERED_UPLOAD_MAX) {
+      return { success: false, skipped: 'size_cap', error: 'This file is too large for this storage service; it is kept on this server only' };
+    }
     // Tenant-rooted key ('_system' for system backups). Old manifest
     // entries keep their legacy backups/{tenantId}/... keys — download,
     // delete, and GFS purge all operate on the key stored per entry.
     const key = tenantStorageKey(tenantId, 'backups', fileName);
-    await provider.upload(key, data, {
-      fileName,
-      mimeType: 'application/octet-stream',
-      sizeBytes: data.length,
-    });
+    const meta = { fileName, mimeType: 'application/octet-stream', sizeBytes: size };
+    const seen: string[] = [];
+    for (let attempt = 1; ; attempt++) {
+      try {
+        if (Buffer.isBuffer(source)) await provider.upload(key, source, meta);
+        else if (provider.uploadFile) await provider.uploadFile(key, source.path, meta);
+        else await provider.upload(key, await fs.promises.readFile(source.path), meta);
+        const there = provider.statObject ? await provider.statObject(key) : undefined;
+        if (there === null) throw new Error('the storage service accepted the file but does not have it');
+        if (there && there.sizeBytes !== size) throw new Error(`the stored file has ${there.sizeBytes} bytes instead of ${size}`);
+        break;
+      } catch (err) {
+        seen.push(err instanceof Error ? err.message : String(err));
+        // A refused upload often ends as a bare broken connection; report the attempt that said why.
+        if (attempt >= UPLOAD_ATTEMPTS) throw new Error(seen.find((m) => !/UnknownError|ECONNRESET|EPIPE|socket hang up/.test(m)) ?? seen.at(-1));
+        log.warn({ component: 'backup', event: 'remote_upload_retry', fileName, attempt, message: err instanceof Error ? err.message : String(err) });
+        await new Promise((r) => setTimeout(r, uploadRetry.baseMs * 3 ** (attempt - 1)));
+      }
+    }
 
     // Atomic append (serialized): compute tiers under the lock against a
     // fresh manifest read unless the caller supplied shared tiers.
     const tiers = await withManifestLock(async () => {
-      const manifest = await getManifest();
+      const manifest = (await getManifest()).filter((e) => e.key !== key);
       const t = sharedTiers ?? computeBackupTiers(new Date(), manifest.filter((e) => e.tenantId === tenantId));
-      manifest.push({ key, fileName, size: data.length, uploadedAt: new Date().toISOString(), tenantId, tiers: t });
+      manifest.push({ key, fileName, size, uploadedAt: new Date().toISOString(), tenantId, tiers: t });
       await saveManifest(manifest);
       return t;
     });
@@ -1288,20 +1354,56 @@ export async function uploadBackupToRemote(
   }
 }
 
-// Off-site uploads of finished backup files run one at a time: the providers
-// take a whole file in memory, and a nightly run starts one per company and
-// one per part, which together could outgrow the process.
+// Off-site uploads of finished backup files run one at a time: a nightly run
+// starts one per company and one per part.
 let uploadChain: Promise<unknown> = Promise.resolve();
 function uploadBackupFileToRemote(
   fileName: string, filePath: string, tenantId: string, sharedTiers?: string[],
-): Promise<{ success: boolean; error?: string }> {
-  const run = uploadChain.then(async () => {
-    // Don't read the file when there is nowhere to send it.
-    if (!(await getSystemRemoteProvider())) return { success: false, error: 'No remote provider configured' };
-    return uploadBackupToRemote(fileName, await fs.promises.readFile(filePath), tenantId, sharedTiers);
-  });
+): Promise<RemoteUploadResult> {
+  const run = uploadChain.then(() => uploadBackupToRemote(fileName, { path: filePath }, tenantId, sharedTiers));
   uploadChain = run.catch(() => undefined);
   return run;
+}
+
+/** A file younger than this may still be on its way. */
+const CATCH_UP_AFTER_MS = 15 * 60 * 1000;
+
+/**
+ * Make sure the newest backup of every company and of the system really is
+ * off-site, and send it again if not: the upload may have failed, the process
+ * may have been restarted in between, or the storage was set up later. Runs on
+ * every scheduler tick.
+ */
+export async function catchUpRemoteBackups(now = Date.now()): Promise<{ uploaded: number; failed: number }> {
+  const out = { uploaded: 0, failed: 0 };
+  const provider = await getSystemRemoteProvider();
+  if (!provider) return out;
+  // The system backup is the one that rebuilds everything: it goes first.
+  const folders = localBackupFolders(BACKUP_DIR).sort((a, b) => Number(b.name === '_system') - Number(a.name === '_system'));
+  for (const folder of folders) {
+    for (const set of newestSets(folder.sets)) {
+      if (now - set.at < CATCH_UP_AFTER_MS) continue;
+      const known = new Map((await getManifest()).filter((e) => e.tenantId === folder.name).map((e) => [e.fileName, e]));
+      const missing: typeof set.files = [];
+      for (const f of set.files) {
+        const entry = known.get(f.name);
+        // Asking costs one small request. An error is not an answer: only "not there" sends it again.
+        const there = entry && provider.statObject ? await provider.statObject(entry.key).catch(() => undefined) : undefined;
+        if (!entry || there === null || (there && there.sizeBytes !== fs.statSync(f.path).size)) missing.push(f);
+      }
+      if (missing.length === 0) continue;
+      const tiers = set.files.map((f) => known.get(f.name)?.tiers).find((t) => t) ?? await tiersForNewBackup(folder.name);
+      let last: RemoteUploadResult = { success: true };
+      for (const f of missing) {
+        const r = await uploadBackupFileToRemote(f.name, f.path, folder.name, tiers);
+        if (r.success) out.uploaded += 1; else { out.failed += 1; last = r; break; }
+      }
+      await recordLateUpload(set.name, remoteDestination(last));
+      // The storage does not take files now. The next tick tries again; the rest would only wait for the same answer.
+      if (!last.success && !last.skipped) return out;
+    }
+  }
+  return out;
 }
 
 export async function listRemoteBackups(): Promise<BackupManifestEntry[]> {
@@ -1331,27 +1433,111 @@ export async function deleteRemoteBackup(key: string): Promise<void> {
 
 // ─── Local Backup Purge (N days) ─────────────────────────────────
 
-function pruneBackupDir(baseDir: string, cutoff: number): number {
-  if (!fs.existsSync(baseDir)) return 0;
-  let deleted = 0;
-  for (const entry of fs.readdirSync(baseDir)) {
-    const tenantDir = path.join(baseDir, entry);
-    try {
-      if (!fs.statSync(tenantDir).isDirectory()) continue;
-    } catch { continue; }
+interface LocalBackupFile { name: string; path: string; at: number }
 
-    for (const file of fs.readdirSync(tenantDir)) {
-      // .vmx = attachments-included system packages — they're the largest
-      // files here and MUST be purged or the scheduler fills the disk (one
-      // multi-GB package per cycle).
-      if (!file.endsWith('.kbk') && !file.endsWith('.vmb') && !file.endsWith('.vmx')) continue;
-      const filePath = path.join(tenantDir, file);
-      try {
-        if (fs.statSync(filePath).mtimeMs < cutoff) {
-          fs.unlinkSync(filePath);
-          deleted++;
-        }
-      } catch { /* skip files we can't stat */ }
+/** The backup files under a folder, by company folder (`_system` for system backups), as sets. */
+function localBackupFolders(baseDir: string): Array<{ name: string; sets: ReturnType<typeof groupIntoSets<LocalBackupFile>> }> {
+  if (!fs.existsSync(baseDir)) return [];
+  const out: ReturnType<typeof localBackupFolders> = [];
+  for (const entry of fs.readdirSync(baseDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const files: LocalBackupFile[] = [];
+    for (const name of fs.readdirSync(path.join(baseDir, entry.name))) {
+      if (!BACKUP_FILENAME_RE.test(name)) continue;
+      const p = path.join(baseDir, entry.name, name);
+      try { files.push({ name, path: p, at: fs.statSync(p).mtimeMs }); } catch { /* deleted meanwhile */ }
+    }
+    out.push({ name: entry.name, sets: groupIntoSets(files, (f) => f.name, (f) => f.at) });
+  }
+  return out;
+}
+
+/**
+ * A full disk would push documents out of the next backup. Before that, the
+ * oldest system backups go that are also in the off-site storage; nothing that
+ * exists only here, and never the newest.
+ */
+async function makeRoomForBackup(dir: string): Promise<void> {
+  try {
+    const folder = localBackupFolders(BACKUP_DIR).find((f) => f.name === '_system');
+    const last = folder && newestSets(folder.sets).find((s) => s.name.endsWith('.vmx'));
+    if (!last) return;
+    const sizeOf = (s: { files: LocalBackupFile[] }) => s.files.reduce((n, f) => n + fs.statSync(f.path).size, 0);
+    const st = await fs.promises.statfs(dir);
+    let missing = sizeOf(last) * 1.25 + DISK_RESERVE_BYTES - st.bavail * st.bsize;
+    if (missing <= 0) return;
+    const provider = await getSystemRemoteProvider();
+    if (!provider?.statObject) return;
+    const offsite = new Map((await getManifest()).filter((e) => e.tenantId === '_system').map((e) => [e.fileName, e]));
+    const keep = new Set(newestSets(folder!.sets));
+    const whole = await lastWholeBackups();
+    for (const set of [...folder!.sets].sort((a, b) => a.at - b.at)) {
+      if (missing <= 0) return;
+      if (keep.has(set) || whole.has(set.name)) continue;
+      let safe = set.complete;
+      for (const f of set.files) {
+        const e = offsite.get(f.name);
+        safe &&= !!e && (await provider.statObject(e.key))?.sizeBytes === fs.statSync(f.path).size;
+      }
+      if (!safe) continue;
+      const bytes = sizeOf(set);
+      for (const f of set.files) fs.unlinkSync(f.path);
+      missing -= bytes;
+      log.warn({ component: 'backup', event: 'old_backup_removed_for_space', name: set.name, bytes });
+    }
+  } catch (err) {
+    log.warn({ component: 'backup', event: 'make_room_failed', message: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+/** The newest complete full system backup, on this server or in the off-site storage. */
+export async function newestSystemBackup(source: 'local' | 'offsite'): Promise<{ name: string; at: number; size: number; fetch: (dir: string) => Promise<string[]>; check: () => Promise<string | null> } | null> {
+  if (source === 'local') {
+    const folder = localBackupFolders(BACKUP_DIR).find((f) => f.name === '_system');
+    const set = folder && newestSets(folder.sets).find((s) => s.name.endsWith('.vmx'));
+    if (!set) return null;
+    return { name: set.name, at: set.at, size: set.files.reduce((n, f) => n + fs.statSync(f.path).size, 0), fetch: async () => set.files.map((f) => f.path).sort(), check: async () => null };
+  }
+  const entries = (await getManifest()).filter((e) => e.tenantId === '_system');
+  const set = newestSets(groupIntoSets(entries, (e) => e.fileName, (e) => new Date(e.uploadedAt).getTime())).find((s) => s.name.endsWith('.vmx'));
+  if (!set) return null;
+  return {
+    name: set.name, at: set.at, size: set.files.reduce((n, e) => n + e.size, 0),
+    // Our list says what was sent, the storage what is there now: someone may have emptied or changed the bucket.
+    check: async () => {
+      const provider = await getSystemRemoteProvider();
+      if (!provider?.statObject) return null;
+      for (const e of set.files) {
+        const there = await provider.statObject(e.key);
+        if (!there) return `${e.fileName} is no longer in the off-site storage`;
+        if (there.sizeBytes !== e.size) return `${e.fileName} in the off-site storage is not the file that was sent`;
+      }
+      return null;
+    },
+    fetch: async (dir) => {
+      const provider = await getSystemRemoteProvider();
+      if (!provider) throw AppError.badRequest('No remote provider configured');
+      const out: string[] = [];
+      for (const e of set.files) {
+        const to = path.join(dir, path.basename(e.fileName));
+        if (provider.downloadToFile) await provider.downloadToFile(e.key, to, e.size);
+        else await fs.promises.writeFile(to, await provider.download(e.key));
+        out.push(to);
+      }
+      return out.sort();
+    },
+  };
+}
+
+function pruneBackupDir(baseDir: string, cutoff: number, whole: Set<string>): number {
+  let deleted = 0;
+  for (const folder of localBackupFolders(baseDir)) {
+    const keep = new Set(newestSets(folder.sets));
+    for (const set of folder.sets) {
+      if (keep.has(set) || whole.has(set.name) || set.at >= cutoff) continue;
+      for (const f of set.files) {
+        try { fs.unlinkSync(f.path); deleted++; } catch { /* tried again next time */ }
+      }
     }
   }
   return deleted;
@@ -1364,7 +1550,7 @@ export async function purgeExpiredLocalBackups(retentionDays: number): Promise<n
   // deliberately durable/archival copy (e.g. an external drive) and may
   // contain files the app didn't write — the app must never auto-delete it.
   // Retention on the drive is the operator's to manage.
-  return pruneBackupDir(BACKUP_DIR, cutoff);
+  return pruneBackupDir(BACKUP_DIR, cutoff, await lastWholeBackups());
 }
 
 // ─── Remote Backup Purge (GFS) ──────────────────────────────────
@@ -1385,8 +1571,8 @@ export async function purgeExpiredRemoteBackups(config: GfsRetentionConfig): Pro
 
   const now = new Date();
   const toDelete: BackupManifestEntry[] = [];
-
-  for (const entry of manifest) {
+  const whole = await lastWholeBackups();
+  const wanted = (entry: BackupManifestEntry): boolean => {
     const uploadDate = new Date(entry.uploadedAt);
     let shouldKeep = false;
 
@@ -1412,7 +1598,13 @@ export async function purgeExpiredRemoteBackups(config: GfsRetentionConfig): Pro
       if (shouldKeep) break;
     }
 
-    if (!shouldKeep) toDelete.push(entry);
+    return shouldKeep;
+  };
+  // By set: one part still wanted keeps them all. The newest stays in any case.
+  for (const owner of new Set(manifest.map((e) => e.tenantId))) {
+    const sets = groupIntoSets(manifest.filter((e) => e.tenantId === owner), (e) => e.fileName, (e) => new Date(e.uploadedAt).getTime());
+    const newest = new Set(newestSets(sets));
+    for (const set of sets) if (!newest.has(set) && !whole.has(set.name) && !set.files.some(wanted)) toDelete.push(...set.files);
   }
 
   const provider = await getSystemRemoteProvider();

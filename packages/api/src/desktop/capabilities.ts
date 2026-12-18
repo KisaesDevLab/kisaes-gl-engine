@@ -641,8 +641,9 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    */
   'item-types-v1',
   /**
-   * Inventory asset account (U-156): turning inventory on adopts the active other-current-asset account named "Inventory Asset" or
-   * creates it, tags it system_tag inventory_asset and makes sure a cost of goods sold account exists. The tagged account and the
+   * Inventory asset account (U-156): turning inventory on adopts the active other-current-asset account named "Inventory Asset", else
+   * the one such untagged account named "Inventory" or "… Inventory" (a chart template's; not when two or more match), or
+   * creates "Inventory Asset", tags it system_tag inventory_asset and makes sure a cost of goods sold account exists. The tagged account and the
    * accounts parts name (active parts, and inactive parts with stock movements) can't be deactivated, merged away or change type (409 ACCOUNT_IN_USE).
    */
   'inventory-account-v1',
@@ -2923,6 +2924,21 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * an older engine ignores the variable and refuses nothing.
    */
   'simple-mode-policy-env-v1',
+  /**
+   * Chart-of-accounts template read (no migration). GET /api/v1/coa-templates/:slug for any signed-in user:
+   * {slug, label, accounts: [{accountNumber, name, accountType, detailType, isSystem, systemTag}]}, the accounts the
+   * business type would seed; 404 for an unknown or hidden template (the same slugs /coa-templates/options lists).
+   * Read only; the super-admin /admin/coa-templates routes are unchanged. Desktop: also from a workspace session (no
+   * company open yet); /coa-templates/ is on the workspace allowlist (desktop/workspace.ts).
+   */
+  'coa-template-read-v1',
+  /**
+   * Account import descriptions (no migration; accounts.description exists). POST /api/v1/accounts/import rows take an
+   * optional `description` (string or null, the same rule as account create): stored on insert, and with updateExisting
+   * written to the matched account when the key is sent (null or blank clears; absent leaves it as it was). GET
+   * /api/v1/accounts/export adds a last column, Description.
+   */
+  'accounts-import-description-v1',
   /**
    * Account merge moves postings and references (U-31; no migration). POST /accounts/merge {sourceId, targetId,
    * closingPassword?} moves the source's journal lines (as they are: a transaction with lines on both accounts keeps

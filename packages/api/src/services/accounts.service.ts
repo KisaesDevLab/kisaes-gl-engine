@@ -517,6 +517,8 @@ export async function importFromCsv(
       const accountNumber = row.accountNumber?.trim() || null;
       const name = row.name.trim();
       const detailType = row.detailType?.trim() || null;
+      // accounts-import-description-v1: undefined = not sent (keep on update).
+      const description = row.description === undefined ? undefined : (row.description?.trim() || null);
 
       if (accountNumber && seenInFile.has(accountNumber)) {
         skipped.push({ row: rowNumber, accountNumber, name, reason: 'Duplicate account number within the file' });
@@ -536,7 +538,7 @@ export async function importFromCsv(
         }
         await tx
           .update(accounts)
-          .set({ name, accountType: row.accountType, detailType, updatedAt: new Date() })
+          .set({ name, accountType: row.accountType, detailType, ...(description !== undefined ? { description } : {}), updatedAt: new Date() })
           .where(and(eq(accounts.tenantId, tenantId), eq(accounts.id, match.id)));
         updated++;
         continue;
@@ -546,7 +548,7 @@ export async function importFromCsv(
       // and this insert — a race reports as a skip, never a 500.
       const [account] = await tx
         .insert(accounts)
-        .values({ tenantId, name, accountNumber, accountType: row.accountType, detailType })
+        .values({ tenantId, name, accountNumber, accountType: row.accountType, detailType, description: description ?? null })
         .onConflictDoNothing()
         .returning();
 
@@ -684,9 +686,11 @@ export async function exportToCsv(tenantId: string): Promise<string> {
     .where(and(eq(accounts.tenantId, tenantId), visibleAccount(await hiddenAccountIds(), accounts.id)))
     .orderBy(accounts.accountNumber, accounts.name);
 
-  const header = 'Account Number,Name,Type,Detail Type,Balance,Active,System\n';
+  // Description is last (accounts-import-description-v1) so readers that
+  // take the first seven columns by position keep working.
+  const header = 'Account Number,Name,Type,Detail Type,Balance,Active,System,Description\n';
   const rows = data.map((a) =>
-    toCsvRow([a.accountNumber || '', a.name, a.accountType, a.detailType || '', a.balance, String(a.isActive), String(a.isSystem)]),
+    toCsvRow([a.accountNumber || '', a.name, a.accountType, a.detailType || '', a.balance, String(a.isActive), String(a.isSystem), a.description || '']),
   ).join('\n');
 
   return header + rows;

@@ -3007,6 +3007,12 @@
                           ],
                           "type": "string"
                         },
+                        "description": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
                         "detailType": {
                           "anyOf": [
                             {
@@ -5626,6 +5632,100 @@
         ],
         "x-lan": "host",
         "x-stale": "n-a"
+      }
+    },
+    "/api/v1/admin/recovery/practice": {
+      "get": {
+        "operationId": "get_api_v1_admin_recovery_practice",
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "admin"
+        ],
+        "x-lan": "host"
+      },
+      "post": {
+        "operationId": "post_api_v1_admin_recovery_practice",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "passphrase": {
+                    "maxLength": 1024,
+                    "type": "string"
+                  },
+                  "recoveryKey": {
+                    "maxLength": 200,
+                    "type": "string"
+                  },
+                  "source": {
+                    "default": "offsite",
+                    "enum": [
+                      "offsite",
+                      "local"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "admin"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/admin/recovery/readiness": {
+      "get": {
+        "operationId": "get_api_v1_admin_recovery_readiness",
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "admin"
+        ],
+        "x-lan": "host"
       }
     },
     "/api/v1/admin/registration-config": {
@@ -26917,6 +27017,125 @@
         "x-lan": "workstation"
       }
     },
+    "/api/v1/coa-templates/{slug}": {
+      "get": {
+        "description": "Response {slug, label, accounts: [{accountNumber, name, accountType, detailType, isSystem, systemTag}]}: the accounts the business type would seed. Any signed-in user; no company data is read. 404 for an unknown or hidden template (hidden ones are also left out of /coa-templates/options).",
+        "operationId": "get_api_v1_coa_templates_by_slug",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "accounts": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "accountNumber": {
+                            "maxLength": 20,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "accountType": {
+                            "enum": [
+                              "asset",
+                              "liability",
+                              "equity",
+                              "revenue",
+                              "cogs",
+                              "expense",
+                              "other_revenue",
+                              "other_expense"
+                            ],
+                            "type": "string"
+                          },
+                          "detailType": {
+                            "maxLength": 100,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "isSystem": {
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "maxLength": 255,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "systemTag": {
+                            "anyOf": [
+                              {
+                                "maxLength": 50,
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "accountNumber",
+                          "name",
+                          "accountType",
+                          "detailType",
+                          "isSystem",
+                          "systemTag"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "slug": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "slug",
+                    "label",
+                    "accounts"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Read one chart-of-accounts template",
+        "tags": [
+          "coa-templates"
+        ],
+        "x-lan": "workstation"
+      }
+    },
     "/api/v1/company": {
       "get": {
         "description": "Response {company}. company.simpleModeRestricted (simple-mode-policy-v1): whether the host's Simple Mode policy limits the caller in this company now (the company has simpleMode on and the caller is not exempt); clients hide what the policy refuses when it is true.",
@@ -31453,7 +31672,7 @@
         "x-lan": "workstation"
       },
       "put": {
-        "description": "Response {settings}. inventoryEnabled (company-inventory-flag-v1, NULL stored = off): true adopts the active other-current-asset account named \"Inventory Asset\" or creates it, tags it inventory_asset (inventory-account-v1) and makes sure a cost of goods sold account exists; false while any item still has stock or value is 409 INVENTORY_IN_USE. lockDate (closing-date-admin-v1, U-229): in desktop mode a change is for the company owner or a super admin only (in server mode: anyone with company settings update, with the closing date password when one is set; never an AI connection), 403 CLOSING_DATE_ADMIN_ONLY for anyone else (nothing saved); an unchanged lockDate and the other settings still save with company_settings update. simpleMode (simple-mode-v1): true also sets accountingMethod to cash in the same update; false leaves the method.",
+        "description": "Response {settings}. inventoryEnabled (company-inventory-flag-v1, NULL stored = off): true adopts the active other-current-asset account named \"Inventory Asset\", else the one such account named \"Inventory\" or ending in \" Inventory\" (not when two or more match), or creates \"Inventory Asset\", tags it inventory_asset (inventory-account-v1) and makes sure a cost of goods sold account exists; false while any item still has stock or value is 409 INVENTORY_IN_USE. lockDate (closing-date-admin-v1, U-229): in desktop mode a change is for the company owner or a super admin only (in server mode: anyone with company settings update, with the closing date password when one is set; never an AI connection), 403 CLOSING_DATE_ADMIN_ONLY for anyone else (nothing saved); an unchanged lockDate and the other settings still save with company_settings update. simpleMode (simple-mode-v1): true also sets accountingMethod to cash in the same update; false leaves the method.",
         "operationId": "put_api_v1_company_settings",
         "requestBody": {
           "content": {
