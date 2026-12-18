@@ -1,8 +1,8 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
-import { pgTable, uuid, varchar, text, decimal, boolean, date, timestamp, integer, index, uniqueIndex, check } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, varchar, text, decimal, boolean, date, timestamp, integer, smallint, index, uniqueIndex, check, jsonb } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
 export const transactions = pgTable('transactions', {
@@ -110,9 +110,14 @@ export const transactions = pgTable('transactions', {
   isFinanceCharge: boolean('is_finance_charge').notNull().default(false),
   // U-147 (migration 0252): the document's sales tax item or group.
   salesTaxId: uuid('sales_tax_id'),
+  // Projects (projects-v1, migration 0308): a sales document's one project,
+  // stamped on every line it writes. RESTRICT FK to projects (in SQL).
+  projectId: uuid('project_id'),
   // U-153 (migration 0256): a customer payment's SSUTA switch when first posted (NULL = before 0256: off).
   salesTaxSsuta: boolean('sales_tax_ssuta'),
   fromDepositId: uuid('from_deposit_id'),
+  // U-261 (migration 0282): the Bulk Import batch that created this row (undo finds it by this).
+  importBatchId: uuid('import_batch_id'),
   // Public invoice link + Stripe payment
   publicToken: varchar('public_token', { length: 64 }).unique(),
   stripePaymentIntentId: varchar('stripe_payment_intent_id', { length: 255 }),
@@ -225,6 +230,22 @@ export const journalLines = pgTable('journal_lines', {
   // round4(quantity x factor), stored only when unitId is set.
   unitId: uuid('unit_id'),
   baseQuantity: decimal('base_quantity', { precision: 12, scale: 4 }),
+  // Custom field values (custom-fields-v1, migration 0305): keyed by custom_fields.id;
+  // numbers and dates as strings, yes/no as booleans. NULL = none.
+  customValues: jsonb('custom_values').$type<Record<string, string | boolean>>(),
+  // Group items (item-groups-v1, migration 0307): the line's group on a sales
+  // form. The key is data on every line of the group (no line id link); the
+  // header ('header', unit_price_source 'group', tied by
+  // journal_lines_group_header_ck) also holds the group quantity and the
+  // printMembers snapshot. NULL on every other line.
+  groupKey: smallint('group_key'),
+  groupRole: varchar('group_role', { length: 10 }).$type<'header' | 'member'>(),
+  groupQuantity: decimal('group_quantity', { precision: 18, scale: 4 }),
+  groupPrintMembers: boolean('group_print_members'),
+  // Projects (projects-v1, migration 0308): the line's project (a sales
+  // document's header project on each line; derived COGS lines take their
+  // item line's). RESTRICT FK to projects (in SQL). NULL = no project.
+  projectId: uuid('project_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({
   transactionIdx: index('idx_jl_transaction').on(table.transactionId),
@@ -243,6 +264,8 @@ export const tagGroups = pgTable('tag_groups', {
   description: text('description'),
   isSingleSelect: boolean('is_single_select').default(false),
   sortOrder: integer('sort_order').default(0),
+  // U-261 (migration 0282): the Bulk Import batch that created this group.
+  importBatchId: uuid('import_batch_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
 });
@@ -260,6 +283,8 @@ export const tags = pgTable('tags', {
   isActive: boolean('is_active').default(true),
   usageCount: integer('usage_count').default(0),
   sortOrder: integer('sort_order').default(0),
+  // U-261 (migration 0282): the Bulk Import batch that created this tag.
+  importBatchId: uuid('import_batch_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({

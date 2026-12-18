@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Schema compatibility for older archives (U-05, B8). Fails closed: an
@@ -13,11 +13,21 @@
  * file name) newer than the E5 baseline must add its DROPPED_TABLES /
  * DROPPED_COLUMNS / TYPE_CHANGES / BACKFILL / RELAXED_COLUMNS / WIDENED_CHECKS entry; archive-reader.test.ts checks
  * this against the migrations journal.
+ *
+ * Import-time data steps (U-283, P32 review M7): an upgrade step that writes
+ * company data on import (a backfill like SALES_TAX_BACKFILL_SCHEMA_VERSION's,
+ * a re-walk, a new default row) runs in import.service.ts after verification
+ * and MUST be wrapped in `trackBackfill('<name>')` there. The verification
+ * totals are strict on every restore: counts are taken before these steps and
+ * money after them, so an untracked step that moves money fails every older
+ * archive with ARCHIVE_TOTALS_MISMATCH instead of a named TOTALS_DIFFER
+ * warning. A step that cannot move money goes on the allowlist, with its
+ * reason, in import-steps-tracked.test.ts, which fails otherwise.
  */
 
 import { ArchiveError } from './errors.js';
 import { TYPE_CHANGES, isAllowedWidening, type PortabilityPlan, type TablePlan } from './plan.js';
-import type { ManifestTable } from './format.js';
+import { ARCHIVE_TOO_NEW_MESSAGE, type ManifestTable } from './format.js';
 
 /** Schema version (applied migration count) at which E5 landed (0218 included); older non-additive migrations need no entry. */
 export const COMPAT_BASELINE_SCHEMA_VERSION = 219;
@@ -27,6 +37,15 @@ export const SALES_TAX_BACKFILL_SCHEMA_VERSION = 253;
 
 /** Schema version after 0253 (U-152): an older archive gets the Unapplied receipts account and the sales_tax permission grants on import. */
 export const SALES_TAX_LIABILITY_SCHEMA_VERSION = 254;
+
+/** Schema version after 0261 (sale positions on stock rows, U-157): an older archive's import re-walk is an upgrade step (U-283). */
+export const INVENTORY_POSITION_SCHEMA_VERSION = 262;
+/**
+ * Schema version after 0301: an older archive's percentage splits (conditional
+ * rules, staged feed items) within the old 0.01 tolerance get the migration's
+ * normalization (percent_splits_normalize_tenant) on import, so they post.
+ */
+export const PERCENT_SPLITS_NORMALIZE_SCHEMA_VERSION = 302;
 
 /** Archive tables that no longer exist live: skipped with a warning when the archive predates `droppedIn`. */
 export const DROPPED_TABLES: Record<string, { droppedIn: number }> = {};
@@ -52,6 +71,8 @@ export const BACKFILL: Record<string, { addedIn: number; expression: string }> =
  */
 export const RELAXED_COLUMNS: Record<string, { relaxedIn: number }> = {
   'recurring_schedules.template_transaction_id': { relaxedIn: 226 },
+  // 0281 (U-251): a payroll import may discard its stored upload on post.
+  'payroll_import_sessions.file_path': { relaxedIn: 282 },
 };
 
 /**
@@ -65,11 +86,19 @@ export const RELAXED_COLUMNS: Record<string, { relaxedIn: number }> = {
  * 0238 (U-101): a bill payment application may carry no cash when its
  * early-payment discount is positive (amount >= 0 AND amount + discount > 0).
  * 0258 (U-39b): items.item_type takes 'inventory_part'.
+ * 0307 (U-339): items.item_type takes 'group'.
+ * A constraint widened more than once lists every widening, oldest first.
  */
-export const WIDENED_CHECKS: Record<string, { widenedIn: number }> = {
-  'document_drafts.document_drafts_kind_ck': { widenedIn: 236 },
-  'bill_payment_applications.chk_bpa_amount_positive': { widenedIn: 239 },
-  'items.items_item_type_ck': { widenedIn: 259 },
+export const WIDENED_CHECKS: Record<string, ReadonlyArray<{ widenedIn: number }>> = {
+  'document_drafts.document_drafts_kind_ck': [{ widenedIn: 236 }],
+  'bill_payment_applications.chk_bpa_amount_positive': [{ widenedIn: 239 }],
+  'items.items_item_type_ck': [{ widenedIn: 259 }, { widenedIn: 308 }],
+  // U-118 / U-119 (0276): report_definitions.kind adds 'builder'.
+  'report_definitions.report_definitions_kind_check': [{ widenedIn: 277 }],
+  // U-297 (0292): users.user_type adds 'agent' (an AI connection).
+  'users.users_user_type_check': [{ widenedIn: 293 }],
+  // U-274 (0297): import_batches.kind adds 'qbd_sdk'.
+  'import_batches.import_batches_kind_chk': [{ widenedIn: 298 }],
 };
 
 export interface TableCompat {
@@ -109,7 +138,7 @@ export function checkSchemaCompatibility(
   liveSchemaVersion: number,
 ): CompatResult {
   if (archiveSchemaVersion > liveSchemaVersion) {
-    throw new ArchiveError('ARCHIVE_TOO_NEW', 'This archive was made by a newer version. Update the application and try again.', {
+    throw new ArchiveError('ARCHIVE_TOO_NEW', ARCHIVE_TOO_NEW_MESSAGE, {
       archiveSchemaVersion, liveSchemaVersion,
     });
   }

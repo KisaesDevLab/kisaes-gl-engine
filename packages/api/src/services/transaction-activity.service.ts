@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // The transaction page's Activity card: one timeline, oldest first, stitched
 // from everything that records what happened to a transaction —
@@ -20,6 +20,7 @@ import { sql } from 'drizzle-orm';
 import type { TransactionActivityEvent, TransactionActivityKind } from '@kis-books/shared';
 import { db } from '../db/index.js';
 import { AppError } from '../utils/errors.js';
+import { userDisplayNames } from '../utils/user-display-name.js';
 
 type Row = Record<string, unknown>;
 
@@ -177,12 +178,12 @@ export async function getTransactionActivity(
 
   const names = async (table: 'users' | 'contacts' | 'accounts', ids: Set<string>): Promise<Map<string, string>> => {
     if (ids.size === 0) return new Map();
+    // Firm staff live in another tenant, so users are looked up by id
+    // alone — the ids come from this tenant's own records; people who came
+    // in through a transfer file show as "Name (ClientLedger)" (U-284).
+    if (table === 'users') return userDisplayNames(tenantId, ids);
     const list = sql.join([...ids].map((id) => sql`${id}::uuid`), sql`, `);
-    const q = table === 'users'
-      // Firm staff live in another tenant, so users are looked up by id
-      // alone — the ids come from this tenant's own records.
-      ? sql`SELECT id, COALESCE(NULLIF(display_name, ''), email) AS name FROM users WHERE id IN (${list})`
-      : table === 'contacts'
+    const q = table === 'contacts'
         ? sql`SELECT id, display_name AS name FROM contacts WHERE tenant_id = ${tenantId} AND id IN (${list})`
         : sql`SELECT id, CASE WHEN account_number IS NOT NULL AND account_number <> '' THEN account_number || ' · ' || name ELSE name END AS name
               FROM accounts WHERE tenant_id = ${tenantId} AND id IN (${list})`;
@@ -346,7 +347,8 @@ function describeEdit(
     if ('tagId' in after) parts.push(after['tagId'] ? 'tag changed' : 'tag removed');
     return parts.join('; ') || null;
   }
-  if (after['reconciledPartialEdit']) return 'Category or tag changed (reconciled transaction)';
+  // Rows written before U-347 carry no after-image beyond the flag.
+  if (after['reconciledPartialEdit'] && !Array.isArray(after['lines'])) return 'Category or tag changed (reconciled transaction)';
 
   const changed = (k: string) => before !== null && k in after && String(before[k] ?? '') !== String(after[k] ?? '');
   if (before === null) {
@@ -363,7 +365,8 @@ function describeEdit(
       .filter((n): n is string => !!n))];
     parts.push(accts.length > 0 ? `saved with ${accts.slice(0, 4).join(', ')}${accts.length > 4 ? ', …' : ''}` : 'lines saved');
   }
-  return parts.join('; ') || null;
+  const text = parts.join('; ') || null;
+  return after['reconciledPartialEdit'] ? `${text ?? 'Changed'} (reconciled transaction)` : text;
 }
 
 function fieldLabel(k: string): string {

@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import fs from 'fs';
 import path from 'path';
@@ -48,26 +48,44 @@ export class LocalProvider implements StorageProvider {
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   }
 
+  // Uploads, downloads and deletes use non-blocking file I/O (scaling
+  // review): the synchronous calls stopped every other request on the
+  // process while a large attachment or backup part was read or written.
+
   async upload(key: string, data: Buffer, metadata: FileMetadata): Promise<StorageResult> {
     const filePath = this.resolvePath(key);
-    this.ensureDir(filePath);
-    fs.writeFileSync(filePath, data);
+    await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.promises.writeFile(filePath, data);
     return { key, sizeBytes: data.length };
   }
 
   async download(key: string): Promise<Buffer> {
     const filePath = this.resolvePath(key);
-    if (!fs.existsSync(filePath)) throw new Error(`File not found: ${key}`);
-    return fs.readFileSync(filePath);
+    try {
+      return await fs.promises.readFile(filePath);
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`File not found: ${key}`);
+      throw err;
+    }
   }
 
   async delete(key: string): Promise<void> {
     const filePath = this.resolvePath(key);
-    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    try {
+      await fs.promises.unlink(filePath);
+    } catch (err: unknown) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
   }
 
   async exists(key: string): Promise<boolean> {
-    return fs.existsSync(this.resolvePath(key));
+    const filePath = this.resolvePath(key);
+    try {
+      await fs.promises.access(filePath);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async getTemporaryUrl(_key: string, _expiresInSeconds: number): Promise<string | null> {

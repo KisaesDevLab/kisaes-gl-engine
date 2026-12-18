@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
@@ -8,9 +8,11 @@ import { getRateLimitStore } from '../utils/rate-limit-store.js';
 import { authenticate, requireSessionAuth } from '../middleware/auth.js';
 import * as passkeyService from '../services/passkey.service.js';
 import { setRefreshCookie } from '../utils/refresh-cookie.js';
+import { limiterDefaultKey } from '../desktop/lan-context.js';
 
 const authLimiter = rateLimit({
   store: getRateLimitStore('passkey:auth'),
+  keyGenerator: limiterDefaultKey,
   windowMs: 60 * 1000,
   max: 10,
   message: { error: { message: 'Too many requests, please try again later', code: 'RATE_LIMIT' } },

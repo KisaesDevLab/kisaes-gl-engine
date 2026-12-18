@@ -1,8 +1,8 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
-import { pgTable, uuid, varchar, text, decimal, boolean, date, timestamp, integer, index } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, varchar, text, decimal, boolean, date, timestamp, integer, index, jsonb } from 'drizzle-orm/pg-core';
 
 export const contacts = pgTable('contacts', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -37,6 +37,9 @@ export const contacts = pgTable('contacts', {
   defaultDiscountDays: integer('default_discount_days'),
   // The client's price level (U-40, price-levels-v1, migration 0243).
   priceLevelId: uuid('price_level_id'),
+  // Custom field values (custom-fields-v1, migration 0305): keyed by custom_fields.id;
+  // numbers and dates as strings, yes/no as booleans. NULL = none.
+  customValues: jsonb('custom_values').$type<Record<string, string | boolean>>(),
   // Suggested markup on the client's billable costs, a percent (10 = 10 %),
   // 0 to 1000 (U-128, migration 0245). A suggestion the client sends back.
   defaultMarkupPercent: decimal('default_markup_percent', { precision: 9, scale: 4 }),
@@ -66,6 +69,8 @@ export const contacts = pgTable('contacts', {
   // Shared
   notes: text('notes'),
   isActive: boolean('is_active').default(true),
+  // U-261 (migration 0282): the Bulk Import batch that created this contact.
+  importBatchId: uuid('import_batch_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({

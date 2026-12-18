@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // Tax1099.com e-filing submission service. Bridges the tenant-scoped
 // 1099 Center to the FIRM-scoped integration credentials:
@@ -19,8 +19,9 @@ import { vendor1099Profile } from '../db/schema/portal-1099.js';
 import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
 import { decrypt } from '../utils/encryption.js';
-import { ytdTotalsByBox } from './portal-1099.service.js';
-import { BOX_THRESHOLDS, formOf, FORM_1099_BOXES, type FormBox } from './portal-1099.boxes.js';
+import { meets1099Threshold, ytdTotalsByBox } from './portal-1099.service.js';
+import { formOf, FORM_1099_BOXES, type FormBox } from './portal-1099.boxes.js';
+import { threshold1099Resolver } from './company-1099-thresholds.service.js';
 import { getActiveForTenant } from './tenant-firm-assignment.service.js';
 import * as firmUsersService from './firm-users.service.js';
 import * as firmIntegrations from './firm-integrations.service.js';
@@ -119,8 +120,9 @@ export async function submitFilings(tenantId: string, ctx: SubmitterContext, inp
 
   // ── Vendor set — identical filters to exportFiling ──
   const byBox = await ytdTotalsByBox(tenantId, input.taxYear);
+  const thresholds = await threshold1099Resolver(tenantId, null);
   const formMatches = byBox.filter(
-    (r) => formOf(r.formBox as FormBox) === input.formType && r.total >= BOX_THRESHOLDS[r.formBox as FormBox],
+    (r) => formOf(r.formBox as FormBox) === input.formType && meets1099Threshold(r.total, thresholds.box(r.formBox as FormBox, input.taxYear)),
   );
   if (formMatches.length === 0) {
     throw AppError.badRequest(`No vendor activity above threshold for ${input.formType}. Check the 1099 Account Mapping panel.`);

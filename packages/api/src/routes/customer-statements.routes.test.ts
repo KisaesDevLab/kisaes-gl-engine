@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 //
 // U-112 / U-140 (customer-statement-v1, customer-statement-send-v1,
 // idempotency-customer-statements-v1): statements from the open-items
@@ -185,6 +185,11 @@ describe('customer-statement-send-v1 (U-140)', () => {
     const gone = await db.execute(sql`SELECT to_regclass('public.customer_statements') AS t`);
     expect((gone.rows[0] as { t: string | null }).t).toBeNull();
     await run_('0250_customer_statements.sql');
+    // Later migrations that change these tables, so the shared test database stays at the current schema
+    // (0295: the Outbox origin / action_id columns, A11 security review 2).
+    await run_('0295_outbox_origin.sql');
+    // 0306 (U-340): the statement layout column.
+    await run_('0306_form_layouts.sql');
     const back = await db.execute(sql`SELECT to_regclass('public.customer_statements') AS t`);
     expect((back.rows[0] as { t: string | null }).t).not.toBeNull();
   });

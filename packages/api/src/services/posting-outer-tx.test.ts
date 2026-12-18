@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 //
 // Posting in a caller's transaction (ClientLedger U-62, templates-v1):
 // createCheck, createExpense, createDepositWithWarnings, createTransfer and
@@ -125,7 +125,7 @@ describe('outerTx: the caller’s rollback leaves nothing', () => {
   it('createExpense, createTransfer, createJournalEntry, createDepositWithWarnings', async () => {
     const before = await snapshot();
     await inRolledBack((tx) => expenseService.createExpense(c.tenantId, {
-      txnDate: '2026-03-02', payFromAccountId: c.bank, lines: [{ expenseAccountId: c.expense, amount: '12.3456' }],
+      txnDate: '2026-03-02', payFromAccountId: c.bank, lines: [{ expenseAccountId: c.expense, amount: '12.35' }],
     }, undefined, c.companyId, tx));
     await inRolledBack((tx) => transferService.createTransfer(c.tenantId, {
       txnDate: '2026-03-02', fromAccountId: c.bank, toAccountId: c.savings, amount: '100.0000',

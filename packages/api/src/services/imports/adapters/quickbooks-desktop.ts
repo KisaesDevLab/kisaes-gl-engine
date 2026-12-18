@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // QuickBooks Desktop CSV adapters. QB Desktop's list/report CSV exports
 // differ from QuickBooks Online in three ways this adapter handles:
@@ -24,6 +24,8 @@
 import {
   QBD_TYPE_TEXT_MAP,
   QBD_TXN_TYPE_LABELS,
+  SOURCE_SYSTEM_ROLE_TYPES,
+  sourceRetainedEarnings,
   QBD_COA_HEADER_REQUIRED,
   QBD_GL_HEADER_REQUIRED,
   type CanonicalCoaRow,
@@ -32,9 +34,12 @@ import {
   type CanonicalGlLine,
   type CanonicalTrialBalanceRow,
   type ContactKind,
+  type ContactUploadKind,
   type ImportValidationError,
+  QBD_PAYCHECK_TYPES,
 } from '@kis-books/shared';
 import { parseCsvText } from '../../payroll-parse.service.js';
+import { Decimal, importAmountError, importAmountText, isImportAmount, parseImportAmount } from '../import-amount.js';
 
 // ── Shared helpers ────────────────────────────────────────────────
 
@@ -98,13 +103,17 @@ const MONTHS: Record<string, string> = {
   jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12',
 };
 
-/** Parse a QB amount ("1,051.07", "0.00", "-2,500.00", "") → decimal string. */
-function toDecimal(raw: string | undefined): string {
-  if (!raw) return '0';
-  const cleaned = raw.replace(/,/g, '').trim();
-  if (cleaned === '' || cleaned === '-') return '0';
-  return cleaned;
+/**
+ * A QB amount ("1,051.07", "0.00", "-2,500.00", "(1,234.00)", "$5", "")
+ * as canonical decimal text, exactly (U-260); blank is "0.00". Not an
+ * amount: null, and the caller reports IMPORT_AMOUNT_INVALID.
+ */
+function toDecimal(raw: string | undefined): string | null {
+  const d = parseImportAmount(raw);
+  return isImportAmount(d) ? importAmountText(d) : null;
 }
+
+const isZero = (s: string) => new Decimal(s).isZero();
 
 /**
  * Split a QB Desktop account cell "<number> · <name>" into its parts.
@@ -193,12 +202,14 @@ export function parseCoa(buf: Buffer): { rows: CanonicalCoaRow[]; errors: Import
       continue;
     }
     const description = iDesc !== -1 ? (r[iDesc] ?? '').trim() || undefined : undefined;
+    const systemRole = SOURCE_SYSTEM_ROLE_TYPES[typeText.toLowerCase()] ?? sourceRetainedEarnings(accountType, name);
     rows.push({
       rowNumber,
       name,
       accountType,
       description,
       ...(accountNumber ? { accountNumber } : {}),
+      ...(systemRole ? { systemRole } : {}),
     });
   }
   if (rows.length === 0 && errors.length === 0 && grid.length > headerRowIdx + 1) {
@@ -218,15 +229,27 @@ export function parseCoa(buf: Buffer): { rows: CanonicalCoaRow[]; errors: Import
 //   First Name | ... | Last Name | Bill from 1..5 | ... | Main Phone | ...
 // The name column is "Vendor" (or "Customer" on the customer list).
 
+/**
+ * U-265: `kind` 'other' reads an Other Names list (name column "Other Name",
+ * else "Name") as vendors (Q-78). Inactive names come in inactive (they were
+ * left out before). A customer list's job rows ("Customer:Job") carry jobOf:
+ * the engine has no projects list yet (U-35), so commit folds a job into its
+ * customer.
+ */
 export function parseContacts(
   buf: Buffer,
-  kind: ContactKind,
+  kind: ContactUploadKind,
 ): { rows: CanonicalContactRow[]; errors: ImportValidationError[] } {
   const rows: CanonicalContactRow[] = [];
   const errors: ImportValidationError[] = [];
   const grid = parseCsvText(bufferToText(buf));
-  const nameLabel = kind === 'customer' ? 'Customer' : 'Vendor';
-  const headerRowIdx = findHeaderRow(grid, [nameLabel]);
+  const labels = kind === 'customer' ? ['Customer'] : kind === 'vendor' ? ['Vendor'] : ['Other Name', 'Name'];
+  let nameLabel = labels[0]!;
+  let headerRowIdx = -1;
+  for (const l of labels) {
+    headerRowIdx = findHeaderRow(grid, [l]);
+    if (headerRowIdx !== -1) { nameLabel = l; break; }
+  }
   if (headerRowIdx === -1) {
     errors.push({
       rowNumber: 0,
@@ -235,6 +258,7 @@ export function parseContacts(
     });
     return { rows, errors };
   }
+  const contactType: ContactKind = kind === 'customer' ? 'customer' : 'vendor';
   const header = grid[headerRowIdx]!;
   const iName = colOf(header, nameLabel);
   const iCompany = colOf(header, 'Company');
@@ -248,12 +272,15 @@ export function parseContacts(
     const rowNumber = i + 1;
     const displayName = (r[iName] ?? '').trim();
     if (!displayName || /^total\b/i.test(displayName)) continue;
-    // QB Desktop lists can include inactive rows; skip explicit inactives.
-    if (iActive !== -1 && /^inactive$/i.test((r[iActive] ?? '').trim())) continue;
+    // U-265: an inactive name comes in inactive (it was left out before).
+    const inactive = iActive !== -1 && /^inactive$/i.test((r[iActive] ?? '').trim());
+    const colon = kind === 'customer' ? displayName.indexOf(':') : -1;
     rows.push({
       rowNumber,
       displayName,
-      contactType: kind,
+      contactType,
+      ...(inactive ? { isActive: false } : {}),
+      ...(colon > 0 ? { jobOf: displayName.slice(0, colon).trim() } : {}),
       fullName: iCompany !== -1 ? (r[iCompany] ?? '').trim() || undefined : undefined,
       phone: iPhone !== -1 ? (r[iPhone] ?? '').trim() || undefined : undefined,
       email: iEmail !== -1 ? (r[iEmail] ?? '').trim() || undefined : undefined,
@@ -328,14 +355,19 @@ export function parseTrialBalance(buf: Buffer): {
     if (!acctCell || /^total\b/i.test(acctCell)) continue;
     const debit = toDecimal(r[iDeb]);
     const credit = toDecimal(r[iCred]);
-    if (Number(debit) === 0 && Number(credit) === 0) continue; // zero balances contribute nothing
+    if (debit === null || credit === null) {
+      if (debit === null) errors.push(importAmountError(rowNumber, 'Debit', r[iDeb]));
+      if (credit === null) errors.push(importAmountError(rowNumber, 'Credit', r[iCred]));
+      continue;
+    }
+    if (isZero(debit) && isZero(credit)) continue; // zero balances contribute nothing
     const split = splitQbdAccount(acctCell);
     rows.push({
       rowNumber,
       accountNumber: split.accountNumber,
       accountName: split.accountName || acctCell,
-      ...(Number(debit) !== 0 ? { debit } : {}),
-      ...(Number(credit) !== 0 ? { credit } : {}),
+      ...(!isZero(debit) ? { debit } : {}),
+      ...(!isZero(credit) ? { credit } : {}),
     });
   }
   return { rows, errors, reportDate };
@@ -362,6 +394,8 @@ interface QbdGroup {
   num: string;
   name: string;
   legs: QbdLegRaw[];
+  /** A leg's amount is not an amount (IMPORT_AMOUNT_INVALID reported): the entry is left out. */
+  invalid?: boolean;
 }
 
 export function parseGl(buf: Buffer): { entries: CanonicalGlEntry[]; errors: ImportValidationError[] } {
@@ -396,7 +430,7 @@ export function parseGl(buf: Buffer): { entries: CanonicalGlEntry[]; errors: Imp
   const closeCurrent = () => {
     const g = current;
     current = null;
-    if (!g || g.legs.length === 0) return;
+    if (!g || g.legs.length === 0 || g.invalid) return;
     const iso = toIsoDate(g.date);
     if (!iso) {
       errors.push({
@@ -408,6 +442,13 @@ export function parseGl(buf: Buffer): { entries: CanonicalGlEntry[]; errors: Imp
       return;
     }
     const sourceCode = QBD_TXN_TYPE_LABELS[g.type.toLowerCase()] ?? `QBD:${g.type || 'Journal'}`;
+    // Q-P31m (U-265): a paycheck's Name and Memo name the employee; neither is kept, so the
+    // name never reaches import_rows, the preview or the posted memo.
+    const paycheck = QBD_PAYCHECK_TYPES.has(g.type.toLowerCase());
+    if (paycheck) {
+      g.name = '';
+      for (const l of g.legs) { l.name = ''; l.memo = ''; }
+    }
     const lines: CanonicalGlLine[] = g.legs.map((l) => {
       const acct = splitQbdAccount(l.account);
       return {
@@ -422,7 +463,7 @@ export function parseGl(buf: Buffer): { entries: CanonicalGlEntry[]; errors: Imp
     // Drop a wholly zero-amount entry (postTransaction rejects all-zero
     // transactions; dropping here keeps surviving-entry indices stable for
     // fileHash:index dedup on re-upload).
-    if (!lines.some((l) => Number(l.debit) !== 0 || Number(l.credit) !== 0)) return;
+    if (!lines.some((l) => !isZero(l.debit) || !isZero(l.credit))) return;
     entries.push({
       rowNumber: g.rowNumber,
       date: iso,
@@ -478,13 +519,21 @@ export function parseGl(buf: Buffer): { entries: CanonicalGlEntry[]; errors: Imp
       continue;
     }
 
+    const debit = toDecimal(r[iDeb]);
+    const credit = toDecimal(r[iCred]);
+    if (debit === null || credit === null) {
+      if (debit === null) errors.push(importAmountError(rowNumber, 'Debit', r[iDeb]));
+      if (credit === null) errors.push(importAmountError(rowNumber, 'Credit', r[iCred]));
+      current.invalid = true;
+      continue;
+    }
     current.legs.push({
       rowNumber,
       name: iName !== -1 ? (r[iName] ?? '').trim() : '',
       memo: iMemo !== -1 ? (r[iMemo] ?? '').trim() : '',
       account,
-      debit: toDecimal(r[iDeb]),
-      credit: toDecimal(r[iCred]),
+      debit,
+      credit,
       className: iClass !== -1 ? (r[iClass] ?? '').trim() : '',
     });
   }

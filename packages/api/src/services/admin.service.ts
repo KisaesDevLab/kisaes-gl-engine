@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { eq, and, ne, sql, count, type SQL } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
@@ -20,6 +20,7 @@ import { db } from '../db/index.js';
 import { tenants, users, sessions, companies, transactions, accounts, contacts, systemSettings, accountantCompanyExclusions, userTenantAccess, plaidItems, plaidAccounts } from '../db/schema/index.js';
 import { env } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
+import { clearAccessCache } from './access-cache.js';
 import { isDesktop } from '../desktop/profile.js';
 import { hasSessionSecret } from '../desktop/session-secrets.js';
 import { assertSmtpPasswordNotStoredInDesktop } from './company.service.js';
@@ -558,6 +559,7 @@ export async function deleteTenant(
     // 4d. Finally delete the tenant row itself.
     await tx.delete(tenants).where(eq(tenants.id, tenantId));
   });
+  clearAccessCache();
 
   // 5. Write the audit log entry under the deleter's tenant (the deleted
   // tenant's audit_log rows are gone). After the reassignment, the
@@ -629,6 +631,7 @@ export async function deleteCompany(tenantId: string, companyId: string, actingU
     await tx.delete(companies).where(and(eq(companies.id, companyId), eq(companies.tenantId, tenantId)));
     return total;
   });
+  clearAccessCache();
 
   await auditLog(tenantId, 'delete', 'company', companyId,
     { id: company.id, name: company.businessName, rowsDeleted }, null, actingUserId);
@@ -1750,14 +1753,14 @@ export async function excludeCompanyFromAccountant(userId: string, companyId: st
   await db.insert(accountantCompanyExclusions)
     .values({ userId, companyId })
     .onConflictDoNothing();
-  // Permission mutation — must be auditable. The composite (userId,
-  // companyId) is the natural entity key; pass it as `entityId` joined
-  // for forensic readability.
+  clearAccessCache();
+  // Permission mutation — must be auditable. entity_id is a uuid column, so
+  // it holds the company; the user is in the data.
   await auditLog(
     tenantId,
     'create',
     'accountant_company_exclusion',
-    `${userId}:${companyId}`,
+    companyId,
     null,
     { userId, companyId },
     actingUserId,
@@ -1768,11 +1771,12 @@ export async function includeCompanyForAccountant(userId: string, companyId: str
   const tenantId = await assertUserAndCompanySameTenant(userId, companyId);
   await db.delete(accountantCompanyExclusions)
     .where(and(eq(accountantCompanyExclusions.userId, userId), eq(accountantCompanyExclusions.companyId, companyId)));
+  clearAccessCache();
   await auditLog(
     tenantId,
     'delete',
     'accountant_company_exclusion',
-    `${userId}:${companyId}`,
+    companyId,
     { userId, companyId },
     null,
     actingUserId,

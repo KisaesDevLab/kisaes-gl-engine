@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { z } from 'zod';
 import { desktopFatal } from '../desktop/fatal.js';
@@ -27,11 +27,34 @@ export const envSchema = z.object({
   // Redis). `none` makes every enqueue fail fast so producers use their
   // in-process fallback (api-only installs). See docs/DESKTOP.md.
   QUEUE_BACKEND: z.enum(['bullmq', 'pgboss', 'none']).default('bullmq'),
+  // How often each pg-boss consumer looks for new jobs when idle, in seconds
+  // (pg-boss minimum 0.5). A job enqueued in this process wakes its local
+  // consumer at once, so a longer poll only delays jobs enqueued by another
+  // process. Default 2 (the server, where the API enqueues and the worker
+  // container consumes); the desktop app passes a longer value (U-345).
+  QUEUE_POLL_SECONDS: z.coerce.number().min(0.5).max(300).default(2),
+  // Most connections the main database pool opens. Default 20; the desktop
+  // app sets a smaller cap, because each PostgreSQL connection is its own
+  // process holding memory (U-345).
+  DB_POOL_MAX: z.coerce.number().int().min(2).max(200).default(20),
+  // '1' when a separate worker process runs the scheduled jobs it shares
+  // with the API (backups, recurring, backup verify, tunnel alerts, doc
+  // requests, AI retention): the API then leaves them to it, so a backup
+  // never runs beside user requests and PDF renders. Default '0': the API
+  // runs them too, for single-container installs with no worker. Server
+  // mode only.
+  SCHEDULERS_IN_WORKER: z.enum(['0', '1']).optional().default('0'),
+  // How long a request waits for a main-pool connection before it fails with
+  // 503 DB_BUSY, in ms (U-345b). 0 = wait without limit. Unset: 30000 in
+  // desktop mode, where the pool is small; no limit on a server (unchanged).
+  DB_CONNECT_TIMEOUT_MS: z.coerce.number().int().min(0).max(600_000).optional(),
   // Source commit of this build, reported on /health. Optional; set by the
   // image/bundle build. Unset = null on /health.
   ENGINE_COMMIT: z.string().trim().max(80).optional(),
   JWT_SECRET: z.string().min(20, 'JWT_SECRET must be at least 20 characters for security'),
   JWT_ACCESS_EXPIRY: z.string().default('15m'),
+  // Concurrent sign-ins per user; the oldest is ended beyond it (U-290: the desktop LAN host sets 6).
+  MAX_SESSIONS_PER_USER: z.coerce.number().int().min(1).max(100).default(3),
   JWT_REFRESH_EXPIRY: z.string().default('7d'),
   // CLOUDFLARE_TUNNEL_PLAN Phase 3 — idle timeout on admin routes.
   // requireSuperAdmin() rejects tokens older than this. Default 30m
@@ -220,6 +243,13 @@ export const envSchema = z.object({
       message: 'PUBLIC_URL must use http:// or https://',
     })
     .default('http://localhost:5173'),
+  // MCP connectors (OAuth). Web redirect URIs a client that registers
+  // itself (POST /oauth/register) may use, comma-separated, exact match.
+  // Whoever holds a client's redirect URI receives the user's sign-in code,
+  // so only addresses of connector services you trust belong here. Loopback
+  // redirects (mcp-remote, Claude Code on the user's own machine) are always
+  // allowed and need no entry. Default: Claude's connector callback.
+  MCP_OAUTH_REDIRECT_ALLOWLIST: z.string().default('https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback'),
   // COOKIE_PATH narrows the Path attribute on every cookie this app
   // sets. Default '/' matches single-app mode. Multi-app mode sets
   // it to '/mybooks' so cookies don't leak into sibling apps on the
@@ -260,8 +290,8 @@ export const envSchema = z.object({
   // time, or the WebAuthn API will refuse the credential.
   WEBAUTHN_RP_ID: z.string().optional(),
   // The D6 boot-time license-token check was removed (v0.9.111) —
-  // PolyForm Small Business is free for small businesses and the gate
-  // only produced failed installs. Any LICENSE_* / DISABLE_LICENSE_CHECK
+  // the gate only produced failed installs; licensing terms are in
+  // LICENSE and NOTICE.md. Any LICENSE_* / DISABLE_LICENSE_CHECK
   // values still present in operator .env files are simply ignored
   // (unknown keys are stripped by this schema).
   // vibe-mybooks-compatibility-addendum §3.4. Standalone keeps

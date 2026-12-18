@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { eq, and, sql, count } from 'drizzle-orm';
 import type { CreateVendorCreditInput } from '@kis-books/shared';
@@ -9,8 +9,10 @@ import { transactions, accounts, contacts } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import * as ledger from './ledger.service.js';
 import { escapeLike } from '../utils/sql-like.js';
-import { buildApLines, assertApLineRefs, keepUnchangedLineDetails, recomputeVendorCreditBalance } from './bill.service.js';
+import { buildApLines, assertApLineRefs, keepUnchangedLineDetails, recomputeVendorCreditBalance, historicalApLine } from './bill.service.js';
+import * as historicalEdit from './imports/historical-edit.js';
 import { relinkDraftAttachments } from './attachment.service.js';
+import { COMPANY_ROW_LOCK_SQL } from './company-row-lock.js';
 
 async function getApAccountId(executor: DbOrTx, tenantId: string): Promise<string> {
   const [account] = await executor.select({ id: accounts.id }).from(accounts)
@@ -22,7 +24,8 @@ async function getApAccountId(executor: DbOrTx, tenantId: string): Promise<strin
 
 /**
  * The next VC-nnnnn number for the company (U-117 N1), on the posting
- * transaction: the company row is locked first, so concurrent saves take
+ * transaction: the company row is locked first (FOR NO KEY UPDATE, as on
+ * every posting path, company-row-lock.ts), so concurrent saves take
  * distinct numbers and a refused post takes none. The highest VC- number
  * of the company's vendor credits (rows without a company included; any
  * status, so a void credit's number is not handed out again) plus one; a
@@ -30,8 +33,8 @@ async function getApAccountId(executor: DbOrTx, tenantId: string): Promise<strin
  */
 async function getNextVendorCreditNumber(tx: Tx, tenantId: string, companyId?: string): Promise<string> {
   await tx.execute(companyId
-    ? sql`SELECT 1 FROM companies WHERE tenant_id = ${tenantId} AND id = ${companyId} FOR UPDATE`
-    : sql`SELECT 1 FROM companies WHERE tenant_id = ${tenantId} FOR UPDATE`);
+    ? sql`SELECT 1 FROM companies WHERE tenant_id = ${tenantId} AND id = ${companyId} ${COMPANY_ROW_LOCK_SQL}`
+    : sql`SELECT 1 FROM companies WHERE tenant_id = ${tenantId} ORDER BY created_at, id ${COMPANY_ROW_LOCK_SQL}`);
   const res = await tx.execute(sql`
     SELECT COALESCE(MAX(substring(txn_number FROM '^VC-([0-9]{1,9})$')::bigint), 0) AS hi
     FROM transactions
@@ -70,6 +73,8 @@ function creditJournal(apAccountId: string, input: CreateVendorCreditInput, buil
       unitPrice: l.unitPrice ?? undefined,
       unitId: l.unitId ?? undefined,
       contactId: l.contactId,
+      customValues: l.customValues,
+      projectId: l.projectId, // projects-v1: as sent
     })),
   ];
 }
@@ -142,6 +147,22 @@ export async function updateVendorCredit(tenantId: string, creditId: string, inp
     if (existing.txnType !== 'vendor_credit') throw AppError.badRequest('Not a vendor credit');
     if (existing.status === 'void') throw AppError.badRequest('Cannot edit a void vendor credit');
     ledger.assertNotStale(existing, input.expectedUpdatedAt, 'This vendor credit');
+    // A history import's vendor credit (imports-historical-edit-v1): header
+    // only, also while applied (its lines and total stay, so its applications
+    // stay right). The request must send it back as GET reads it (vendor,
+    // date, every line but Accounts Payable); then memo and vendor reference
+    // are written. Else 409 IMPORT_HISTORICAL_LOCKED {changed}.
+    if (historicalEdit.isHistorical(existing)) {
+      const lineEdit = await historicalEdit.formLines(tx, tenantId, creditId, 'vendor_credit', input.lines.map(historicalApLine));
+      await historicalEdit.assertHeaderOnly(tx, tenantId, creditId, [
+        ...historicalEdit.headerChanges([['txnDate', input.txnDate, existing.txnDate], ['contactId', input.contactId, existing.contactId]]),
+        ...lineEdit.changes,
+      ]);
+      await historicalEdit.applyHeaderEdit(tx, tenantId, existing, {
+        memo: input.memo || null, vendorInvoiceNumber: input.vendorInvoiceNumber || null,
+      }, userId, { lineTags: lineEdit.lineTags });
+      return;
+    }
     await ledger.assertApDocumentUnapplied(tx, tenantId, existing, { includeRefunds: true });
 
     const apAccountId = await getApAccountId(tx, tenantId);
@@ -158,6 +179,8 @@ export async function updateVendorCredit(tenantId: string, creditId: string, inp
       vendorInvoiceNumber: input.vendorInvoiceNumber,
       total: built.total.toFixed(4),
       balanceDue: built.total.toFixed(4),
+      customValuesComplete: input.customValuesComplete,
+      projectsComplete: input.projectsComplete,
       lines: creditJournal(apAccountId, input, built),
     }, userId, companyId, tx, { apDocumentEdit: true });
 

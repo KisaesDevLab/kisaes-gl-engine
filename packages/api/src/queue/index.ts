@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * getJobQueue() — the process-wide JobQueue for the configured backend
@@ -14,6 +14,7 @@ import { queueBackend } from '../desktop/profile.js';
 import type { JobQueue, QueueBackendName } from './job-queue.js';
 import { NoneQueue } from './none.adapter.js';
 import { JOB_SPECS } from './specs.js';
+import { withPrincipal } from './principal.js';
 
 const instances = new Map<QueueBackendName, Promise<JobQueue>>();
 
@@ -27,7 +28,10 @@ async function create(backend: QueueBackendName): Promise<JobQueue> {
     }
     case 'pgboss': {
       const { PgBossQueue } = await import('./pgboss.adapter.js');
-      return new PgBossQueue(JOB_SPECS, { connectionString: env.DATABASE_URL });
+      return new PgBossQueue(JOB_SPECS, {
+        connectionString: env.DATABASE_URL,
+        pollingIntervalSeconds: env.QUEUE_POLL_SECONDS,
+      });
     }
     default: {
       const never: never = backend;
@@ -44,7 +48,8 @@ export function getJobQueue(): Promise<JobQueue> {
   const backend = queueBackend();
   let p = instances.get(backend);
   if (!p) {
-    p = create(backend);
+    // A11 security review 2 (M7): a job queued in an agent request runs as that agent.
+    p = create(backend).then((q) => withPrincipal(q));
     // A failed creation must not stick: the next call tries again.
     const created = p;
     created.catch(() => {
@@ -69,6 +74,6 @@ export async function closeJobQueues(): Promise<void> {
 
 /** Test hook: use `queue` for its backend until the next reset. */
 export function _setJobQueueForTests(queue: JobQueue | null, backend: QueueBackendName = queue?.backend ?? 'none'): void {
-  if (queue) instances.set(backend, Promise.resolve(queue));
+  if (queue) instances.set(backend, Promise.resolve(withPrincipal(queue)));
   else instances.delete(backend);
 }

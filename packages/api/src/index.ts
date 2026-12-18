@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // Must stay the first import: see the module header.
 import './desktop/require-egress-guard.js';
@@ -8,7 +8,7 @@ import { flushAllSuggestionNotices } from './services/suggestion-notice-coalesce
 import { registerMybooksTaskClasses } from './services/ai-providers/index.js';
 import { app } from './app.js';
 import { env } from './config/env.js';
-import { pool } from './db/index.js';
+import { pool, healthPool } from './db/index.js';
 import { applyMigrations, MIGRATIONS_FOLDER } from './startup/migrations.js';
 import { startBackupScheduler } from './services/backup-scheduler.service.js';
 import { startRecurringScheduler, startSessionPruneScheduler } from './services/recurring.service.js';
@@ -115,6 +115,7 @@ function installShutdownHandlers(server: Server): void {
     }
     try {
       await pool.end();
+      await healthPool.end().catch(() => undefined);
       console.log('[shutdown] DB pool closed, exiting cleanly');
     } catch (err) {
       console.error('[shutdown] pool.end error:', err);
@@ -177,8 +178,8 @@ function logBootSummary(): void {
 }
 
 /**
- * Desktop listen: bind exactly CL_BIND (loopback unless CL_LAN=1, checked
- * by the profile loader), tell the desktop gate the resolved address, and
+ * Desktop listen: bind exactly CL_BIND (always loopback, also with CL_LAN=1:
+ * the desktop app's host proxy faces the LAN; checked by the profile loader), tell the desktop gate the resolved address, and
  * print ONE ready line on stdout, {"event":"listening","host":...,"port":N},
  * so the supervisor can use port 0 without a pick-then-bind race.
  */
@@ -296,6 +297,15 @@ async function start() {
       } catch (err) {
         console.error('Tenant archive sweep failed:', errorSummaryForLog(err));
       }
+      // U-05 E5b, on its own (an archive sweep failure must not skip it): settle company deletes cut short and drop
+      // deleted ids whose company a whole-database restore brought back.
+      try {
+        const { sweepTenantDeleteMarkers } = await import('./services/tenant-portability/tenant-delete.service.js');
+        const deletes = await sweepTenantDeleteMarkers();
+        if (deletes > 0) console.log(`[tenant-delete] sweep handled ${deletes} delete marker(s)`);
+      } catch (err) {
+        console.error('Tenant delete sweep failed:', errorSummaryForLog(err));
+      }
     };
     await sweepArchives();
     setInterval(() => { void sweepArchives(); }, 60 * 60 * 1000).unref();
@@ -315,6 +325,17 @@ async function start() {
     void import('./services/bank-import/import-batch.service.js')
       .then((m) => m.resumeScheduledPostProcessing())
       .catch((err) => { console.error('Bank import post-processing resume failed:', errorSummaryForLog(err)); });
+    // Bulk Import batches (U-261) a crash or restart left committing are
+    // failed (their transaction rolled back), and undoing ones committed.
+    void import('./services/imports/import-batch.service.js')
+      .then(async (m) => {
+        const n = await m.recoverInterruptedBatches();
+        if (n > 0) console.log('[imports] ' + n + ' interrupted import batch(es) settled');
+        // U-318: staged packages left uncommitted for 30 days go (their contact details with them).
+        const purged = await m.purgeStaleDrafts();
+        if (purged > 0) console.log('[imports] ' + purged + ' unfinished staged import(s) older than ' + m.STALE_DRAFT_DAYS + ' days deleted');
+      })
+      .catch((err) => { console.error('Import batch recovery failed:', errorSummaryForLog(err)); });
     // Bank feed rows an older engine left 'categorizing' (U-173) go back
     // to waiting.
     void import('./services/bank-feed.service.js')
@@ -331,33 +352,41 @@ async function start() {
       .catch(() => undefined)
       .finally(() => registerMybooksTaskClasses());
     // Desktop mode starts only the schedulers in DESKTOP_SCHEDULERS
-    // (desktop/features.ts); the server starts all of them.
-    if (schedulerEnabled('backup')) startBackupScheduler();
-    // The recurring tick also prunes sessions; without it (desktop) the
-    // prune runs on its own.
-    if (schedulerEnabled('recurring')) startRecurringScheduler();
-    else if (schedulerEnabled('sessionPrune')) startSessionPruneScheduler();
+    // (desktop/features.ts); the server starts all of them, except that
+    // SCHEDULERS_IN_WORKER=1 leaves the ones a worker container also runs
+    // to that worker (backups then never run inside the API process).
+    const sharedWithWorker = (name: Parameters<typeof schedulerEnabled>[0]): boolean =>
+      schedulerEnabled(name) && (isDesktop() || env.SCHEDULERS_IN_WORKER !== '1');
+    if (sharedWithWorker('backup')) startBackupScheduler();
+    // The recurring tick also prunes sessions (in the worker, when it runs
+    // the tick); desktop, without the tick, runs the prune on its own.
+    if (sharedWithWorker('recurring')) startRecurringScheduler();
+    else if (isDesktop() && schedulerEnabled('sessionPrune')) startSessionPruneScheduler();
     if (schedulerEnabled('fingerprint')) startFingerprintScheduler();
-    // The worker container (when present) also starts these two; the
+    // The worker container (when present) also starts these; the
     // Postgres advisory lock in each scheduler's cycle ensures only
     // one process does a given tick. Single-container installs
     // (docker-compose.prod.yml has no worker service) rely on these
     // calls to fire the tunnel-health audit and the monthly backup
     // integrity check.
-    if (schedulerEnabled('cloudflaredAlerter')) startCloudflaredAlerter();
-    if (schedulerEnabled('backupVerifier')) startBackupVerifier();
+    if (sharedWithWorker('cloudflaredAlerter')) startCloudflaredAlerter();
+    if (sharedWithWorker('backupVerifier')) startBackupVerifier();
     // RECURRING_DOC_REQUESTS_V1 — calendar-cadence issuance scheduler.
-    // Advisory-locked so the worker container can also run it without
-    // double-firing.
-    if (schedulerEnabled('recurringDocRequests')) startRecurringDocRequestScheduler();
-    // AI data retention purge (ai_jobs + old chat). Advisory-locked so
-    // the worker container can also boot it without double-purging.
-    if (schedulerEnabled('aiRetention')) startAiRetentionScheduler();
+    if (sharedWithWorker('recurringDocRequests')) startRecurringDocRequestScheduler();
+    // AI data retention purge (ai_jobs + old chat).
+    if (sharedWithWorker('aiRetention')) startAiRetentionScheduler();
     if (schedulerEnabled('shareSweeper')) startShareSweeper();
     // Desktop has no worker container: consume the background job queues
     // and run the enabled worker-only schedulers in this process.
     if (isDesktop()) startDesktopWorker();
   };
+
+  // A host product's sign-in extension (services/auth-extension.ts): its
+  // failure is logged and never stops the server.
+  if (!isDesktop()) {
+    const { startAuthExtension } = await import('./services/auth-extension.js');
+    await startAuthExtension();
+  }
 
   // Start server
   let server: Server;

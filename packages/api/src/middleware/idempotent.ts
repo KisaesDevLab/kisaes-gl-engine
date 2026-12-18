@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Idempotency-Key on the posting and master-data routes (U-18,
@@ -66,8 +66,8 @@ import { AppError } from '../utils/errors.js';
 export const IDEMPOTENT_REPLAYED_HEADER = 'Idempotent-Replayed';
 
 export interface IdempotentOptions {
-  /** The route's success status: 201 for a create, 200 otherwise. */
-  successStatus: 200 | 201;
+  /** The route's success status: 201 for a create, 202 for work accepted to run in the background, 200 otherwise. */
+  successStatus: 200 | 201 | 202;
   /**
    * Reads the record for a replay without a stored body, in the route's
    * response shape. `entity` is what the request recorded (null when it
@@ -202,6 +202,9 @@ export function idempotent(opts: IdempotentOptions) {
         if (isSuccess(status)) {
           if (ctx.rowId) {
             await settleDone(ctx, status, body);
+          } else if (ctx.noop) {
+            // Answered without a write (markIdempotencyNoop): nothing to store.
+            log.debug({ component: 'idempotency', event: 'noop', route, key: keyPrefix(key) });
           } else {
             // A 2xx with no claim is a route bug: the posting happened, so send it.
             log.error({ component: 'idempotency', event: 'idempotency_unclaimed', code: 'IDEMPOTENCY_UNCLAIMED', route });

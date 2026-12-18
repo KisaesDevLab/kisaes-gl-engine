@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
@@ -153,7 +153,7 @@ apiV2Router.get('/tenants', async (req, res) => {
 
 apiV2Router.post('/tenants/switch', requireSessionAuth, async (req, res) => {
   const { tenantId } = switchTenantBodySchema.parse(req.body);
-  const tokens = await authService.switchTenant(req.userId, tenantId, undefined, req.authTime);
+  const tokens = await authService.switchTenant(req.userId, tenantId, undefined, req.authTime, req.sessionChainId);
   res.json({ tokens });
 });
 
@@ -652,20 +652,20 @@ apiV2Router.post('/banking/feed/bulk-approve', async (req, res) => {
 });
 
 apiV2Router.get('/banking/reconciliations', async (req, res) => {
-  const history = await reconciliationService.getHistory(req.tenantId, req.query['account_id'] as string);
+  const history = await reconciliationService.getHistory(req.tenantId, req.query['account_id'] as string, req.companyId);
   res.json({ reconciliations: history });
 });
 
 apiV2Router.post('/banking/reconciliations', async (req, res) => {
   const { accountId, statementDate, statementEndingBalance, statementId } = startReconciliationSchema.parse(req.body);
   const recon = await reconciliationService.start(
-    req.tenantId, accountId, statementDate, statementEndingBalance, { statementId },
+    req.tenantId, accountId, statementDate, statementEndingBalance, { statementId, companyId: req.companyId },
   );
   res.status(201).json({ reconciliation: recon });
 });
 
 apiV2Router.get('/banking/reconciliations/:id', async (req, res) => {
-  const recon = await reconciliationService.getReconciliation(req.tenantId, req.params['id']!);
+  const recon = await reconciliationService.getReconciliation(req.tenantId, req.params['id']!, req.companyId);
   res.json({ reconciliation: recon });
 });
 

@@ -1,23 +1,28 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
-import { eq, and, ilike, count, asc, desc, sql, isNull, or, type SQL } from 'drizzle-orm';
+import { eq, and, ilike, count, asc, desc, sql, isNull, or, inArray, type SQL } from 'drizzle-orm';
 import type { CreateItemInput, UpdateItemInput, ItemFilters } from '@kis-books/shared';
-import { db, type DbOrTx } from '../db/index.js';
+import { db, type DbOrTx, type Tx } from '../db/index.js';
+import * as customFieldsSvc from './custom-fields.service.js';
 import * as salesTaxSvc from './sales-tax.service.js';
 import * as inventory from './inventory.service.js';
 import * as units from './units.service.js';
-import { items, accounts, contacts } from '../db/schema/index.js';
+import { items, accounts, contacts, itemGroupMembers } from '../db/schema/index.js';
+import { GROUP_MAX_MEMBERS } from '../utils/item-groups.js';
 import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
 import { claimIdempotency, recordIdempotentEntity } from './idempotency.service.js';
 import { toCsvRow } from './export.service.js';
 import { escapeLike } from '../utils/sql-like.js';
 import { assertNotStale } from './ledger.service.js';
+import { checkExpectedStamp } from './stale-context.js';
 
-export async function list(tenantId: string, filters?: ItemFilters, companyId?: string | null) {
+/** `ownOrShared` (company-scope-v2, an AI connection's company): only that company's items and the shared ones. */
+export async function list(tenantId: string, filters?: ItemFilters, companyId?: string | null, ownOrShared?: string) {
   const conditions = [eq(items.tenantId, tenantId)];
+  if (ownOrShared) conditions.push(sql`(${items.companyId} IS NULL OR ${items.companyId} = ${ownOrShared})`);
   if (filters?.isActive !== undefined) conditions.push(eq(items.isActive, filters.isActive));
   if (filters?.isTaxable !== undefined) conditions.push(eq(items.isTaxable, filters.isTaxable));
   if (filters?.itemType) conditions.push(eq(items.itemType, filters.itemType));
@@ -52,7 +57,7 @@ export async function getById(tenantId: string, id: string, executor: DbOrTx = d
 
 /** Items with their read-only stock figures (U-39b) and default prices per unit (U-161, unitPrices; null without a unit set). */
 async function withFigures<T extends typeof items.$inferSelect>(executor: DbOrTx, tenantId: string, rows: T[], companyId?: string | null) {
-  return units.withUnitPrices(executor, tenantId, await inventory.withStockFigures(executor, tenantId, rows, companyId));
+  return withMembers(executor, tenantId, await units.withUnitPrices(executor, tenantId, await inventory.withStockFigures(executor, tenantId, rows, companyId)));
 }
 
 /** One item with its read-only stock figures (U-39b, item-types-v1) and unit prices (U-161). */
@@ -86,6 +91,9 @@ function assertKindFields(item: KindFields) {
     if (hasPrice && Number(item.unitPrice) < 0) throw bad('A discount amount must be 0 or more');
   } else if (type === 'subtotal') {
     if (hasPrice || hasPercent) throw bad('A subtotal item has no price or percent');
+  } else if (type === 'group') {
+    // A group's amount is its members' (item-groups-v1): it has no price of its own.
+    if (hasPrice || hasPercent) throw bad('A group item has no price or percent; its members are priced');
   } else if (hasPercent) {
     throw bad('Only a discount item takes a discount percent');
   }
@@ -147,17 +155,93 @@ async function itemHasPostedLines(executor: DbOrTx, tenantId: string, itemId: st
   return r.rows.length > 0;
 }
 
+// ─── Group items (item-groups-v1, U-339) ─────────────────────────────
+
+type MemberInput = { itemId: string; quantity: string };
+/** The kinds a member may be: never a group, discount or subtotal (one level). */
+const MEMBER_KINDS = new Set(['service', 'non_inventory', 'other_charge', 'inventory_part']);
+
+/**
+ * A group's members (U-339), on the caller's transaction: 1 to 50, each an
+ * item of the tenant in the company scope (or shared), of a member kind, and
+ * not the group itself. Else 400 VALIDATION_ERROR with details.field.
+ */
+async function assertMembers(
+  executor: DbOrTx, tenantId: string, companyId: string | null | undefined, groupId: string | null, members: readonly MemberInput[],
+) {
+  const bad = (message: string) => AppError.badRequest(message, 'VALIDATION_ERROR', { field: 'members' });
+  if (members.length === 0) throw bad('A group item needs at least one member');
+  if (members.length > GROUP_MAX_MEMBERS) throw bad(`A group item has at most ${GROUP_MAX_MEMBERS} members`);
+  if (groupId && members.some((m) => m.itemId === groupId)) throw bad('A group item can not be its own member');
+  const ids = [...new Set(members.map((m) => m.itemId))];
+  const rows = await executor.select({ id: items.id, companyId: items.companyId, itemType: items.itemType }).from(items)
+    .where(and(eq(items.tenantId, tenantId), inArray(items.id, ids)));
+  if (rows.length !== ids.length || rows.some((r) => companyId && r.companyId && r.companyId !== companyId)) {
+    throw bad('One or more members are not items of this company');
+  }
+  if (rows.some((r) => !MEMBER_KINDS.has(r.itemType))) {
+    throw bad('A member must be a service, non-inventory, other charge or inventory item (not a group, discount or subtotal)');
+  }
+}
+
+/** Replaces a group's members, in order (U-339). */
+async function writeMembers(tx: Tx, tenantId: string, groupId: string, members: readonly MemberInput[]) {
+  await tx.delete(itemGroupMembers).where(and(eq(itemGroupMembers.tenantId, tenantId), eq(itemGroupMembers.groupItemId, groupId)));
+  if (members.length > 0) {
+    await tx.insert(itemGroupMembers).values(members.map((m, position) => ({
+      tenantId, groupItemId: groupId, memberItemId: m.itemId, quantity: m.quantity, position,
+    })));
+  }
+}
+
+/** The members of these group items, in order, by group id (U-339). */
+async function membersOf(executor: DbOrTx, tenantId: string, groupIds: readonly string[]) {
+  const out = new Map<string, Array<{ itemId: string; quantity: string }>>();
+  if (groupIds.length === 0) return out;
+  const rows = await executor.select({ g: itemGroupMembers.groupItemId, itemId: itemGroupMembers.memberItemId, quantity: itemGroupMembers.quantity })
+    .from(itemGroupMembers)
+    .where(and(eq(itemGroupMembers.tenantId, tenantId), inArray(itemGroupMembers.groupItemId, [...groupIds])))
+    .orderBy(asc(itemGroupMembers.groupItemId), asc(itemGroupMembers.position));
+  for (const r of rows) {
+    const list = out.get(r.g) ?? [];
+    list.push({ itemId: r.itemId, quantity: r.quantity });
+    out.set(r.g, list);
+  }
+  return out;
+}
+
+/** Items with `members` (a group's, in order; [] on other kinds), U-339. */
+async function withMembers<T extends { id: string; itemType: string }>(executor: DbOrTx, tenantId: string, rows: T[]) {
+  const byGroup = await membersOf(executor, tenantId, rows.filter((r) => r.itemType === 'group').map((r) => r.id));
+  return rows.map((r) => ({ ...r, members: byGroup.get(r.id) ?? [] }));
+}
+
+/** Whether any group lists this item as a member (U-339). */
+async function isGroupMember(executor: DbOrTx, tenantId: string, itemId: string): Promise<boolean> {
+  const [row] = await executor.select({ id: itemGroupMembers.id }).from(itemGroupMembers)
+    .where(and(eq(itemGroupMembers.tenantId, tenantId), eq(itemGroupMembers.memberItemId, itemId))).limit(1);
+  return !!row;
+}
+
+/** Whether any transaction line (posted or not, void reversals aside) names this item (U-339 kind moves). */
+async function itemHasLines(executor: DbOrTx, tenantId: string, itemId: string): Promise<boolean> {
+  const r = await executor.execute(sql`
+    SELECT 1 FROM journal_lines WHERE tenant_id = ${tenantId} AND item_id = ${itemId} LIMIT 1`);
+  return r.rows.length > 0;
+}
+
 /** A name another item of the tenant uses: 409. */
 async function assertNameFree(executor: DbOrTx, tenantId: string, name: string, exceptId?: string) {
   const [dup] = await executor.select({ id: items.id }).from(items).where(and(eq(items.tenantId, tenantId), eq(items.name, name))).limit(1);
   if (dup && dup.id !== exceptId) throw AppError.conflict('An item with this name already exists');
 }
 
-export async function create(tenantId: string, input: CreateItemInput, userId?: string, companyId?: string) {
+/** `outerTx` (U-265): inside the caller's transaction (a Bulk Import batch), with the same checks and audit row. */
+export async function create(tenantId: string, input: CreateItemInput, userId?: string, companyId?: string, outerTx?: Tx) {
   assertKindFields(input);
 
   // The insert, its audit row and an Idempotency-Key (U-18) commit together.
-  return await db.transaction(async (tx) => {
+  const run = async (tx: Tx) => {
     await claimIdempotency(tx);
     // Inside the transaction (U-39b).
     await assertNameFree(tx, tenantId, input.name);
@@ -167,14 +251,30 @@ export async function create(tenantId: string, input: CreateItemInput, userId?: 
     await salesTaxSvc.assertTaxRefs(tx, tenantId, (input as { companyId?: string | null }).companyId ?? null, { taxCodeId: (input as { taxCodeId?: string | null }).taxCodeId });
     // Units of measure (U-161): an active set of the company; default units of that set.
     await units.assertItemUnits(tx, tenantId, companyId, input);
-    const { opening, ...fields } = input;
+    const { opening, members, printMembers, ...fields } = input;
     if (opening && input.itemType !== 'inventory_part') {
       throw AppError.badRequest('Only an inventory item takes opening stock', 'VALIDATION_ERROR', { field: 'opening' });
     }
-    const [item] = await tx.insert(items).values({ tenantId, ...fields }).returning();
+    // Group items (U-339): members and the print default on a group only.
+    const isGroup = input.itemType === 'group';
+    if (!isGroup && (members !== undefined || printMembers !== undefined)) {
+      throw AppError.badRequest('Only a group item takes members and printMembers', 'VALIDATION_ERROR', { field: 'members' });
+    }
+    if (isGroup) await assertMembers(tx, tenantId, companyId ?? (input as { companyId?: string | null }).companyId, null, members ?? []);
+    // Custom fields (custom-fields-v1): item fields only.
+    const customValues = await customFieldsSvc.recordValues(tx, tenantId, companyId ?? (input as { companyId?: string | null }).companyId,
+      { kind: 'item' }, fields.customValues, null);
+    let [item] = await tx.insert(items).values({
+      tenantId, ...fields, customValues: customValues ?? null, printMembers: isGroup ? printMembers ?? true : null,
+    }).returning();
     if (!item) throw AppError.internal('Failed to create item');
+    if (isGroup) {
+      await writeMembers(tx, tenantId, item.id, members!);
+      // The member rows moved the item's stamp on a desktop connection: read the row back.
+      item = await getById(tenantId, item.id, tx);
+    }
     await recordIdempotentEntity(tx, 'item', item.id);
-    await auditLog(tenantId, 'create', 'item', item.id, null, item, userId, tx);
+    await auditLog(tenantId, 'create', 'item', item.id, null, isGroup ? { ...item, members } : item, userId, tx);
     // Opening stock (U-159, Q-P24h): an adjustment against Opening Balances in the same transaction;
     // dated on or before the closing date it is 409 INVENTORY_PERIOD_CLOSED and nothing is saved.
     if (opening) {
@@ -182,7 +282,8 @@ export async function create(tenantId: string, input: CreateItemInput, userId?: 
       await postOpening(tx, tenantId, companyId, item.id, opening, userId);
     }
     return (await withFigures(tx, tenantId, [item], companyId))[0]!;
-  });
+  };
+  return outerTx ? await run(outerTx) : await db.transaction(run);
 }
 
 const PART_ONLY_FIELDS = ['assetAccountId', 'cogsAccountId', 'reorderPoint', 'reorderQuantity'] as const;
@@ -198,6 +299,7 @@ const PART_ONLY_FIELDS = ['assetAccountId', 'cogsAccountId', 'reorderPoint', 're
  */
 export async function update(tenantId: string, id: string, input: UpdateItemInput, userId?: string, companyId?: string) {
   const { expectedUpdatedAt, ...changes } = input;
+  await assertItemInCompany(tenantId, id, companyId);
   return await db.transaction(async (tx) => {
     // U-161: a unit set change first locks the old set's units (a posting naming one finishes first), before the item row.
     const setMoves = changes.unitSetId !== undefined;
@@ -208,13 +310,46 @@ export async function update(tenantId: string, id: string, input: UpdateItemInpu
     const [existing] = await tx.select().from(items).where(and(eq(items.tenantId, tenantId), eq(items.id, id))).for('update').limit(1);
     if (!existing) throw AppError.notFound('Item not found');
     assertNotStale(existing, expectedUpdatedAt, 'This item');
-    const set: Record<string, unknown> = { ...changes };
+    // A route's stamp (DELETE /items/:id, U-291), compared under this row lock (race fix).
+    checkExpectedStamp('items', id, existing, 'This item');
+    const { members, printMembers, ...rest } = changes;
+    const set: Record<string, unknown> = { ...rest };
     const nextType = changes.itemType ?? existing.itemType;
     const kindMoves = changes.itemType !== undefined && changes.itemType !== existing.itemType
       && (changes.itemType === 'inventory_part' || existing.itemType === 'inventory_part');
     if (kindMoves && await itemHasPostedLines(tx, tenantId, id)) {
       throw AppError.conflict('This item is on posted transactions, so it can not become or stop being an inventory item. Make a new item instead.', 'ITEM_IN_USE');
     }
+    // Group items (U-339): the kind moves to or from group only while no
+    // transaction line names the item and no group lists it; a member never
+    // becomes a group, discount or subtotal.
+    const groupMoves = changes.itemType !== undefined && changes.itemType !== existing.itemType
+      && (changes.itemType === 'group' || existing.itemType === 'group');
+    if (groupMoves && await itemHasLines(tx, tenantId, id)) {
+      throw AppError.conflict('This item is on transactions, so it can not become or stop being a group. Make a new item instead.', 'ITEM_IN_USE');
+    }
+    if (changes.itemType !== undefined && changes.itemType !== existing.itemType && !MEMBER_KINDS.has(changes.itemType)
+      && await isGroupMember(tx, tenantId, id)) {
+      throw AppError.conflict('This item is a member of a group, so it can not become a group, discount or subtotal. Take it out of the group first.', 'ITEM_IN_USE');
+    }
+    if (nextType !== 'group' && (members !== undefined || (printMembers !== undefined && printMembers !== null))) {
+      throw AppError.badRequest('Only a group item takes members and printMembers', 'VALIDATION_ERROR', { field: 'members' });
+    }
+    const membersBefore = existing.itemType === 'group' ? (await membersOf(tx, tenantId, [id])).get(id) ?? [] : [];
+    let membersAfter = membersBefore;
+    if (nextType === 'group') {
+      if (members !== undefined) membersAfter = members;
+      else if (existing.itemType !== 'group') {
+        throw AppError.badRequest('A group item needs at least one member', 'VALIDATION_ERROR', { field: 'members' });
+      }
+      if (members !== undefined) await assertMembers(tx, tenantId, companyId ?? existing.companyId, id, members);
+      if (printMembers !== undefined) set['printMembers'] = printMembers;
+      else if (existing.itemType !== 'group') set['printMembers'] = true;
+    } else if (existing.itemType === 'group') {
+      membersAfter = [];
+      set['printMembers'] = null;
+    }
+    const membersChange = (nextType === 'group' && members !== undefined) || (existing.itemType === 'group' && nextType !== 'group');
     if (kindMoves && nextType !== 'inventory_part') {
       for (const f of PART_ONLY_FIELDS) if (set[f] === undefined) set[f] = null;
     }
@@ -250,18 +385,45 @@ export async function update(tenantId: string, id: string, input: UpdateItemInpu
       if (set[f] !== undefined && set[f] !== existing[f]) refs[f] = set[f];
     }
     await assertItemRefs(tx, tenantId, companyId ?? existing.companyId, refs);
+    // Custom fields (custom-fields-v1): keys sent set or clear, the rest are kept.
+    if (changes.customValues !== undefined) {
+      set['customValues'] = await customFieldsSvc.recordValues(tx, tenantId, companyId ?? existing.companyId,
+        { kind: 'item' }, changes.customValues, existing.customValues);
+    }
     const taxCodeId = (changes as { taxCodeId?: string | null }).taxCodeId;
     if (taxCodeId && taxCodeId !== existing.taxCodeId) await salesTaxSvc.assertTaxRefs(tx, tenantId, existing.companyId ?? null, { taxCodeId });
+    // Members first (U-339): on a desktop connection their rows move the item's
+    // stamp, so the item row's own update below sets the stamp the client gets.
+    if (membersChange) await writeMembers(tx, tenantId, id, membersAfter);
     const [updated] = await tx.update(items).set({ ...set, updatedAt: new Date() })
       .where(and(eq(items.tenantId, tenantId), eq(items.id, id))).returning();
     if (!updated) throw AppError.notFound('Item not found');
-    await auditLog(tenantId, 'update', 'item', id, existing, updated, userId, tx);
+    // U-300: the edit, its Idempotency-Key and the MCP step commit together.
+    await claimIdempotency(tx);
+    await recordIdempotentEntity(tx, 'item', id);
+    // The audit row holds the member set before and after (U-339, review S4).
+    const grouped = existing.itemType === 'group' || nextType === 'group';
+    await auditLog(tenantId, 'update', 'item', id, grouped ? { ...existing, members: membersBefore } : existing,
+      grouped ? { ...updated, members: membersAfter } : updated, userId, tx);
     return (await withFigures(tx, tenantId, [updated], companyId))[0]!;
   });
 }
 
-export async function deactivate(tenantId: string, id: string, userId?: string) {
-  return update(tenantId, id, { isActive: false }, userId);
+export async function deactivate(tenantId: string, id: string, userId?: string, companyId?: string) {
+  return update(tenantId, id, { isActive: false }, userId, companyId);
+}
+
+/**
+ * The writes by id keep to the request's company (security PR after A11):
+ * an item stamped with another company of the tenant is 404, checked before
+ * any stamp (DELETE prechecks its stamp in middleware). An item with no
+ * company is shared and allowed; no `companyId` skips the check.
+ */
+export async function assertItemInCompany(tenantId: string, id: string, companyId?: string | null) {
+  if (!companyId) return;
+  const [row] = await db.select({ companyId: items.companyId }).from(items)
+    .where(and(eq(items.tenantId, tenantId), eq(items.id, id))).limit(1);
+  if (row?.companyId && row.companyId !== companyId) throw AppError.notFound('Item not found');
 }
 
 export async function importFromCsv(tenantId: string, csvData: Array<{ name: string; description?: string; unitPrice?: string; incomeAccountId: string; isTaxable?: boolean }>) {

@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Template occurrences and the recurring catch-up run (U-63,
@@ -54,6 +54,7 @@
  * builders as a live create). Names, memos and amounts are never logged.
  */
 
+import { isTenantFenced, runTenantJob } from '../tenant-portability/tenant-fence.js';
 import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { nextRecurrenceDate, type TemplateDraft } from '@kis-books/shared';
@@ -68,7 +69,10 @@ import { log } from '../../utils/logger.js';
 import { checkLockDate } from '../ledger.service.js';
 import * as ledger from '../ledger.service.js';
 import { runWithoutOverride } from '../lock-context.js';
+import { hiddenAccountIds, runWithoutViewer } from '../visibility.js';
+import { andVisibleTemplate, visibleTemplate } from './visibility.js';
 import { postLegacyClone } from '../recurring.service.js';
+import { copyingStoredDocument } from '../stored-subcent.js';
 import { draftRefs, draftTotal } from './draft.js';
 import { ownerMayPost, templateResource, type OwnerPermissionCache } from './permissions.js';
 import { autoUnsupported, replayDraft } from './replay.js';
@@ -414,9 +418,10 @@ async function legacyOccurrence(
 
   let txn: { id: string };
   try {
-    const posted = await postLegacyClone(actor.tenantId, {
+    // The clone keeps the source document's amounts as stored (server mode: stored-subcent.ts).
+    const posted = await copyingStoredDocument(() => postLegacyClone(actor.tenantId, {
       id: sched?.id ?? tpl.id, templateTransactionId: tpl.sourceTransactionId!, nextOccurrence: date,
-    });
+    }));
     if (!posted) throw AppError.internal('The recurring copy posted nothing');
     txn = posted;
   } catch (err) {
@@ -706,6 +711,7 @@ async function dueAutoSchedules(actor: Actor, asOf: string, filter?: RunDueFilte
 }
 
 async function postedInRun(actor: Actor, runId: string) {
+  const hidden = await hiddenAccountIds();
   const res = await db.execute(sql`
     SELECT o.template_id, t.name, t.kind, t.client_form, o.occurrence_date::text AS occurrence_date, o.transaction_id,
            COALESCE(x.total, (SELECT SUM(jl.debit) FROM journal_lines jl
@@ -714,7 +720,7 @@ async function postedInRun(actor: Actor, runId: string) {
     JOIN template_transactions t ON t.id = o.template_id AND t.tenant_id = o.tenant_id
     LEFT JOIN transactions x ON x.id = o.transaction_id AND x.tenant_id = o.tenant_id
     WHERE o.tenant_id = ${actor.tenantId} AND ${companyCond('t.company_id', actor.companyId)}
-      AND o.run_id = ${runId} AND o.status = 'posted'
+      AND o.run_id = ${runId} AND o.status = 'posted'${andVisibleTemplate(hidden, 't')}
     ORDER BY o.occurrence_date, lower(t.name), o.template_id
   `);
   return (res.rows as Array<Record<string, string | null>>).map((r) => ({
@@ -730,12 +736,13 @@ interface SkippedEntry {
 
 /** Open skipped dates (oldest first, at most SKIPPED_LIST_CAP) and how many there are in all. */
 async function openSkipped(actor: Actor, fresh: Set<string>): Promise<{ items: SkippedEntry[]; total: number }> {
+  const hidden = await hiddenAccountIds();
   const open = sql`
     FROM template_occurrences o
     JOIN template_transactions t ON t.id = o.template_id AND t.tenant_id = o.tenant_id
     WHERE o.tenant_id = ${actor.tenantId} AND ${companyCond('t.company_id', actor.companyId)} AND t.deleted_at IS NULL
       AND (o.status = 'skipped'
-        OR (o.status = 'claiming' AND o.created_at < now() - make_interval(mins => ${CLAIM_STALE_MINUTES})))`;
+        OR (o.status = 'claiming' AND o.created_at < now() - make_interval(mins => ${CLAIM_STALE_MINUTES})))${andVisibleTemplate(hidden, 't')}`;
   const res = await db.execute(sql`
     SELECT o.id, o.template_id, t.name, t.kind, t.client_form, o.occurrence_date::text AS occurrence_date, o.status, o.reason
     ${open}
@@ -756,13 +763,14 @@ async function openSkipped(actor: Actor, fresh: Set<string>): Promise<{ items: S
 /** Schedules a run stopped at CATCH_UP_CAP that are still due: listed as skipped / CATCH_UP_CAPPED. */
 async function cappedEntries(actor: Actor, templateIds: string[], asOf: string): Promise<SkippedEntry[]> {
   if (templateIds.length === 0) return [];
+  const hidden = await hiddenAccountIds();
   const res = await db.execute(sql`
     SELECT t.id AS template_id, t.name, t.kind, t.client_form, rs.next_occurrence::text AS occurrence_date
     FROM recurring_schedules rs
     JOIN template_transactions t ON t.id = rs.template_id AND t.tenant_id = rs.tenant_id
     WHERE rs.tenant_id = ${actor.tenantId} AND t.id IN (${sql.join(templateIds.map((i) => sql`${i}`), sql`, `)})
       AND t.deleted_at IS NULL AND rs.is_active = true AND rs.archived_at IS NULL AND rs.mode = 'auto'
-      AND rs.next_occurrence <= ${asOf}::date
+      AND rs.next_occurrence <= ${asOf}::date${andVisibleTemplate(hidden, 't')}
     ORDER BY rs.next_occurrence, lower(t.name), t.id
   `);
   return (res.rows as Array<Record<string, string | null>>).map((r) => ({
@@ -785,6 +793,8 @@ async function dueReminders(actor: Actor, asOf: string) {
       sql`${recurringSchedules.archivedAt} IS NULL`,
       eq(recurringSchedules.mode, 'reminder'),
       sql`${recurringSchedules.nextOccurrence} <= ${asOf}::date`,
+      // Sensitive accounts (U-33): a template touching a hidden account is not listed.
+      visibleTemplate(await hiddenAccountIds()),
     ))
     .orderBy(recurringSchedules.nextOccurrence, recurringSchedules.id)
     .limit(REMINDER_SCHEDULES_CAP + 1);
@@ -864,7 +874,10 @@ async function runDueInternal(
   const failed: RunDueResult['failed'] = [];
   const capped = new Set<string>();
 
-  await runWithoutOverride(async () => {
+  // The auto posts are the system's (as on the server tick; the template owner's rights decide, permissions.ts),
+  // so they run with no viewer: a restricted caller's run still posts a template that touches a hidden account.
+  // What the caller is shown below is filtered for the caller (U-33).
+  await runWithoutViewer(() => runWithoutOverride(async () => {
     for (const templateId of await dueAutoSchedules(actor, asOf, filter)) {
       let steps = 0;
       while (handled < limit) {
@@ -892,7 +905,7 @@ async function runDueInternal(
       }
       if (handled >= limit) break;
     }
-  });
+  }));
 
   // A capped schedule waits for the next run, so it doesn't make `more`.
   const more = handled >= limit && (await dueAutoSchedules(actor, asOf, filter)).some((id) => !capped.has(id));
@@ -906,9 +919,20 @@ async function runDueInternal(
     remindersTruncated: reminders.truncated,
     skipped: [...open.items, ...cappedNow],
     skippedTotal: open.total + cappedNow.length,
-    failed,
+    failed: await visibleFailed(actor, failed),
   };
   return { result, postedNow, handled };
+}
+
+/** ailed without templates that touch an account hidden from the caller (U-33). */
+async function visibleFailed(actor: Actor, failed: RunDueResult['failed']): Promise<RunDueResult['failed']> {
+  const hidden = await hiddenAccountIds();
+  if (hidden.length === 0 || failed.length === 0) return failed;
+  const res = await db.execute(sql`
+    SELECT t.id FROM template_transactions t
+    WHERE t.tenant_id = ${actor.tenantId} AND t.id IN (${sql.join(failed.map((f) => sql`${f.templateId}`), sql`, `)})${andVisibleTemplate(hidden, 't')}`);
+  const ok = new Set((res.rows as Array<{ id: string }>).map((r) => r.id));
+  return failed.filter((f) => ok.has(f.templateId));
 }
 
 /** GET /recurring/attention: due reminders and open skipped dates; changes nothing. */
@@ -980,15 +1004,19 @@ export async function processAllDueSchedules(): Promise<{ processed: number; tot
   for (const row of res.rows as Array<{ tenant_id: string; company_id: string | null; n: number }>) {
     total += Number(row.n);
     if (budget <= 0) continue;
+    // U-05 E5b: a company being deleted is skipped this tick, and the delete waits for a run under way (tenant-delete-v1).
+    if (isTenantFenced(row.tenant_id)) continue;
     const actor: Actor = { tenantId: row.tenant_id, companyId: row.company_id };
     const owners: OwnerPermissionCache = new Map();
     try {
-      for (let i = 0; i < 50 && budget > 0; i++) {
-        const { result, postedNow, handled } = await runDueInternal(actor, { asOf: today, limit: Math.min(500, budget) }, owners);
-        processed += postedNow;
-        budget -= handled;
-        if (!result.more) break;
-      }
+      await runTenantJob(row.tenant_id, async () => {
+        for (let i = 0; i < 50 && budget > 0; i++) {
+          const { result, postedNow, handled } = await runDueInternal(actor, { asOf: today, limit: Math.min(500, budget) }, owners);
+          processed += postedNow;
+          budget -= handled;
+          if (!result.more) break;
+        }
+      });
     } catch (err) {
       log.error({
         component: 'recurring-run', event: 'scope_failed', tenantId: row.tenant_id,

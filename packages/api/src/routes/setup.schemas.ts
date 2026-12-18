@@ -1,9 +1,10 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { z } from 'zod';
 import type { Response } from 'express';
+import { withHttps } from '../utils/url-safety.js';
 
 /**
  * Zod schemas for every /api/setup/* request body (CLAUDE.md rule 9). These
@@ -97,7 +98,8 @@ export const localExecuteSchema = z.object({ id: nonEmpty(1024), passphrase, rec
 export const remoteCredsSchema = z.object({
   provider: z.enum(['b2', 's3']).default('b2'),
   bucket: nonEmpty(255),
-  endpoint: nonEmpty(2048),
+  // Backblaze shows a bucket's endpoint without https://.
+  endpoint: nonEmpty(2048).transform((v) => withHttps(v)),
   keyId: nonEmpty(512),
   applicationKey: nonEmpty(4096),
   region: z.string().trim().max(64).optional(),

@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Tenant archive routes (U-05), mounted at /api/v1/tenant-archives in every mode.
@@ -10,6 +10,10 @@
  *   POST /import                   multipart upload (field `file`) or, on desktop without LAN,
  *                                  {path} to a local .zip/.clbackup; {passphrase} always;
  *                                  {scratch:true} -> 400 SCRATCH_NOT_AVAILABLE (E5b)
+ *   POST /test-restore             U-296: {path, passphrase} (desktop, host app only) or multipart
+ *                                  ile: import in one transaction, verify, always roll back
+ *                                  (job kind test-restore, result {testRestore}); permission: the
+ *                                  backup permission on the archive's source tenant (Q-P34v)
  *
  * Import permission (H1), checked before any upload byte is accepted:
  * desktop -> super admin only (403 SUPER_ADMIN_REQUIRED); server -> the
@@ -20,6 +24,8 @@
  * Error bodies never echo file contents or the passphrase.
  */
 
+import { rotateFeedEpoch } from '../services/change-feed.service.js';
+import { requireMaintenanceInLan } from '../desktop/maintenance.js';
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -33,12 +39,12 @@ import { describe } from '../middleware/describe.js';
 import { AppError } from '../utils/errors.js';
 import { errorSummaryForLog } from '../utils/log-safe.js';
 import { isDesktop, desktopProfile } from '../desktop/profile.js';
-import { getJob, jobView, startJob } from '../services/tenant-portability/jobs.js';
+import { assertArchiveJobAllowed, getJob, jobView, startJob } from '../services/tenant-portability/jobs.js';
 import { archiveDir } from '../services/tenant-portability/export.service.js';
-import { runImport } from '../services/tenant-portability/import.service.js';
+import { runImport, runTestRestore } from '../services/tenant-portability/import.service.js';
 import { ArchiveError } from '../services/tenant-portability/errors.js';
 import { registerPassphrase, releasePassphrase } from '../services/tenant-portability/archive-crypto.js';
-import { assertPassphraseAttemptAllowed, clearPassphraseFailures, recordPassphraseFailure } from '../services/tenant-portability/passphrase-limiter.js';
+import { assertPassphraseAttemptAllowed, recordPassphraseFailure } from '../services/tenant-portability/passphrase-limiter.js';
 import { getTenantCreationEligibility } from '../services/auth.service.js';
 import { assertTenantOwner } from './tenants.routes.js';
 
@@ -72,7 +78,7 @@ tenantArchivesRouter.get('/jobs/:jobId', requireSessionAuth, describe({
   params: z.object({ jobId: z.string().uuid() }),
   response: z.object({
     jobId: z.string().uuid(),
-    kind: z.enum(['export', 'import']),
+    kind: z.enum(['export', 'import', 'test-restore']),
     status: z.enum(['queued', 'running', 'succeeded', 'failed']),
     progress: z.number().int().min(0).max(100),
     step: z.string(),
@@ -144,7 +150,10 @@ export const importArchiveSchema = z.object({
   /** Restore with no unconverted document drafts or vendor layouts (U-92, document-drafts-v1); ClientLedger sets it for transfer files. */
   resetDocumentDrafts: z.boolean().optional().default(false)
     .describe('Restore with no unconverted document drafts and no vendor layouts (document-drafts-v1); converted drafts stay with their transactions; applied after content verification. ClientLedger sets it for transfer files.'),
-  /** Desktop (CL_LAN != 1) only: absolute path of a local .zip / .clbackup, opened read-only. */
+  /** Refuse anything but a ClientLedger transfer file (U-284, tenant-archive-transfer-v1): 422 NOT_A_TRANSFER_FILE. */
+  transferOnly: z.boolean().optional().default(false)
+    .describe('Refuse an archive that is not a transfer file with 422 NOT_A_TRANSFER_FILE before anything is written (tenant-archive-transfer-v1). The MyBooks Online transfer import page always sets it.'),
+  /** Desktop only (in LAN mode, the host app only): absolute path of a local .zip / .clbackup, opened read-only. */
   path: z.string().min(1).max(4096).optional(),
 });
 
@@ -186,12 +195,13 @@ export async function requireImportPermission(req: Request, _res: Response, next
   next();
 }
 
-tenantArchivesRouter.post('/import', requireSessionAuth, requireImportPermission, upload.single('file'), (req, _res, next) => {
+tenantArchivesRouter.post('/import', requireSessionAuth,  requireMaintenanceInLan(), requireImportPermission, upload.single('file'), (req, _res, next) => {
   // multipart fields arrive as strings; coerce the two booleans before validation.
   const body = req.body as Record<string, unknown>;
   if (typeof body['scratch'] === 'string') body['scratch'] = body['scratch'] === 'true';
   if (typeof body['resetIntakeSettings'] === 'string') body['resetIntakeSettings'] = body['resetIntakeSettings'] === 'true';
   if (typeof body['resetDocumentDrafts'] === 'string') body['resetDocumentDrafts'] = body['resetDocumentDrafts'] === 'true';
+  if (typeof body['transferOnly'] === 'string') body['transferOnly'] = body['transferOnly'] === 'true';
   next();
 }, validate(importArchiveSchema), describe({
   summary: 'Import an archive as a new company (202; multipart `file`, or {path} on desktop without LAN)',
@@ -213,8 +223,9 @@ tenantArchivesRouter.post('/import', requireSessionAuth, requireImportPermission
       fs.chmodSync(filePath, 0o600); // owner-only while it waits for its job (no-op on Windows)
     } catch { /* best effort */ }
   } else if (body.path !== undefined) {
-    if (!isDesktop() || desktopProfile().lan) {
-      throw AppError.badRequest('Path imports are only available on the desktop without LAN mode; upload the file instead.', 'VALIDATION_ERROR');
+    // LAN mode (U-289): only the host app may name a file on the host's disk.
+    if (!isDesktop() || (desktopProfile().lan && req.lanClass !== 'host')) {
+      throw AppError.badRequest('Path imports are only available on the desktop app of this computer; upload the file instead.', 'VALIDATION_ERROR');
     }
     filePath = resolveImportPath(body.path);
   } else {
@@ -224,6 +235,8 @@ tenantArchivesRouter.post('/import', requireSessionAuth, requireImportPermission
   // M3: a user who keeps guessing waits before any key derivation runs.
   try {
     assertPassphraseAttemptAllowed(userId);
+    // 409 TENANT_BUSY (U-284, Q-P32u) before the passphrase is registered; the upload is removed.
+    assertArchiveJobAllowed(null, false);
   } catch (err) {
     if (temporary) fs.rmSync(filePath, { force: true });
     throw err;
@@ -232,8 +245,87 @@ tenantArchivesRouter.post('/import', requireSessionAuth, requireImportPermission
   registerPassphrase(body.passphrase);
   const job = startJob('import', null, userId, async (progress) => {
     try {
-      const result = await runImport({ filePath, passphrase: body.passphrase, name: body.name, callerUserId: userId, resetIntakeSettings: body.resetIntakeSettings, resetDocumentDrafts: body.resetDocumentDrafts }, progress);
-      clearPassphraseFailures(userId);
+      const result = await runImport({ filePath, passphrase: body.passphrase, name: body.name, callerUserId: userId, resetIntakeSettings: body.resetIntakeSettings, resetDocumentDrafts: body.resetDocumentDrafts, transferOnly: body.transferOnly }, progress);
+      // Desktop (U-294): every change-feed client reloads after an import.
+      if (isDesktop()) await rotateFeedEpoch();
+      return result;
+    } catch (err) {
+      if (err instanceof ArchiveError && err.code === 'ARCHIVE_PASSPHRASE_INVALID') recordPassphraseFailure(userId);
+      throw err;
+    } finally {
+      if (temporary) fs.rmSync(filePath, { force: true });
+      releasePassphrase(body.passphrase);
+    }
+  }, temporary ? [filePath] : []);
+  res.status(202).json({ jobId: job.id });
+});
+
+export const testRestoreSchema = z.object({
+  passphrase: z.string().min(12).max(1024),
+  /** Desktop only (in LAN mode, the host app only): absolute path of a local .zip / .clbackup, opened read-only. */
+  path: z.string().min(1).max(4096).optional(),
+});
+
+/**
+ * Who may test a backup (U-296, Q-P34v): whoever may make one. Before the
+ * upload, the caller must be a super admin or an owner/admin of some
+ * company; the job then checks the archive's own source tenant (a file
+ * from another install needs a super admin).
+ */
+async function requireTestRestorePermission(req: Request, _res: Response, next: NextFunction): Promise<void> {
+  if (!req.isSuperAdmin) {
+    const { db } = await import('../db/index.js');
+    const { sql } = await import('drizzle-orm');
+    const r = await db.execute(sql`SELECT 1 FROM user_tenant_access WHERE user_id = ${req.userId} AND is_active = true AND role IN ('owner', 'admin') LIMIT 1`);
+    if (r.rows.length === 0) throw AppError.forbidden('Only the company owner can do this.', 'TENANT_OWNER_REQUIRED');
+  }
+  next();
+}
+
+tenantArchivesRouter.post('/test-restore', requireSessionAuth, requireTestRestorePermission, upload.single('file'), validate(testRestoreSchema), describe({
+  summary: 'Test-restore an archive: import it in one transaction, verify it and roll back (202; job kind test-restore)',
+  tags: ['tenant-archives'],
+  response: z.object({ jobId: z.string().uuid() }),
+}), async (req, res) => {
+  const body = req.body as z.infer<typeof testRestoreSchema>;
+  const uploaded = (req as unknown as { file?: { path: string } }).file;
+  let filePath: string;
+  let temporary = false;
+  if (uploaded) {
+    filePath = uploaded.path;
+    temporary = true;
+    try {
+      fs.chmodSync(filePath, 0o600);
+    } catch { /* best effort */ }
+  } else if (body.path !== undefined) {
+    if (!isDesktop() || (desktopProfile().lan && req.lanClass !== 'host')) {
+      throw AppError.badRequest('Path imports are only available on the desktop app of this computer; upload the file instead.', 'VALIDATION_ERROR');
+    }
+    filePath = resolveImportPath(body.path);
+  } else {
+    throw AppError.badRequest('Upload the archive as `file` or give its `path`.', 'VALIDATION_ERROR');
+  }
+  const { userId } = req;
+  const superAdmin = !!req.isSuperAdmin;
+  try {
+    assertPassphraseAttemptAllowed(userId);
+    assertArchiveJobAllowed(null, false);
+  } catch (err) {
+    if (temporary) fs.rmSync(filePath, { force: true });
+    throw err;
+  }
+  registerPassphrase(body.passphrase);
+  const job = startJob('test-restore', null, userId, async (progress) => {
+    try {
+      const result = await runTestRestore({
+        filePath,
+        passphrase: body.passphrase,
+        callerUserId: userId,
+        authorizeSource: async (sourceTenantId) => {
+          if (superAdmin) return;
+          await assertTenantOwner({ userId, isSuperAdmin: false } as Request, sourceTenantId);
+        },
+      }, progress);
       return result;
     } catch (err) {
       if (err instanceof ArchiveError && err.code === 'ARCHIVE_PASSPHRASE_INVALID') recordPassphraseFailure(userId);

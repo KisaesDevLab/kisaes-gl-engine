@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { Router } from 'express';
 import { loginSchema, registerSchema, forgotPasswordSchema, resetPasswordSchema, changePasswordSchema, updatePreferencesSchema, createClientSchema } from '@kis-books/shared';
@@ -16,7 +16,9 @@ import { setRefreshCookie, clearRefreshCookie, readRefreshCookie } from '../util
 import { requireTurnstile } from '../utils/turnstile.js';
 import { isRegistrationEnabled } from '../services/auth-availability.service.js';
 import { getRateLimitStore } from '../utils/rate-limit-store.js';
-import { notInDesktop } from '../desktop/features.js';
+import { desktopOnly, notInDesktop } from '../desktop/features.js';
+import { limiterClientKey, limiterDefaultKey } from '../desktop/lan-context.js';
+import * as recoveryKeys from '../services/desktop-recovery-key.service.js';
 
 // Per-IP limiter — the existing loose bound (10 requests / minute from
 // the same IP across any auth endpoint). Redis-backed when
@@ -26,6 +28,7 @@ const authLimiter = rateLimit({
   windowMs: 60 * 1000, // 1 minute
   max: 10,
   store: getRateLimitStore('auth'),
+  keyGenerator: limiterDefaultKey,
   message: { error: { message: 'Too many requests, please try again later', code: 'RATE_LIMIT' } },
 });
 
@@ -50,7 +53,7 @@ const loginAccountLimiter = rateLimit({
     ).trim().toLowerCase();
     // Prefix so the email namespace can't collide with the IP-keyed
     // limiters sharing the same in-memory store.
-    return email ? `account:${email}` : `ip:${req.ip || 'unknown'}`;
+    return email ? `account:${email}` : limiterClientKey(req);
   },
   message: {
     error: {
@@ -76,7 +79,7 @@ const forgotPasswordEmailLimiter = rateLimit({
       ? String((req.body as { email?: string }).email || '')
       : ''
     ).trim().toLowerCase();
-    return email ? `email:${email}` : `ip:${req.ip || 'unknown'}`;
+    return email ? `email:${email}` : limiterClientKey(req);
   },
   message: {
     error: {
@@ -97,7 +100,7 @@ const changePasswordLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   store: getRateLimitStore('change-password'),
-  keyGenerator: (req) => (req.userId ? `user:${req.userId}` : `ip:${req.ip || 'unknown'}`),
+  keyGenerator: (req) => (req.userId ? `user:${req.userId}` : limiterClientKey(req)),
   message: {
     error: {
       message: 'Too many password change attempts. Try again in 15 minutes.',
@@ -326,7 +329,7 @@ authRouter.post('/reset-password', authLimiter, validate(resetPasswordSchema), a
 });
 
 authRouter.post('/change-password', authenticate, changePasswordLimiter, validate(changePasswordSchema), async (req, res) => {
-  await authService.changePassword(req.userId, req.body);
+  await authService.changePassword(req.userId, req.body, req.tenantId);
   // changePassword revoked every session (trust-boundary event). Keep THIS
   // device signed in by minting a fresh pair under the current operating
   // tenant/role — which also rotates this device's refresh token.
@@ -340,6 +343,29 @@ authRouter.post('/change-password', authenticate, changePasswordLimiter, validat
   res.json({ message: 'Password changed', tokens: { accessToken: tokens.accessToken } });
 });
 
+// Desktop recovery key (U-23, recovery-key-v1): a new key for the caller,
+// returned once; the old one stops working. Owner or super admin, real
+// session only. Desktop only (404 on the server). Not keyed: the reply
+// holds a secret.
+const rotateRecoveryKeyLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: getRateLimitStore('recovery-key-rotate'),
+  keyGenerator: (req) => `user:${req.userId}`,
+  message: { error: { message: 'Too many recovery key changes. Try again in 15 minutes.', code: 'RATE_LIMIT' } },
+});
+
+authRouter.post('/recovery-key/rotate', desktopOnly(), authenticate, requireSessionAuth, rotateRecoveryKeyLimiter, async (req, res) => {
+  if (!req.isSuperAdmin && req.userRole !== 'owner') {
+    throw AppError.forbidden('Only an Admin can make a new recovery key', 'OWNER_REQUIRED');
+  }
+  const recoveryKey = await recoveryKeys.rotateRecoveryKey(req.tenantId, req.userId);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ recoveryKey });
+});
+
 authRouter.get('/me', authenticate, async (req, res) => {
   const user = await authService.getMe(req.userId);
   const companyService = await import('../services/company.service.js');
@@ -351,7 +377,7 @@ authRouter.get('/me', authenticate, async (req, res) => {
   // Resolved from role (+ template/overrides for bookkeepers).
   const permissionService = await import('../services/permission.service.js');
   const permissions = await permissionService.getEffectivePermissions(
-    req.tenantId, req.userId, req.userRole, req.userType, !!req.isSuperAdmin,
+    req.tenantId, req.userId, req.userRole, req.userType, !!req.isSuperAdmin, req.principalKind === 'agent',
   );
   // Firm member access rights: owner-parity elevations on the ACTIVE tenant
   // and delegated-admin capabilities across firms. Membership-derived only
@@ -399,7 +425,7 @@ authRouter.post('/switch-tenant', authenticate, requireSessionAuth, async (req, 
   // the pre-switch session when it mints the new one. Stops a compromised
   // token under the old tenant context from staying valid post-switch.
   const prior = readRefreshCookie(req);
-  const tokens = await authService.switchTenant(req.userId, req.body.tenantId, prior, req.authTime);
+  const tokens = await authService.switchTenant(req.userId, req.body.tenantId, prior, req.authTime, req.sessionChainId);
   setRefreshCookie(res, tokens.refreshToken);
   res.json({ tokens: { accessToken: tokens.accessToken } });
 });
@@ -451,7 +477,7 @@ authRouter.put('/me/preferences', authenticate, validate(updatePreferencesSchema
   res.json({ displayPreferences: merged });
 });
 
-function sanitizeUser(user: { id: string; tenantId: string; email: string; displayName: string | null; role: string; userType: string | null; isActive: boolean | null; isSuperAdmin: boolean | null; lastLoginAt: Date | null; displayPreferences: unknown; createdAt: Date | null; updatedAt: Date | null }) {
+function sanitizeUser(user: { id: string; tenantId: string; email: string; displayName: string | null; role: string; userType: string | null; isActive: boolean | null; isSuperAdmin: boolean | null; lastLoginAt: Date | null; displayPreferences: unknown; createdAt: Date | null; updatedAt: Date | null; passwordChangeRequired?: boolean | null }) {
   // Narrow user_type to the known enum. A column-level CHECK in
   // migration 0065 enforces this at the DB layer, but coercing at
   // the serialization boundary means a stale server that ran
@@ -470,5 +496,7 @@ function sanitizeUser(user: { id: string; tenantId: string; email: string; displ
     displayPreferences: user.displayPreferences || { fontScale: 1, theme: 'system' },
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
+    // U-230: must choose a new password before anything else (desktop).
+    passwordChangeRequired: user.passwordChangeRequired === true,
   };
 }

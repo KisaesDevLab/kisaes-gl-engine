@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // Staff side of AP Bill Capture (AP_BILL_CAPTURE_V1). Mounted at
 // /api/v1/bill-captures — its own prefix rather than /bills/captures so it
@@ -19,6 +19,7 @@ import { closingPasswordLimiter } from '../middleware/closing-password-limiter.j
 import { lockContextMiddleware } from '../services/lock-context.js';
 import { AppError } from '../utils/errors.js';
 import * as captureService from '../services/bill-capture.service.js';
+import { idempotent } from '../middleware/idempotent.js';
 
 export const BILL_CAPTURE_MAX_FILES = 20;
 export const BILL_CAPTURE_ALLOWED_MIME = new Set([
@@ -92,7 +93,7 @@ billCapturesRouter.get('/:id/file', async (req, res) => {
 
 // A bill dated on or before the closing date takes closingPassword, as
 // POST /bills does (U-83, ap-closing-v1).
-billCapturesRouter.post('/:id/enter', closingPasswordLimiter, lockContextMiddleware, validate(enterBillCaptureSchema), async (req, res) => {
+billCapturesRouter.post('/:id/enter', closingPasswordLimiter, lockContextMiddleware, idempotent({ successStatus: 201 }), validate(enterBillCaptureSchema), async (req, res) => {
   const result = await captureService.enterBill(req.tenantId, requireCompany(req), req.params['id']!, req.body, req.userId);
   res.status(201).json(result);
 });

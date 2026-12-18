@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 //
 // The sales-form golden cases (U-122, sales-cents-v1), canonical here in
 // packages/shared/fixtures/invoice-golden.json; the ClientLedger client keeps
@@ -72,7 +72,7 @@ describe('invoice golden cases (sales-cents-v1)', () => {
 
 describe('invoice pricing golden cases (item-kinds-sales-v1, price-levels-v1, invoice-pricing-v1)', () => {
   it('states every pricing rule', () => {
-    expect(Object.keys(golden.pricingRules).sort()).toEqual(['discount', 'preview', 'priceLevel', 'subtotal', 'unitPrice']);
+    expect(Object.keys(golden.pricingRules).sort()).toEqual(['discount', 'group', 'preview', 'priceLevel', 'subtotal', 'unitPrice']);
   });
 
   it.each(golden.pricingCases)('$name', (c) => {
@@ -113,6 +113,62 @@ describe('invoice pricing golden cases (item-kinds-sales-v1, price-levels-v1, in
     expect(priceLevelPrice('0.30', '5')).toBe('0.32');
     expect(priceLevelPrice('19.99', '-100')).toBe('0.00');
     expect(() => priceLevelPrice('1', '-100.5')).toThrow(AppError);
+  });
+});
+
+const groupGolden = golden as unknown as {
+  groupCases: Array<{
+    name: string; docType: 'invoice' | 'credit_memo' | 'sales_receipt'; defaultTaxRate: string; priceLevel?: PricingLevel;
+    lines: InvoiceComputeLineInput[];
+    expect: { lines: Array<Record<string, string | null>>; subtotal: string; taxableBase: string; taxTotal: string; total: string };
+  }>;
+  groupErrors: Array<{ name: string; lines: InvoiceComputeLineInput[]; repeatLastLine?: number; error: string; reason: string }>;
+};
+
+describe('group item golden cases (item-groups-v1, U-339)', () => {
+  it('covers the review B1 list on an invoice, a credit memo and a sales receipt', () => {
+    const types = new Set(groupGolden.groupCases.map((c) => c.docType));
+    expect([...types].sort()).toEqual(['credit_memo', 'invoice', 'sales_receipt']);
+    expect(groupGolden.groupCases.length).toBeGreaterThanOrEqual(8);
+  });
+
+  it.each(groupGolden.groupCases)('$name', (c) => {
+    const r = computeInvoice(c.lines, { defaultTaxRate: c.defaultTaxRate, priceLevel: c.priceLevel ?? null });
+    expect(r.lines.map((l) => ({
+      itemType: l.itemType, quantity: l.quantity, unitPrice: l.unitPrice, unitPriceSource: l.unitPriceSource,
+      discountPercent: l.discountPercent, amount: l.amount, taxRate: l.taxRate, taxAmount: l.taxAmount,
+      ...(l.unitPriceSource === 'group' ? { groupQuantity: l.groupQuantity, groupAmount: l.groupAmount, groupRate: l.groupRate } : {}),
+    }))).toEqual(c.expect.lines);
+    expect([r.subtotal, r.taxableBase, r.taxTotal, r.total])
+      .toEqual([c.expect.subtotal, c.expect.taxableBase, c.expect.taxTotal, c.expect.total]);
+    // The header adds nothing; groupAmount is its members' sum exactly.
+    r.lines.forEach((l, i) => {
+      if (l.unitPriceSource !== 'group') return;
+      const key = c.lines[i]!.group!.key;
+      const sum = r.lines.reduce((s, m, j) => (c.lines[j]!.group?.role === 'member' && c.lines[j]!.group!.key === key ? s.plus(m.amount) : s), new Decimal(0));
+      expect(sum.toFixed(2)).toBe(l.groupAmount);
+    });
+    const money = r.lines.filter((l) => l.itemType !== 'subtotal').reduce((s, l) => s.plus(l.amount), new Decimal(0));
+    expect(money.toFixed(2)).toBe(r.subtotal);
+  });
+
+  it.each(groupGolden.groupErrors)('refuses: $name', (c) => {
+    const lines = c.repeatLastLine ? [...c.lines, ...Array.from({ length: c.repeatLastLine }, () => c.lines[c.lines.length - 1]!)] : c.lines;
+    let err: unknown;
+    try { computeInvoice(lines, { defaultTaxRate: '0' }); } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(AppError);
+    expect((err as AppError).code).toBe(c.error);
+    expect((err as AppError).details).toMatchObject({ reason: c.reason });
+  });
+
+  it('a group of exactly 50 members is allowed', () => {
+    const kit = { id: 'kit', type: 'group' as const, unitPrice: null, discountPercent: null };
+    const labor = { id: 'labor', type: 'service' as const, unitPrice: '1.00', discountPercent: null };
+    const r = computeInvoice([
+      { item: kit, group: { key: 1, role: 'header' }, isTaxable: false },
+      ...Array.from({ length: 50 }, () => ({ item: labor, group: { key: 1, role: 'member' as const }, isTaxable: false })),
+    ], { defaultTaxRate: '0' });
+    expect([r.lines[0]!.groupAmount, r.lines[0]!.groupQuantity, r.total]).toEqual(['50.00', '1', '50.00']);
   });
 });
 

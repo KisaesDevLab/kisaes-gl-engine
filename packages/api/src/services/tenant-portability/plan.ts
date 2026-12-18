@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Tenant portability plan (U-05 tenant archives).
@@ -161,6 +161,9 @@ export const GLOBAL_TABLES: Record<string, string> = {
   ai_prompt_templates: 'shipped and custom AI prompt templates',
   check_registry: 'review-check registry keyed by check_key (identical on every install)',
   coa_templates: 'chart-of-accounts templates (boot-seeded; mapped by slug)',
+  desktop_maintenance: 'desktop maintenance hold of this install (U-293; never exported)',
+  change_feed: 'desktop change feed of this install (U-294; ids only, kept 7 days; never exported)',
+  change_feed_state: 'desktop change feed epoch of this install (U-294; never exported)',
   global_rule_submissions: 'install-level bank-rule submissions queue',
   knowledge_articles: 'help knowledge base',
   mcp_config: 'install MCP configuration',
@@ -191,6 +194,8 @@ export const CHILD_TABLES: Record<string, { column: string; parent: string }> = 
   payroll_import_errors: { column: 'session_id', parent: 'payroll_import_sessions' },
   payroll_import_column_mappings: { column: 'session_id', parent: 'payroll_import_sessions' },
   payroll_check_register_rows: { column: 'session_id', parent: 'payroll_import_sessions' },
+  // U-261 (0282): parsed Bulk Import rows, one per row of a session.
+  import_rows: { column: 'session_id', parent: 'import_sessions' },
   accountant_company_exclusions: { column: 'company_id', parent: 'companies' },
   portal_contact_companies: { column: 'company_id', parent: 'companies' },
   portal_settings_per_company: { column: 'company_id', parent: 'companies' },
@@ -234,12 +239,17 @@ export const EXCLUDED_TENANT_ARCHIVE_TABLES: Record<string, ExcludedTable> = {
   plaid_items: { category: 'secret', scope: 'none', reason: 'Plaid item access tokens' },
   oauth_clients: { category: 'secret', scope: 'none', reason: 'OAuth client secrets' },
   oauth_tokens: { category: 'secret', scope: 'none', reason: 'OAuth access and refresh token hashes' },
+  auth_identities: { category: 'job-bookkeeping', scope: 'none', reason: 'single sign-on identity links of this install (0300); a restored company signs in again and is linked anew' },
+  auth_settings: { category: 'job-bookkeeping', scope: 'none', reason: 'single sign-on settings of this install (0300; its client secret is wrapped with the install key)' },
+  auth_revocations: { category: 'job-bookkeeping', scope: 'none', reason: 'single sign-on sign-out list of this install (0300); entries live minutes' },
+  auth_sessions_oidc: { category: 'session-token', scope: 'none', reason: 'single sign-on session rows (0300), with the identity provider id_token' },
   // job-bookkeeping ──────────────────────────────────────────────────
   backup_runs: { category: 'job-bookkeeping', scope: 'none', reason: 'appliance backup run log (tenant_id is nulled on delete)' },
   storage_migrations: { category: 'job-bookkeeping', scope: 'tenant', reason: 'storage-provider migration job records' },
   batch_save_requests: { category: 'job-bookkeeping', scope: 'tenant', reason: 'POST /batch/save Idempotency-Key replay records (0226); a restored company starts with none' },
   idempotency_keys: { category: 'job-bookkeeping', scope: 'tenant', reason: 'Idempotency-Key replay records (0229, U-18); a restored company starts with none' },
   bank_feed_accept_groups: { category: 'job-bookkeeping', scope: 'tenant', reason: 'bank feed Accept/Undo records (0268, U-169); a restored company starts with none: its accepted rows stay accepted and Undo answers FEED_ITEM_NOT_ACCEPTED for them' },
+  integrity_runs: { category: 'job-bookkeeping', scope: 'tenant', reason: 'Verify Data runs (0290, U-12) of this install; a restored company starts with none' },
   bank_feed_accept_group_items: { category: 'job-bookkeeping', scope: 'tenant', reason: 'bank feed Undo records (0268, U-169): prior_state holds ids an archive import does not remap, so a restored company starts with none' },
   // derived ──────────────────────────────────────────────────────────
   gl_version_stamps: { category: 'derived', scope: 'tenant', reason: 'rebuilt by the 0144 triggers on insert; archived rows would violate uniq_gl_version_stamps' },
@@ -262,6 +272,7 @@ export const EXCLUDED_TENANT_ARCHIVE_TABLES: Record<string, ExcludedTable> = {
   tenant_firm_assignments: { category: 'server-feature', scope: 'tenant', firmKeyed: true, reason: 'firm assignment of a tenant' },
   tenant_firm_tag_bindings: { category: 'server-feature', scope: 'tenant', firmKeyed: true, reason: 'firm tag template bindings' },
   tenant_firm_account_mappings: { category: 'server-feature', scope: 'tenant', firmKeyed: true, reason: 'firm global-rule account mappings' },
+  tenant_firm_contact_mappings: { category: 'server-feature', scope: 'tenant', firmKeyed: true, reason: 'firm global-rule vendor mappings' },
   pm_client_links: { category: 'server-feature', scope: 'tenant', firmKeyed: true, reason: 'practice-management client links' },
   tax_est_payments: { category: 'server-feature', scope: 'tenant', firmKeyed: true, reason: 'firm tax-estimator payments' },
   tax_est_sch_ai_snapshots: { category: 'server-feature', scope: 'tenant', firmKeyed: true, reason: 'firm tax-estimator AI snapshots' },
@@ -332,9 +343,15 @@ export const SOFT_REFS: Record<string, SoftRefClass> = {
   'annual_1099_filings.firm_id': 'excluded-ref:firms',
   'attachments.attachable_id': 'polymorphic',
   'attachments.company_id': 'tenant-ref:companies',
+  // A draft key (U-183), like attachable_id of a 'draft' row: remapped the same way, so the two still agree.
+  'attachments.source_draft_key': 'polymorphic',
   'audit_log.user_id': 'identity',
   'audit_log.entity_id': 'polymorphic',
   'audit_log.company_id': 'tenant-ref:companies',
+  // U-297: the agent action a row belongs to (an audit fact, never joined).
+  // Since mcp-backup-v1 the mcp_actions rows travel too, so the id is
+  // substituted with theirs like any mapped token.
+  'audit_log.action_id': 'opaque',
   'bank_connection_identities.created_by': 'identity',
   'bank_import_batches.account_id': 'tenant-ref:accounts',
   'bank_import_batches.created_by': 'identity',
@@ -409,6 +426,8 @@ export const SOFT_REFS: Record<string, SoftRefClass> = {
   'companies.sales_discount_account_id': 'tenant-ref:accounts',
   'companies.lock_date_set_by': 'identity',
   'company_tax_profiles.company_id': 'tenant-ref:companies',
+  // Per-company 1099 thresholds (U-215, migration 0280); company_id is an FK.
+  'company_1099_thresholds.updated_by': 'identity',
   'conditional_rule_audit.bank_feed_item_id': 'tenant-ref:bank_feed_items',
   'conditional_rule_audit.transaction_id': 'tenant-ref:transactions',
   'conditional_rule_audit.effective_firm_id': 'excluded-ref:firms',
@@ -462,18 +481,22 @@ export const SOFT_REFS: Record<string, SoftRefClass> = {
   'form_email_queue.company_id': 'tenant-ref:companies',
   'form_email_queue.transaction_id': 'tenant-ref:transactions',
   'form_email_queue.user_id': 'identity',
+  'form_email_queue.action_id': 'opaque',
   // Customer statements (U-112 / U-140, migration 0250): snapshots are display data with no ids.
   'customer_statement_runs.company_id': 'tenant-ref:companies',
   'customer_statement_runs.created_by': 'identity',
   'customer_statements.run_id': 'tenant-ref:customer_statement_runs',
   'customer_statements.company_id': 'tenant-ref:companies',
   'customer_statements.contact_id': 'tenant-ref:contacts',
+  // The statement layout a run chose (U-340, migration 0306; NULL = the statement default).
+  'customer_statements.layout_id': 'tenant-ref:invoice_templates',
   'customer_statement_send_events.company_id': 'tenant-ref:companies',
   'customer_statement_send_events.customer_statement_id': 'tenant-ref:customer_statements',
   'customer_statement_send_events.user_id': 'identity',
   'customer_statement_email_queue.company_id': 'tenant-ref:companies',
   'customer_statement_email_queue.customer_statement_id': 'tenant-ref:customer_statements',
   'customer_statement_email_queue.user_id': 'identity',
+  'customer_statement_email_queue.action_id': 'opaque',
   // Finance charges (U-141, migration 0251).
   'companies.finance_charge_income_account_id': 'tenant-ref:accounts',
   'finance_charge_runs.company_id': 'tenant-ref:companies',
@@ -575,11 +598,33 @@ export const SOFT_REFS: Record<string, SoftRefClass> = {
   'fs_reports.updated_by': 'identity',
   'fs_style_presets.firm_id': 'excluded-ref:firms',
   'fs_style_presets.created_by': 'identity',
+  // U-261 (0282): Bulk Import batches and what they created.
+  'import_batches.company_id': 'tenant-ref:companies',
+  'import_batches.created_by': 'identity',
+  'import_batches.committed_by': 'identity',
+  'import_batches.undone_by': 'identity',
+  'import_batches.verified_by': 'identity',
+  'import_sessions.batch_id': 'tenant-ref:import_batches',
+  'import_rows.session_id': 'tenant-ref:import_sessions',
+  'accounts.import_batch_id': 'tenant-ref:import_batches',
+  'contacts.import_batch_id': 'tenant-ref:import_batches',
+  'items.import_batch_id': 'tenant-ref:import_batches',
+  'tags.import_batch_id': 'tenant-ref:import_batches',
+  'tag_groups.import_batch_id': 'tenant-ref:import_batches',
+  'transactions.import_batch_id': 'tenant-ref:import_batches',
   'import_sessions.company_id': 'tenant-ref:companies',
+  // U-275 (0298): the external id map; entity_id names the table in entity_kind (as attachments.attachable_id).
+  'import_external_ids.company_id': 'tenant-ref:companies',
+  'import_external_ids.entity_id': 'polymorphic',
+  'import_external_ids.import_batch_id': 'tenant-ref:import_batches',
   'import_sessions.created_by': 'identity',
   'invoice_templates.company_id': 'tenant-ref:companies',
   // The invoice layout an invoice prints with (U-130, migration 0246; NULL =
   // the company default). invoice_templates.line_columns holds no ids.
+  // invoice_templates.design (U-340, migration 0306) names custom field
+  // definitions by id (customFieldId); the id map rewrites every uuid it
+  // knows inside the row, jsonb included (roundtrip-layouts.test.ts). A
+  // sales receipt or credit memo names its layout in the same column.
   'transactions.invoice_layout_id': 'tenant-ref:invoice_templates',
   // The layout a client's new invoices start on (U-130; NULL = company default).
   'contacts.default_invoice_layout_id': 'tenant-ref:invoice_templates',
@@ -607,10 +652,45 @@ export const SOFT_REFS: Record<string, SoftRefClass> = {
   'mcp_request_log.api_key_id': 'excluded-ref:api_keys',
   'mcp_request_log.oauth_client_id': 'excluded-ref:oauth_clients',
   'mcp_request_log.company_id': 'tenant-ref:companies',
+  // AI connection settings, connections and Activity (U-300, U-302; travel
+  // since mcp-backup-v1, Q-SECe). mcp_settings.company_id and
+  // mcp_connections.id are primary keys (remapped as pks). A connection id is
+  // its agent user's id; agent users always get a new identity on import
+  // (identity.ts), so the two stay equal.
+  'mcp_settings.updated_by': 'identity',
+  'mcp_connections.company_id': 'tenant-ref:companies',
+  'mcp_actions.company_id': 'tenant-ref:companies',
+  'mcp_actions.connection_id': 'identity',
+  'mcp_actions.account_ids': 'tenant-ref:accounts',
+  // The records a proposal names (its paths and bodies): any table.
+  'mcp_actions.ref_ids': 'polymorphic',
+  'mcp_actions.claimed_by': 'identity',
+  'mcp_actions.accepted_by': 'identity',
+  'mcp_action_steps.entity_ids': 'polymorphic',
+  // The nil uuid for a step that recorded no entity (never remapped).
+  'mcp_action_reversals.entity_id': 'polymorphic',
+  'mcp_action_reversals.reversed_by': 'identity',
   // Price levels (U-40, migration 0243).
   'price_levels.company_id': 'tenant-ref:companies',
   'price_level_items.price_level_id': 'tenant-ref:price_levels',
   'price_level_items.item_id': 'tenant-ref:items',
+  // U-339 (item-groups-v1, migration 0307): a group item's members.
+  'item_group_members.group_item_id': 'tenant-ref:items',
+  'item_group_members.member_item_id': 'tenant-ref:items',
+  // custom-fields-v1 (migration 0305). The values (contacts, items and journal_lines custom_values) are jsonb
+  // keyed by custom_fields ids; the id map rewrites every uuid it knows, keys included (roundtrip-custom-fields.test.ts).
+  'custom_fields.company_id': 'tenant-ref:companies',
+  // projects-v1 (U-35, migration 0308). customer_id, project_type_id and the project_id columns are RESTRICT FKs;
+  // the id map rewrites them like any tenant ref. An archive with projects is refused whole by an engine
+  // without U-35 (unknown table: ARCHIVE_TOO_NEW); one made before U-35 restores with NULL project columns.
+  'project_types.company_id': 'tenant-ref:companies',
+  'projects.company_id': 'tenant-ref:companies',
+  'projects.customer_id': 'tenant-ref:contacts',
+  'projects.project_type_id': 'tenant-ref:project_types',
+  'projects.import_batch_id': 'tenant-ref:import_batches',
+  'transactions.project_id': 'tenant-ref:projects',
+  'journal_lines.project_id': 'tenant-ref:projects',
+  'template_transaction_lines.project_id': 'tenant-ref:projects',
   'payment_applications.payment_id': 'tenant-ref:transactions',
   'payment_applications.invoice_id': 'tenant-ref:transactions',
   'payment_applications.company_id': 'tenant-ref:companies',
@@ -650,12 +730,18 @@ export const SOFT_REFS: Record<string, SoftRefClass> = {
   'reconciliations.account_id': 'tenant-ref:accounts',
   'reconciliations.completed_by': 'identity',
   'reconciliations.company_id': 'tenant-ref:companies',
+  'reconciliations.service_charge_account_id': 'tenant-ref:accounts',
+  'reconciliations.service_charge_txn_id': 'tenant-ref:transactions',
+  'reconciliations.interest_account_id': 'tenant-ref:accounts',
+  'reconciliations.interest_txn_id': 'tenant-ref:transactions',
   'recurring_schedules.template_transaction_id': 'tenant-ref:transactions',
   'recurring_schedules.company_id': 'tenant-ref:companies',
   'reminder_sends.question_id': 'tenant-ref:portal_questions',
   'report_ai_summaries.prompt_template_id': 'global-ref:ai_prompt_templates',
   'report_ai_summaries.edited_by': 'identity',
   'report_comments.author_id': 'identity',
+  'report_definitions.created_by': 'identity',
+  'report_definitions.updated_by': 'identity',
   'report_instances.created_by': 'identity',
   'report_instances.fs_report_version_id': 'tenant-ref:fs_report_versions',
   'report_pack_runs.requested_by': 'identity',
@@ -712,6 +798,8 @@ export const SOFT_REFS: Record<string, SoftRefClass> = {
   'tb_tickmark_applications.company_id': 'tenant-ref:companies',
   'tb_tickmark_applications.account_id': 'tenant-ref:accounts',
   'tb_tickmark_applications.applied_by': 'identity',
+  // U-284: the id a company's rows use for a person who travelled as a name only.
+  'transfer_user_names.user_id': 'identity',
   'template_groups.company_id': 'tenant-ref:companies',
   'template_occurrences.company_id': 'tenant-ref:companies',
   'template_occurrences.created_by': 'identity',
@@ -805,6 +893,7 @@ export const SECRET_COLUMNS: Record<string, SecretColumnRule> = {
   'extraction_jobs.file_hash': { action: 'keep', reason: 'content hash of the uploaded document' },
   'fs_report_versions.numbers_hash': { action: 'keep', reason: 'content hash of the report numbers' },
   'import_sessions.file_hash': { action: 'keep', reason: 'content hash of the imported file' },
+  'import_sessions.row_hash': { action: 'keep', reason: 'content hash of the parsed rows (re-import refusal, U-263)' },
   'mcp_request_log.api_key_id': { action: 'keep', reason: 'row id of an API key (nulled as an excluded reference), not a credential' },
   'payroll_import_sessions.file_hash': { action: 'keep', reason: 'content hash of the payroll file' },
   'report_instances.share_token': { action: 'redact', reason: 'public share-link token (also nulled by UNIQUE_INDEX_RULES)' },
@@ -814,6 +903,8 @@ export const SECRET_COLUMNS: Record<string, SecretColumnRule> = {
   'users.tfa_totp_verified': { action: 'redact', reason: 'TFA state; not in the users projection' },
   'users.tfa_recovery_codes_encrypted': { action: 'redact', reason: 'TFA recovery codes; not in the users projection' },
   'users.tfa_totp_last_step': { action: 'redact', reason: 'TFA replay guard; not in the users projection' },
+  'users.recovery_key_hash': { action: 'redact', reason: 'desktop recovery key hash (U-23); never leaves the install; not in the users projection' },
+  'users.password_change_required': { action: 'redact', reason: 'desktop must-change flag (U-230); not in the users projection, imported users default to false' },
   'vendor_1099_profile.tin_encrypted': {
     action: 'reencrypt',
     reason: 'vendor TIN: decrypted on export, carried inside the encrypted archive, encrypted again under the importing install key (M5)',
@@ -822,7 +913,8 @@ export const SECRET_COLUMNS: Record<string, SecretColumnRule> = {
 };
 
 /** Rule 5b. jsonb/json columns on archived or identity tables whose name matches JSON_CONFIG_RE. */
-export const JSON_CONFIG_RE = /(config|settings|credential|options)/i;
+// `definition` covers report_definitions.definition_json (U-118).
+export const JSON_CONFIG_RE = /(config|settings|credential|options|definition)/i;
 
 export const JSON_CONFIG_COLUMNS: Record<string, JsonConfigClass> = {
   'bank_feed_items.splits_config': 'contains-ids',
@@ -836,6 +928,14 @@ export const JSON_CONFIG_COLUMNS: Record<string, JsonConfigClass> = {
   'companies.intake_settings': 'plain',
   'fs_report_versions.settings_json': 'plain',
   'import_sessions.options': 'plain',
+  // U-261: accountMap and classMap name account and tag ids.
+  'import_batches.options': 'contains-ids',
+  // Saved report definitions (U-118): ids only at fixed option paths
+  // (options.filters.{accountIds,contactIds,tagIds,itemIds},
+  // options.tagSplit.tagGroupId, options.columnTagGroupId, options.budgetId).
+  'report_definitions.definition_json': 'contains-ids',
+  // Holds tagId, accountId, taxpayerId, fsReportId and (report-packs-memorized-v1) definitionId: a report_definitions
+  // id, remapped with that table's ids like every uuid the id map knows (roundtrip-report-packs-memorized.test.ts).
   'report_pack_items.options_json': 'contains-ids',
   'tenants.report_settings': 'contains-ids',
   'tenants.practice_settings': 'plain',
@@ -849,15 +949,56 @@ export const JSON_CONFIG_COLUMNS: Record<string, JsonConfigClass> = {
  * digest is computed over the archive projection, so it covers the value as
  * written, and the manifest lists the column under `omitted`.
  */
-export const OMITTABLE_COLUMNS: Record<string, { option: 'omitIntakeSettings'; replacement: string }> = {
+export const OMITTABLE_COLUMNS: Record<string, { option: 'omitIntakeSettings' | 'transfer'; replacement: string }> = {
   'companies.intake_settings': {
     option: 'omitIntakeSettings',
     replacement: `'${INTAKE_SETTINGS_DEFAULT_JSON}'`,
   },
+  // Transfer files (U-284, Q-P32h, Q-P32t). `replacement` is SQL over the row
+  // alias `a` (and the tenant id $1): nulled user references (real FKs into
+  // users, which a transfer never carries) and references into tables a
+  // transfer leaves out, the owner's mail-server login, the bank numbers in
+  // the check settings, and the audit row images with the install's user
+  // emails replaced by names and `email` keys of user rows removed.
+  'companies.ai_disclosure_accepted_by': { option: 'transfer', replacement: 'NULL' },
+  'portal_settings_per_company.bill_pay_notify_user_id': { option: 'transfer', replacement: 'NULL' },
+  'transactions.print_signature_id': { option: 'transfer', replacement: 'NULL' },
+  'companies.smtp_host': { option: 'transfer', replacement: 'NULL' },
+  'companies.smtp_user': { option: 'transfer', replacement: 'NULL' },
+  // Simple Mode (U-343, Q-ADD13b): the accountant always gets the full
+  // company, so a transfer carries it off; a transfer file with it on is
+  // ARCHIVE_CORRUPT (assertTransferOmissionsHold). Backups keep it.
+  'companies.simple_mode': { option: 'transfer', replacement: 'false' },
+  'companies.check_settings': {
+    option: 'transfer',
+    replacement: `(CASE WHEN jsonb_typeof(a."check_settings"::jsonb) = 'object'
+      THEN a."check_settings"::jsonb || '{"routingNumber": "", "accountNumber": "", "fractionalRouting": ""}'::jsonb
+      ELSE a."check_settings"::jsonb END)`,
+  },
+  'audit_log.before_data': { option: 'transfer', replacement: transferAuditImageSql('before_data') },
+  'audit_log.after_data': { option: 'transfer', replacement: transferAuditImageSql('after_data') },
 };
 
-/** Export options that leave whole tables or some rows out (U-92). */
-export type OmitOption = 'omitDocumentDrafts';
+/**
+ * The exporting install's people, lower-case email -> display name, for the
+ * transfer scrub: users homed in the tenant, with access to it, or named by
+ * its audit rows (one scalar subquery per cursor; binds $1).
+ */
+export function transferEmailNamesSql(): string {
+  return `(SELECT COALESCE(jsonb_object_agg(lower(u.email), COALESCE(NULLIF(btrim(u.display_name), ''), 'ClientLedger user')), '{}'::jsonb)
+  FROM users u WHERE u.email IS NOT NULL AND btrim(u.email) <> '' AND (u.tenant_id = $1
+    OR u.id IN (SELECT x.user_id FROM user_tenant_access x WHERE x.tenant_id = $1)
+    OR u.id IN (SELECT l.user_id FROM audit_log l WHERE l.tenant_id = $1 AND l.user_id IS NOT NULL)))`;
+}
+
+/** A transfer's audit image: secret keys stripped (as every export), then emails scrubbed (U-284, Q-P32t). */
+function transferAuditImageSql(column: string): string {
+  return `mybooks_transfer_scrub(mybooks_strip_secret_keys(a."${column}"::jsonb, '${SECRET_KEY_PATTERN}'), ${transferEmailNamesSql()},
+    a."entity_type" IN ('user', 'users', 'user_access'))`;
+}
+
+/** Export options that leave whole tables or some rows out (U-92; `transfer`, U-284). */
+export type OmitOption = 'omitDocumentDrafts' | 'transfer';
 
 /**
  * Tables an export may leave out on request (U-92, M6): the archive carries
@@ -870,6 +1011,22 @@ export type OmitOption = 'omitDocumentDrafts';
  */
 export const OMITTABLE_TABLES: Record<string, { option: OmitOption }> = {
   vendor_layout_templates: { option: 'omitDocumentDrafts' },
+  // Transfer files (U-284): signature images and their grants (Q-P32h), the
+  // bank-file link key, AI chat history and MCP request logs (Q-P32t).
+  check_signatures: { option: 'transfer' },
+  check_signature_users: { option: 'transfer' },
+  bank_link_keys: { option: 'transfer' },
+  chat_conversations: { option: 'transfer' },
+  chat_messages: { option: 'transfer' },
+  mcp_request_log: { option: 'transfer' },
+  // AI connection settings, connections and Activity (mcp-backup-v1, Q-SECe):
+  // a backup carries them; a transfer file carries no users, so no agent can
+  // arrive, and the accountant's company starts with AI connections off.
+  mcp_settings: { option: 'transfer' },
+  mcp_connections: { option: 'transfer' },
+  mcp_actions: { option: 'transfer' },
+  mcp_action_steps: { option: 'transfer' },
+  mcp_action_reversals: { option: 'transfer' },
 };
 
 /**
@@ -988,6 +1145,29 @@ export const TRIGGERS: Record<string, TriggerClass> = {
   'journal_lines.trg_tb_stamp_lines_upd': 'fires-ok',
   'journal_lines.trg_tb_stamp_lines_del': 'delete-side-effect:gl_version_stamps',
   'transactions.trg_tb_stamp_txn_upd': 'fires-ok',
+  // U-119 (migration 0277): applications move the ledger stamp; same rules as the journal-line triggers.
+  'payment_applications.trg_rb_stamp_payment_applications_ins': 'fires-ok',
+  'payment_applications.trg_rb_stamp_payment_applications_upd': 'fires-ok',
+  'payment_applications.trg_rb_stamp_payment_applications_del': 'delete-side-effect:gl_version_stamps',
+  'bill_payment_applications.trg_rb_stamp_bill_payment_applications_ins': 'fires-ok',
+  'bill_payment_applications.trg_rb_stamp_bill_payment_applications_upd': 'fires-ok',
+  'bill_payment_applications.trg_rb_stamp_bill_payment_applications_del': 'delete-side-effect:gl_version_stamps',
+  'vendor_credit_applications.trg_rb_stamp_vendor_credit_applications_ins': 'fires-ok',
+  'vendor_credit_applications.trg_rb_stamp_vendor_credit_applications_upd': 'fires-ok',
+  'vendor_credit_applications.trg_rb_stamp_vendor_credit_applications_del': 'delete-side-effect:gl_version_stamps',
+  // U-291 (migration 0286): record-stamp triggers. They run only on desktop connections
+  // (mybooks.desktop = on) and the archive import turns that off, so restored stamps are the archive's.
+  ...Object.fromEntries([
+    'transactions', 'accounts', 'contacts', 'items', 'tags', 'tag_groups',
+    'companies', 'recurring_schedules', 'invoice_templates', 'permission_templates', 'conditional_rules', 'document_drafts', 'vendor_layout_templates', 'tenants', 'sales_tax_agencies', 'sales_tax_codes', 'sales_tax_items', 'contact_tax_exemptions', 'daily_sales_entries', 'daily_sales_templates', 'je_templates', 'unit_sets', 'price_levels', 'custom_fields', 'projects', 'project_types',
+  ].flatMap((t) => [[`${t}.mybooks_stamp`, 'fires-ok'], [`${t}.mybooks_stamp_ins`, 'fires-ok']])) as Record<string, TriggerClass>,
+  ...Object.fromEntries([
+    'journal_lines', 'transaction_tags', 'payment_applications', 'bill_payment_applications',
+    'vendor_credit_applications', 'deposit_lines', 'attachments',
+    'daily_sales_entry_values', 'daily_sales_template_lines', 'je_template_lines', 'unit_set_units', 'price_level_items', 'item_group_members',
+  ].map((t) => [`${t}.mybooks_stamp_child`, 'fires-ok'])) as Record<string, TriggerClass>,
+  // U-294 (migration 0289): change-feed rows, desktop connections only; the archive import turns them off.
+  ...Object.fromEntries(['transactions','accounts','contacts','items','tags','tag_groups','companies','recurring_schedules','invoice_templates','permission_templates','conditional_rules','document_drafts','vendor_layout_templates','tenants','sales_tax_agencies','sales_tax_codes','sales_tax_items','contact_tax_exemptions','daily_sales_entries','daily_sales_templates','je_templates','unit_sets','price_levels','custom_fields','projects','project_types'].map((t) => [`${t}.mybooks_feed`, 'delete-side-effect:change_feed'])) as Record<string, TriggerClass>,
   'share_session_audit.share_session_audit_append_only': 'delete-guard:mybooks.share_audit_retention',
   'tax_est_snapshots.trg_tax_est_snapshots_immutable': 'insert-safe',
 };
@@ -1009,6 +1189,8 @@ export const VOLATILE_COLUMNS: Record<string, VolatileColumn> = {
 /** Columns outside the tenant's own rows that point at a tenant, and what the delete plan does with them. */
 export const CROSS_TENANT_COLUMNS: Record<string, CrossTenantAction> = {
   'backup_runs.tenant_id': 'set-null',
+  // U-294: change-feed rows of a tenant go with it (ids only; the feed is install-wide).
+  'change_feed.tenant_id': 'delete',
   'share_session_participants.viewer_tenant_id': 'delete',
   'global_rule_submissions.source_tenant_id': 'set-null',
   'tenant_archive_imports.source_tenant_id': 'keep',

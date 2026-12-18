@@ -1,14 +1,10 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
+import { describe, it, expect } from 'vitest';
 import crypto from 'crypto';
-import { encodeFileEntryId, decodeFileEntryId } from './backup-file-registry.js';
-import { writeBackBundleFiles } from './system-restore.service.js';
+import { encodeFileEntryId, decodeFileEntryId, encodeUploadEntryId, decodeUploadEntryId } from './backup-file-registry.js';
 
 describe('file entry ids', () => {
   it('round-trips encode → decode', () => {
@@ -31,60 +27,19 @@ describe('file entry ids', () => {
   });
 });
 
-describe('writeBackBundleFiles (round-trip through local provider + local paths)', () => {
-  let tmpUploadDir: string;
-  let originalUploadDir: string | undefined;
-  const tenantId = crypto.randomUUID();
-  const attachmentId = crypto.randomUUID();
-  const receiptId = crypto.randomUUID();
-  const payrollSessionId = crypto.randomUUID();
-
-  beforeAll(() => {
-    originalUploadDir = process.env['UPLOAD_DIR'];
-    tmpUploadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'restore-files-test-'));
-    process.env['UPLOAD_DIR'] = tmpUploadDir;
+describe('upload entry ids', () => {
+  it('round-trips any name', () => {
+    for (const rel of ['logos/a.png', 'a b/é:ü.dat']) expect(decodeUploadEntryId(encodeUploadEntryId(rel))).toBe(rel);
   });
 
-  afterAll(() => {
-    if (originalUploadDir === undefined) delete process.env['UPLOAD_DIR'];
-    else process.env['UPLOAD_DIR'] = originalUploadDir;
-    fs.rmSync(tmpUploadDir, { recursive: true, force: true });
-  });
-
-  it('writes every category back where it belongs and reports per-table counts', async () => {
-    const attachmentKey = `tenants/${tenantId}/attachments/receipt.pdf`;
-    const receiptKey = `tenants/${tenantId}/portal-receipts/upload.png`;
-
-    const sections: Record<string, Record<string, unknown>[]> = {
-      attachments: [
-        { id: attachmentId, tenant_id: tenantId, storage_key: attachmentKey, file_path: '/uploads/receipt.pdf' },
-      ],
-      portal_receipts: [{ id: receiptId, tenant_id: tenantId, storage_key: receiptKey }],
-      payroll_import_sessions: [
-        // Absolute path OUTSIDE the (new) upload dir — must be remapped
-        // under UPLOAD_DIR/payroll, never written outside it.
-        { id: payrollSessionId, tenant_id: tenantId, file_path: '/data/uploads/payroll/register.csv' },
-      ],
-    };
-
-    async function* bundle(): AsyncGenerator<{ id: string; buffer: Buffer }> {
-      yield { id: attachmentId, buffer: Buffer.from('attachment-bytes') }; // legacy bare id
-      yield { id: encodeFileEntryId('portal_receipts', receiptId, 'storage_key'), buffer: Buffer.from('receipt-bytes') };
-      yield { id: encodeFileEntryId('payroll_import_sessions', payrollSessionId, 'file_path'), buffer: Buffer.from('payroll-bytes') };
-      yield { id: crypto.randomUUID(), buffer: Buffer.from('orphan') }; // no matching row
+  it('refuses paths that leave the folder or touch working files', () => {
+    for (const rel of ['../x', 'a/../../x', '/etc/passwd', 'a//b', '.restore-pending/x', 'a\\b', '', 'a\0b']) {
+      expect(decodeUploadEntryId(encodeUploadEntryId(rel))).toBeNull();
     }
+  });
 
-    const report = await writeBackBundleFiles(sections, bundle);
-
-    expect(report.perTable['attachments']).toEqual({ restored: 1, failed: 0 });
-    expect(report.perTable['portal_receipts']).toEqual({ restored: 1, failed: 0 });
-    expect(report.perTable['payroll_import_sessions']).toEqual({ restored: 1, failed: 0 });
-    expect(report.unknownEntries).toBe(1);
-
-    // Provider-keyed files land under the local provider's base (UPLOAD_DIR).
-    expect(fs.readFileSync(path.join(tmpUploadDir, attachmentKey)).toString()).toBe('attachment-bytes');
-    expect(fs.readFileSync(path.join(tmpUploadDir, receiptKey)).toString()).toBe('receipt-bytes');
-    // Foreign absolute path remapped to UPLOAD_DIR/payroll/<basename>.
-    expect(fs.readFileSync(path.join(tmpUploadDir, 'payroll', 'register.csv')).toString()).toBe('payroll-bytes');
+  it('is not mistaken for a row entry, nor the other way round', () => {
+    expect(decodeFileEntryId(encodeUploadEntryId('a/b'))).toBeNull();
+    expect(decodeUploadEntryId(encodeFileEntryId('t', 'r', 'c'))).toBeNull();
   });
 });

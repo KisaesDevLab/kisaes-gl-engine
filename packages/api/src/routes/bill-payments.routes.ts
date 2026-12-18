@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { Router } from 'express';
 import { z } from 'zod';
@@ -14,6 +14,7 @@ import { closingPasswordLimiter } from '../middleware/closing-password-limiter.j
 import { lockContextMiddleware } from '../services/lock-context.js';
 import { idempotent } from '../middleware/idempotent.js';
 import * as billPaymentService from '../services/bill-payment.service.js';
+import { SOURCE_NOTE, recordResponseDoc } from '../services/imports/historical-lock.js';
 
 export const billPaymentsRouter = Router();
 billPaymentsRouter.use(authenticate);
@@ -64,20 +65,41 @@ billPaymentsRouter.post('/', closingPasswordLimiter, lockContextMiddleware, idem
   summary: 'Pay bills',
   description: `Response 201 {payments}: one payment per vendor, each with billsPaid, creditsApplied, netPayment (the cash) and discountTotal. ${closedPeriodNote} ` +
     'Only posted bills and credits: otherwise 400 BILL_NOT_PAYABLE / CREDIT_NOT_AVAILABLE; ' +
-    'a bill not marked received is 409 BILL_NOT_RECEIVED (bill-received-v1). Amounts are compared exactly (no tolerance). ' + payRules,
+    'a bill not marked received is 409 BILL_NOT_RECEIVED (bill-received-v1). Amounts are compared exactly (no tolerance). '
+    + 'Server mode: when a whole-cent payment leaves less than a cent on a bill stored with a sub-cent balance (data saved before '
+    + 'whole cents), that remainder is written off to the discount account (DISCOUNT_ACCOUNT_REQUIRED without one) and the bill '
+    + 'closes; discountTotal includes it. ' + payRules,
   body: payBillsSchema.extend({ closingPassword: closingPasswordDoc, overrideConfirmed: z.boolean().optional() }),
 }), async (req, res) => {
   const result = await billPaymentService.payBills(req.tenantId, req.body, req.userId, req.companyId);
   res.status(201).json(result);
 });
 
+// U-302 (mcp-undo-v1): the company's posting defaults Pay Bills and Receive Payment use, ids only (agent-readable;
+// every other company setting stays refused to agents). Static path, before '/:id'.
+billPaymentsRouter.get('/posting-defaults', describe({
+  summary: 'The default accounts Pay Bills and Receive Payment post to (mcp-undo-v1)',
+  description: 'Response {billDiscountAccountId, writeOffAccountId, salesDiscountAccountId}: account ids or null (not set). '
+    + 'Pay Bills uses billDiscountAccountId when a payment takes an early-payment discount and names no account; Receive Payment '
+    + 'uses writeOffAccountId and salesDiscountAccountId the same way. Nothing else of the company settings.',
+  response: z.object({ billDiscountAccountId: z.string().uuid().nullable(), writeOffAccountId: z.string().uuid().nullable(), salesDiscountAccountId: z.string().uuid().nullable() }),
+}), async (req, res) => {
+  const { db } = await import('../db/index.js');
+  const { sql } = await import('drizzle-orm');
+  const r = await db.execute<{ b: string | null; w: string | null; s: string | null }>(sql`SELECT bill_discount_account_id::text AS b,
+    write_off_account_id::text AS w, sales_discount_account_id::text AS s FROM companies WHERE id = ${req.companyId} AND tenant_id = ${req.tenantId}`);
+  const row = r.rows[0];
+  res.json({ billDiscountAccountId: row?.b ?? null, writeOffAccountId: row?.w ?? null, salesDiscountAccountId: row?.s ?? null });
+});
+
 billPaymentsRouter.get('/:id', describe({
   summary: 'Get a bill payment',
-  description: 'Response {payment} with billApplications (amount = cash, discountAmount) and creditApplications. ' +
+  description: SOURCE_NOTE + ' ' + 'Response {payment} with billApplications (amount = cash, discountAmount) and creditApplications. ' +
     'Each bill application carries `bill` and each credit application `credit` (the vendor credit): ' +
     '{txnNumber, vendorInvoiceNumber, txnDate, total (decimal string)} or null (U-108, check-reprint-audit-v1). ' +
     'A payment of another company is 404 (U-104).',
   params: z.object({ id: z.string().uuid() }),
+  response: recordResponseDoc('payment'),
 }), async (req, res) => {
   const payment = await billPaymentService.getBillPayment(req.tenantId, req.params['id']!, req.companyId);
   res.json({ payment });
@@ -89,7 +111,7 @@ billPaymentsRouter.post('/:id/void', closingPasswordLimiter, lockContextMiddlewa
   replay: async () => ({ voided: true }),
 }), validate(voidTransactionSchema), describe({
   summary: 'Void a bill payment',
-  description: `Response 200 {voided: true}. ${closedPeriodNote} expectedUpdatedAt (ap-edit-v1): mismatch 409 STALE.`,
+  description: `Response 200 {voided: true}. ${closedPeriodNote} expectedUpdatedAt (ap-edit-v1): mismatch 409 STALE. Cleared in a completed reconciliation: 409 RECONCILED_TRANSACTION {action, reconciliationId, statementDate} (reconcile-qa-v1).`,
   body: voidTransactionSchema.extend({ closingPassword: closingPasswordDoc, overrideConfirmed: z.boolean().optional() }),
   params: z.object({ id: z.string().uuid() }),
 }), async (req, res) => {

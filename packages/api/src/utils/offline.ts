@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Offline handling for online-only features (desktop mode).
@@ -69,6 +69,27 @@ export class OfflineUnavailableError extends AppError {
     this.name = 'OfflineUnavailableError';
     this.feature = feature;
   }
+}
+
+/**
+ * Marks an error raised BEFORE a request left this process: the pre-call
+ * check (`ensureOnline`: CL_OFFLINE=on, a failed probe, an egress block)
+ * refused it, so no byte of the request was sent. Any other error of a call
+ * (classifyNetworkError included) may have come after bytes left. A caller
+ * that audits what left the machine (e.g. AI report drafts) reads it with
+ * `wasNotSent`. Non-enumerable: it never reaches a response or a log.
+ */
+const NOT_SENT = Symbol.for('kisaes.requestNotSent');
+
+export function markNotSent<T>(err: T): T {
+  if (err && typeof err === 'object' && Object.isExtensible(err)) {
+    Object.defineProperty(err, NOT_SENT, { value: true, enumerable: false });
+  }
+  return err;
+}
+
+export function wasNotSent(err: unknown): boolean {
+  return !!err && typeof err === 'object' && (err as Record<symbol, unknown>)[NOT_SENT] === true;
 }
 
 export function isOfflineUnavailable(err: unknown): err is OfflineUnavailableError {

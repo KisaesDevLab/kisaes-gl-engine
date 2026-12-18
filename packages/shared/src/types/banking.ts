@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import type { ReconSignoffSummary } from './reconciliation-signoff.js';
 
@@ -127,6 +127,9 @@ export interface BankFeedFilters {
   // U-166 (feed-match-v2, Q-P26u): rows whose entry was voided (true) or
   // the others (false).
   entryVoided?: boolean;
+  // U-199 (feed-entry-changed-v1): rows whose entry was changed since it was
+  // accepted (true) or the others (false).
+  entryChanged?: boolean;
   // U-177 (feed-transfer-window-v1): transfer window in days (1-10, default 3).
   transferWindowDays?: number;
   // Server-side column sort — the list paginates, so ordering must happen
@@ -140,7 +143,8 @@ export interface BankFeedFilters {
 
 export interface CategorizeInput {
   accountId: string;
-  contactId?: string;
+  // feed-fields-v1: null posts with no payee (a suggested one is not used).
+  contactId?: string | null;
   memo?: string;
   // ADR 0XY §6 — tag stamped onto the categorized transaction's
   // user-side journal line. Typically sourced from a matching bank
@@ -150,6 +154,10 @@ export interface CategorizeInput {
   // U-164 (feed-exact-v1): the owner's split lines; they must add up
   // exactly to the item's |amount|. Omitted = one line on accountId.
   splits?: FeedSplitLine[];
+  // feed-fields-v1: the posted entry's date (YYYY-MM-DD) and check number
+  // (digits; null = none). Omitted = the bank line's own.
+  date?: string;
+  checkNumber?: string | null;
 }
 
 export interface FeedSplitLine {
@@ -172,6 +180,17 @@ export interface Reconciliation {
   status: ReconciliationStatus;
   completedAt: string | null;
   completedBy: string | null;
+  /** Begin charges (migration 0271, U-189): counted while *TxnId is null, posted by complete. */
+  serviceChargeAmount?: string | null;
+  serviceChargeDate?: string | null;
+  serviceChargeAccountId?: string | null;
+  serviceChargeTxnId?: string | null;
+  interestAmount?: string | null;
+  interestDate?: string | null;
+  interestAccountId?: string | null;
+  interestTxnId?: string | null;
+  /** The worksheet also holds uncleared lines dated after the statement date (U-189). */
+  includeLaterLines?: boolean;
   createdAt: string;
   updatedAt: string;
   /** Electronic sign-off state (history list only — GET /banking/reconciliations). */

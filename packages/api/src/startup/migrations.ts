@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Migration helpers used by both the auto-migrate boot path (when
@@ -91,6 +91,11 @@ export async function applyMigrations(
   folder: string = defaultMigrationsFolder(),
 ): Promise<void> {
   await drizzleMigrate(db, { migrationsFolder: folder });
+}
+
+/** Bring another database (not the server's own) to the current schema. */
+export async function migrateDatabase(dbi: Parameters<typeof drizzleMigrate>[0]): Promise<void> {
+  await drizzleMigrate(dbi, { migrationsFolder: defaultMigrationsFolder() });
 }
 
 /**
