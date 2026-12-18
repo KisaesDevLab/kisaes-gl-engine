@@ -53,17 +53,31 @@ export function formatAccountTypeLabel(t: AccountType | string): string {
   return ACCOUNT_TYPE_LABELS[t as AccountType] ?? t;
 }
 
+// Built-in detail types whose label is not just the slug in title case.
+const DETAIL_TYPE_LABELS: Record<string, string> = {
+  owners_equity: "Owner's Equity",
+  meals_entertainment: 'Meals & Entertainment',
+  legal_professional: 'Legal & Professional Fees',
+  repairs_maintenance: 'Repairs & Maintenance',
+};
+
+// Short words stay lower case inside a label ('Rent or Lease', 'Cost of Goods Sold').
+const MINOR_WORDS = new Set(['a', 'an', 'and', 'as', 'at', 'by', 'for', 'in', 'of', 'on', 'or', 'the', 'to']);
+
 /**
- * Humanize a snake_case detail type slug for display:
- * 'accounts_receivable' → 'Accounts Receivable'. A null/empty detail
+ * Display label for a detail type slug: 'accounts_receivable' →
+ * 'Accounts Receivable', 'rent_or_lease' → 'Rent or Lease',
+ * 'meals_entertainment' → 'Meals & Entertainment'. A null/empty detail
  * type renders as 'Other' — used by the group-by-detail-type report
  * mode for accounts that never had a detail type assigned.
  */
 export function formatDetailTypeLabel(detailType: string | null | undefined): string {
   if (!detailType) return 'Other';
+  const known = DETAIL_TYPE_LABELS[detailType];
+  if (known) return known;
   return detailType
     .split('_')
     .filter(Boolean)
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .map((w, i) => (i > 0 && MINOR_WORDS.has(w) ? w : w.charAt(0).toUpperCase() + w.slice(1)))
     .join(' ');
 }

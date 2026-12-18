@@ -20,9 +20,11 @@ describe('parseCheckNumber', () => {
     expect(parseCheckNumber('CHECK 0001005')).toBe(1005);
   });
 
-  it('matches a bare #1234 token', () => {
-    expect(parseCheckNumber('PAID #4567')).toBe(4567);
-    expect(parseCheckNumber('#4567')).toBe(4567);
+  it('does not read a bare #1234 as a check: card purchases carry store numbers that way', () => {
+    expect(parseCheckNumber('CORNER MARKET STORE #212')).toBeNull();
+    expect(parseCheckNumber('POS PURCHASE FUEL STOP #0457')).toBeNull();
+    expect(parseCheckNumber('PAID #4567')).toBeNull();
+    expect(parseCheckNumber('#4567')).toBeNull();
   });
 
   it('returns null when there is no check number', () => {

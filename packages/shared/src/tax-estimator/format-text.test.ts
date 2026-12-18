@@ -40,6 +40,12 @@ describe('presentation helpers (QA D8 / D19)', () => {
     expect(presentEngineText('Tax 312 less withholding 0 and credits 0 = 312; threshold 1000 (more_than). The penalty estimate may differ..'))
       .toBe('Tax $312 less withholding $0 and credits $0 = $312; threshold: more than $1,000. The penalty estimate may differ.');
     expect(presentEngineText('Base "federal_agi" $197,557 × 4%; base federal_taxable.')).toBe('Base federal AGI $197,557 × 4%; base federal taxable income.');
+    expect(presentEngineText('federal: Tax 0 less withholding 0 = 0 is below 1000: no estimated payments are required and no underpayment penalty applies.'))
+      .toBe('federal: Tax $0 less withholding $0 = $0 is below $1,000: no estimated payments are required and no underpayment penalty applies.');
+    expect(presentEngineText('Federal tax 312 is below 500; no estimated-tax installments are required.')).toBe('Federal tax 312 is below $500; no estimated-tax installments are required.');
+    expect(presentEngineText('Tax 8676 less withholding 18000 = -9324 is below 1000: no estimated payments are required.'))
+      .toBe('Tax $8,676 less withholding $18,000 = -$9,324 is below $1,000: no estimated payments are required.');
+    expect(presentEngineText('Wages are below 80% of the prior year.')).toBe('Wages are below 80% of the prior year.');
     // A snapshot frozen before this fix carries the truncated JSON value; it still reads as a table.
     expect(presentEngineText('[{"to":"2025-03-31","from":"2025-01-01","rate":0.07},{"to":"2025-06-30","from… (unverified).'))
       .toBe('a table of values (see Admin > Tax parameters) (unverified).');
