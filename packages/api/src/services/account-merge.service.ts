@@ -65,8 +65,7 @@ function scopeOf(ref: AccountRef, tenantId: string, alias?: string): SQL {
     case 'budget': return sql`${col('budget_id')} IN (SELECT b.id FROM budgets b WHERE b.tenant_id = ${tenantId})`;
     case 'company': return sql`${col('company_id')} IN (SELECT c.id FROM companies c WHERE c.tenant_id = ${tenantId})`;
     case 'pack': return sql`${col('pack_id')} IN (SELECT p.id FROM report_packs p WHERE p.tenant_id = ${tenantId})`;
-    case 'tenant_or_global': return sql`(${col('tenant_id')} = ${tenantId} OR ${col('tenant_id')} IS NULL)`;
-    case 'by_id': return sql`TRUE`;
+    case 'global': return sql`${col('tenant_id')} IS NULL`;
   }
 }
 
@@ -74,17 +73,33 @@ function extraOf(ref: AccountRef): SQL {
   return ref.where ? sql`AND (${sql.raw(ref.where)})` : sql``;
 }
 
-/** 409 ACCOUNT_MERGE_RECONCILED when any refuse-row names the source. */
+/**
+ * 409 when any refuse-row names the source: ACCOUNT_MERGE_RECONCILED (its register is reconciled, imported or
+ * connected), ACCOUNT_MERGE_FIRM_RULE (a firm-wide rule shared with other clients names it).
+ */
 async function assertNoRefusedRows(tx: Tx, tenantId: string, sourceId: string): Promise<void> {
-  const found: string[] = [];
+  const found = new Map<string, string[]>();
   for (const ref of ACCOUNT_REFS.filter((r) => r.action === 'refuse')) {
-    const r = await tx.execute(sql`SELECT 1 FROM ${id(ref.table)} WHERE ${scopeOf(ref, tenantId)} AND ${id(ref.column)} = ${sourceId} LIMIT 1`);
-    if (r.rows.length > 0) found.push(ref.reason ?? ref.table);
+    const match = ref.inJson
+      ? sql`position(${sourceId} in lower(${id(ref.column)}::text)) > 0`
+      : sql`${id(ref.column)} = ${sourceId}`;
+    const r = await tx.execute(sql`SELECT 1 FROM ${id(ref.table)} WHERE ${scopeOf(ref, tenantId)} AND ${match} LIMIT 1`);
+    if (r.rows.length === 0) continue;
+    const code = ref.code ?? 'ACCOUNT_MERGE_RECONCILED';
+    const uses = found.get(code) ?? [];
+    const use = ref.reason ?? ref.table;
+    if (!uses.includes(use)) uses.push(use);
+    found.set(code, uses);
   }
-  if (found.length > 0) {
+  const firm = found.get('ACCOUNT_MERGE_FIRM_RULE');
+  if (firm) {
+    throw AppError.conflict('A firm-wide rule uses this account. Ask the firm to change the rule first.', 'ACCOUNT_MERGE_FIRM_RULE', { uses: firm });
+  }
+  const reconciled = found.get('ACCOUNT_MERGE_RECONCILED');
+  if (reconciled) {
     throw AppError.conflict(
-      `This account has ${found.join(', ')}. Merge another account into it instead, or keep both.`,
-      'ACCOUNT_MERGE_RECONCILED', { uses: found },
+      `This account has ${reconciled.join(', ')}. Merge another account into it instead, or keep both.`,
+      'ACCOUNT_MERGE_RECONCILED', { uses: reconciled },
     );
   }
 }
@@ -115,6 +130,8 @@ async function refuseOrThrow(tx: Tx, tenantId: string, source: AccountRow, targe
   if (source.accountType !== target.accountType) throw AppError.badRequest('Cannot merge accounts of different types');
   // Inventory accounts (U-156, S12): 409 ACCOUNT_IN_USE, first (the inventory asset account is also built in).
   await assertAccountNotInventory(tx, tenantId, [source.id]);
+  // An inventory asset account takes only inventory postings (INVENTORY_ACCOUNT_DIRECT): no merged lines either.
+  if (target.accountType === 'asset') await assertAccountNotInventory(tx, tenantId, [target.id]);
   for (const a of [source, target]) {
     if (a.isSystem || a.systemTag) {
       throw AppError.conflict('A built-in account can not be merged, or merged into.', 'ACCOUNT_MERGE_SYSTEM', { accountId: a.id });

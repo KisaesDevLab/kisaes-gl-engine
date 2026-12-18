@@ -2937,10 +2937,11 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * dropped, transactions, closedPeriodOverride}. Refusals, before any write: 400 (same account, different types),
    * 400 ACCOUNT_MERGE_COMPANY (one shared and one company account), 400 ACCOUNT_MERGE_REGISTER (a bank or card source
    * into another kind), 400 ACCOUNT_MERGE_DESCENDANT (the target is under the source), 409 ACCOUNT_MERGE_SYSTEM
-   * (either is built in; was 400 for a system source before), 409 ACCOUNT_IN_USE (inventory), 409
-   * ACCOUNT_MERGE_RECONCILED {uses} (the source has reconciliations, a bank connection, bank file imports or
-   * statements), 409 ACCOUNT_MERGE_SENSITIVE (one hidden, one not), 409 STALE (stamps). Without this flag the route
-   * only made the source inactive.
+   * (either is built in; was 400 for a system source before), 409 ACCOUNT_IN_USE (an inventory source, or an
+   * inventory asset account as the target), 409 ACCOUNT_MERGE_RECONCILED {uses} (the source has reconciliations, a
+   * bank connection, bank file imports or statements), 409 ACCOUNT_MERGE_FIRM_RULE (a firm-wide rule shared with other
+   * clients names the source; the merge writes only this tenant's rows), 409 ACCOUNT_MERGE_SENSITIVE (one hidden, one
+   * not), 409 STALE (stamps). Without this flag the route only made the source inactive.
    */
   'account-merge-v1',
 ];

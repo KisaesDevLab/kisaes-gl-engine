@@ -172,7 +172,7 @@ describe('account merge schema walk (account-merge-v1)', () => {
         if (!r.reason) problems.push(`${r.table}.${r.column}: no reason`);
         continue;
       }
-      const scopeCol = { tenant: 'tenant_id', tenant_or_global: 'tenant_id', budget: 'budget_id', company: 'company_id', pack: 'pack_id', by_id: null }[r.scope ?? 'tenant'];
+      const scopeCol = { tenant: 'tenant_id', global: 'tenant_id', budget: 'budget_id', company: 'company_id', pack: 'pack_id' }[r.scope ?? 'tenant'];
       if (scopeCol && !has(r.table, scopeCol)) problems.push(`${r.table}: no ${scopeCol} for scope ${r.scope}`);
       for (const k of r.key ?? []) if (!has(r.table, k)) problems.push(`${r.table}: no key column ${k}`);
       if (r.txnColumn && !has(r.table, r.txnColumn)) problems.push(`${r.table}: no ${r.txnColumn}`);
@@ -180,6 +180,8 @@ describe('account merge schema walk (account-merge-v1)', () => {
         const c = cols.find((x) => x.table_name === r.table && x.column_name === r.column);
         if (c && c.udt_name !== 'jsonb') problems.push(`${r.table}.${r.column}: json action on ${c.udt_name}`);
       }
+      // Only refusals may look at tenant-less shared rows; a merge writes only its own tenant's rows.
+      if (r.scope === 'global' && r.action !== 'refuse') problems.push(`${r.table}.${r.column}: global scope must refuse`);
     }
     expect(problems).toEqual([]);
   });

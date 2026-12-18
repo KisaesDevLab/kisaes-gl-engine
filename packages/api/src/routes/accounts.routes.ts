@@ -111,7 +111,8 @@ accountsRouter.post('/merge', companyContext, expectItemStamps('accounts', 'refu
     + 'different types, or one shared and one company account (400, ACCOUNT_MERGE_COMPANY); a bank or card source into '
     + 'another kind (400 ACCOUNT_MERGE_REGISTER); a target under the source (400 ACCOUNT_MERGE_DESCENDANT); a built-in '
     + 'account on either side (409 ACCOUNT_MERGE_SYSTEM); a source with reconciliations, a bank connection, bank file '
-    + 'imports or statements (409 ACCOUNT_MERGE_RECONCILED {uses}); one hidden and one not (409 '
+    + 'imports or statements (409 ACCOUNT_MERGE_RECONCILED {uses}); a firm-wide rule naming the source (409 '
+    + 'ACCOUNT_MERGE_FIRM_RULE); an inventory asset account as the target (409 ACCOUNT_IN_USE); one hidden and one not (409 '
     + `ACCOUNT_MERGE_SENSITIVE). Closing date: 423 TB_PERIOD_LOCKED / 403 CLOSING_PASSWORD_INVALID. ${INVENTORY_ACCOUNT_NOTE}`,
   body: mergeAccountsBodyDoc,
 }), async (req, res) => {

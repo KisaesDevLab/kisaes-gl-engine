@@ -36,10 +36,11 @@ export type RefScope =
   | 'company'
   /** No tenant_id: through report_packs.tenant_id. */
   | 'pack'
-  /** The tenant's rows and tenant-less firm rows (global firm rules hold the account ids of the client they were written on). */
-  | 'tenant_or_global'
-  /** Rows of other tenants keyed by this tenant's account (firm rule mappings); the id itself is the scope. */
-  | 'by_id';
+  /**
+   * Tenant-less firm-wide rules (conditional_rules scope global_firm): they hold the account ids of the client they
+   * were written on and are shared with the firm's other clients, so a merge never rewrites them (refuse only).
+   */
+  | 'global';
 
 export type RefAction =
   | 'repoint' | 'repoint_unique' | 'combine' | 'refuse' | 'json' | 'json_key' | 'report_refs' | 'leave' | 'not_account';
@@ -57,6 +58,10 @@ export interface AccountRef {
   txnColumn?: string;
   /** The column is text holding JSON (json action only). */
   textJson?: boolean;
+  /** refuse: the id is matched inside the JSON text instead of by equality. */
+  inJson?: boolean;
+  /** refuse: the 409 code (default ACCOUNT_MERGE_RECONCILED). */
+  code?: string;
   /** leave / not_account / refuse: why. */
   reason?: string;
 }
@@ -113,8 +118,10 @@ export const ACCOUNT_REFS: readonly AccountRef[] = [
   { table: 'bank_feed_accept_group_items', column: 'prior_state', action: 'json', scope: 'tenant' },
   R('bank_rules', 'bank_account_id'),
   R('bank_rules', 'assign_account_id'),
-  { table: 'conditional_rules', column: 'actions', action: 'json', scope: 'tenant_or_global' },
-  { table: 'conditional_rules', column: 'conditions', action: 'json', scope: 'tenant_or_global' },
+  { table: 'conditional_rules', column: 'actions', action: 'json', scope: 'tenant' },
+  { table: 'conditional_rules', column: 'conditions', action: 'json', scope: 'tenant' },
+  { table: 'conditional_rules', column: 'actions', action: 'refuse', scope: 'global', inJson: true, code: 'ACCOUNT_MERGE_FIRM_RULE', reason: 'firm-wide rules' },
+  { table: 'conditional_rules', column: 'conditions', action: 'refuse', scope: 'global', inJson: true, code: 'ACCOUNT_MERGE_FIRM_RULE', reason: 'firm-wide rules' },
   R('reconciliations', 'service_charge_account_id'),
   R('reconciliations', 'interest_account_id'),
   R('spoiled_check_numbers', 'bank_account_id'),
@@ -125,7 +132,6 @@ export const ACCOUNT_REFS: readonly AccountRef[] = [
   { table: 'rule_suggestion_dismissals', column: 'account_id', action: 'repoint_unique', scope: 'tenant', key: ['payee_pattern'] },
   { table: 'statement_gap_dismissals', column: 'account_id', action: 'repoint_unique', scope: 'tenant', key: ['month'] },
   R('tenant_firm_account_mappings', 'account_id'),
-  { table: 'tenant_firm_account_mappings', column: 'source_account_id', action: 'repoint_unique', scope: 'by_id', key: ['firm_id', 'tenant_id'] },
 
   // ── Refused: the source is a reconciled, imported or connected register ──
   { table: 'reconciliations', column: 'account_id', action: 'refuse', scope: 'tenant', reason: 'reconciliations' },
@@ -155,6 +161,7 @@ export const ACCOUNT_REFS: readonly AccountRef[] = [
   { table: 'company_tax_profiles', column: 'equity_roles', action: 'json_key', scope: 'tenant' },
 
   // ── Left as written ───────────────────────────────────────────────
+  { table: 'tenant_firm_account_mappings', column: 'source_account_id', action: 'leave', reason: 'other clients\' rows keyed by this account for a firm-wide rule; the account still exists, and a firm-wide rule naming it refuses the merge (ACCOUNT_MERGE_FIRM_RULE), so no other tenant is written' },
   { table: 'audit_log', column: 'entity_id', action: 'leave', reason: 'history: past audit rows keep the id they were written with' },
   { table: 'mcp_actions', column: 'account_ids', action: 'leave', reason: 'an MCP proposal is hashed (payload_sha256); rewriting it breaks its check. An accepted old proposal posts to the inactive source, which still exists' },
   { table: 'plaid_account_mappings', column: 'plaid_account_id', action: 'not_account', reason: 'a plaid_accounts row id, not a ledger account' },

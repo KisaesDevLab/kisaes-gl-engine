@@ -264,6 +264,17 @@ describe('account merge moves postings (U-31)', () => {
       VALUES (${t}, ${s.companyId}, 'Supplies', 'general_ledger', ${JSON.stringify({ accountIds: [s.dup.toUpperCase(), s.other] })})`);
     await db.execute(sql`INSERT INTO company_tax_profiles (tenant_id, company_id, return_form, equity_roles)
       VALUES (${t}, ${s.companyId}, '1120S', ${JSON.stringify({ [s.dup]: 'distributions' })}::jsonb)`);
+    // A tenant rule (jsonb actions), a statement override on both accounts (nullable key: the target's wins)
+    // and a saved standard report filtered on the source (report-refs-v1, versioned).
+    const ruleRow = (await db.execute(sql`INSERT INTO conditional_rules (tenant_id, name, conditions, actions, scope, owner_user_id)
+      VALUES (${t}, 'Supplies', ${JSON.stringify({ type: 'leaf', field: 'descriptor', operator: 'contains', value: 'paper' })}::jsonb,
+        ${JSON.stringify([{ type: 'set_account', accountId: s.dup }])}::jsonb, 'tenant_user', ${s.userId}) RETURNING id`)).rows[0] as { id: string };
+    await db.execute(sql`INSERT INTO fs_cash_flow_overrides (tenant_id, company_id, account_id, classification)
+      VALUES (${t}, ${s.companyId}, ${s.keep}, 'operating'), (${t}, ${s.companyId}, ${s.dup}, 'investing')`);
+    const report = (await db.execute(sql`INSERT INTO report_definitions (tenant_id, company_id, name, kind, definition_json)
+      VALUES (${t}, ${s.companyId}, 'Supplies GL', 'standard',
+        ${JSON.stringify({ schemaVersion: 1, kind: 'standard', reportKey: 'general-ledger', options: { filters: { accountIds: [s.dup] } } })}::jsonb)
+      RETURNING id`)).rows[0] as { id: string };
 
     const res = await merge({ sourceId: s.dup, targetId: s.keep });
     expect(res.status).toBe(200);
@@ -271,8 +282,16 @@ describe('account merge moves postings (U-31)', () => {
       'contacts.default_expense_account_id': 1, 'bank_rules.assign_account_id': 1, 'companies.write_off_account_id': 1,
       'accounts.parent_id': 1, 'budget_lines.account_id': 1, 'budget_periods.account_id': 2,
       'saved_report_filters.filters': 1, 'company_tax_profiles.equity_roles': 1,
+      'conditional_rules.actions': 1, 'report_definitions.definition_json': 1,
     });
-    expect(res.json.dropped).toEqual({ 'vendor_1099_account_mappings.account_id': 1 });
+    expect(res.json.dropped).toEqual({ 'vendor_1099_account_mappings.account_id': 1, 'fs_cash_flow_overrides.account_id': 1 });
+    const ruleAfter = (await db.execute(sql`SELECT actions FROM conditional_rules WHERE id = ${ruleRow.id}`)).rows[0] as { actions: unknown };
+    expect(ruleAfter.actions).toEqual([{ type: 'set_account', accountId: s.keep }]);
+    const cf = (await db.execute(sql`SELECT account_id, classification FROM fs_cash_flow_overrides WHERE tenant_id = ${t}`)).rows;
+    expect(cf).toEqual([{ account_id: s.keep, classification: 'operating' }]);
+    const def = (await db.execute(sql`SELECT definition_json, version FROM report_definitions WHERE id = ${report.id}`)).rows[0] as { definition_json: any; version: number };
+    expect(def.definition_json.options.filters.accountIds).toEqual([s.keep]);
+    expect(def.version).toBe(2);
 
     expect((await db.query.contacts.findFirst({ where: eq(contacts.id, vendor!.id) }))!.defaultExpenseAccountId).toBe(s.keep);
     expect(((await db.execute(sql`SELECT assign_account_id FROM bank_rules WHERE id = ${rule.id}`)).rows[0] as { assign_account_id: string }).assign_account_id).toBe(s.keep);
@@ -367,6 +386,35 @@ describe('account merge refusals change nothing', () => {
     expect((await merge({ sourceId: s.dup, targetId: s.keep })).status).toBe(200);
   });
 
+  it('a firm-wide rule naming the source: 409 ACCOUNT_MERGE_FIRM_RULE, the shared rule untouched', async () => {
+    const firm = (await db.execute(sql`INSERT INTO firms (name, slug) VALUES ('Firm', ${'firm-' + suffix()}) RETURNING id`)).rows[0] as { id: string };
+    const actions = JSON.stringify([{ type: 'set_account', accountId: s.dup }]);
+    const rule = (await db.execute(sql`INSERT INTO conditional_rules (tenant_id, name, conditions, actions, scope, owner_firm_id)
+      VALUES (NULL, 'Firm rule', ${JSON.stringify({ type: 'leaf', field: 'descriptor', operator: 'contains', value: 'x' })}::jsonb,
+        ${actions}::jsonb, 'global_firm', ${firm.id}) RETURNING id`)).rows[0] as { id: string };
+    try {
+      const r = await merge({ sourceId: s.dup, targetId: s.keep });
+      expect([r.status, r.json.error.code]).toEqual([409, 'ACCOUNT_MERGE_FIRM_RULE']);
+      const after = (await db.execute(sql`SELECT actions FROM conditional_rules WHERE id = ${rule.id}`)).rows[0] as { actions: unknown };
+      expect(after.actions).toEqual(JSON.parse(actions));
+      await expectUnchanged(s.dup, 1);
+    } finally {
+      await db.execute(sql`DELETE FROM conditional_rules WHERE id = ${rule.id}`);
+      await db.execute(sql`DELETE FROM firms WHERE id = ${firm.id}`);
+    }
+  });
+
+  it('an inventory asset account as the target: 409 ACCOUNT_IN_USE', async () => {
+    const co = (await account(s.bankId)).companyId;
+    const stock = await newAccount(s.tenantId, co, 'Parts Inventory', 'asset', 'inventory');
+    const prepaid = await newAccount(s.tenantId, co, 'Prepaid', 'asset', 'other_current_asset');
+    await db.execute(sql`INSERT INTO items (tenant_id, company_id, name, item_type, income_account_id, asset_account_id, is_active)
+      VALUES (${s.tenantId}, ${s.companyId}, ${'Widget ' + suffix()}, 'inventory_part', ${s.income}, ${stock.id}, true)`);
+    const r = await merge({ sourceId: prepaid.id, targetId: stock.id });
+    expect([r.status, r.json.error.code]).toEqual([409, 'ACCOUNT_IN_USE']);
+    expect((await account(prepaid.id)).isActive).toBe(true);
+  });
+
   it('one hidden and one not: 409 ACCOUNT_MERGE_SENSITIVE', async () => {
     await db.update(accounts).set({ isSensitive: true }).where(eq(accounts.id, s.keep));
     const r = await merge({ sourceId: s.dup, targetId: s.keep });
@@ -408,6 +456,19 @@ describe('account merge and the closing date (U-47)', () => {
     expect(await linesOn(s.dup)).toHaveLength(1);
     expect((await account(s.dup)).isActive).toBe(true);
     expect(await mergeAudits()).toEqual([]);
+  });
+
+  it('a closed-period payment naming the source as its write-off account also needs the password', async () => {
+    const t = s.tenantId;
+    const inv = (await db.execute(sql`INSERT INTO transactions (tenant_id, company_id, txn_type, txn_date, total) VALUES (${t}, ${s.companyId}, 'invoice', '2026-05-01', '10.0000') RETURNING id`)).rows[0] as { id: string };
+    const pay = (await db.execute(sql`INSERT INTO transactions (tenant_id, company_id, txn_type, txn_date, total) VALUES (${t}, ${s.companyId}, 'customer_payment', '2026-05-20', '9.0000') RETURNING id`)).rows[0] as { id: string };
+    await db.execute(sql`INSERT INTO payment_applications (tenant_id, company_id, payment_id, invoice_id, amount, write_off_amount, write_off_account_id)
+      VALUES (${t}, ${s.companyId}, ${pay.id}, ${inv.id}, '9.0000', '1.0000', ${s.dup})`);
+    await closeBooks(false);
+    const locked = await merge({ sourceId: s.dup, targetId: s.keep });
+    expect([locked.status, locked.json.error.code]).toEqual([423, 'TB_PERIOD_LOCKED']);
+    const row = (await db.execute(sql`SELECT write_off_account_id FROM payment_applications WHERE payment_id = ${pay.id}`)).rows[0] as { write_off_account_id: string };
+    expect(row.write_off_account_id).toBe(s.dup);
   });
 
   it('merges with the password; the audit marks the override', async () => {
