@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Average-cost inventory costing in the ledger core (U-157, U-158;
@@ -18,8 +18,9 @@
  * one balance delta per account. Derived lines are never in a reader's
  * `lines` (they come back as `inventoryLines`) and clients can't send them.
  *
- * Lock order (P24 §5, with the counter slot first): document row ->
- * companies row (FOR UPDATE; its lock_date drives the frozen rule) -> items
+ * Lock order (P24 §5, with the counter slot first; the whole posting order is
+ * in company-row-lock.ts): document row -> companies row (FOR NO KEY UPDATE;
+ * its lock_date drives the frozen rule) -> items
  * (id order) -> accounts (id order). Invoices and vendor credits take the
  * companies row for their number before postTransaction, so the companies
  * row comes before the items here. lock_timeout is 5 s for the rest of the
@@ -43,10 +44,12 @@
  * INVENTORY_DOCUMENT_UNSUPPORTED.
  */
 
+import { quietStamps } from '../utils/record-stamps.js';
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import type { DbOrTx, Tx } from '../db/index.js';
 import { inventoryMovements, items, journalLines, transactions } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
+import { AMOUNT_SUBCENT, AMOUNT_SUBCENT_MESSAGE, hasSubCent } from '@kis-books/shared';
 import { auditLogMany } from '../middleware/audit.js';
 import {
   Decimal, round6, walk, ZERO_STATE, type Dec, type MovementKind, type SaleLink, type WalkRow, type WalkState,
@@ -55,6 +58,7 @@ import { INVENTORY_ASSET_TAG, inventoryEnabled } from './inventory.service.js';
 import { noteInventoryWarnings } from './inventory-warnings-context.js';
 import { resolveLineUnits, UNIT_LINE_NOTE } from './unit-lines.service.js';
 import { positionAsc, positionDesc } from './inventory-position.js';
+import { COMPANY_ROW_LOCK_SQL } from './company-row-lock.js';
 
 /** Line roles only the costing walk writes (U-157). */
 export const DERIVED_LINE_ROLES = ['cogs', 'inventory_relief', 'cost_correction', 'cost_residual'] as const;
@@ -94,7 +98,18 @@ interface PartRow { id: string; assetAccountId: string | null; cogsAccountId: st
  * A costing lock held by the caller's transaction. `links`: the sale each
  * linked credit-memo line returns, by line index (= journal_lines.line_order).
  */
-export interface CostingLock { companyId: string; lockDate: string | null; itemIds: string[]; links: Map<number, string> }
+export interface CostingLock {
+  companyId: string; lockDate: string | null;
+  /** U-311: the company's inventory freeze date (stock on or before it is fixed). */
+  frozenThrough?: string | null;
+  itemIds: string[]; links: Map<number, string>;
+  /**
+   * U-311: the posting's own movements take their value as given: no
+   * negative-stock correction, no zero-quantity residual, no stock-on-hand
+   * check for a value-only row. Only the opening stock of an import job.
+   */
+  asGiven?: boolean;
+}
 
 /** NEGATIVE_STOCK (U-158, PR-4 S1): per item, the first changed row below 0 that was 0 or more before, or the posting's own outflow. */
 export interface InventoryWarning { code: 'NEGATIVE_STOCK'; itemId: string; date: string; onHand: string }
@@ -129,6 +144,11 @@ async function partsOf(tx: DbOrTx, tenantId: string, itemIds: readonly (string |
   const rows = await tx.select({ id: items.id, assetAccountId: items.assetAccountId, cogsAccountId: items.cogsAccountId, purchaseCost: items.purchaseCost })
     .from(items).where(and(eq(items.tenantId, tenantId), inArray(items.id, ids), eq(items.itemType, 'inventory_part')));
   return new Map(rows.map((r) => [r.id, r]));
+}
+
+/** Whether any of these items is an inventory part (an imported document's part lines have no stock movement). */
+export async function hasInventoryPart(tx: DbOrTx, tenantId: string, itemIds: readonly (string | null | undefined)[]): Promise<boolean> {
+  return (await partsOf(tx, tenantId, itemIds)).size > 0;
 }
 
 /**
@@ -209,8 +229,10 @@ async function assertLines(tx: Tx, tenantId: string, txnType: string, lines: rea
 }
 
 /**
- * The costing lock (P24 §5): lock_timeout 5 s, the companies row FOR UPDATE
- * (its lock_date read there), then the items in id order (FOR NO KEY
+ * The costing lock (P24 §5): lock_timeout 5 s, the companies row FOR NO KEY
+ * UPDATE (its lock_date read there; not FOR UPDATE, which would wait for the
+ * posting's own Idempotency-Key row and deadlock with a concurrent posting
+ * holding one, company-row-lock.ts), then the items in id order (FOR NO KEY
  * UPDATE: the costing never changes an item row; it conflicts with every
  * other costing lock and with an item edit, not with the KEY SHARE of
  * lineParts). A document date on or before the closing date is 409
@@ -222,27 +244,44 @@ async function assertLines(tx: Tx, tenantId: string, txnType: string, lines: rea
  */
 async function lock(tx: Tx, tenantId: string, companyId: string | null | undefined, itemIds: readonly string[], dates: ReadonlyArray<string | null | undefined>): Promise<CostingLock> {
   await tx.execute(sql`SET LOCAL lock_timeout = '5s'`);
+  const cols = sql`id, inventory_frozen_through::text AS frozen, lock_date::text AS lock_date`;
   const r = await tx.execute(companyId
-    ? sql`SELECT id, lock_date::text AS lock_date FROM companies WHERE tenant_id = ${tenantId} AND id = ${companyId} FOR UPDATE`
-    : sql`SELECT id, lock_date::text AS lock_date FROM companies WHERE tenant_id = ${tenantId} ORDER BY created_at, id FOR UPDATE`);
-  const rows = r.rows as Array<{ id: string; lock_date: string | null }>;
+    ? sql`SELECT ${cols} FROM companies WHERE tenant_id = ${tenantId} AND id = ${companyId} ${COMPANY_ROW_LOCK_SQL}`
+    : sql`SELECT ${cols} FROM companies WHERE tenant_id = ${tenantId} ORDER BY created_at, id ${COMPANY_ROW_LOCK_SQL}`);
+  const rows = r.rows as Array<{ id: string; lock_date: string | null; frozen: string | null }>;
   const row = rows[0];
   if (!row) throw AppError.notFound('Company not found');
-  const lockDate = rows.reduce<string | null>((mx, x) => {
-    const dt = x.lock_date ? String(x.lock_date).slice(0, 10) : null;
+  const latest = (pick: (x: typeof rows[number]) => string | null) => rows.reduce<string | null>((mx, x) => {
+    const v = pick(x);
+    const dt = v ? String(v).slice(0, 10) : null;
     return dt && (!mx || dt > mx) ? dt : mx;
   }, null);
+  const lockDate = latest((x) => x.lock_date);
   if (lockDate && dates.some((dt) => !!dt && dt <= lockDate)) {
     throw AppError.conflict(
       `This transaction has inventory items and is dated on or before the closing date (${lockDate}). Inventory in a closed period can't change; date it after the closing date or move the closing date.`,
       'INVENTORY_PERIOD_CLOSED', { closingDate: lockDate },
     );
   }
+  // U-311: stock history up to the freeze date came from an import and is the fixed starting point of every walk.
+  const frozenThrough = latest((x) => x.frozen);
+  if (frozenThrough && dates.some((dt) => !!dt && dt <= frozenThrough)) {
+    throw AppError.conflict(
+      `Stock history up to ${frozenThrough} came from the imported books and can't change. Date this after ${frozenThrough}.`,
+      'INVENTORY_FROZEN_BEFORE', { date: frozenThrough },
+    );
+  }
   const ids = [...new Set(itemIds)].sort();
   if (ids.length > 0) {
     await tx.select({ id: items.id }).from(items).where(and(eq(items.tenantId, tenantId), inArray(items.id, ids))).orderBy(items.id).for('no key update');
   }
-  return { companyId: row.id, lockDate, itemIds: ids, links: new Map() };
+  return { companyId: row.id, lockDate, frozenThrough, itemIds: ids, links: new Map() };
+}
+
+/** The later of the closing date and the inventory freeze date (U-311): no walk starts on or before it. */
+function fixedThrough(lockDate: string | null, frozenThrough: string | null | undefined): string | null {
+  if (!frozenThrough) return lockDate;
+  return !lockDate || frozenThrough > lockDate ? frozenThrough : lockDate;
 }
 
 /**
@@ -266,6 +305,13 @@ function linksOf(lines: readonly InputLine[]): Map<number, string> {
   const out = new Map<number, string>();
   lines.forEach((l, i) => { if (l.returnOf?.transactionId) out.set(i, l.returnOf.transactionId); });
   return out;
+}
+
+/** Whether a document has a live line of the item (an imported sale keeps its part lines with no movement). */
+async function soldOnLines(tx: Tx, tenantId: string, txnId: string, itemId: string): Promise<boolean> {
+  const r = await tx.execute(sql`SELECT 1 FROM journal_lines WHERE tenant_id = ${tenantId} AND transaction_id = ${txnId}
+    AND item_id = ${itemId} AND is_void_reversal = false LIMIT 1`);
+  return r.rows.length > 0;
 }
 
 /**
@@ -297,11 +343,22 @@ async function assertReturns(tx: Tx, tenantId: string, held: CostingLock, txnId:
   }
   for (const w of want.values()) {
     const [sale] = await tx.select({ id: transactions.id, txnType: transactions.txnType, status: transactions.status, txnDate: transactions.txnDate,
-      companyId: transactions.companyId })
+      companyId: transactions.companyId, importBatchId: transactions.importBatchId })
       .from(transactions).where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, w.saleId))).limit(1);
     const [mv] = sale ? await tx.select().from(inventoryMovements).where(and(eq(inventoryMovements.tenantId, tenantId),
       eq(inventoryMovements.transactionId, w.saleId), eq(inventoryMovements.itemId, w.itemId), sql`${inventoryMovements.sourceTransactionId} IS NULL`,
       eq(inventoryMovements.voided, false))).limit(1) : [];
+    // P35.1 review E-S9: a sale from imported books (U-276) sold the item on its lines but moved no stock (its stock
+    // is in the opening valuation), so there is no sale cost to return at: a specific 409, not a malformed request.
+    // U-332 (imports-inventory-history-v1): a sale whose row came from the source's inventory history (value given,
+    // never costed here) is refused the same way: costing a return from a given history row is not made.
+    const historyRow = !!mv && mv.valueMode === 'given' && mv.kind === 'sale';
+    if (sale && (!mv || historyRow) && SALE_TYPES.has(sale.txnType) && sale.status === 'posted' && (!sale.companyId || sale.companyId === held.companyId)
+      && sale.importBatchId && (historyRow || await soldOnLines(tx, tenantId, w.saleId, w.itemId))) {
+      throw AppError.conflict(`Line ${w.lineIndex + 1}: this sale came from the imported books and has no stock cost to return to. `
+        + 'Enter the return without linking it to the sale; it comes back at the current average cost.',
+      'INVENTORY_RETURN_IMPORTED', { lineIndex: w.lineIndex, transactionId: w.saleId });
+    }
     if (!sale || !SALE_TYPES.has(sale.txnType) || sale.status !== 'posted' || (sale.companyId && sale.companyId !== held.companyId) || !mv) {
       throw AppError.badRequest(`Line ${w.lineIndex + 1}: returnOf must name a posted invoice or sales receipt of this company that sold this item`,
         'VALIDATION_ERROR', { lineIndex: w.lineIndex, transactionId: w.saleId });
@@ -393,9 +450,44 @@ export async function prepareNew(tx: Tx, tenantId: string, companyId: string | n
   return held;
 }
 
+/**
+ * An imported document with inventory parts (U-276, U-311) has no stock
+ * movements: its stock is inside the opening valuation. An edit would cost it
+ * again (dated after the freeze date) or drop the source's own cost lines, so
+ * it is 409 INVENTORY_FROZEN_BEFORE whatever the new date and lines. A void or
+ * delete mirrors its lines and moves no stock, so it stays allowed.
+ */
+async function assertNotFrozenHistory(tx: Tx, tenantId: string, txnId: string) {
+  const err = await frozenHistoryError(tx, tenantId, txnId);
+  if (err) throw err;
+}
+
+/**
+ * The 409 INVENTORY_FROZEN_BEFORE an edit of this document gets (an imported
+ * document with inventory parts dated on or before the freeze date), or null.
+ * The historical-edit guard (imports-historical-edit-v1) answers a changed
+ * edit of such a document with it, as before.
+ */
+export async function frozenHistoryError(tx: DbOrTx, tenantId: string, txnId: string): Promise<AppError | null> {
+  const r = await tx.execute(sql`
+    SELECT c.inventory_frozen_through::text AS frozen
+    FROM transactions t JOIN companies c ON c.id = t.company_id AND c.tenant_id = t.tenant_id
+    WHERE t.tenant_id = ${tenantId} AND t.id = ${txnId} AND t.txn_date <= c.inventory_frozen_through AND EXISTS (
+      SELECT 1 FROM journal_lines jl LEFT JOIN items i ON i.id = jl.item_id AND i.tenant_id = jl.tenant_id
+      WHERE jl.tenant_id = t.tenant_id AND jl.transaction_id = t.id AND jl.is_void_reversal = false AND jl.inventory_movement_id IS NULL
+        AND (i.item_type = 'inventory_part' OR jl.line_role IN ('cogs', 'inventory_relief')))`);
+  const frozen = (r.rows[0] as { frozen: string } | undefined)?.frozen;
+  if (!frozen) return null;
+  return AppError.conflict(
+    `This transaction has inventory items and came from the imported books. Stock history up to ${frozen} can't change, so it can't be edited.`,
+    'INVENTORY_FROZEN_BEFORE', { date: frozen },
+  );
+}
+
 /** Before an edit writes anything: the guards on the new lines, then the lock over old and new parts. */
 export async function prepareEdit(tx: Tx, tenantId: string, companyId: string | null | undefined, txnId: string, txnType: string,
   oldDate: string, newDate: string, lines: readonly InputLine[]): Promise<CostingLock | null> {
+  await assertNotFrozenHistory(tx, tenantId, txnId);
   const parts = await lineParts(tx, tenantId, lines.map((l) => l.itemId));
   await assertLines(tx, tenantId, txnType, lines, parts);
   const old = await movementItemIds(tx, tenantId, txnId);
@@ -416,10 +508,32 @@ export async function prepareEdit(tx: Tx, tenantId: string, companyId: string | 
   return held;
 }
 
+/**
+ * U-332 (imports-inventory-history-v1): the opening stock of an import with inventory history is a GL-only journal
+ * entry whose lines name the parts (no movement: the stock is in the history rows). Inside the inventory freeze date
+ * it is kept as the opening stock adjustment was: void and delete are 409 INVENTORY_FROZEN_BEFORE.
+ */
+async function assertOpeningEntryKept(tx: Tx, tenantId: string, txnId: string): Promise<void> {
+  const r = await tx.execute(sql`
+    SELECT c.inventory_frozen_through::text AS frozen
+    FROM transactions t JOIN companies c ON c.id = t.company_id AND c.tenant_id = t.tenant_id
+    WHERE t.tenant_id = ${tenantId} AND t.id = ${txnId} AND t.txn_type = 'journal_entry' AND t.txn_date <= c.inventory_frozen_through
+      AND EXISTS (SELECT 1 FROM journal_lines jl JOIN items i ON i.id = jl.item_id AND i.tenant_id = jl.tenant_id
+        WHERE jl.tenant_id = t.tenant_id AND jl.transaction_id = t.id AND jl.is_void_reversal = false AND i.item_type = 'inventory_part')`);
+  const frozen = (r.rows[0] as { frozen: string } | undefined)?.frozen;
+  if (frozen) {
+    throw AppError.conflict(`Stock history up to ${frozen} came from the imported books and can't change, so this entry can't be removed.`,
+      'INVENTORY_FROZEN_BEFORE', { date: frozen });
+  }
+}
+
 /** Before a void or delete writes anything: the lock over the document's parts; a sale with linked returns is 409 SALE_HAS_RETURNS. */
 export async function prepareExisting(tx: Tx, tenantId: string, companyId: string | null | undefined, txnId: string, txnDate: string): Promise<CostingLock | null> {
   const old = await movementItemIds(tx, tenantId, txnId);
-  if (old.length === 0) return null;
+  if (old.length === 0) {
+    await assertOpeningEntryKept(tx, tenantId, txnId);
+    return null;
+  }
   // PR-4 N3: a document whose movements are all voided already (deleting a void document) moves nothing: no costing
   // lock and no INVENTORY_PERIOD_CLOSED; the ledger's own closing-date check applies.
   const live = await tx.select({ id: inventoryMovements.id }).from(inventoryMovements)
@@ -570,8 +684,8 @@ export async function apply(tx: Tx, tenantId: string, txnId: string, opts: Apply
           tenantId, companyId, itemId, transactionId: txnId, txnCreatedAt: createdAt, ...fields, fallbackCost: part.purchaseCost ?? null,
         }).returning();
       }
-      await tx.update(journalLines).set({ inventoryMovementId: current!.id })
-        .where(and(eq(journalLines.tenantId, tenantId), inArray(journalLines.id, spec.lineIds)));
+      await quietStamps(tx, () => tx.update(journalLines).set({ inventoryMovementId: current!.id })
+        .where(and(eq(journalLines.tenantId, tenantId), inArray(journalLines.id, spec.lineIds))));
       if (unchanged) {
         // S4: nothing moved for this movement; its derived lines come back from the stored row.
         reconcile.set(current!.id, current!);
@@ -600,7 +714,8 @@ export async function apply(tx: Tx, tenantId: string, txnId: string, opts: Apply
 
   // Phase 2: one walk per item from its earliest affected position.
   for (const itemId of [...starts.keys()].sort()) {
-    const res = await walkItem(tx, tenantId, companyId, itemId, starts.get(itemId)!, txnId, opts.lock.lockDate);
+    const res = await walkItem(tx, tenantId, companyId, itemId, starts.get(itemId)!, txnId,
+      fixedThrough(opts.lock.lockDate, opts.lock.frozenThrough), opts.lock.asGiven === true);
     if (res.warning) warnings.push(res.warning);
     for (const s of res.shares) {
       if (s.transactionId !== txnId) shareDocs.set(s.transactionId, [...(shareDocs.get(s.transactionId) ?? []), s]);
@@ -696,12 +811,14 @@ const cents = (m: { value: string; correction: string; residual: string }) =>
  * before it; every row's figures and running figures rewritten in batched
  * statements (S3, S13). Returns the rows whose figures changed (or that
  * belong to the trigger) and the NEGATIVE_STOCK warning. The start is always
- * after the closing date (lock() refuses earlier documents).
+ * after the closing date and the inventory freeze date (lock() refuses
+ * earlier documents). `asGiven` (U-311): the trigger's own rows take their
+ * value as given, with no correction and no residual.
  */
 async function walkItem(tx: Tx, tenantId: string, companyId: string, itemId: string, start: ReturnType<typeof pos>,
-  triggerId: string, lockDate: string | null): Promise<{ changed: Changed[]; shares: ShareMove[]; warning: InventoryWarning | null }> {
+  triggerId: string, lockDate: string | null, asGiven = false): Promise<{ changed: Changed[]; shares: ShareMove[]; warning: InventoryWarning | null }> {
   const [sDate, sCreated, sTxn] = start;
-  // I4: no walk starts at or before the closing date (the gate refused those documents).
+  // I4: no walk starts at or before the closing date or the freeze date (the gate refused those documents).
   if (lockDate && sDate <= lockDate) throw AppError.internal('Costing: a walk would start in a closed period');
   const startCreated = new Date(sCreated).toISOString();
   const key = sql`(movement_date, txn_created_at, transaction_id)`;
@@ -733,7 +850,8 @@ async function walkItem(tx: Tx, tenantId: string, companyId: string, itemId: str
       eq(inventoryMovements.voided, false), sql`${key} >= ${at}`))
     .orderBy(positionAsc());
   const all = [...prefix, ...rows];
-  const walkRows: WalkRow[] = [...prefix.map((m) => toWalk(m, storedFigures(m))), ...rows.map((m) => toWalk(m, null))];
+  const walkRows: WalkRow[] = [...prefix.map((m) => toWalk(m, storedFigures(m))),
+    ...rows.map((m) => (asGiven && m.transactionId === triggerId && m.valueMode === 'given' ? { ...toWalk(m, null), asGiven: true } : toWalk(m, null)))];
   // Linked returns (Q-P24e) whose sale sits before the rows walked: the sale's stored relief plus its stored
   // correction_share (S5), its quantity, and what its other returns (all before the walk) already took back.
   const walked = new Set(all.map((m) => m.id));
@@ -758,7 +876,7 @@ async function walkItem(tx: Tx, tenantId: string, companyId: string, itemId: str
   // Q-P24s: a value-only adjustment of the posting itself needs stock on hand at its date (400 INVENTORY_NO_STOCK).
   // Only the trigger is checked: later walks carry rows that were accepted when they were posted.
   rows.forEach((m, i) => {
-    if (m.transactionId !== triggerId || m.kind !== 'adjust_value') return;
+    if (m.transactionId !== triggerId || m.kind !== 'adjust_value' || asGiven) return;
     const before = i === 0 ? seed : own[i - 1]!.after;
     if (!before.q.greaterThan(0)) {
       throw AppError.badRequest('A value-only adjustment needs the item in stock on its date. Adjust the quantity too, or date it when there is stock.',
@@ -855,8 +973,9 @@ function negativeWarning(itemId: string, rows: readonly MovementRow[], walked: r
  * caller's transaction; after a tenant import (ids are new, so documents that
  * share a date and created_at may now sort the other way) and for any repair.
  * Every linked row first gets its sale's position (an archive made before
- * 0261 carries none). Rows on or before the closing date keep their figures
- * (closed periods are never restated); only their running figures follow the
+ * 0261 carries none). Rows on or before the closing date or the inventory
+ * freeze date (U-311) keep their figures (closed periods and imported
+ * opening stock are never restated); only their running figures follow the
  * order, rebuilt from those figures, and their sales' correction_share is
  * rebuilt by replaying them. Every later row is walked as a posting would;
  * the derived lines of documents whose figures changed are rewritten with one
@@ -867,9 +986,10 @@ function negativeWarning(itemId: string, rows: readonly MovementRow[], walked: r
  */
 export async function rewalkCompany(tx: Tx, tenantId: string, companyId: string, reason: string, userId?: string): Promise<{ items: number; changedDocuments: number }> {
   await syncSalePositions(tx, tenantId, sql`r.company_id = ${companyId}`);
-  const co = (await tx.execute(sql`SELECT lock_date::text AS lock_date FROM companies WHERE tenant_id = ${tenantId} AND id = ${companyId}`)).rows[0] as
-    { lock_date: string | null } | undefined;
-  const lockDate = co?.lock_date ? String(co.lock_date).slice(0, 10) : null;
+  const co = (await tx.execute(sql`SELECT lock_date::text AS lock_date, inventory_frozen_through::text AS frozen
+    FROM companies WHERE tenant_id = ${tenantId} AND id = ${companyId}`)).rows[0] as { lock_date: string | null; frozen: string | null } | undefined;
+  // U-311: rows on or before the inventory freeze date keep their figures too (imported opening stock is never re-priced).
+  const lockDate = fixedThrough(co?.lock_date ? String(co.lock_date).slice(0, 10) : null, co?.frozen ? String(co.frozen).slice(0, 10) : null);
   const itemIds = ((await tx.execute(sql`SELECT DISTINCT item_id::text AS id FROM inventory_movements
     WHERE tenant_id = ${tenantId} AND company_id = ${companyId} AND voided = false ORDER BY 1`)).rows as Array<{ id: string }>).map((r) => r.id);
   const changedDocs = new Map<string, { itemId: string; before: string; after: string }[]>();
@@ -955,6 +1075,11 @@ function chunks<T>(xs: readonly T[], n = BATCH): T[][] {
   return out;
 }
 
+/** The line with the lowest line_order (then id), or undefined. */
+function firstByOrder<T extends { lineOrder: number | null; id: string }>(lines: readonly T[]): T | undefined {
+  return [...lines].sort((a, b) => ((a.lineOrder ?? 0) - (b.lineOrder ?? 0)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
+}
+
 /**
  * Rewrites the derived lines of `movements` (S13: set-based, a constant
  * number of statements per 1,000 movements): the documents and their lines
@@ -999,8 +1124,10 @@ async function reconcileLines(tx: Tx, tenantId: string, movements: readonly Move
     if (!part) throw AppError.internal('Costing: movement of an item that is not an inventory part');
     const all = linesOf.get(m.transactionId) ?? [];
     const existing = all.filter((l) => isDerivedRole(l.lineRole) && l.inventoryMovementId === m.id);
-    const itemLine = all.find((l) => l.inventoryMovementId === m.id && !isDerivedRole(l.lineRole))
-      ?? all.find((l) => l.itemId === m.itemId && !isDerivedRole(l.lineRole));
+    // One movement covers every line of the same part (specsFor): its item line is the one with the lowest
+    // line_order, so a re-walk never flips a derived line's tag (U-342, P47 RS5; dimension-edit.service uses the same rule).
+    const itemLine = firstByOrder(all.filter((l) => l.inventoryMovementId === m.id && !isDerivedRole(l.lineRole)))
+      ?? firstByOrder(all.filter((l) => l.itemId === m.itemId && !isDerivedRole(l.lineRole)));
     // An adjustment's quantity-only line names the adjustment account; everything else counters on the item's COGS account.
     const counter = ADJUST_TYPES.has(doc.txnType) && itemLine && itemLine.accountId !== part.assetAccountId ? itemLine.accountId : part.cogsAccountId!;
     const existingCounter = new Map<string, string>();
@@ -1026,12 +1153,25 @@ async function reconcileLines(tx: Tx, tenantId: string, movements: readonly Move
       const maxOrder = nextOrder.get(m.transactionId) ?? all.reduce((mx, l) => Math.max(mx, l.lineOrder ?? 0), 0);
       want.forEach((l, i) => toInsert.push({
         tenantId, companyId: doc.companyId, transactionId: m.transactionId, accountId: l.accountId, debit: l.debit, credit: l.credit,
-        lineRole: l.role, inventoryMovementId: m.id, tagId: itemLine?.tagId ?? null, lineOrder: maxOrder + 1 + i,
+        lineRole: l.role, inventoryMovementId: m.id, tagId: itemLine?.tagId ?? null,
+        // projects-v1: the item line's project, by the same lowest-line_order rule as the tag.
+        projectId: itemLine?.projectId ?? null, lineOrder: maxOrder + 1 + i,
       }));
       nextOrder.set(m.transactionId, maxOrder + want.length);
       for (const l of want) add(l.accountId, d(l.debit).minus(d(l.credit)));
     }
   }
+  // Whole cents (U-303): the walk rounds every figure to the cent, so a
+  // sub-cent derived line is an engine fault; refused like any posting.
+  for (const r of [...toInsert, ...toUpdate]) {
+    for (const [side, v] of [['debit', r.debit], ['credit', r.credit]] as const) {
+      if (hasSubCent(v)) {
+        throw AppError.badRequest(`inventoryLines.${side}: ${AMOUNT_SUBCENT_MESSAGE}`, AMOUNT_SUBCENT, { field: `inventoryLines.${side}` });
+      }
+    }
+  }
+  // Derived costing lines are maintained by the engine: they move no record stamp (U-291).
+  await quietStamps(tx, async () => {
   for (const ids of chunks(toDelete)) {
     await tx.delete(journalLines).where(and(eq(journalLines.tenantId, tenantId), inArray(journalLines.id, ids)));
   }
@@ -1043,6 +1183,7 @@ async function reconcileLines(tx: Tx, tenantId: string, movements: readonly Move
         ${pgArray(rows.map((r) => r.credit))}::numeric[]) AS v(id, debit, credit)
       WHERE jl.id = v.id AND jl.tenant_id = ${tenantId}`);
   }
+  });
 }
 
 /**
@@ -1092,10 +1233,19 @@ export function splitDerived<L extends { lineRole?: string | null; accountId: st
 
 /**
  * Whether a bulk account move would touch inventory (Q-P24q): the document
- * has stock movements, or one of the accounts is an inventory asset account.
+ * has stock movements, a line names an inventory part or carries a costing
+ * role (cogs, inventory_relief: an imported document's QuickBooks pair, which
+ * has no movement, P35.1 review E-B1), or one of the accounts is an inventory
+ * asset account.
  */
 export async function touchesInventory(tx: Tx, tenantId: string, txnId: string, accountIds: ReadonlyArray<string | undefined>): Promise<boolean> {
   if ((await movementItemIds(tx, tenantId, txnId)).length > 0) return true;
+  const part = await tx.execute(sql`
+    SELECT 1 FROM journal_lines jl LEFT JOIN items i ON i.id = jl.item_id AND i.tenant_id = jl.tenant_id
+    WHERE jl.tenant_id = ${tenantId} AND jl.transaction_id = ${txnId} AND jl.is_void_reversal = false
+      AND (i.item_type = 'inventory_part' OR jl.line_role IN ('cogs', 'inventory_relief'))
+    LIMIT 1`);
+  if (part.rows.length > 0) return true;
   return (await inventoryAssetAccounts(tx, tenantId, accountIds.filter((a): a is string => !!a))).size > 0;
 }
 
@@ -1108,11 +1258,14 @@ export const INVENTORY_ROUTE_NOTE = 'Inventory parts (inventory-costing-v1): bil
   + 'inventory_relief | cost_correction | cost_residual is 400 VALIDATION_ERROR; parts on any other document type are 400 INVENTORY_DOCUMENT_UNSUPPORTED; '
   + 'parts on a new or edited document while the company has inventory turned off are 400 INVENTORY_OFF, an edit of an older document with parts '
   + 'that changes only its memo or another field included (void and delete stay allowed; turn inventory back on to edit it); '
-  + 'returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; a return dated before its sale '
+  + 'returnOf off a credit memo, or naming a document that is not a posted sale of the item, is 400 VALIDATION_ERROR; returnOf naming a sale from '
+  + 'imported books (imports-historical-v1: it sold the item on its lines but moved no stock) is 409 INVENTORY_RETURN_IMPORTED {lineIndex, '
+  + 'transactionId}: enter the return without returnOf; bulk recategorize of a document with a part line or a cogs/inventory_relief line is 409 '
+  + 'INVENTORY_DOCUMENT; a return dated before its sale '
   + 'is 400 RETURN_BEFORE_SALE; returning more than the sale sold (all its linked returns together) is 400 RETURN_EXCEEDS_SALE; voiding or deleting '
   + 'a sale with live linked returns, taking the item off it, selling fewer units than were returned or dating it after a return is 409 '
   + 'SALE_HAS_RETURNS; a document with parts dated on or before the closing date (old or new date) is 409 INVENTORY_PERIOD_CLOSED, closingPassword '
-  + 'or not; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document '
+  + 'or not; on or before the company\'s inventory freeze date (old or new date, imports-inventory-freeze-v1) 409 INVENTORY_FROZEN_BEFORE {date}, also any edit of an imported document with parts dated on or before it; 409 RETRY after a deadlock or lock timeout (the posting rolled back: resend it under the same Idempotency-Key); editing a document '
   + 'with parts that is part of a completed bank reconciliation is 409 INVENTORY_DOCUMENT. Derived costing lines come back as inventoryLines '
   + '[{role, accountId, amount (debit positive), movementId}], never in lines. NEGATIVE_STOCK is allowed: the reply\'s warnings[] carries '
   + '{code: NEGATIVE_STOCK, itemId, date, onHand}, at most one per item, for the first row the posting changes that is its own outflow ending below 0 '
@@ -1144,6 +1297,10 @@ export async function previewInventoryWarnings(executor: DbOrTx, tenantId: strin
   }
   const co = companyId ? companyId : ((await executor.execute(sql`SELECT id FROM companies WHERE tenant_id = ${tenantId} ORDER BY created_at, id LIMIT 1`)).rows[0] as { id: string } | undefined)?.id;
   if (!co) return [];
+  // U-311: nothing moves stock on or before the freeze date (an imported document's parts included), so nothing to warn.
+  const frozen = (await executor.execute(sql`SELECT 1 FROM companies WHERE tenant_id = ${tenantId} AND id = ${co}
+    AND inventory_frozen_through >= ${doc.txnDate}::date`)).rows.length > 0;
+  if (frozen) return [];
   let createdAt = new Date();
   const oldByItem = new Map<string, { date: string; created: Date }>();
   const selfId = doc.editingId ?? 'ffffffff-ffff-ffff-ffff-ffffffffffff';

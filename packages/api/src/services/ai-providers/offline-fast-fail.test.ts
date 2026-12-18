@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // Desktop offline fast-fail for cloud AI (ai-providers/index.ts): the real
 // Anthropic/OpenAI SDK providers, pointed at an `.invalid` base URL or a
@@ -117,6 +117,24 @@ describe('desktop, CL_OFFLINE=on', () => {
     // the offline answer; no probe, no socket.
     expect(ms).toBeLessThan(1_000);
     expect(connect).not.toHaveBeenCalled();
+  });
+
+  it('a call refused before connecting is not reported as sent (onSent, U-224); the local one that answers is', async () => {
+    desktop('on');
+    const sent: Array<{ provider: string; model: string | null }> = [];
+    const onSent = (s: { provider: string; model: string | null }) => { sent.push(s); };
+    const { err } = await timed(() => executeWithFallback(PARAMS, config(), ['anthropic', 'openai'], 'anthropic', 'claude-x', { onSent }));
+    expect(err).toBeInstanceOf(OfflineUnavailableError);
+    expect(sent).toEqual([]);
+    const stub = await ollamaStub();
+    await secrets.setOllamaBaseUrl(stub.url);
+    try {
+      const r = await executeWithFallback(PARAMS, config(), ['anthropic', 'ollama'], 'anthropic', undefined, { onSent });
+      expect(r.provider).toBe('ollama');
+      expect(sent).toEqual([{ provider: 'ollama', model: null }]);
+    } finally {
+      await stub.close();
+    }
   });
 
   it('Ollama (local) still answers', async () => {

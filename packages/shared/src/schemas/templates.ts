@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // Memorized transactions (templates, U-62 templates-v1) and the recurring
 // catch-up run (U-63 recurring-run-due-v1).
@@ -13,9 +13,11 @@
 // schemas run (400 TEMPLATE_FIELD_NOT_ALLOWED / TEMPLATE_DEPOSIT_GROUPING).
 
 import { z } from 'zod';
+import { currencyAmountIssue } from '../utils/currency-amount.js';
 
 export const TEMPLATE_MONEY_RE = /^-?\d{1,15}(\.\d{1,4})?$/;
-const money = z.string().regex(TEMPLATE_MONEY_RE, 'a decimal string with at most 4 decimal places');
+// Whole cents (U-303): a template's amounts post when it runs.
+const money = z.string().regex(TEMPLATE_MONEY_RE, 'a decimal string with at most 4 decimal places').superRefine(currencyAmountIssue);
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD');
 const uuid = z.string().uuid();
 const MAX_LINES = 500;
@@ -39,6 +41,8 @@ export const checkTemplateDraftSchema = z.object({
     description: z.string().max(5000).nullable().optional(),
     tagId: uuid.nullable().optional(),
     contactId: uuid.nullable().optional(),
+    // projects-v1: the line's project (its customer is the line's name).
+    projectId: uuid.nullable().optional(),
     isBillable: z.boolean().optional(),
   }).strict()).min(1).max(MAX_LINES),
 }).strict();
@@ -55,6 +59,8 @@ export const expenseTemplateDraftSchema = z.object({
     description: z.string().max(5000).nullable().optional(),
     tagId: uuid.nullable().optional(),
     contactId: uuid.nullable().optional(),
+    // projects-v1: the line's project (its customer is the line's name).
+    projectId: uuid.nullable().optional(),
     isBillable: z.boolean().optional(),
   }).strict()).min(1).max(MAX_LINES),
 }).strict();
@@ -69,6 +75,8 @@ export const depositTemplateDraftSchema = z.object({
     description: z.string().max(5000).nullable().optional(),
     tagId: uuid.nullable().optional(),
     contactId: uuid.nullable().optional(),
+    // projects-v1: the line's project (its customer is the line's name).
+    projectId: uuid.nullable().optional(),
   }).strict()).min(1).max(MAX_LINES),
   cashBack: z.object({
     accountId: uuid,
@@ -95,6 +103,8 @@ export const journalEntryTemplateDraftSchema = z.object({
     description: z.string().max(5000).nullable().optional(),
     tagId: uuid.nullable().optional(),
     contactId: uuid.nullable().optional(),
+    // projects-v1: the line's project (its customer is the line's name).
+    projectId: uuid.nullable().optional(),
   }).strict()).min(2).max(MAX_LINES),
 }).strict();
 

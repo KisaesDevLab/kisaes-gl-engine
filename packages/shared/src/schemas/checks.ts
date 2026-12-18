@@ -1,8 +1,11 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { z } from 'zod';
+import { customValuesSchema } from './custom-fields.js';
+import { lineProjectIdSchema } from './projects.js';
+import { currencyAmountIssue } from '../utils/currency-amount.js';
 import { CHECK_LAYOUT_VALUES } from '../types/checks.js';
 
 export const writeCheckSchema = z.object({
@@ -14,7 +17,7 @@ export const writeCheckSchema = z.object({
   // Bounded because the Write Check form exposes it as a free textarea.
   payeeAddress: z.string().max(500).optional(),
   txnDate: z.string().min(1),
-  amount: z.string().min(1),
+  amount: z.string().min(1).superRefine(currencyAmountIssue),
   printedMemo: z.string().max(255).optional(),
   memo: z.string().optional(),
   printLater: z.boolean().default(false),
@@ -26,7 +29,7 @@ export const writeCheckSchema = z.object({
   lines: z.array(z.object({
     accountId: z.string().uuid(),
     description: z.string().optional(),
-    amount: z.string().min(1),
+    amount: z.string().min(1).superRefine(currencyAmountIssue),
     // ADR 0XX: per-line tag. `tagIds` remains for header-level multi-tag
     // compatibility; `tagId` here is the line-level value.
     tagId: z.string().uuid().nullable().optional(),
@@ -44,8 +47,18 @@ export const writeCheckSchema = z.object({
     unitPrice: z.string().min(1).nullable().optional(),
     // The unit quantity and unitPrice are in (U-161, units-of-measure-v1): a unit of the item's set; null = the base unit.
     unitId: z.string().uuid().nullable().optional(),
+    // Custom line fields (custom-fields-v1): the line's whole value map, keyed by field id.
+    customValues: customValuesSchema.optional(),
+    projectId: lineProjectIdSchema, // projects-v1
   })).min(1),
   tagIds: z.array(z.string().uuid()).optional(),
+  // PUT only (custom-fields-v1): true says the lines sent carry every custom
+  // value the document keeps, so values left out were removed on purpose.
+  customValuesComplete: z.boolean().optional(),
+  // PUT only (projects-v1): true says the lines sent carry every project the
+  // document keeps (exact). Without it, an edit whose lines send no projectId
+  // keeps the stored projects on matching lines.
+  projectsComplete: z.boolean().optional(),
   // Client-generated id the form's attachments were uploaded against while
   // the check was still a draft; the route relinks them once it has a real
   // transaction id (same contract as POST /transactions).

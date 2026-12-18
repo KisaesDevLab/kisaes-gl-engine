@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Tenant archive reader (U-05 import step 1): container checks, passphrase
@@ -15,8 +15,9 @@ import { StringDecoder } from 'node:string_decoder';
 import { EntryDecryptor, openEnvelopeAsync, validateEnvelope, type ArchiveEnvelope } from './archive-crypto.js';
 import { openArchiveZip, readBounded, type ZipEntry } from './archive-container.js';
 import { ArchiveError } from './errors.js';
+import { validateManifestTotals } from './verification-totals.js';
 import {
-  ARCHIVE_FORMAT, ARCHIVE_FORMAT_VERSION, ENVELOPE_ENTRY, HOST_MAX_BYTES, IDENTITY_ENTRIES, MANIFEST_ENTRY,
+  ARCHIVE_FORMAT, ENVELOPE_ENTRY, HOST_MAX_BYTES, IDENTITY_ENTRIES, MANIFEST_ENTRY,
   filePartName, parseEntryName, tablePartName, zipEntryName, type ArchiveManifest, type ManifestFile, type ManifestTable,
 } from './format.js';
 
@@ -76,7 +77,8 @@ function validateFile(raw: unknown, i: number): ManifestFile {
 /** Structural validation of a decrypted manifest. Values are checked for shape only. */
 export function validateManifest(raw: unknown, envelope: ArchiveEnvelope): ArchiveManifest {
   if (!isObject(raw)) throw corrupt('manifest is not an object');
-  if (raw['format'] !== ARCHIVE_FORMAT || raw['formatVersion'] !== ARCHIVE_FORMAT_VERSION) throw corrupt('manifest format');
+  // The manifest carries the envelope's version (validated 1..ARCHIVE_FORMAT_VERSION there, U-282).
+  if (raw['format'] !== ARCHIVE_FORMAT || raw['formatVersion'] !== envelope.formatVersion) throw corrupt('manifest format');
   if (raw['archiveId'] !== envelope.archiveId) throw corrupt('manifest archiveId differs from the envelope');
   const schema = raw['schema'];
   if (!isObject(schema) || !Number.isInteger(schema['version'])) throw corrupt('manifest schema');
@@ -88,6 +90,8 @@ export function validateManifest(raw: unknown, envelope: ArchiveEnvelope): Archi
   if (!isObject(options) || typeof options['includeAttachments'] !== 'boolean' || typeof options['includeAudit'] !== 'boolean') throw corrupt('manifest options');
   if (options['omitIntakeSettings'] !== undefined && typeof options['omitIntakeSettings'] !== 'boolean') throw corrupt('manifest options');
   if (options['omitDocumentDrafts'] !== undefined && typeof options['omitDocumentDrafts'] !== 'boolean') throw corrupt('manifest options');
+  // U-284: a transfer file (names only, transfer omissions).
+  if (options['transfer'] !== undefined && typeof options['transfer'] !== 'boolean') throw corrupt('manifest options');
   const omitted = raw['omitted'];
   if (omitted !== undefined && (!Array.isArray(omitted) || omitted.length > 64 || !omitted.every((o) => typeof o === 'string' && OMITTED_RE.test(o)))) throw corrupt('manifest omitted');
   const omittedRows = raw['omittedRows'];
@@ -121,6 +125,8 @@ export function validateManifest(raw: unknown, envelope: ArchiveEnvelope): Archi
   if (!Array.isArray(raw['warnings']) || !(raw['warnings'] as unknown[]).every((w) => typeof w === 'string')) throw corrupt('manifest warnings');
   for (const k of ['excludedTables', 'redactedColumns', 'nulledReferences'] as const) if (!isObject(raw[k])) throw corrupt(`manifest ${k}`);
   for (const k of ['globalRows', 'canonical'] as const) if (raw[k] !== undefined && !isObject(raw[k])) throw corrupt(`manifest ${k}`);
+  // U-283: optional; exact decimal strings and integer counts when present.
+  if (raw['verificationTotals'] !== undefined && !validateManifestTotals(raw['verificationTotals'])) throw corrupt('manifest verificationTotals');
   const declared = tables.reduce((s, t) => s + t.bytes, 0) + files.reduce((s, f) => s + f.bytes, 0);
   if (declared > ARCHIVE_MAX_PLAINTEXT_BYTES) throw new ArchiveError('ARCHIVE_TOO_LARGE', 'The archive declares more data than this engine accepts.');
   return raw as unknown as ArchiveManifest;

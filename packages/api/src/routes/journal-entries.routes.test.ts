@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 //
 // Journal entries for ClientLedger (U-58..U-61, U-65 — capabilities
 // je-names-v1, je-number-v1, je-adjusting-v1, je-reversing-v1,
@@ -460,7 +460,8 @@ describe('reversing entries (U-61)', () => {
     const a = await request('POST', '/api/v1/transactions', c.token, je(accrual(c), { reverseOn: '2026-08-01' }));
     const id = a.json.transaction.id;
     const [rev] = await reversalsOf(c.tenantId, id);
-    await db.update(transactions).set({ updatedAt: new Date(Date.now() + 60_000) }).where(eq(transactions.id, rev!.id));
+    // A hand edit of the reversal (its internal notes; on desktop the stamp is the database's, so a bare stamp write is no edit).
+    await db.update(transactions).set({ internalNotes: 'edited by hand', updatedAt: new Date(Date.now() + 60_000) }).where(eq(transactions.id, rev!.id));
     // Nothing about the reversal changes: allowed, reversal kept.
     expect((await request('PUT', `/api/v1/transactions/${id}`, c.token, je(accrual(c), { memo: 'x' }))).status).toBe(200);
     expect((await live(id))[0]!.id).toBe(rev!.id);
@@ -537,18 +538,24 @@ describe('reversing entries (U-61)', () => {
 });
 
 describe('exact balance (U-65)', () => {
-  it('refuses 0.0001 off, accepts exact four-place amounts', async () => {
+  it('refuses 0.01 off, accepts exact amounts; a four-place amount is not whole cents (U-303)', async () => {
     const off = await request('POST', '/api/v1/transactions', c.token, je([
-      { accountId: c.expense, debit: '100.0001', credit: '0' },
+      { accountId: c.expense, debit: '100.01', credit: '0' },
       { accountId: c.bank, debit: '0', credit: '100.0000' },
     ]));
     expect(off.status).toBe(400);
     expect(off.json.error.message).toMatch(/does not balance/);
     const exact = await request('POST', '/api/v1/transactions', c.token, je([
+      { accountId: c.expense, debit: '100.0100', credit: '0' },
+      { accountId: c.bank, debit: '0', credit: '100.01' },
+    ]));
+    expect(exact.status).toBe(201);
+    const subCent = await request('POST', '/api/v1/transactions', c.token, je([
       { accountId: c.expense, debit: '100.0001', credit: '0' },
       { accountId: c.bank, debit: '0', credit: '100.0001' },
     ]));
-    expect(exact.status).toBe(201);
+    expect(subCent.status).toBe(400);
+    expect(subCent.json.error.code).toBe('AMOUNT_SUBCENT');
   });
 
   it('compares at the stored scale: sub-0.0001 parts that round apart are refused', async () => {

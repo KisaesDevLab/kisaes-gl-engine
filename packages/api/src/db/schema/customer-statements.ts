@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { pgTable, uuid, varchar, text, jsonb, timestamp, date, decimal, index, uniqueIndex } from 'drizzle-orm/pg-core';
 import type { DocumentSendMethod } from './document-send-events.js';
@@ -32,6 +32,9 @@ export const customerStatements = pgTable('customer_statements', {
   asOf: date('as_of').notNull(),
   amountDue: decimal('amount_due', { precision: 19, scale: 4 }).notNull(),
   snapshot: jsonb('snapshot').notNull(),
+  // The statement layout the run chose (U-340, migration 0306); NULL = the
+  // company's statement default. Soft reference to invoice_templates.
+  layoutId: uuid('layout_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   numberIdx: uniqueIndex('uq_customer_statements_number').on(t.companyId, t.number),
@@ -64,6 +67,9 @@ export const customerStatementEmailQueue = pgTable('customer_statement_email_que
   subject: varchar('subject', { length: 500 }).notNull().default(''),
   body: text('body').notNull().default(''),
   userId: uuid('user_id'),
+  // A11 security review 2 (0295): set when an AI connection queued the message (as audit_log).
+  origin: varchar('origin', { length: 80 }),
+  actionId: uuid('action_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   companyIdx: index('idx_cs_email_queue_company').on(t.tenantId, t.companyId, t.createdAt),

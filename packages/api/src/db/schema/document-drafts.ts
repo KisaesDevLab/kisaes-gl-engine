@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { pgTable, uuid, varchar, char, integer, jsonb, timestamp, date, decimal, index, uniqueIndex } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
@@ -41,6 +41,9 @@ export const documentDrafts = pgTable('document_drafts', {
   queueIdx: index('idx_document_drafts_queue').on(table.tenantId, table.companyId, table.status, table.createdAt),
   attachmentIdx: index('idx_document_drafts_attachment').on(table.attachmentId),
   contactIdx: index('idx_document_drafts_contact').on(table.tenantId, table.companyId, table.suggestedContactId),
+  // Migration 0269 (U-180): converted drafts by entry, for the reopen on delete.
+  convertedIdx: index('idx_document_drafts_converted').on(table.tenantId, table.convertedTransactionId)
+    .where(sql`converted_transaction_id IS NOT NULL`),
 }));
 
 export type DocumentDraftRow = typeof documentDrafts.$inferSelect;

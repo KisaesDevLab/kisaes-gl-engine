@@ -1,7 +1,10 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
+import { expectStamp } from '../services/stale-context.js';
+import { isSimpleModeRestricted, callerOfRequest } from '../services/simple-mode/guard.js';
+import { simpleModeImpact } from '../services/simple-mode/impact.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import multer from 'multer';
@@ -22,6 +25,8 @@ import {
   EQUITY_ROLE_REPORT_TAGS,
   intakeFolderSchema,
   putIntakeSettingsSchema,
+  formDesignSchema,
+  FORM_LAYOUT_TYPES,
 } from '@kis-books/shared';
 import { authenticate } from '../middleware/auth.js';
 import { requireTenantCapability } from '../middleware/firm-capabilities.js';
@@ -29,7 +34,7 @@ import { companyContext } from '../middleware/company.js';
 import { requirePermission } from '../middleware/permission.js';
 import { describe } from '../middleware/describe.js';
 import { validate } from '../middleware/validate.js';
-import { closingPasswordLimiter } from '../middleware/closing-password-limiter.js';
+import { closingPasswordLimiter, markClosingDateAdminRefusal } from '../middleware/closing-password-limiter.js';
 import { takeClosingPassword } from '../services/lock-context.js';
 import * as closingPasswordService from '../services/closing-password.service.js';
 import * as companyService from '../services/company.service.js';
@@ -43,6 +48,11 @@ import { AppError } from '../utils/errors.js';
 import { env } from '../config/env.js';
 import { formatTaxRate } from '../utils/sales-compute.js';
 import { inventorySettings } from '../services/inventory.service.js';
+import { desktopOnly } from '../desktop/features.js';
+import * as company1099ThresholdsService from '../services/company-1099-thresholds.service.js';
+import { THRESHOLD_AMOUNT_RE } from '../services/company-1099-thresholds.service.js';
+import { FORM_1099_BOXES, type FormBox } from '../services/portal-1099.boxes.js';
+import { agentNotAllowed, isAgentPrincipal } from '../services/principal-context.js';
 
 // Force the on-disk extension from the claimed MIME, not from the upload
 // filename. An uploader can send `Content-Type: image/png` with an
@@ -125,12 +135,27 @@ companyRouter.post('/create', requireCompanySettingsWrite, validate(createCompan
   res.status(201).json({ company });
 });
 
-companyRouter.get('/', async (req, res) => {
+companyRouter.get('/', describe({
+  summary: 'The active company',
+  description: 'Response {company}. company.simpleModeRestricted (simple-mode-policy-v1): whether the host\'s Simple Mode policy '
+    + 'limits the caller in this company now (the company has simpleMode on and the caller is not exempt); clients hide what '
+    + 'the policy refuses when it is true.',
+}), async (req, res) => {
   const company = await companyService.getCompany(req.tenantId, req.companyId);
-  res.json({ company });
+  const simpleModeRestricted = company.simpleMode === true
+    && await isSimpleModeRestricted(callerOfRequest(req, req.companyId));
+  res.json({ company: { ...company, simpleModeRestricted } });
 });
 
-companyRouter.put('/', requireCompanySettingsWrite, validate(updateCompanySchema), async (req, res) => {
+companyRouter.get('/simple-mode/impact', describe({
+  summary: 'What Simple Mode would hide in the active company',
+  description: 'U-346 (simple-mode-impact-v1). Response {impact: {openInvoices, unpaidBills, activeItems, inventoryItemsOnHand}}: '
+    + 'counts for the confirmation shown before turning Simple Mode on. Nothing is changed.',
+}), async (req, res) => {
+  res.json({ impact: await simpleModeImpact(req.tenantId, req.companyId) });
+});
+
+companyRouter.put('/', requireCompanySettingsWrite, expectStamp('companies', (req) => req.companyId, { precheck: true }), validate(updateCompanySchema), async (req, res) => {
   const company = await companyService.updateCompany(req.tenantId, req.companyId, req.body, req.userId);
   res.json({ company });
 });
@@ -212,17 +237,21 @@ function captureClosingPassword(req: import('express').Request, res: import('exp
   next();
 }
 
-companyRouter.put('/settings', requireCompanySettingsWrite, closingPasswordLimiter, captureClosingPassword, validate(updateCompanySettingsSchema), describe({
+companyRouter.put('/settings', requireCompanySettingsWrite, expectStamp('companies', (req) => req.companyId, { precheck: true }), closingPasswordLimiter, captureClosingPassword, validate(updateCompanySettingsSchema), describe({
   summary: 'Update company settings',
   description: 'Response {settings}. inventoryEnabled (company-inventory-flag-v1, NULL stored = off): true adopts the active other-current-asset '
-    + 'account named "Inventory Asset" or creates it, tags it inventory_asset (inventory-account-v1) and makes sure a cost of goods sold account '
-    + 'exists; false while any item still has stock or value is 409 INVENTORY_IN_USE.',
+    + 'account named "Inventory Asset", else the one such account named "Inventory" or ending in " Inventory" (not when two or more match), '
+    + 'or creates "Inventory Asset", tags it inventory_asset (inventory-account-v1) and makes sure a cost of goods sold account '
+    + 'exists; false while any item still has stock or value is 409 INVENTORY_IN_USE. '
+    + 'lockDate (closing-date-admin-v1, U-229): in desktop mode a change is for the company owner or a super admin only (in server mode: anyone with company settings update, with the closing date password when one is set; never an AI connection), 403 CLOSING_DATE_ADMIN_ONLY '
+    + 'for anyone else (nothing saved); an unchanged lockDate and the other settings still save with company_settings update. '
+    + 'simpleMode (simple-mode-v1): true also sets accountingMethod to cash in the same update; false leaves the method.',
   body: updateCompanySettingsBodyDoc,
 }), async (req, res) => {
-  const company = await companyService.updateCompany(req.tenantId, req.companyId, req.body, req.userId, {
+  const company = await markClosingDateAdminRefusal(res, () => companyService.updateCompany(req.tenantId, req.companyId, req.body, req.userId, {
     password: res.locals['closingPassword'] as string | undefined,
-    actor: { userId: req.userId, userRole: req.userRole, isSuperAdmin: req.isSuperAdmin },
-  });
+    actor: { userId: req.userId, userRole: req.userRole, isSuperAdmin: req.isSuperAdmin, principalKind: req.principalKind },
+  }));
   res.json({
     settings: {
       fiscalYearStartMonth: company.fiscalYearStartMonth,
@@ -237,6 +266,7 @@ companyRouter.put('/settings', requireCompanySettingsWrite, closingPasswordLimit
       defaultLineEntryMode: company.defaultLineEntryMode,
       lockDate: company.lockDate,
       chatSupportEnabled: company.chatSupportEnabled,
+      simpleMode: company.simpleMode === true,
       billDiscountAccountId: company.billDiscountAccountId ?? null,
       billableMarkupAccountId: company.billableMarkupAccountId ?? null,
       nsfBankFeeAccountId: company.nsfBankFeeAccountId ?? null,
@@ -283,6 +313,65 @@ companyRouter.put('/intake-settings', requireCompanySettingsWrite, validate(putI
   res.json(await intakeSettingsService.putIntakeSettings(req.tenantId, req.companyId, req.body, req.userId));
 });
 
+// ── 1099 thresholds (U-215, capability 1099-thresholds-v1) ──
+// The company's own reporting threshold per 1099 box; null = the year table.
+// Reading needs company_settings view; writing is for the owner or a super
+// admin (403 OWNER_REQUIRED). Amounts are decimal strings, never numbers.
+const thresholdBoxValues = FORM_1099_BOXES.map((b) => b.value) as [FormBox, ...FormBox[]];
+const thresholdAmount = z.string().regex(THRESHOLD_AMOUNT_RE, 'an amount of 0 or more with at most 4 decimal places, like 600 or 600.00');
+const put1099ThresholdsBody = z.object({
+  thresholds: z.object(Object.fromEntries(thresholdBoxValues.map((b) => [b, thresholdAmount.nullable().optional()])) as Record<FormBox, z.ZodOptional<z.ZodNullable<typeof thresholdAmount>>>)
+    .strict()
+    .describe('box code -> amount (decimal string) or null to use the year table; boxes left out keep their amount'),
+}).strict();
+const thresholdsYearQuery = z.object({ year: z.string().regex(/^\d{4}$/).optional() });
+const company1099ThresholdsResponse = z.object({
+  year: z.number().int(),
+  boxes: z.array(z.object({
+    box: z.enum(thresholdBoxValues), form: z.string(), boxNumber: z.string(), label: z.string(),
+    amount: z.string().nullable().describe("the company's own threshold, or null (the year table applies)"),
+    defaultExact: z.string().describe('the year table threshold for year'),
+    effectiveExact: z.string().describe('what the 1099 reports use for year: amount, else defaultExact'),
+  })),
+});
+
+function thresholdsYear(req: import('express').Request): number {
+  const q = thresholdsYearQuery.safeParse(req.query);
+  if (!q.success) throw AppError.badRequest('year must be a four-digit year', 'VALIDATION_ERROR');
+  return q.data.year ? Number(q.data.year) : new Date().getFullYear();
+}
+
+companyRouter.get('/1099-thresholds', requirePermission('company_settings', 'read'), describe({
+  summary: "The company's 1099 reporting thresholds per box (1099-thresholds-v1)",
+  description: 'Response {year, boxes[]}: per 1099 box the company amount (null = the year table), the year table amount and the one the '
+    + '1099 Summary, 1099 Preparation and the 1099 Center use. The general threshold (1099 Preparation over_threshold, the Center tiles, '
+    + "statuses and threshold scan) is the NEC-1 one. The 1099 Center (tenant-wide) uses the amounts of the tenant's only company; with "
+    + 'several companies it uses the year table. ?year= defaults to the current year.',
+  query: thresholdsYearQuery,
+  response: company1099ThresholdsResponse,
+}), async (req, res) => {
+  res.json(await company1099ThresholdsService.getCompany1099Thresholds(req.tenantId, req.companyId, thresholdsYear(req)));
+});
+
+function requireOwnerForThresholds(req: import('express').Request, _res: import('express').Response, next: import('express').NextFunction) {
+  if (req.userRole === 'owner' || req.isSuperAdmin) return next();
+  next(AppError.forbidden('Only the company owner can change 1099 thresholds.', 'OWNER_REQUIRED'));
+}
+
+companyRouter.put('/1099-thresholds', requireOwnerForThresholds, validate(put1099ThresholdsBody), describe({
+  summary: "Set or clear the company's 1099 reporting thresholds (1099-thresholds-v1)",
+  description: 'Body {thresholds: {box code: "600.00" | null}}; boxes left out keep their amount. Owner or super admin only (403 OWNER_REQUIRED). '
+    + '400 VALIDATION_ERROR for an unknown box or an amount that is not a decimal string of 0 or more with at most 4 places. '
+    + 'Response as GET (for ?year=). Audit row update company_1099_thresholds {box: amount | null} for the boxes that changed.',
+  body: put1099ThresholdsBody,
+  query: thresholdsYearQuery,
+  response: company1099ThresholdsResponse,
+}), async (req, res) => {
+  const year = thresholdsYear(req);
+  await company1099ThresholdsService.putCompany1099Thresholds(req.tenantId, req.companyId, req.body.thresholds, req.userId);
+  res.json(await company1099ThresholdsService.getCompany1099Thresholds(req.tenantId, req.companyId, year));
+});
+
 // ── Closing-date password (U-15, capability closing-password-v1) ──
 // Status for the closing-date screen; never the hash.
 companyRouter.get('/closing-password', describe({
@@ -295,22 +384,26 @@ companyRouter.get('/closing-password', describe({
   res.json(await closingPasswordService.getClosingDateStatus(req.tenantId, req.companyId));
 });
 
-// Set, change or clear (newPassword: null). With a password set the
-// current one is required; setting the first one is for the owner or a
-// super admin. Wrong current password: 403 CLOSING_PASSWORD_INVALID.
+// Set, change or clear (newPassword: null). Owner or super admin only
+// (U-229): with a password set anyone else gets 403 CLOSING_DATE_ADMIN_ONLY
+// (before the current password is checked); setting the first one stays
+// 403 CLOSING_PASSWORD_OWNER_REQUIRED. With a password set the current one
+// is required. Wrong current password: 403 CLOSING_PASSWORD_INVALID.
 const closingPasswordBody = z.object({
   currentPassword: z.string().max(200).optional(),
   newPassword: z.string().max(200).nullable(),
 });
 
-companyRouter.put('/closing-password', requireCompanySettingsWrite, closingPasswordLimiter, validate(closingPasswordBody), describe({
+companyRouter.put('/closing-password', requireCompanySettingsWrite, expectStamp('companies', (req) => req.companyId, { precheck: true }), closingPasswordLimiter, validate(closingPasswordBody), describe({
   summary: 'Set, change or clear the closing-date password',
+  description: 'Desktop mode: owner or super admin only (closing-date-admin-v1). Server mode: changing or clearing an existing password needs company settings update and the current password; setting the first one stays owner or super admin only. 403 CLOSING_DATE_ADMIN_ONLY when a password is set, '
+    + '403 CLOSING_PASSWORD_OWNER_REQUIRED when none is; 403 CLOSING_PASSWORD_INVALID for a wrong currentPassword.',
   response: z.object({ closingPasswordSet: z.boolean() }),
 }), async (req, res) => {
-  const result = await closingPasswordService.setClosingPassword(req.tenantId, req.companyId, {
+  const result = await markClosingDateAdminRefusal(res, () => closingPasswordService.setClosingPassword(req.tenantId, req.companyId, {
     currentPassword: req.body.currentPassword,
     newPassword: req.body.newPassword,
-  }, { userId: req.userId, userRole: req.userRole, isSuperAdmin: req.isSuperAdmin });
+  }, { userId: req.userId, userRole: req.userRole, isSuperAdmin: req.isSuperAdmin, principalKind: req.principalKind }));
   res.json(result);
 });
 
@@ -332,7 +425,7 @@ companyRouter.post('/closing-password/reset', requireCompanySettingsWrite, closi
   const result = await closingPasswordService.resetClosingPassword(req.tenantId, req.companyId, {
     accountPassword: req.body.accountPassword,
     newPassword: req.body.newPassword,
-  }, { userId: req.userId, userRole: req.userRole, isSuperAdmin: req.isSuperAdmin });
+  }, { userId: req.userId, userRole: req.userRole, isSuperAdmin: req.isSuperAdmin, principalKind: req.principalKind });
   res.json(result);
 });
 
@@ -416,23 +509,38 @@ const layoutFieldsSchema = invoiceTemplateUpdateSchema.omit({ name: true }).exte
     .describe('line columns the form prints (amount always prints); sent keys are laid over the stored ones'),
 });
 const layoutNameSchema = z.string().trim().min(1).max(100);
-const createLayoutSchema = layoutFieldsSchema.extend({ name: layoutNameSchema }).strict();
+// U-340 (form-layouts-v2): a design, checked for the layout's form type (400 FORM_DESIGN_INVALID {problems}).
+const layoutDesignSchema = formDesignSchema.nullable().optional()
+  .describe('the form design (version 1); null = the standard form. Sent, it replaces the stored design and sets the columns and '
+    + 'show* options it decides; 400 FORM_DESIGN_INVALID {problems: [{path, code, message}]} when it can’t print on this form');
+const formTypeSchema = z.enum(FORM_LAYOUT_TYPES);
+const createLayoutSchema = layoutFieldsSchema.extend({
+  name: layoutNameSchema,
+  formType: formTypeSchema.optional().describe('the kind of form it prints (default invoice); never changes'),
+  design: layoutDesignSchema,
+}).strict();
 const updateLayoutSchema = layoutFieldsSchema.extend({
   name: layoutNameSchema.optional(),
+  design: layoutDesignSchema,
   isArchived: z.boolean().optional()
     .describe('archive (true) or unarchive (false); the default can’t be archived (409 INVOICE_LAYOUT_IS_DEFAULT)'),
   expectedUpdatedAt: z.string().datetime({ offset: true }).optional()
     .describe('the layout updatedAt as last read; a mismatch is 409 STALE (details.updatedAt) and nothing changes'),
 }).strict();
 const layoutIdParams = z.object({ id: z.string().uuid() });
-const listLayoutsQuery = z.object({ includeArchived: z.enum(['true', 'false']).optional() });
+const listLayoutsQuery = z.object({
+  includeArchived: z.enum(['true', 'false']).optional(),
+  formType: formTypeSchema.optional().describe('which form’s layouts (default invoice; form-layouts-v2)'),
+});
 const layoutDoc = z.object({
   id: z.string().uuid(), name: z.string(), isDefault: z.boolean(), isArchived: z.boolean(), accentColor: z.string(), logoUrl: z.string().nullable(),
   showShipTo: z.boolean(), showPoNumber: z.boolean(), showTerms: z.boolean(), footerText: z.string().nullable(),
   footerOverrides: z.record(z.string(), z.string().nullable()),
   columns: z.object({ item: z.boolean(), description: z.boolean(), serviceDate: z.boolean(), quantity: z.boolean(), rate: z.boolean() }),
+  formType: formTypeSchema.describe('the kind of form it prints (form-layouts-v2)'),
+  design: formDesignSchema.nullable().describe('the form design; null = the standard form (form-layouts-v2)'),
   resolvedFooters: z.object({ invoice: z.string(), cash_sale: z.string(), credit_memo: z.string(), statement: z.string() }),
-  invoiceCount: z.number().int().describe('invoices (void ones too) that print with this layout'),
+  invoiceCount: z.number().int().describe('documents (void ones too) that print with this layout'),
   createdAt: z.string(), updatedAt: z.string(),
 });
 const layoutErrors = '404 INVOICE_LAYOUT_NOT_FOUND (not a layout of this company).';
@@ -445,18 +553,23 @@ function validLayoutId(id: string | undefined): string {
 companyRouter.get('/invoice-layouts', describe({
   summary: "The company's invoice layouts, default first (invoice-layouts-v1)",
   description: 'Response {data: [layout]}: the layouts the picker offers; archived ones only with ?includeArchived=true. '
-    + 'A company without layouts gets its default one ("Standard", a copy of the template it printed with) on first read.',
+    + 'A company without layouts gets its default one ("Standard", a copy of the template it printed with) on first read. '
+    + 'form-layouts-v2: ?formType= lists one form’s layouts (default invoice); a form without layouts gets its "Standard" default, '
+    + 'a copy of the invoice default with no design.',
   query: listLayoutsQuery,
   response: z.object({ data: z.array(layoutDoc) }),
 }), async (req, res) => {
   const q = listLayoutsQuery.safeParse(req.query);
-  if (!q.success) throw AppError.badRequest('includeArchived must be true or false', 'VALIDATION_ERROR');
-  res.json({ data: await invoiceTemplateService.listLayouts(req.tenantId, req.companyId, req.userId, { includeArchived: q.data.includeArchived === 'true' }) });
+  if (!q.success) throw AppError.badRequest('includeArchived must be true or false; formType invoice, sales_receipt, credit_memo or statement', 'VALIDATION_ERROR');
+  res.json({ data: await invoiceTemplateService.listLayouts(req.tenantId, req.companyId, req.userId, {
+    includeArchived: q.data.includeArchived === 'true', formType: q.data.formType,
+  }) });
 });
 
 companyRouter.post('/invoice-layouts', requireCompanySettingsWrite, validate(createLayoutSchema), describe({
   summary: 'Create an invoice layout (invoice-layouts-v1)',
-  description: 'Response 201 {layout}; never the default. Omitted options copy the default layout. 409 INVOICE_LAYOUT_NAME_IN_USE (names are unique in the company, any case).',
+  description: 'Response 201 {layout}; never the default. Omitted options copy the default layout of its form type. '
+    + '409 INVOICE_LAYOUT_NAME_IN_USE (names are unique per company and form type, any case). 400 FORM_DESIGN_INVALID.',
   body: createLayoutSchema,
   response: z.object({ layout: layoutDoc }),
 }), async (req, res) => {
@@ -488,7 +601,7 @@ companyRouter.put('/invoice-layouts/:id', requireCompanySettingsWrite, validate(
 
 companyRouter.post('/invoice-layouts/:id/default', requireCompanySettingsWrite, describe({
   summary: 'Make an invoice layout the company default (invoice-layouts-v1)',
-  description: `Response {layout}. Invoices without their own layout print with it; GET/PUT /company/invoice-template read and write it. 409 INVOICE_LAYOUT_ARCHIVED (unarchive it first). ${layoutErrors}`,
+  description: `Response {layout}. The default of its form type (form-layouts-v2): documents of that form without their own layout print with it; GET/PUT /company/invoice-template read and write it. 409 INVOICE_LAYOUT_ARCHIVED (unarchive it first). ${layoutErrors}`,
   params: layoutIdParams,
   response: z.object({ layout: layoutDoc }),
 }), async (req, res) => {
@@ -497,7 +610,7 @@ companyRouter.post('/invoice-layouts/:id/default', requireCompanySettingsWrite, 
 
 // Layouts are archived, never deleted (owner 2026-10-31): invoices keep
 // printing with the layout they were made with.
-companyRouter.delete('/invoice-layouts/:id', requireCompanySettingsWrite, describe({
+companyRouter.delete('/invoice-layouts/:id', requireCompanySettingsWrite, expectStamp('invoice_templates', 'id', { precheck: true }), describe({
   summary: 'Invoice layouts are not deleted (invoice-layouts-v1)',
   description: 'Always 405 INVOICE_LAYOUT_DELETE_NOT_ALLOWED: archive the layout instead (PUT {isArchived: true}).',
   params: layoutIdParams,
@@ -534,8 +647,12 @@ companyRouter.get('/users', async (req, res) => {
     isActive: u.isActive, lastLoginAt: u.lastLoginAt, createdAt: u.createdAt,
     // Login lockout state, so the Team page can show it and offer Unlock.
     isLocked: u.isLocked, loginFailedAttempts: u.loginFailedAttempts,
+    // Must choose a new password at the next sign-in (U-230).
+    passwordChangeRequired: u.passwordChangeRequired,
     // Peer screen share per-user override (D9); tri-state, null = inherit.
     shareAllowed: u.shareAllowed ?? null,
+    // U-297 (agent-principal-v1): an AI connection; role and Remove only.
+    isAgent: u.isAgent,
   }));
   res.json({ users: sanitized });
 });
@@ -606,6 +723,26 @@ companyRouter.post('/users/:userId/unlock', requireTeamManagement, async (req, r
   });
 });
 
+// Temporary password (U-230, temp-password-v1), desktop only (404 on the
+// server, which has no must-change screen). Owner-parity; never for
+// yourself, a user outside this tenant or a super admin (403). Returned once
+// and never stored; not keyed (the reply holds a secret).
+companyRouter.post('/users/:userId/temporary-password', desktopOnly(), requireTeamManagement, describe({
+  summary: 'Set a temporary password for a team member (temp-password-v1, desktop only)',
+  description: 'Response {temporaryPassword} (16 characters, shown once). The user must choose a new password at the next sign-in '
+    + '(passwordChangeRequired; until then every route but change-password, me, logout and refresh is 403 PASSWORD_CHANGE_REQUIRED). '
+    + 'Clears the lockout and ends every session of the user. 403 CANNOT_TARGET_SELF, USER_NOT_IN_TENANT, SUPER_ADMIN_TARGET; '
+    + 'team_management (owner) only. Audit row update user_temporary_password, without the password.',
+  params: z.object({ userId: z.string().uuid() }),
+  response: z.object({ temporaryPassword: z.string() }),
+}), async (req, res) => {
+  const userId = req.params['userId']!;
+  if (!z.string().uuid().safeParse(userId).success) throw AppError.forbidden('This person is not on this company\'s team', 'USER_NOT_IN_TENANT');
+  const result = await authService.setTemporaryPassword(req.tenantId, userId, req.userId);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(result);
+});
+
 // Email the user a password-reset link (same flow as self-service
 // forgot-password). Never reveals or sets a password server-side.
 companyRouter.post('/users/:userId/send-password-reset', requireTeamManagement, async (req, res) => {
@@ -631,12 +768,12 @@ companyRouter.post('/permission-templates', requirePermissionAdmin, validate(cre
   res.status(201).json({ template });
 });
 
-companyRouter.put('/permission-templates/:id', requirePermissionAdmin, validate(updatePermissionTemplateSchema), async (req, res) => {
+companyRouter.put('/permission-templates/:id', requirePermissionAdmin, expectStamp('permission_templates', 'id', { precheck: true }), validate(updatePermissionTemplateSchema), async (req, res) => {
   const template = await permissionService.updateTemplate(req.tenantId, req.params['id']!, req.body, req.userId);
   res.json({ template });
 });
 
-companyRouter.delete('/permission-templates/:id', requirePermissionAdmin, async (req, res) => {
+companyRouter.delete('/permission-templates/:id', requirePermissionAdmin, expectStamp('permission_templates', 'id', { precheck: true }), async (req, res) => {
   await permissionService.deleteTemplate(req.tenantId, req.params['id']!, req.userId);
   res.json({ message: 'Template deleted' });
 });
@@ -680,6 +817,8 @@ companyRouter.delete('/stripe', requirePaymentsAdmin, async (req, res) => {
 // not shadow the named routes above. Owner-only; guarded server-side against
 // deleting the last company or one with real activity.
 companyRouter.delete('/:id', async (req, res) => {
+  // U-297 / Q-332: deleting a company is never an AI connection's.
+  if (isAgentPrincipal(req)) throw agentNotAllowed();
   if (req.userRole !== 'owner' && !req.isSuperAdmin) throw AppError.forbidden('Only owners can delete companies');
   const result = await companyService.deleteCompany(req.tenantId, req.params['id']!, req.userId);
   res.json(result);

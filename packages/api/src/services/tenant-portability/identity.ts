@@ -1,14 +1,16 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Identity rules of a tenant-archive import (U-05, owner decision 3).
  *
- * Users are matched by normalized email. A matched user is never modified
+ * Users are matched by normalized email, except AI connection agents
+ * (user_type 'agent', mcp-backup-v1), which are always created (below). A
+ * matched user is never modified
  * and the archived id maps to the existing id. An unmatched user is created
  * with the archived id (or a fresh one when that id belongs to a different
- * email), homed in the destination workspace (desktop) or the new tenant
+ * email or to a names-only person, `userIdTaken`), homed in the destination workspace (desktop) or the new tenant
  * (server), never a super admin, TFA off, lockout cleared; on desktop it
  * also gets a `readonly` workspace access row. Archived access rows are
  * inserted with mapped ids, and the importing caller gets an `owner` row
@@ -83,6 +85,11 @@ export interface IdentityResult {
   matchedRowsBefore: Record<string, string>;
   accessRows: number;
   callerAccessAdded: boolean;
+  /**
+   * New ids of created agent users (mcp-backup-v1): each got a new
+   * `agent-<uuid>@agents.invalid` address.
+   */
+  agentsReaddressed: string[];
 }
 
 export function normalizeEmail(email: string): string {
@@ -93,8 +100,14 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 /** Roles an archived user row or access row may carry (closed list; `users.role` and `user_tenant_access.role`). */
 export const ARCHIVE_USER_ROLES: readonly string[] = TENANT_ACCESS_ROLES;
-/** `users.user_type` values an archive may carry. */
-export const ARCHIVE_USER_TYPES: readonly string[] = ['staff', 'client'];
+/**
+ * `users.user_type` values an archive may carry. 'agent' (U-297): an AI
+ * connection's user travels like any member named by the company's access or
+ * audit rows; its API key never does (api_keys is install-local), and the
+ * import marks its connection "needs confirming" (mcp-backup-v1), so a
+ * restored agent cannot act until a person confirms it again.
+ */
+export const ARCHIVE_USER_TYPES: readonly string[] = ['staff', 'client', 'agent'];
 const EMAIL_MAX = 255;
 const DISPLAY_NAME_MAX = 255;
 const PASSWORD_HASH_MAX = 255;
@@ -144,6 +157,21 @@ export function parseIdentityLine<T>(line: string, required: readonly string[]):
   return obj as T;
 }
 
+/**
+ * Whether `userId` may not be given to a new users row (U-284 E6, S1): it
+ * is a user of this install, or a names-only person of any company here
+ * (transfer_user_names, any tenant). A names-only id never becomes a real
+ * user, so an archive that carries a user under the same id can never take
+ * over a company's grants or authorship; that user gets a fresh id.
+ */
+export async function userIdTaken(client: ArchiveClient, userId: string): Promise<boolean> {
+  const r = await client.query(
+    `SELECT EXISTS (SELECT 1 FROM users WHERE id = $1) OR EXISTS (SELECT 1 FROM transfer_user_names WHERE user_id = $1) AS taken`,
+    [userId],
+  );
+  return (r.rows[0] as { taken: boolean }).taken === true;
+}
+
 export async function userRowJson(client: ArchiveClient, userId: string): Promise<string> {
   const r = await client.query('SELECT row_to_json(u)::text AS j FROM users u WHERE u.id = $1', [userId]);
   return (r.rows[0] as { j: string } | undefined)?.j ?? '';
@@ -152,15 +180,28 @@ export async function userRowJson(client: ArchiveClient, userId: string): Promis
 /** Runs the identity step inside the import transaction. */
 export async function applyIdentity(client: ArchiveClient, input: IdentityInput): Promise<IdentityResult> {
   const { idMap, newTenantId, workspaceTenantId } = input;
-  const result: IdentityResult = { matched: [], created: [], skipped: [], ghostIds: [], matchedRowsBefore: {}, accessRows: 0, callerAccessAdded: false };
+  const result: IdentityResult = { matched: [], created: [], skipped: [], ghostIds: [], matchedRowsBefore: {}, accessRows: 0, callerAccessAdded: false, agentsReaddressed: [] };
   // Validate every identity row before the first insert (fail closed).
   for (const u of input.users) validateArchivedUser(u);
   for (const a of input.access) validateArchivedAccess(a);
   const skippedUsers = new Set<string>();
   for (const u of input.users) {
-    const email = normalizeEmail(u.email);
-    const existing = (await client.query('SELECT id FROM users WHERE lower(email) = $1 ORDER BY created_at LIMIT 1', [email])).rows[0] as { id: string } | undefined;
-    if (existing) {
+    let email = normalizeEmail(u.email);
+    const isAgent = u.user_type === 'agent';
+    const existing = (await client.query('SELECT id, user_type FROM users WHERE lower(email) = $1 ORDER BY created_at LIMIT 1', [email])).rows[0] as
+      { id: string; user_type: string | null } | undefined;
+    // An existing AI connection user is never matched, whatever the archived
+    // row says (mcp-backup-v1): a person row with an agent's address is a
+    // damaged (or crafted) file.
+    if (existing && existing.user_type === 'agent' && !isAgent) {
+      throw new ArchiveError('ARCHIVE_CORRUPT', 'The archive is damaged (a person uses an AI connection address).');
+    }
+    // An archived AI connection user is never matched either: the restored
+    // company gets its own, beside the one a kept company still has, under
+    // the id its mcp_connections row was given (a connection id is its agent
+    // user id), always with a new non-routable address.
+    if (isAgent) email = `agent-${crypto.randomUUID()}@agents.invalid`;
+    if (existing && !isAgent) {
       // Never modified; the archived id maps to the existing id (or stays when equal).
       if (existing.id.toLowerCase() !== u.id.toLowerCase()) idMap.set(u.id, existing.id);
       result.matched.push(existing.id);
@@ -175,8 +216,9 @@ export async function applyIdentity(client: ArchiveClient, input: IdentityInput)
       result.ghostIds.push(takenByOther ? idMap.fresh(u.id) : u.id.toLowerCase());
       continue;
     }
-    // Unmatched: the archived id, unless it belongs to a different email.
-    const taken = (await client.query('SELECT 1 FROM users WHERE id = $1', [u.id])).rows.length > 0;
+    // Unmatched: the archived id, unless it belongs to a different email or
+    // to a names-only person of any company here (S1).
+    const taken = await userIdTaken(client, u.id);
     const newId = taken ? idMap.fresh(u.id) : u.id.toLowerCase();
     const homeTenant = workspaceTenantId ?? newTenantId;
     await client.query(
@@ -201,6 +243,7 @@ export async function applyIdentity(client: ArchiveClient, input: IdentityInput)
       );
     }
     result.created.push(newId);
+    if (isAgent) result.agentsReaddressed.push(newId);
   }
 
   // Access rows of the company, with mapped ids.

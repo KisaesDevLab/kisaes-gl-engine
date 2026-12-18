@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { db } from '../db/index.js';
 import { mcpRequestLog } from '../db/schema/index.js';
@@ -40,6 +40,7 @@ export async function logMcpRequest(opts: {
     userId: opts.auth.userId,
     authMethod: opts.auth.source,
     apiKeyId: opts.auth.keyId || null,
+    oauthClientId: opts.auth.oauthClientId || null,
     toolName: opts.toolName || null,
     resourceUri: opts.resourceUri || null,
     companyId: opts.companyId || null,

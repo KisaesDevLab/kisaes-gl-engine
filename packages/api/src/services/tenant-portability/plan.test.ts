@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // Fail-closed plan tests (U-05 §4.5 group A). Each rule gets a test that
 // creates a temporary object inside a transaction, asserts that the planner
@@ -197,7 +197,7 @@ describe('rule 2: primary keys (R5)', () => {
     const omit = plan.tables.filter((t) => t.pk === 'omit-pk').map((t) => t.name);
     expect(omit).toEqual(['audit_log']);
     const noPk = plan.tables.filter((t) => t.pk === 'no-pk').map((t) => t.name).sort();
-    expect(noPk).toEqual(['check_signature_users', 'portal_contact_companies', 'tb_aje_sequences', 'tenant_feature_flags', 'transaction_tags']);
+    expect(noPk).toEqual(['check_signature_users', 'import_rows', 'mcp_action_reversals', 'mcp_action_steps', 'portal_contact_companies', 'tb_aje_sequences', 'tenant_feature_flags', 'transaction_tags']);
   });
 
   it('refuses an integer pk referenced by an FK', async () => {
@@ -388,7 +388,16 @@ describe('rule 8: triggers', () => {
   });
 
   it('records the gl_version_stamps side effect (N5)', () => {
-    expect(plan.sideEffectEdges).toEqual([{ source: 'journal_lines', target: 'gl_version_stamps' }]);
+    // U-119 (migration 0277): the application tables bump the stamp too.
+    // U-294 (migration 0289): every stamped table also writes the desktop change feed (change_feed).
+    expect([...plan.sideEffectEdges].filter((e) => e.target !== 'change_feed').sort((x, y) => x.source.localeCompare(y.source))).toEqual([
+      { source: 'bill_payment_applications', target: 'gl_version_stamps' },
+      { source: 'journal_lines', target: 'gl_version_stamps' },
+      { source: 'payment_applications', target: 'gl_version_stamps' },
+      { source: 'vendor_credit_applications', target: 'gl_version_stamps' },
+    ]);
+    // projects-v1 (U-35): projects and project_types feed the change feed (24 before).
+    expect(plan.sideEffectEdges.filter((e) => e.target === 'change_feed').length).toBe(26);
   });
 });
 

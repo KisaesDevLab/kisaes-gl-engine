@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // Bank connection invites — token lifecycle, SMS gating, and the public
 // exchange path. Plaid's API is mocked at the plaid-client seam (same
@@ -9,6 +9,7 @@
 // guard are exercised for real.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import type { MockInstance } from 'vitest';
 import crypto from 'crypto';
 import { eq, and, inArray } from 'drizzle-orm';
 import { db } from '../db/index.js';
@@ -107,7 +108,7 @@ async function mkInvite(overrides: Partial<Parameters<typeof inviteService.creat
 }
 
 /** Pull the raw token out of the emailed link via the mail stub. */
-function captureTokenFromStub(spy: ReturnType<typeof vi.spyOn>): string {
+function captureTokenFromStub(spy: MockInstance<typeof console.log>): string {
   const call = spy.mock.calls.map((c) => String(c[0]))
     .find((line) => line.includes('bank-connect-mail-stub') && line.includes('/connect/'));
   expect(call, 'expected a mail-stub log line with the invite link').toBeTruthy();
@@ -117,7 +118,7 @@ function captureTokenFromStub(spy: ReturnType<typeof vi.spyOn>): string {
 }
 
 describe('Bank connection invites', () => {
-  let logSpy: ReturnType<typeof vi.spyOn>;
+  let logSpy: MockInstance<typeof console.log>;
 
   beforeEach(async () => {
     await cleanDb();
@@ -313,7 +314,7 @@ describe('Bank connection invites', () => {
 // ─── Repair invites (Plaid Link update mode) ─────────────────────
 
 describe('Bank connection repair invites', () => {
-  let logSpy: ReturnType<typeof vi.spyOn>;
+  let logSpy: MockInstance<typeof console.log>;
 
   beforeEach(async () => {
     await cleanDb();

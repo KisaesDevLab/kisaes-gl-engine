@@ -1,8 +1,9 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { Router, type Request } from 'express';
+import { z } from 'zod';
 import { formatDetailTypeLabel, formatIsoUS, reconMoney } from '@kis-books/shared';
 import { authenticate } from '../middleware/auth.js';
 import { AppError } from '../utils/errors.js';
@@ -10,7 +11,14 @@ import { requirePermission } from '../middleware/permission.js';
 import { companyContext } from '../middleware/company.js';
 import { expensiveOpLimiter } from '../middleware/expensive-op-limiter.js';
 import * as reportService from '../services/report.service.js';
+import { describe } from '../middleware/describe.js';
+import { registerExactReportRoutes, date as exactDate } from './reports-exact.routes.js';
+import { buildUnbilledCosts } from '../services/billable-costs.service.js';
+import { registerControlReportRoutes } from './reports-controls.routes.js';
+import { buildReconciliationDiscrepancy } from '../services/reconciliation-discrepancy.service.js';
+import { assertReconciliationInCompany, assertReconAccountInCompany } from '../services/reconciliation.service.js';
 import * as apReportService from '../services/ap-report.service.js';
+import { tinLast4 } from '../services/vendor-1099-summary.service.js';
 import * as exportService from '../services/report-export.service.js';
 import { renderProofHtml, proofCsvRows, PROOF_CSV_COLUMNS } from '../services/reconciliation-proof-render.js';
 import * as comparisonService from '../services/report-comparison.service.js';
@@ -18,6 +26,11 @@ import * as tbReports from '../services/tb/tb-reports.service.js';
 import { parseActivityView, type TbViewFilters } from '../services/tb/activity-view.service.js';
 import * as featureFlags from '../services/feature-flags.service.js';
 import { taxEstimateReportScope } from '../middleware/tax-estimator-scope.js';
+import { hiddenAccountIds, hiddenNotice } from '../services/visibility.js';
+import { cachedReport } from '../services/report-cache.js';
+
+/** U-33: the line added to CSV and PDF exports when the viewer has hidden accounts. */
+const HIDDEN_NOTICE_TEXT = 'Some amounts are hidden for your role, so totals may not balance.';
 import * as taxEstimateDocuments from '../services/tax-estimator/estimate-documents.service.js';
 
 // Build-plan Phase 5 cache-invalidation hook. We don't run a Redis
@@ -44,6 +57,23 @@ reportsRouter.use((_req, res, next) => {
   res.setHeader('X-Report-Schema-Version', REPORT_SCHEMA_VERSION);
   next();
 });
+
+// Exact reports (U-14, U-205, reports-exact-v1): ?exact=1 handlers run
+// ahead of the legacy handlers below and pass through without exact=1.
+registerExactReportRoutes(reportsRouter, {
+  resolveCompanyScope, readTagFilter, readAdjusting, readAccountIds, readGroupBy,
+  reportSchemaVersion: REPORT_SCHEMA_VERSION,
+});
+// Closing Date Exceptions (U-204) and report email (U-207).
+registerControlReportRoutes(reportsRouter);
+
+// company-scope-v2: the reconciliation reports keep to the request's company, as the reconciliation routes do (404 for
+// another company's reconciliation or bank account). Ids that are not uuids are left to the report's own answer.
+const UUID_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+async function reconReportInCompany(req: Request, ids: { reconciliationId?: string; accountId?: string }): Promise<void> {
+  if (ids.reconciliationId && UUID_ID.test(ids.reconciliationId)) await assertReconciliationInCompany(req.tenantId, ids.reconciliationId, req.companyId);
+  if (ids.accountId && UUID_ID.test(ids.accountId)) await assertReconAccountInCompany(req.tenantId, ids.accountId, req.companyId);
+}
 
 function resolveCompanyScope(req: Request): string | null {
   const scope = req.query['scope'] as string | undefined;
@@ -880,6 +910,16 @@ function asciiFilename(title: unknown): string {
 }
 
 async function respond(res: any, reportData: any, format: string | undefined) {
+  // Sensitive accounts (U-33): every report answered here is a converted
+  // one (unconverted paths are refused in authenticate), so when the viewer
+  // has hidden accounts the response says so: hiddenNotice in JSON, a note
+  // in the PDF header and a last line in the CSV. Absent otherwise.
+  if (hiddenNotice(await hiddenAccountIds())) {
+    const join = (a: unknown, sep: string) => [a, HIDDEN_NOTICE_TEXT].filter((s) => typeof s === 'string' && s.length > 0).join(sep);
+    reportData = format === 'csv' || format === 'pdf'
+      ? { ...reportData, hiddenNotice: true, _headerNote: join(reportData._headerNote, ' '), footer: join(reportData.footer, '\n') }
+      : { ...reportData, hiddenNotice: true };
+  }
   // Footer is only set by the three financial-statement builders (P&L,
   // Balance Sheet, Cash Flow). For other reports it's empty/undefined,
   // which both renderers treat as "no footer".
@@ -1063,8 +1103,9 @@ reportsRouter.get('/balance-sheet', async (req, res) => {
   const tagId = readTagFilter(req);
   const display = readDisplay(req);
   const adjusting = readAdjusting(req);
+  // Cached by ledger version (services/report-cache.ts): a whole-history sum.
   if (compare) {
-    const data = await comparisonService.buildComparativeBS(
+    const data = await cachedReport(req, 'balance-sheet-compare', companyId, () => comparisonService.buildComparativeBS(
       req.tenantId,
       as_of_date || new Date().toISOString().split('T')[0]!,
       readBasis(req),
@@ -1072,11 +1113,11 @@ reportsRouter.get('/balance-sheet', async (req, res) => {
       companyId,
       readGroupBy(req),
       { adjusting },
-    );
+    ));
     await respond(res, { ...data, ...(display ? { display } : {}), ...readHideAcctNums(req) }, format);
     return;
   }
-  const data = await reportService.buildBalanceSheet(
+  const data = await cachedReport(req, 'balance-sheet', companyId, () => reportService.buildBalanceSheet(
     req.tenantId,
     as_of_date || new Date().toISOString().split('T')[0]!,
     readBasis(req),
@@ -1084,7 +1125,7 @@ reportsRouter.get('/balance-sheet', async (req, res) => {
     tagId,
     readGroupBy(req),
     { adjusting },
-  );
+  ));
   await respond(res, { ...data, ...(display ? { display } : {}), ...readHideAcctNums(req) }, format);
 });
 
@@ -1277,7 +1318,11 @@ reportsRouter.get('/vendor-statement', async (req, res) => {
 reportsRouter.get('/ap-1099-prep', async (req, res) => {
   const { tax_year, format } = req.query as Record<string, string>;
   const year = tax_year ? parseInt(tax_year, 10) : new Date().getFullYear();
-  const data = await apReportService.buildAp1099Prep(req.tenantId, year, resolveCompanyScope(req));
+  const built = await apReportService.buildAp1099Prep(req.tenantId, year, resolveCompanyScope(req));
+  // U-232: a report shows the last four digits of the tax id only (as the
+  // exact route, U-213), on screen and in every export format; tinLast4 is
+  // the same value. The full number stays on the vendor record.
+  const data = { ...built, data: built.data.map((r) => { const last4 = tinLast4(r.tax_id); return { ...r, tax_id: last4, tinLast4: last4 }; }) };
   await respond(res, { ...data, _exportColumns: [
     { key: 'vendor_name', label: 'Vendor' },
     { key: 'address', label: 'Address' },
@@ -1376,7 +1421,9 @@ function accountDetailReportRoute(
   });
 }
 // Revenues reset each period (P&L); the balance-sheet groups carry a
-// beginning balance forward so the running balance ties to the Balance Sheet.
+// beginning balance forward so the running balance ties to the Balance Sheet,
+// and their summary total is each account's balance at end_date (U-219,
+// reports-by-account-balance-v1; Revenue by Category stays the range's net).
 accountDetailReportRoute('/revenue-by-category', { title: 'Revenues by Category', accountTypes: ['revenue', 'other_revenue'], normalSide: 'credit', summaryLabel: 'Category' });
 accountDetailReportRoute('/assets-by-account', { title: 'Assets by Account', accountTypes: ['asset'], normalSide: 'debit', summaryLabel: 'Account', carryForward: true });
 accountDetailReportRoute('/liabilities-by-account', { title: 'Liabilities by Account', accountTypes: ['liability'], normalSide: 'credit', summaryLabel: 'Account', carryForward: true });
@@ -1452,6 +1499,134 @@ reportsRouter.get('/sales-by-item', async (req, res) => {
   ]}, format);
 });
 
+// Projects (U-341, project-reports-v1).
+const projectFigures = z.object({
+  incomeExact: z.string().describe('revenue plus other revenue (credit - debit), decimal string'),
+  cogsExact: z.string().describe('cost of goods sold (debit - credit)'),
+  grossProfitExact: z.string().describe('income - cogs'),
+  expensesExact: z.string().describe('expenses plus other expenses (debit - credit)'),
+  netExact: z.string().describe('grossProfit - expenses'),
+});
+const projectRowDoc = projectFigures.extend({
+  projectId: z.string().uuid().nullable(), projectName: z.string().nullable(),
+  customerId: z.string().uuid().nullable(), customerName: z.string().nullable(), status: z.string().nullable(),
+});
+const reportFormat = z.enum(['json', 'csv', 'pdf']).optional().describe('json (default), csv or pdf');
+
+reportsRouter.get('/project-profitability', describe({
+  summary: 'Project Profitability (project-reports-v1)',
+  description: 'Income, cost of goods sold, gross profit, expenses and net per project for start_date..end_date (default: this year to today) '
+    + 'on basis accrual (default) or cash, plus a "No project" row. Built from exactly the lines the Profit and Loss reads on the same basis '
+    + '(cash: the cash-basis ledger, where each payment\'s share of an invoice or bill line keeps that line\'s project, and held and costing '
+    + 'lines keep their own), so totals equal the P&L: totals.incomeExact = totalRevenue + totalOtherRevenue, totals.expensesExact = '
+    + 'totalExpenses + totalOtherExpenses, totals.netExact = netIncome. Hidden accounts (U-33) are left out as on the P&L (hiddenNotice). '
+    + 'Payment discounts, write-offs and bad debt post on the payment, which has no project, so they are under "No project"; footnote says so '
+    + '(also printed under the CSV and PDF). projects[]: projects with any amount in the range, by customer then name. Needs reports and '
+    + 'financial_reports read. scope=consolidated: every company.',
+  query: z.object({
+    start_date: z.string().optional().describe('YYYY-MM-DD'),
+    end_date: z.string().optional().describe('YYYY-MM-DD'),
+    basis: z.enum(['accrual', 'cash']).optional(),
+    format: reportFormat,
+  }),
+  response: z.object({
+    title: z.string(), startDate: z.string(), endDate: z.string(), basis: z.enum(['accrual', 'cash']),
+    projects: z.array(projectRowDoc), noProject: projectRowDoc, totals: projectFigures, footnote: z.string(),
+    hiddenNotice: z.literal(true).optional(),
+  }),
+}), async (req, res) => {
+  const format = req.query['format'] as string | undefined;
+  const startDate = exactDate(req, 'start_date') ?? `${new Date().getFullYear()}-01-01`;
+  const endDate = exactDate(req, 'end_date') ?? new Date().toISOString().split('T')[0]!;
+  if (startDate > endDate) throw AppError.badRequest('start_date is after end_date', 'INVALID_DATE_RANGE', { param: 'end_date' });
+  const data = await reportService.buildProjectProfitability(req.tenantId, startDate, endDate, readBasis(req), resolveCompanyScope(req));
+  if (format !== 'csv' && format !== 'pdf') { res.json(data); return; }
+  await respond(res, projectProfitabilityExport(data), format);
+});
+
+/** Project Profitability as export rows (CSV, PDF and report packs): one row per project, "No project", then the total. */
+export function projectProfitabilityExport(data: reportService.ProjectProfitabilityResult) {
+  const line = (label: string, customer: string | null, r: z.infer<typeof projectFigures>) => ({
+    project: label, customer: customer ?? '', income: r.incomeExact, cogs: r.cogsExact, gross_profit: r.grossProfitExact,
+    expenses: r.expensesExact, net: r.netExact,
+  });
+  return {
+    title: data.title, startDate: data.startDate, endDate: data.endDate, footer: data.footnote,
+    data: [
+      ...data.projects.map((p) => line(p.projectName ?? '(deleted)', p.customerName, p)),
+      line('No project', null, data.noProject),
+      line('Total', null, data.totals),
+    ],
+    _exportColumns: [
+      { key: 'project', label: 'Project' }, { key: 'customer', label: 'Customer' },
+      { key: 'income', label: 'Income', align: 'right' }, { key: 'cogs', label: 'Cost of Goods Sold', align: 'right' },
+      { key: 'gross_profit', label: 'Gross Profit', align: 'right' }, { key: 'expenses', label: 'Expenses', align: 'right' },
+      { key: 'net', label: 'Net', align: 'right' },
+    ],
+  };
+}
+
+const unbilledRowDoc = z.object({
+  sourceLineId: z.string().uuid(), sourceTransactionId: z.string().uuid(), sourceTxnType: z.string(), sourceNumber: z.string().nullable(),
+  sourceDate: z.string(), vendorName: z.string().nullable(), description: z.string().nullable(), expenseAccountId: z.string().uuid(),
+  costAmountExact: z.string().describe('round2(debit - credit), half away from zero'),
+});
+
+reportsRouter.get('/unbilled-costs', describe({
+  summary: 'Unbilled Costs as of a date (project-reports-v1)',
+  description: 'The costs marked billable to a customer (check, expense, card charge or bill lines with isBillable) on a posted source dated on '
+    + 'or before as_of_date (default today) that no posted invoice dated on or before as_of_date bills (Q-P47ac). It reads today\'s billing '
+    + 'links, so a cost billed and later released counts as unbilled at earlier dates too. customers[] (by name, "no customer" last) → '
+    + 'projects[] ("No project", projectId null, last) → rows[], with totalExact subtotals (2 places) and a grand totalExact. Costs on '
+    + 'hidden accounts (U-33) are left out (hiddenNotice). Company: the request\'s (and company-less sources). Needs reports and invoices read, '
+    + 'like GET /billable-costs.',
+  query: z.object({ as_of_date: z.string().optional().describe('YYYY-MM-DD'), format: reportFormat }),
+  response: z.object({
+    title: z.string(), asOfDate: z.string(), totalExact: z.string(),
+    customers: z.array(z.object({
+      customerId: z.string().uuid().nullable(), customerName: z.string().nullable(), totalExact: z.string(),
+      projects: z.array(z.object({ projectId: z.string().uuid().nullable(), projectName: z.string().nullable(), totalExact: z.string(), rows: z.array(unbilledRowDoc) })),
+    })),
+    hiddenNotice: z.literal(true).optional(),
+  }),
+}), async (req, res) => {
+  const format = req.query['format'] as string | undefined;
+  const asOf = exactDate(req, 'as_of_date') ?? new Date().toISOString().split('T')[0]!;
+  const hidden = await hiddenAccountIds();
+  const data = await buildUnbilledCosts(req.tenantId, asOf, req.companyId, hidden);
+  if (format !== 'csv' && format !== 'pdf') {
+    res.json({ ...data, ...(hidden.length > 0 ? { hiddenNotice: true as const } : {}) });
+    return;
+  }
+  await respond(res, unbilledCostsExport(data), format);
+});
+
+/** Unbilled Costs as export rows (CSV, PDF and report packs): cost rows with project and customer subtotals. */
+export function unbilledCostsExport(data: Awaited<ReturnType<typeof buildUnbilledCosts>>) {
+  const rows: Array<Record<string, unknown>> = [];
+  for (const c of data.customers) {
+    const cname = c.customerName ?? 'No customer';
+    for (const p of c.projects) {
+      const pname = p.projectName ?? 'No project';
+      for (const r of p.rows) {
+        rows.push({ customer: cname, project: pname, date: r.sourceDate, number: r.sourceNumber ?? '', vendor: r.vendorName ?? '',
+          description: r.description ?? '', amount: r.costAmountExact });
+      }
+      rows.push({ customer: cname, project: `Total ${pname}`, amount: p.totalExact });
+    }
+    rows.push({ customer: `Total ${cname}`, amount: c.totalExact });
+  }
+  rows.push({ customer: 'Total', amount: data.totalExact });
+  return {
+    title: data.title, asOfDate: data.asOfDate, data: rows,
+    _exportColumns: [
+      { key: 'customer', label: 'Customer' }, { key: 'project', label: 'Project' }, { key: 'date', label: 'Date' },
+      { key: 'number', label: 'Number' }, { key: 'vendor', label: 'Vendor' }, { key: 'description', label: 'Description' },
+      { key: 'amount', label: 'Amount', align: 'right' },
+    ],
+  };
+}
+
 reportsRouter.get('/vendor-balance-summary', async (req, res) => {
   const data = await reportService.buildVendorBalanceSummary(req.tenantId, resolveCompanyScope(req));
   await respond(res, { ...data, _exportColumns: [
@@ -1503,6 +1678,7 @@ reportsRouter.get('/bank-balances', async (req, res) => {
 reportsRouter.get('/bank-reconciliation-summary', async (req, res) => {
   const reconciliationId = (req.query['reconciliation_id'] as string | undefined) || undefined;
   const format = req.query['format'] as string | undefined;
+  await reconReportInCompany(req, { reconciliationId, accountId: (req.query['account_id'] as string) || undefined });
   const data = await reportService.buildBankReconciliationSummary(
     req.tenantId, (req.query['account_id'] as string) || '', resolveCompanyScope(req), { reconciliationId },
   );
@@ -1575,6 +1751,30 @@ function summaryPdfHtml(data: Awaited<ReturnType<typeof reportService.buildBankR
 // landing page, which has no reconciliation picker). Shows the professional
 // bank-to-books reconciliation: summary, supporting schedules (with aged-item
 // flags), the cleared list, subsequent activity, book-side proof, sign-off.
+// Reconciliation discrepancy (U-191): changes to an account's reconciled
+// history since each reconciliation was finished. A banking read on top of
+// the router's reports read.
+const discrepancyQuerySchema = z.object({ account_id: z.string().uuid() });
+reportsRouter.get('/reconciliation-discrepancy', requirePermission('banking', 'read'), describe({
+  summary: 'Reconciliation discrepancy report (reconcile-discrepancy-v1)',
+  description: 'Response {accountId, rows, drift}. rows: [{kind: changed | voided | deleted | added_after | reconciliation_undone, '
+    + 'reconciliationId, statementDate, transactionId, txnDate, txnType, number, payee, reconciledAmount, effect, changedAt, changedBy, '
+    + 'fields[], undoMode (reconciliation_undone only)}], newest statement first. changed / voided / deleted: audit rows on an entry '
+    + 'with a line cleared in a completed reconciliation of the account, written after it was finished; added_after: entries posted '
+    + 'on the account, dated on or before a completed statement date, entered after that reconciliation was finished and not '
+    + 'cleared; reconciliation_undone: undo audit rows. Amounts are decimal strings in the books sign of the account: reconciledAmount '
+    + 'is what the reconciliation cleared for the entry (null for added_after), effect the change to it (0.0000 for a '
+    + 'category-only edit). fields lists the names of what changed (date, payee, memo, number, status, amount, category, '
+    + 'line_description, tags), never values. drift: of the latest completed reconciliation {reconciliationId, expected, actual, '
+    + 'difference} or null. 404 for an unknown account.',
+  query: discrepancyQuerySchema,
+}), async (req, res) => {
+  const parsed = discrepancyQuerySchema.safeParse(req.query);
+  if (!parsed.success) throw AppError.badRequest('account_id is required', 'VALIDATION_ERROR');
+  await reconReportInCompany(req, { accountId: parsed.data.account_id });
+  res.json(await buildReconciliationDiscrepancy(req.tenantId, parsed.data.account_id));
+});
+
 reportsRouter.get('/reconciliation-detail', async (req, res) => {
   const reconciliationId = req.query['reconciliation_id'] as string | undefined;
   if (!reconciliationId) {
@@ -1582,6 +1782,7 @@ reportsRouter.get('/reconciliation-detail', async (req, res) => {
     return;
   }
   const format = req.query['format'] as string | undefined;
+  await reconReportInCompany(req, { reconciliationId });
   const data = await reportService.buildReconciliationDetail(req.tenantId, reconciliationId);
   const renderOpts = {
     mode: 'detail' as const,
@@ -1725,7 +1926,8 @@ reportsRouter.get('/trial-balance', async (req, res) => {
   const { start_date, end_date, as_of_date, format } = req.query as Record<string, string>;
   const today = new Date().toISOString().split('T')[0]!;
   const year = new Date().getFullYear();
-  const data = await reportService.buildTrialBalance(
+  // Cached by ledger version (services/report-cache.ts): a whole-history sum.
+  const data = await cachedReport(req, 'trial-balance', resolveCompanyScope(req), () => reportService.buildTrialBalance(
     req.tenantId,
     start_date || `${year}-01-01`,
     end_date || as_of_date || today,
@@ -1733,7 +1935,7 @@ reportsRouter.get('/trial-balance', async (req, res) => {
     readTagFilter(req),
     readBasis(req),
     { adjusting: readAdjusting(req) },
-  );
+  ));
   await respond(res, { ...data, _exportColumns: [
     { key: 'account_number', label: '#' },
     { key: 'name', label: 'Account' },

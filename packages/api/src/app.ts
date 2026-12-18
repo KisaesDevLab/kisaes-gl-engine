@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import 'express-async-errors';
 import express from 'express';
@@ -32,9 +32,12 @@ import { tagsRouter } from './routes/tags.routes.js';
 import { reportsRouter } from './routes/reports.routes.js';
 import { customerStatementReportsRouter, customerStatementRunsRouter, customerStatementsRouter } from './routes/customer-statements.routes.js';
 import { reportPacksRouter } from './routes/report-packs.routes.js';
+import { reportBuilderRouter } from './routes/report-builder.routes.js';
+import { reportAskRouter } from './routes/report-ask.routes.js';
 import { bankingRouter } from './routes/banking.routes.js';
 import { dashboardRouter } from './routes/dashboard.routes.js';
 import { ledgerVersionRouter } from './routes/ledger-version.routes.js';
+import { integrityRouter } from './routes/integrity.routes.js';
 import { attachmentsRouter } from './routes/attachments.routes.js';
 import { recurringRouter } from './routes/recurring.routes.js';
 import { templatesRouter } from './routes/templates.routes.js';
@@ -46,6 +49,8 @@ import { inventoryRouter } from './routes/inventory.routes.js';
 import { inventoryReportsRouter } from './routes/inventory-reports.routes.js';
 import { unitSetsRouter } from './routes/unit-sets.routes.js';
 import { priceLevelsRouter } from './routes/price-levels.routes.js';
+import { customFieldsRouter } from './routes/custom-fields.routes.js';
+import { projectsRouter, projectTypesRouter } from './routes/projects.routes.js';
 import { billableCostsRouter } from './routes/billable-costs.routes.js';
 import { paymentsRouter } from './routes/payments.routes.js';
 import { customerRefundsRouter } from './routes/customer-refunds.routes.js';
@@ -56,6 +61,7 @@ import { salesReceiptsRouter } from './routes/sales-receipts.routes.js';
 import { checksRouter } from './routes/checks.routes.js';
 import { checkSignaturesRouter } from './routes/check-signatures.routes.js';
 import { duplicatesRouter } from './routes/duplicates.routes.js';
+import { sensitiveDoorsRouter } from './routes/sensitive-doors.routes.js';
 import { budgetsRouter } from './routes/budgets.routes.js';
 import { backupRouter } from './routes/backup.routes.js';
 import { tenantExportRouter } from './routes/tenant-export.routes.js';
@@ -67,9 +73,13 @@ import { downloadsRouter } from './routes/downloads.routes.js';
 import { auditRouter } from './routes/audit.routes.js';
 import { adminRouter } from './routes/admin.routes.js';
 import { apiKeysRouter } from './routes/api-keys.routes.js';
+import { mcpConnectionsRouter } from './routes/mcp-connections.routes.js';
+import { mcpActionsRouter, mcpSettingsRouter } from './routes/mcp-actions.routes.js';
+import { mcpRawBodyVerify } from './services/mcp-step-ledger.js';
 import { tenantSettingsRouter } from './routes/tenant-settings.routes.js';
 import { tailscaleRouter } from './routes/tailscale.routes.js';
 import { authenticate, requireSuperAdmin } from './middleware/auth.js';
+import { coaTemplatesRouter } from './routes/coa-templates.routes.js';
 import { apiV2Router } from './routes/api-v2.routes.js';
 import { tfaRouter } from './routes/tfa.routes.js';
 import { passkeyRouter } from './routes/passkey.routes.js';
@@ -78,7 +88,7 @@ import { plaidRouter } from './routes/plaid.routes.js';
 import { aiRouter } from './routes/ai.routes.js';
 import { shareRouter } from './routes/share.routes.js';
 import { chatRouter } from './routes/chat.routes.js';
-import { oauthRouter } from './routes/oauth.routes.js';
+import { oauthRouter, oauthWellKnownRouter } from './routes/oauth.routes.js';
 import { storageRouter } from './routes/storage.routes.js';
 import { payrollImportRouter } from './routes/payroll-import.routes.js';
 import { importsRouter } from './routes/imports.routes.js';
@@ -128,15 +138,22 @@ import swaggerUi from 'swagger-ui-express';
 import { swaggerSpec } from './swagger.js';
 
 export const app = express();
+// No ETags: every /api/v1 response is `Cache-Control: no-store`, so no
+// client ever sends If-None-Match, and hashing each body (a large report is
+// megabytes) only cost CPU.
+app.set('etag', false);
 
 // Desktop mode (CL_MODE=desktop): the launch-token gate is the FIRST
 // middleware so it covers every route below, including the raw-body
 // webhook routers and /health. Not mounted for the server appliance.
 import { isDesktop, desktopProfile } from './desktop/profile.js';
 import { desktopGate } from './middleware/desktop-gate.js';
+import { maintenanceGate } from './desktop/maintenance.js';
 import { serverOnly as serverOnlyFor, mountDesktopUnavailable } from './desktop/features.js';
 if (isDesktop()) {
   app.use(desktopGate());
+  // Maintenance mode (U-293): only the holder's session works while it is on.
+  app.use(maintenanceGate());
   // Route families the desktop edition leaves out (desktop/features.ts)
   // answer 404 NOT_AVAILABLE_IN_DESKTOP before any other router sees them.
   mountDesktopUnavailable(app);
@@ -318,7 +335,17 @@ import { invoiceEmailJson } from './routes/invoices.routes.js';
 // (undocumented) operation by the OpenAPI generator, and a mount path would
 // be a new route family for the desktop gate's classification.
 app.use(invoiceEmailJson);
-app.use(express.json({ limit: '10mb' }));
+// P35.1 review E-S1/E-S2: POST /imports/batches/:id/stage has its own 2 MB parser that hashes the raw `part` bytes.
+import { importStageJson } from './middleware/import-stage-body.js';
+app.use(importStageJson);
+// U-300 (mcp-step-ledger-v1): requests naming an MCP action keep the SHA-256 of the raw body.
+app.use(express.json({ limit: '10mb', verify: mcpRawBodyVerify }));
+// Desktop LAN mode only (U-292): stale-checked writes must carry their stamp (428 STALE_REQUIRED).
+import { staleRequired, stampLocations } from './middleware/stale-required.js';
+// Desktop: a stale-checked route's stamp, in the body or the query, is put in both, so the
+// route reads exactly what the 428 check accepted (P33 review S3).
+if (isDesktop()) app.use(stampLocations());
+if (isDesktop() && desktopProfile().lan) app.use(staleRequired());
 // Bound the array elements a body may carry before any schema sees it
 // (middleware/json-array-cap.ts): zod 3 keeps one issue per failing
 // element of an unbounded array, so the size limit alone is not enough.
@@ -334,7 +361,15 @@ morgan.token('url', (req) => {
   const raw = (req as unknown as { originalUrl?: string }).originalUrl ?? req.url ?? '';
   return accessLogUrl(raw, isDesktop());
 });
-app.use(morgan('short'));
+// Health probes (Docker every 30 s, uptime monitors, the appliance) are
+// left out: they drowned the log and rotated real requests away. /ping is
+// still logged (desktop's log scrubbing is checked against it).
+app.use(morgan('short', {
+  skip: (req) => {
+    const p = ((req as unknown as { originalUrl?: string }).originalUrl ?? req.url ?? '').split('?')[0]!;
+    return p === '/health' || p.endsWith('/health');
+  },
+}));
 
 // Optional staff-route IP allowlist (CLOUDFLARE_TUNNEL_PLAN Phase 6).
 // No-op unless STAFF_IP_ALLOWLIST_ENFORCED=1 is set. Mounted after the
@@ -344,6 +379,7 @@ app.use(morgan('short'));
 // session would've worked. Super-admin tokens bypass the check (break-
 // glass).
 import { staffIpAllowlist } from './middleware/staff-ip-allowlist.js';
+import { getAuthExtension } from './services/auth-extension.js';
 app.use('/api/v1/', staffIpAllowlist());
 
 // Global rate limiter — 300 requests/minute per IP.
@@ -358,9 +394,9 @@ app.use('/api/v1/', staffIpAllowlist());
 // default; enable with RATE_LIMIT_REDIS=1 when running multi-instance
 // or when counters must survive container restart.
 import { getRateLimitStore } from './utils/rate-limit-store.js';
+const LAN_DEVICE_REQUESTS_PER_MINUTE = 1200;
 const globalLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: 300,
   standardHeaders: true,
   legacyHeaders: false,
   store: getRateLimitStore('global'),
@@ -370,11 +406,16 @@ const globalLimiter = rateLimit({
   // Docker HEALTHCHECK every 30s). Counting those toward the 300/min
   // budget would crowd out real client traffic without adding any
   // security value (the endpoints reveal nothing tenant-specific).
+  // LAN workstations (U-289) are counted per device, with a ceiling sized
+  // for a desktop app's reads (live refresh); everyone else per address.
+  keyGenerator: (req) => (req.lanDevice ? `device:${req.lanDevice}` : (req.ip ?? 'unknown')),
+  max: (req) => (req.lanDevice ? LAN_DEVICE_REQUESTS_PER_MINUTE : 300),
   skip: (req) => {
     // Desktop: every request comes from 127.0.0.1 and already carried the
     // launch token (desktop gate), so a per-IP ceiling would only throttle
-    // the desktop app itself. Per-route auth limiters still apply.
-    if (req.desktopTrusted) return true;
+    // the desktop app itself. Per-route auth limiters still apply. A LAN
+    // workstation request is counted (per device).
+    if (req.desktopTrusted && req.lanClass !== 'workstation') return true;
     const p = req.path;
     // /api/peer/* is server-to-server from one PM IP for every client; it
     // carries its own per-IP and per-client limiters (routes/peer-pm.routes.ts).
@@ -383,6 +424,25 @@ const globalLimiter = rateLimit({
   },
 });
 app.use('/api/', globalLimiter);
+
+// A host product's sign-in extension (MyBooks: Vibe Auth single sign-on,
+// services/auth-extension.ts). Server mode only; nothing is mounted when
+// none is registered. Its routes sit outside /api/, so the staff IP
+// allowlist is applied here, except on the paths the extension names as
+// server-to-server (the identity provider's back-channel logout). The
+// extension brings its own rate limits.
+{
+  const authExt = getAuthExtension();
+  if (authExt && !isDesktop()) {
+    const allowlist = staffIpAllowlist();
+    const exempt = new Set(authExt.allowlistExemptPaths ?? []);
+    app.use(
+      authExt.mountPath,
+      (req, res, next) => (exempt.has(req.path.replace(/\/+$/, '')) ? next() : allowlist(req, res, next)),
+      authExt.handler,
+    );
+  }
+}
 
 // Sensitive API responses must never be cached by shared proxies or by the
 // browser back/forward cache. This stamps every /api/v1/* response with a
@@ -435,8 +495,7 @@ app.use('/api/v1/', (_req, res, next) => {
 // worker container every 15s with a 30s TTL — see
 // utils/worker-heartbeat.ts. EXPECT_WORKER=false skips the check so
 // api-only deployments don't degrade.
-import { sql } from 'drizzle-orm';
-import { db as _dbForHealth } from './db/index.js';
+import { healthPool } from './db/index.js';
 import { redisPing } from './utils/health-redis.js';
 import { readHeartbeats } from './utils/worker-heartbeat.js';
 import { computeHealth } from './utils/health.js';
@@ -458,7 +517,8 @@ const healthHandler = async (_req: express.Request, res: express.Response) => {
   const dbProbe = (async () => {
     try {
       await Promise.race([
-        _dbForHealth.execute(sql`SELECT 1`),
+        // Its own connection (db/index.ts): never queued behind postings.
+        healthPool.query('SELECT 1'),
         new Promise((_, rej) => setTimeout(() => rej(new Error('db probe timeout')), 2000)),
       ]);
       return { ok: true, latencyMs: Date.now() - t0 };
@@ -583,15 +643,22 @@ app.use('/api/v1/tags', tagsRouter);
 // Report Packs share the /reports base; mount BEFORE reportsRouter so the
 // pack sub-paths (/catalog, /packs*) resolve via their own middleware chain.
 app.use('/api/v1/reports', reportPacksRouter);
+app.use('/api/v1/report-builder', reportBuilderRouter);
 app.use('/api/v1/reports', customerStatementReportsRouter);
 app.use('/api/v1/reports', salesTaxReportsRouter);
 // Inventory valuation, stock status and reorder (U-160, U-78).
 app.use('/api/v1/reports', inventoryReportsRouter);
+// Ask a question (U-206): POST /reports/ask, its own middleware chain.
+app.use('/api/v1/reports', reportAskRouter);
 app.use('/api/v1/reports', reportsRouter);
 app.use('/api/v1/banking', bankingRouter);
 app.use('/api/v1/dashboard', dashboardRouter);
 // Cheap change-detector so clients can refetch only when the books move.
 app.use('/api/v1/ledger-version', ledgerVersionRouter);
+app.use('/api/v1/integrity', integrityRouter);
+// Desktop change feed (U-294, changes-v1): 404 on the server appliance.
+import { changesRouter } from './routes/changes.routes.js';
+app.use('/api/v1/changes', changesRouter);
 app.use('/api/v1/attachments', attachmentsRouter);
 app.use('/api/v1/recurring', recurringRouter);
 app.use('/api/v1/templates', templatesRouter);
@@ -604,6 +671,9 @@ app.use('/api/v1/inventory', inventoryRouter);
 // Units of measure (U-161, units-of-measure-v1).
 app.use('/api/v1/unit-sets', unitSetsRouter);
 app.use('/api/v1/price-levels', priceLevelsRouter);
+app.use('/api/v1/custom-fields', customFieldsRouter);
+app.use('/api/v1/projects', projectsRouter);
+app.use('/api/v1/project-types', projectTypesRouter);
 app.use('/api/v1/billable-costs', billableCostsRouter);
 app.use('/api/v1/payments', paymentsRouter);
 app.use('/api/v1/customer-refunds', customerRefundsRouter);
@@ -623,9 +693,15 @@ serverOnly.use('/api/v1/remote-backup', remoteBackupRouter);
 app.use('/api/v1/export', exportRouter);
 app.use('/api/v1/downloads', downloadsRouter);
 app.use('/api/v1/audit-log', auditRouter);
+app.use('/api/v1/sensitive-doors', sensitiveDoorsRouter);
 app.use('/api/v1/admin', adminRouter);
 serverOnly.use('/api/v1/admin/tailscale', authenticate, requireSuperAdmin, tailscaleRouter);
 app.use('/api/v1/api-keys', apiKeysRouter);
+// AI connections: agent users and their keys (U-297, agent-principal-v1).
+app.use('/api/v1/mcp-connections', mcpConnectionsRouter);
+// U-300 (mcp-store-v1): AI connection switches and Activity.
+app.use('/api/v1/mcp-settings', mcpSettingsRouter);
+app.use('/api/v1/mcp-actions', mcpActionsRouter);
 app.use('/api/v1/tenant-settings', tenantSettingsRouter);
 app.use('/api/v1/users/me/tfa', tfaRouter);
 app.use('/api/v1/auth/passkeys', passkeyRouter);
@@ -661,6 +737,8 @@ app.use('/api/v1/chat', chatRouter);
 // (token/revoke endpoints hit the DB per call). Reuse the global limiter
 // so anonymous callers get the same 300/min/IP budget as everything else.
 serverOnly.use('/oauth', globalLimiter, oauthRouter);
+// Discovery documents an MCP client reads before sign-in (RFC 9728, RFC 8414).
+serverOnly.use('/.well-known', globalLimiter, oauthWellKnownRouter);
 serverOnly.use('/api/v1/settings/storage', storageRouter);
 app.use('/api/v1/payroll-import', payrollImportRouter);
 app.use('/api/v1/imports', importsRouter);
@@ -729,10 +807,33 @@ serverOnly.use('/api/portal/bill-captures', portalBillCapturesPublicRouter);
 // re-mounts the portal routers for a linked client (docs/vibe-pm-integration.md).
 serverOnly.use('/api/peer/pm', peerPmRouter);
 
-// MCP Server endpoint
+// MCP Server endpoint. Outside /api/v1, so it takes the staff IP allowlist
+// here: an office that fences staff to its own addresses must not have that
+// fence open at /mcp.
+//
+// Its own per-address ceiling, well above the global 300/min: a connector
+// service calls for every one of a firm's staff from the same few addresses,
+// so the global budget would throttle a busy office as one client. Each
+// caller is still held to 60/min by the handler; this one only bounds
+// traffic that has not authenticated yet.
+const mcpLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 1200,
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: getRateLimitStore('mcp'),
+  message: { jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Too many requests, please try again later', data: { code: 'RATE_LIMITED' } } },
+});
+serverOnly.use('/mcp', mcpLimiter, staffIpAllowlist());
 serverOnly.post('/mcp', async (req, res) => {
   const { handleMcpRequest } = await import('./mcp/server.js');
   await handleMcpRequest(req, res);
+});
+// No SSE stream and no session to end: GET and DELETE are refused, as the
+// transport asks of a server that offers neither.
+serverOnly.use('/mcp', async (req, res) => {
+  const { handleMcpMethodNotAllowed } = await import('./mcp/server.js');
+  handleMcpMethodNotAllowed(req, res);
 });
 
 // Public auth methods endpoint (no auth required — for login page rendering)
@@ -752,6 +853,11 @@ app.get('/api/v1/coa-templates/options', async (_req, res) => {
   const options = await listOptions();
   res.json({ options });
 });
+
+// One template's accounts for any signed-in user (coa-template-read-v1).
+// Mounted after /options; the router authenticates per route, so the
+// public options list never needs a token.
+app.use('/api/v1/coa-templates', coaTemplatesRouter);
 
 // Public API v2
 app.use('/api/v2', apiV2Router);
@@ -794,7 +900,8 @@ if (env.NODE_ENV === 'production' && !isDesktop()) {
   app.use(express.static(webDistPath));
   // SPA fallback: serve index.html for any non-API route
   app.get('*', (req, res, next) => {
-    if (req.path.startsWith('/api/') || req.path.startsWith('/oauth') || req.path === '/health' || req.path === '/mcp') {
+    if (req.path.startsWith('/api/') || (req.path.startsWith('/oauth/') && req.path !== '/oauth/consent') || req.path.startsWith('/.well-known/')
+      || req.path === '/health' || req.path === '/mcp') {
       return next();
     }
     res.sendFile(path.join(webDistPath, 'index.html'));

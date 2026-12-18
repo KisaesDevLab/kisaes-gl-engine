@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // SSRF-defense helpers for URLs supplied through the app.
 //
@@ -280,4 +280,9 @@ export async function assertHostSafe(host: string, label = 'host', opts: HostSaf
   const answers = await resolve(bare).catch(() => [] as Array<{ address: string }>);
   if (opts.failClosed && answers.length === 0) throw new Error(`${label} could not be resolved`);
   for (const a of answers) check(a.address);
+}
+
+/** A storage endpoint as people copy it: the scheme is often left out. */
+export function withHttps(endpoint: string): string {
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(endpoint) ? endpoint : `https://${endpoint}`;
 }

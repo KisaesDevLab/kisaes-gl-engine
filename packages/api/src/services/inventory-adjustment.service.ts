@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Inventory adjustments, physical counts and opening stock (U-157 core,
@@ -31,6 +31,7 @@ import { assertInventoryOn } from './inventory.service.js';
 import { resolveLineUnits } from './unit-lines.service.js';
 import { positionDesc } from './inventory-position.js';
 import { claimIdempotency, recordIdempotentEntity } from './idempotency.service.js';
+import * as historicalEdit from './imports/historical-edit.js';
 
 type Dec = InstanceType<typeof Decimal>;
 
@@ -86,8 +87,12 @@ async function assertAdjustmentAccount(executor: DbOrTx, tenantId: string, compa
   }
 }
 
-/** The journal lines of an adjustment (one or two per item line). `openingZero`: the opening path's given value of 0.00. */
-async function adjustmentLines(executor: DbOrTx, tenantId: string, companyId: string | undefined, input: AdjustmentInput, opts: { openingZero?: boolean } = {}) {
+/**
+ * The journal lines of an adjustment (one or two per item line). `openingZero`: the opening path's given value of 0.00.
+ * `asGiven` (U-311, an import's opening stock only): quantity and value may have opposite signs.
+ */
+async function adjustmentLines(executor: DbOrTx, tenantId: string, companyId: string | undefined, input: AdjustmentInput,
+  opts: { openingZero?: boolean; asGiven?: boolean } = {}) {
   if (input.lines.length === 0) throw AppError.badRequest('An adjustment needs at least one line', 'VALIDATION_ERROR');
   const ids = [...new Set(input.lines.map((l) => l.itemId))];
   if (ids.length !== input.lines.length) throw AppError.badRequest('One line per item', 'VALIDATION_ERROR');
@@ -110,7 +115,7 @@ async function adjustmentLines(executor: DbOrTx, tenantId: string, companyId: st
     if (hasValue) {
       const v = parseValueChange(l.valueChange, `lines[${i}].valueChange`, opts.openingZero === true);
       // PR-4 N4: units and value move the same way (units out with value in is refused).
-      if (qty && !v.isZero() && new Decimal(qty).isNegative() !== v.isNegative()) {
+      if (!opts.asGiven && qty && !v.isZero() && new Decimal(qty).isNegative() !== v.isNegative()) {
         throw AppError.badRequest(`lines[${i}]: quantityChange and valueChange must have the same sign`, 'VALIDATION_ERROR', { lineIndex: i, field: `lines[${i}].valueChange` });
       }
       const amt = v.abs().toFixed(2);
@@ -125,16 +130,19 @@ async function adjustmentLines(executor: DbOrTx, tenantId: string, companyId: st
   return lines;
 }
 
-/** Posts an inventory adjustment (one line per part) through the ledger core; `outerTx`: inside the caller's transaction. */
+/**
+ * Posts an inventory adjustment (one line per part) through the ledger core; `outerTx`: inside the caller's transaction.
+ * `asGiven` (U-311): an import job's opening stock, each row exactly as given (see ledger.postTransaction).
+ */
 export async function postAdjustment(tenantId: string, companyId: string | undefined, input: AdjustmentInput, userId?: string, outerTx?: Tx,
-  opts: { openingZero?: boolean } = {}) {
+  opts: { openingZero?: boolean; asGiven?: boolean } = {}) {
   const run = async (tx: Tx) => {
     await claimIdempotency(tx);
     await assertInventoryOn(tx, tenantId, companyId);
     const lines = await adjustmentLines(tx, tenantId, companyId, input, opts);
     return ledger.postTransaction(tenantId, {
       txnType: 'inventory_adjustment', txnDate: input.txnDate, memo: input.memo, lines,
-    } as never, userId, companyId, tx);
+    } as never, userId, companyId, tx, opts.asGiven ? { inventoryAsGiven: true } : {});
   };
   return outerTx ? run(outerTx) : db.transaction(run);
 }
@@ -178,7 +186,9 @@ export async function getAdjustment(executor: DbOrTx, tenantId: string, id: stri
         unitId: l.unitId ?? null,
         baseQuantityChange: l.quantity !== null && !new Decimal(l.quantity).isZero() ? new Decimal(l.baseQuantity ?? l.quantity).toFixed(4) : null,
         valueChange: valueLine ? given.toFixed(2) : null,
-        value: new Decimal(m?.value ?? '0').toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2),
+        // A history import's adjustment (imports-historical-typed-v2) moved no stock: its value is the one it posted.
+        value: (m ? new Decimal(m.value) : historicalEdit.isHistorical(row) ? given : new Decimal(0))
+          .toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2),
         movementId: m?.id ?? null,
       };
     }),
@@ -193,6 +203,11 @@ export async function updateAdjustment(tenantId: string, id: string, input: Adju
     const row = await loadAdjustment(tx, tenantId, id, companyId, true);
     if (row.status !== 'posted') throw AppError.badRequest('Cannot update a void transaction');
     ledger.assertNotStale(row, input.expectedUpdatedAt, 'This adjustment');
+    // A history import's adjustment (imports-historical-typed-v2): header only, before any line rule or costing.
+    if (historicalEdit.isHistorical(row)) {
+      await historicalAdjustmentEdit(tx, tenantId, row, input, userId, companyId);
+      return getAdjustment(tx, tenantId, id, companyId);
+    }
     await assertInventoryOn(tx, tenantId, companyId ?? row.companyId ?? undefined);
     const lines = await adjustmentLines(tx, tenantId, companyId ?? row.companyId ?? undefined, input);
     await ledger.updateTransaction(tenantId, id, {
@@ -200,6 +215,37 @@ export async function updateAdjustment(tenantId: string, id: string, input: Adju
     } as never, userId, companyId, tx);
     return getAdjustment(tx, tenantId, id, companyId);
   });
+}
+
+/**
+ * The edit of an inventory adjustment a history import posted (imports-historical-typed-v2): the request must send it
+ * back as GET /inventory/adjustments/:id reads it (date, adjustment account, and per line in order: item, quantity
+ * change and value change, compared as decimals; left out = none). Then only the memo is written: its lines stay as
+ * imported and no costing runs. Else 409 IMPORT_HISTORICAL_LOCKED {changed}.
+ */
+async function historicalAdjustmentEdit(tx: Tx, tenantId: string, row: typeof transactions.$inferSelect, input: AdjustmentInput,
+  userId?: string, companyId?: string) {
+  const stored = await getAdjustment(tx, tenantId, row.id, companyId);
+  const same = (a: string | null | undefined, b: string | null) => {
+    const x = a === undefined || a === null || a === '' ? null : a;
+    try { return x === null || b === null ? x === b : new Decimal(x).equals(b); } catch { return false; }
+  };
+  const changes = historicalEdit.headerChanges([
+    ['txnDate', input.txnDate, row.txnDate],
+    ['adjustmentAccountId', input.adjustmentAccountId, stored.adjustmentAccountId, 'exact'],
+  ]);
+  if ((input.lines ?? []).length !== stored.lines.length) changes.push('lines');
+  else {
+    input.lines.forEach((l, i) => {
+      const st = stored.lines[i]!;
+      if (l.itemId !== st.itemId) changes.push(`lines.${i}.itemId`);
+      if (!same(l.quantityChange, st.quantityChange)) changes.push(`lines.${i}.quantityChange`);
+      if (!same(l.valueChange, st.valueChange)) changes.push(`lines.${i}.valueChange`);
+      if ((l.unitId ?? null) !== st.unitId) changes.push(`lines.${i}.unitId`);
+    });
+  }
+  await historicalEdit.assertHeaderOnly(tx, tenantId, row.id, changes);
+  await historicalEdit.applyHeaderEdit(tx, tenantId, row, { memo: input.memo || null }, userId);
 }
 
 export async function voidAdjustment(tenantId: string, id: string, reason: string, userId?: string, opts: { expectedUpdatedAt?: string; companyId?: string } = {}) {

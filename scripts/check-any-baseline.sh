@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copyright 2026 Kisaes LLC
-# Licensed under the PolyForm Small Business License 1.0.0.
-# Free for small businesses; see LICENSE for terms.
+# Licensed under the PolyForm Internal Use License 1.0.0.
+# See LICENSE and NOTICE.md for terms.
 #
 # Guard against growth of `any` types — CLAUDE.md rule #14 says "No
 # any types" but the codebase has pre-existing debt. Fixing all 362
@@ -23,7 +23,7 @@ set -u
 # Pre-cleanup api was 361 / web was 3, but ~6 of those were comment matches;
 # real type-annotation count is below that. Don't bump these without
 # auditing the diff first.
-BASELINE_API=297
+BASELINE_API=273
 
 # Filter pipeline:
 #   1. grep matches `: any` or `as any` with word-boundary on the word.

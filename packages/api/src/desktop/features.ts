@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Desktop feature profile — the single source of truth for what the
@@ -47,6 +47,7 @@ export const DESKTOP_UNMOUNTED: readonly UnmountedFamily[] = [
   { prefix: '/api/peer/pm', reason: 'Vibe Practice Management peer API' },
   { prefix: '/mcp', reason: 'MCP server' },
   { prefix: '/oauth', reason: 'OAuth provider for third-party apps' },
+  { prefix: '/.well-known', reason: 'OAuth discovery documents for the MCP server' },
   { prefix: '/api/v1/share', reason: 'peer screen share (needs Redis)' },
   { prefix: '/api/v1/admin/tailscale', reason: 'Tailscale remote access' },
   // Appliance recovery file, installation id and sentinel: they write or
@@ -104,16 +105,18 @@ export const DESKTOP_KEPT: readonly string[] = [
   '/api/v1/tenants', '/api/v1/tenant-archives',
   // Sign-in, users, tenants.
   '/api/v1/auth', '/api/v1/auth/methods', '/api/v1/auth/passkeys', '/api/v1/users/me/tfa',
-  '/api/v1/users/me/login-preference', '/api/v1/api-keys', '/api/v1/tenant-settings', '/api/v1/company',
-  '/api/v1/coa-templates/options', '/api/v1/fs-fonts',
+  '/api/v1/users/me/login-preference', '/api/v1/api-keys', '/api/v1/mcp-connections', '/api/v1/tenant-settings', '/api/v1/company',
+  // AI connection switches and Activity (U-300).
+  '/api/v1/mcp-settings', '/api/v1/mcp-actions',
+  '/api/v1/coa-templates/options', '/api/v1/coa-templates', '/api/v1/fs-fonts',
   // Books.
   '/api/v1/accounts', '/api/v1/contacts', '/api/v1/transactions', '/api/v1/journal-entries', '/api/v1/invoices', '/api/v1/bills',
   '/api/v1/bill-captures', '/api/v1/document-drafts', '/api/v1/vendor-layout-templates', '/api/v1/document-reading', '/api/v1/vendor-credits', '/api/v1/bill-payments', '/api/v1/payment-terms', '/api/v1/estimates', '/api/v1/tags',
-  '/api/v1/reports', '/api/v1/banking', '/api/v1/dashboard', '/api/v1/ledger-version', '/api/v1/attachments',
-  '/api/v1/recurring', '/api/v1/templates', '/api/v1/batch', '/api/v1/daily-sales', '/api/v1/je-templates', '/api/v1/items', '/api/v1/inventory', '/api/v1/unit-sets', '/api/v1/price-levels', '/api/v1/billable-costs',
+  '/api/v1/reports', '/api/v1/report-builder', '/api/v1/banking', '/api/v1/dashboard', '/api/v1/ledger-version', '/api/v1/changes', '/api/v1/integrity', '/api/v1/attachments',
+  '/api/v1/recurring', '/api/v1/templates', '/api/v1/batch', '/api/v1/daily-sales', '/api/v1/je-templates', '/api/v1/items', '/api/v1/inventory', '/api/v1/unit-sets', '/api/v1/price-levels', '/api/v1/custom-fields', '/api/v1/projects', '/api/v1/project-types', '/api/v1/billable-costs',
   '/api/v1/payments', '/api/v1/customer-refunds', '/api/v1/credit-memos', '/api/v1/customer-statement-runs', '/api/v1/customer-statements', '/api/v1/finance-charges', '/api/v1/sales-tax', '/api/v1/sales-receipts', '/api/v1/checks', '/api/v1/check-signatures', '/api/v1/duplicates', '/api/v1/budgets',
   '/api/v1/document-numbers', '/api/v1/forms',
-  '/api/v1/export', '/api/v1/downloads', '/api/v1/audit-log', '/api/v1/payroll-import', '/api/v1/imports',
+  '/api/v1/export', '/api/v1/downloads', '/api/v1/audit-log', '/api/v1/sensitive-doors', '/api/v1/payroll-import', '/api/v1/imports',
   '/api/v1/extractions', '/api/v1/knowledge', '/api/v1/feature-flags', '/api/v1/tb', '/api/v1/tax-estimator',
   // AI with the owner's own key or a local model (online only when configured).
   '/api/v1/ai', '/api/v1/chat',
@@ -146,10 +149,14 @@ export const DESKTOP_SCHEDULERS = {
   // Portal document requests and reminders: the portal is not mounted and
   // the scheduler sends outbound email/SMS to portal contacts.
   recurringDocRequests: false,
+  // The daily balance auto-repair rewrites cached balances with no backup
+  // and no owner OK (and would hide what Verify Data reports): on desktop
+  // the owner runs Verify Data and fixes after a backup instead (U-12,
+  // ClientLedger Q-P34b). The server keeps it.
+  balanceValidation: false,
   // Worker-only schedulers: on the server only the worker container starts
   // them; on desktop the in-process worker does. Database only (the sweep
   // deletes expired pack files through the local storage provider).
-  balanceValidation: true,
   reportPackSweep: true,
   classificationStateBackfill: true,
   tagBackfill: true,
@@ -183,6 +190,21 @@ export function notInDesktop(reason: string): RequestHandler {
   return function clNotInDesktop(_req, res, next) {
     if (isDesktop()) notAvailable(res, { reason });
     else next();
+  };
+}
+
+/**
+ * The opposite of notInDesktop: a route that exists only in desktop mode
+ * (U-23 recovery-key rotation, U-230 temporary passwords). The server
+ * answers 404 as if the route were not mounted.
+ */
+export function desktopOnly(): RequestHandler {
+  return function clDesktopOnly(req, res, next) {
+    if (isDesktop()) {
+      next();
+      return;
+    }
+    res.status(404).json({ error: { message: `Cannot ${req.method} ${req.originalUrl.split('?')[0]}`, code: 'NOT_FOUND' } });
   };
 }
 

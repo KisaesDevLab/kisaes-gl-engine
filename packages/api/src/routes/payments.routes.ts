@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { Router } from 'express';
 import { z } from 'zod';
@@ -20,6 +20,7 @@ import { db } from '../db/index.js';
 import * as paymentService from '../services/payment.service.js';
 import { listWriteOffs, recordRecovery, recoveryRecord } from '../services/bad-debt-recovery.service.js';
 import { deadlockAsRetry } from '../utils/deadlock.js';
+import { HISTORICAL_EDIT_NOTE, SOURCE_NOTE, recordResponseDoc } from '../services/imports/historical-lock.js';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -57,7 +58,9 @@ const receiveErrors = '400 AMOUNT_REQUIRED (amount 0); 400 APPLICATIONS_EXCEED_A
   'deposit as a creditApplications source draws on it: one customer payment per deposit inside this one (Dr Customer Deposits, Cr ' +
   'A/R, fromDepositId, source_txn_id = this payment), voided with it; over its remaining 409 DEPOSIT_NOT_AVAILABLE. ' +
   'bankFeedItemId (feed-customer-payments-v1): the pending bank-feed line this payment is, matched in the same transaction; depositTo ' +
-  'must be its bank account and amount exactly its amount (400 FEED_ITEM_MISMATCH); not pending 409 FEED_ITEM_NOT_PENDING. ' +
+  'must be its bank account and amount exactly its amount (400 FEED_ITEM_MISMATCH); not pending 409 FEED_ITEM_NOT_PENDING; ' +
+  'still flagged as a possible duplicate 409 FEED_ITEM_POSSIBLE_DUPLICATE {id, possibleDuplicateOf} (feed-guards-v1; keep or remove ' +
+  'it first with POST /banking/feed/:id/duplicate). ' +
   'sales-tax-ssuta-v1 (U-153): while the company setting salesTaxSsuta is on, a discount D and a write-off W carry their share of the ' +
   'invoice\'s sales tax (d, w: the running total over cash + discount + write-off, split by largest remainder): Dr Sales Tax Payable ' +
   'd + w, the discount line D - d, the write-off line W - w; the shares are stored with the application (discount and bad-debt tax ' +
@@ -250,7 +253,7 @@ paymentsRouter.put('/:id', closingPasswordLimiter, lockContextMiddleware, idempo
   replay: async (req) => ({ payment: await paymentService.getPayment(req.tenantId, req.params['id']!, req.companyId) }),
 }), validate(updateCustomerPaymentSchema), describe({
   summary: 'Edit a customer payment (receive-payment-v1)',
-  description: 'Response {payment: PaymentRecord}. One database transaction: the closing date is checked for the old and the new ' +
+  description: HISTORICAL_EDIT_NOTE + ' ' + 'Response {payment: PaymentRecord}. One database transaction: the closing date is checked for the old and the new ' +
     'date, the old applications are set aside and their invoices restored, the header and lines rewritten, the new applications ' +
     'validated and written. expectedBalanceDue is the invoice\'s balance with this payment\'s own share added back (POST ' +
     '/payments/preview with editingPaymentId returns it). expectedUpdatedAt: mismatch 409 STALE. A deposited payment takes memo and ' +
@@ -381,8 +384,9 @@ paymentsRouter.get('/write-off-recoveries/:id', describe({
 
 paymentsRouter.get('/:id', describe({
   summary: 'Get a customer payment (receive-payment-v1)',
-  description: `Response {payment: PaymentRecord}. A payment of another company is 404. ${paymentRecordNote}`,
+  description: SOURCE_NOTE + ' ' + `Response {payment: PaymentRecord}. A payment of another company is 404. ${paymentRecordNote}`,
   params: z.object({ id: z.string().uuid() }),
+  response: recordResponseDoc('payment'),
 }), async (req, res) => {
   const payment = await paymentService.getPaymentRecord(db, req.tenantId, req.params['id']!, req.companyId);
   res.json({ payment });

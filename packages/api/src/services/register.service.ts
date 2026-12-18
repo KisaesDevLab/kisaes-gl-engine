@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { eq, and, sql } from 'drizzle-orm';
 import { isDebitNormal } from '@kis-books/shared';
@@ -8,6 +8,8 @@ import { db } from '../db/index.js';
 import { accounts, journalLines, transactions, contacts, reconciliationLines, reconciliations } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import { escapeLike } from '../utils/sql-like.js';
+import { isBankDetailType } from './bank-account-types.js';
+import { hiddenAccountIds, isHiddenAccount, isHiddenSql } from './visibility.js';
 import DecimalLib from 'decimal.js';
 
 const Decimal = DecimalLib.default || DecimalLib;
@@ -84,13 +86,19 @@ interface RegisterLine<M extends RegisterMoney = RegisterMoney> {
   hasSplits: boolean;
   isEditable: boolean;
   status: string;
+  /** U-33: true when the other side includes an account hidden from the viewer
+   *  (categoryName/accountName are then null). Absent otherwise. */
+  hiddenSplit?: true;
 }
 
 // Determine which inline transaction types are allowed per account detail type
-function getAllowedEntryTypes(detailType: string | null, accountType: string): string[] {
+// (every bank detail type — checking, savings, cash, petty cash — gets the
+// bank list, U-194).
+export function getAllowedEntryTypes(detailType: string | null, accountType: string): string[] {
+  if (isBankDetailType(detailType)) {
+    return ['expense', 'deposit', 'transfer', 'journal_entry'];
+  }
   switch (detailType) {
-    case 'bank':
-      return ['expense', 'deposit', 'transfer', 'journal_entry'];
     case 'credit_card':
       return ['expense', 'transfer', 'journal_entry'];
     case 'accounts_receivable':
@@ -119,19 +127,32 @@ type RegisterResultOf<M extends RegisterMoney> =
 
 // Overloads keep the money type precise for callers: numbers by default,
 // strings when `exact: true`.
-export function getRegister(tenantId: string, accountId: string, filters: RegisterFilters & { exact: true }): Promise<RegisterResultOf<string>>;
-export function getRegister(tenantId: string, accountId: string, filters: RegisterFilters & { exact?: false | undefined }): Promise<RegisterResultOf<number>>;
-export function getRegister(tenantId: string, accountId: string, filters: RegisterFilters): Promise<RegisterResultOf<RegisterMoney>>;
-export function getRegister(tenantId: string, accountId: string, filters: RegisterFilters) {
-  return buildRegister(tenantId, accountId, filters);
+// companyId (company-scope-v2, an AI connection's company): an account stamped with another company is not found, and
+// the rows, balances and counts are of the company's and company-less entries only (a shared account carries every
+// company's). Without it, the whole file as before.
+export function getRegister(tenantId: string, accountId: string, filters: RegisterFilters & { exact: true }, companyId?: string | null): Promise<RegisterResultOf<string>>;
+export function getRegister(tenantId: string, accountId: string, filters: RegisterFilters & { exact?: false | undefined }, companyId?: string | null): Promise<RegisterResultOf<number>>;
+export function getRegister(tenantId: string, accountId: string, filters: RegisterFilters, companyId?: string | null): Promise<RegisterResultOf<RegisterMoney>>;
+export function getRegister(tenantId: string, accountId: string, filters: RegisterFilters, companyId?: string | null) {
+  return buildRegister(tenantId, accountId, filters, companyId);
 }
 
-async function buildRegister(tenantId: string, accountId: string, filters: RegisterFilters) {
+/** company-scope-v2: the entries of `companyId` and company-less ones; no condition without a company. */
+function companyEntries(companyId?: string | null) {
+  return companyId ? sql`AND (t.company_id IS NULL OR t.company_id = ${companyId})` : sql``;
+}
+
+async function buildRegister(tenantId: string, accountId: string, filters: RegisterFilters, companyId?: string | null) {
   // Validate account
   const account = await db.query.accounts.findFirst({
     where: and(eq(accounts.tenantId, tenantId), eq(accounts.id, accountId)),
   });
-  if (!account) throw AppError.notFound('Account not found');
+  // Sensitive accounts (U-33): a hidden account's register is not found; so is another company's (company-scope-v2).
+  const hidden = await hiddenAccountIds();
+  if (!account || hidden.includes(account.id) || (companyId && account.companyId && account.companyId !== companyId)) {
+    throw AppError.notFound('Account not found');
+  }
+  const scope = companyEntries(companyId);
 
   const debitNormal = isDebitNormal(account.accountType);
   const money = moneyFormatter(filters.exact);
@@ -164,6 +185,7 @@ async function buildRegister(tenantId: string, accountId: string, filters: Regis
     WHERE jl.tenant_id = ${tenantId}
       AND jl.account_id = ${accountId}
       AND t.txn_date <= ${endDate}
+      ${scope}
   `);
   const bfRow = (bfResult.rows as Array<{ balance_forward?: string; ending_balance?: string }>)[0] ?? {};
   const balanceForward = new Decimal(bfRow.balance_forward ?? '0');
@@ -254,6 +276,9 @@ async function buildRegister(tenantId: string, accountId: string, filters: Regis
         -- they carry no balance (posted only) so leaving them out of the
         -- window changes no running balance.
         AND t.status <> 'deleted'
+        -- A reinstated entry (U-301) shows once: its flagged lines net to zero.
+        AND NOT (jl.is_void_reversal AND t.status = 'posted')
+        ${scope}
     )
   `;
 
@@ -322,7 +347,8 @@ async function buildRegister(tenantId: string, accountId: string, filters: Regis
       rec.is_cleared,
       rec.is_reconciled,
       cat.category_name,
-      cat.category_account_id,
+      cat.category_account_id,${hidden.length > 0 ? sql`
+      cat.has_hidden,` : sql``}
       l.running_balance::text AS running_balance
     ${filteredFrom}
     -- Resolve the "other side" account(s) for the transaction. If exactly one
@@ -337,12 +363,14 @@ async function buildRegister(tenantId: string, accountId: string, filters: Regis
         CASE
           WHEN COUNT(DISTINCT oa.id) = 1 THEN MIN(oa.id::text)
           ELSE NULL
-        END AS category_account_id
+        END AS category_account_id${hidden.length > 0 ? sql`,
+        bool_or(${isHiddenSql(hidden, sql`oa.id`)}) AS has_hidden` : sql``}
       FROM journal_lines ojl
       JOIN accounts oa ON oa.id = ojl.account_id AND oa.tenant_id = ${tenantId}
       WHERE ojl.transaction_id = l.transaction_id
         AND ojl.tenant_id = ${tenantId}
         AND ojl.account_id <> ${accountId}
+        AND NOT (ojl.is_void_reversal AND l.status = 'posted')
     ) cat ON true
     WHERE ${whereClause}
     ORDER BY ${orderClause}
@@ -357,6 +385,7 @@ async function buildRegister(tenantId: string, accountId: string, filters: Regis
       SELECT transaction_id, COUNT(*) as cnt
       FROM journal_lines
       WHERE transaction_id IN (${sql.join(txnIds.map(id => sql`${id}`), sql`,`)})
+        AND NOT (is_void_reversal AND EXISTS (SELECT 1 FROM transactions st WHERE st.id = transaction_id AND st.status = 'posted'))
       GROUP BY transaction_id
       HAVING COUNT(*) > 2
     `);
@@ -396,8 +425,12 @@ async function buildRegister(tenantId: string, accountId: string, filters: Regis
 
     // The real "other side" account, resolved via the lateral join above.
     // A transaction with >1 distinct other-side account is a split.
-    const categoryName: string | null = row.category_name ?? null;
-    const categoryAccountId: string | null = row.category_account_id ?? null;
+    // Sensitive accounts (U-33): when any other-side line is on a hidden
+    // account the caption is withheld (null) and the row says hiddenSplit.
+    // The row's own amount, payee, memo and running balance stay as they are.
+    const hiddenSplit = row.has_hidden === true;
+    const categoryName: string | null = hiddenSplit ? null : (row.category_name ?? null);
+    const categoryAccountId: string | null = hiddenSplit ? null : (row.category_account_id ?? null);
 
     // Payee fallback: prefer the contact display name, then fall back to a
     // human-readable label for imported rows that have no linked contact
@@ -424,8 +457,10 @@ async function buildRegister(tenantId: string, accountId: string, filters: Regis
       reconciliationStatus,
       hasAttachments: false, // would need join to attachments
       hasSplits: splitCounts.has(row.transaction_id),
-      isEditable: reconciliationStatus !== 'reconciled' && row.status !== 'void',
+      isEditable: !hiddenSplit && reconciliationStatus !== 'reconciled' && row.status !== 'void',
       status: row.status,
+      // Present (true) only on rows with a hidden other-side account.
+      ...(hiddenSplit ? { hiddenSplit: true as const } : {}),
     };
   });
 
@@ -456,11 +491,16 @@ export async function getRegisterSummary(
   tenantId: string,
   accountId: string,
   opts: { exact?: boolean; endDate?: string } = {},
+  companyId?: string | null,
 ) {
   const account = await db.query.accounts.findFirst({
     where: and(eq(accounts.tenantId, tenantId), eq(accounts.id, accountId)),
   });
-  if (!account) throw AppError.notFound('Account not found');
+  if (!account || (await isHiddenAccount(account.id)) || (companyId && account.companyId && account.companyId !== companyId)) {
+    throw AppError.notFound('Account not found');
+  }
+  // company-scope-v2: the footer figures of the company's and company-less entries (currentBalance stays the stored one).
+  const scope = companyEntries(companyId);
 
   // Current balance (the stored accounts.balance, as before)
   const currentBalanceDec = new Decimal(account.balance ?? '0');
@@ -486,6 +526,7 @@ export async function getRegisterSummary(
       AND jl.account_id = ${accountId}
       AND t.status = 'posted'
       ${opts.endDate ? sql`AND t.txn_date <= ${opts.endDate}` : sql``}
+      ${scope}
   `);
   const footerRow = (footer.rows as Array<{ ending_balance?: string; cleared_balance?: string }>)[0] ?? {};
   const money = moneyFormatter(opts.exact);
@@ -498,6 +539,8 @@ export async function getRegisterSummary(
     FROM journal_lines jl
     JOIN transactions t ON t.id = jl.transaction_id
     WHERE jl.tenant_id = ${tenantId} AND jl.account_id = ${accountId} AND t.status = 'posted'
+      AND jl.is_void_reversal = false
+      ${scope}
       AND jl.id NOT IN (
         SELECT rl.journal_line_id FROM reconciliation_lines rl
         JOIN reconciliations r ON r.id = rl.reconciliation_id
@@ -507,13 +550,16 @@ export async function getRegisterSummary(
   `);
   const unclearedCount = parseInt((unclearedResult.rows as any[])[0]?.cnt || '0');
 
-  // Last reconciliation date
+  // Last reconciliation date: the latest completed one — statement date,
+  // then the later finish (U-193's "latest", U-196). Without an ORDER BY the
+  // footer could name an older reconciliation.
   const lastRecon = await db.query.reconciliations.findFirst({
     where: and(
       eq(reconciliations.tenantId, tenantId),
       eq(reconciliations.accountId, accountId),
       eq(reconciliations.status, 'complete'),
     ),
+    orderBy: (r, { desc }) => [desc(r.statementDate), sql`${r.completedAt} DESC NULLS LAST`],
   });
 
   // Transaction count this period (current month)
@@ -525,7 +571,8 @@ export async function getRegisterSummary(
     SELECT COUNT(*) as cnt FROM journal_lines jl
     JOIN transactions t ON t.id = jl.transaction_id
     WHERE jl.tenant_id = ${tenantId} AND jl.account_id = ${accountId}
-      AND t.status = 'posted' AND t.txn_date >= ${monthStart}
+      AND t.status = 'posted' AND t.txn_date >= ${monthStart} AND jl.is_void_reversal = false
+      ${scope}
   `);
 
   return {

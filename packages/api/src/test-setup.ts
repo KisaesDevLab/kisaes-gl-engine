@@ -1,13 +1,14 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { afterAll } from 'vitest';
 import os from 'os';
 import path from 'path';
 import { resetProcessEnv } from './test-env.js';
 
-// Every test file shares one worker (singleFork). If an earlier file replaced
+// Test files may share one worker (Vitest 3 singleFork did; Vitest 4 forks a
+// fresh worker per file while `isolate` is on, which keeps this a no-op there). If an earlier file replaced
 // process.env with a plain object, Node no longer sees TZ assignments, and a
 // later file that sets its zone at the top (line-amount.test.ts) silently
 // runs in the runner's zone. Keep the native env object and copy any
@@ -46,6 +47,9 @@ process.env['ENCRYPTION_KEY'] =
 process.env['PLAID_ENCRYPTION_KEY'] =
   process.env['PLAID_ENCRYPTION_KEY'] || 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2a3b4c5d6a7b8c9d0e1f2';
 process.env['NODE_ENV'] = 'test';
+// Tests change permissions and companies directly in the database, which the
+// access cache only notices after its time limit. Its own test turns it on.
+process.env['ACCESS_CACHE_MS'] = '0';
 // Route files that build a multer disk storage at import time (e.g.
 // company.routes.ts logo upload) mkdir UPLOAD_DIR on module load — point
 // it at a writable temp dir so importing them doesn't require /data.

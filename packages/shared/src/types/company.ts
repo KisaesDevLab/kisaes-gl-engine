@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 export type EntityType = 'sole_prop' | 'single_member_llc' | 's_corp' | 'c_corp' | 'partnership';
 export type AccountingMethod = 'cash' | 'accrual';
@@ -35,6 +35,10 @@ export interface Company {
   dateFormat: string;
   categoryFilterMode: CategoryFilterMode;
   setupComplete: boolean;
+  /** Simple Mode (simple-mode-v1): money in / money out only for business users. */
+  simpleMode: boolean;
+  /** GET /company only (simple-mode-policy-v1): whether Simple Mode limits the caller in this company now. */
+  simpleModeRestricted?: boolean;
   createdAt: string;
   updatedAt: string;
   mcpEnabled?: boolean;
@@ -65,6 +69,8 @@ export interface UpdateCompanyInput {
   dateFormat?: string;
   categoryFilterMode?: CategoryFilterMode;
   mcpEnabled?: boolean;
+  /** Simple Mode (simple-mode-v1); turning it on also sets accountingMethod to cash. */
+  simpleMode?: boolean;
 }
 
 import type { LineEntryMode } from './items.js';
@@ -82,6 +88,8 @@ export interface CompanySettings {
   defaultLineEntryMode?: LineEntryMode;
   lockDate?: string | null;
   chatSupportEnabled?: boolean;
+  /** Simple Mode (simple-mode-v1): money in / money out only for business users. */
+  simpleMode?: boolean;
   /** Default account for early-payment discounts taken in Pay Bills (bill-discounts-v1); null = none. */
   billDiscountAccountId?: string | null;
   /** Income account billable-cost markups post to (billable-costs-v1); null = none. */
