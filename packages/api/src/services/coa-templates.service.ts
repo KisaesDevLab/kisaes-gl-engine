@@ -144,7 +144,7 @@ export async function getBySlug(slug: string): Promise<CoaTemplate> {
   return rowToTemplate(row);
 }
 
-/** A template as any signed-in user may read it (coa-template-read-v1). */
+/** The template view every signed-in user may read (coa-template-read-v1). */
 export interface PublicCoaTemplate {
   slug: string;
   label: string;

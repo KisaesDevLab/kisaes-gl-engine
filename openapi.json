@@ -3007,6 +3007,12 @@
                           ],
                           "type": "string"
                         },
+                        "description": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
                         "detailType": {
                           "anyOf": [
                             {
@@ -26894,6 +26900,125 @@
             "description": "Response not yet documented in this specification."
           }
         },
+        "tags": [
+          "coa-templates"
+        ],
+        "x-lan": "workstation"
+      }
+    },
+    "/api/v1/coa-templates/{slug}": {
+      "get": {
+        "description": "Response {slug, label, accounts: [{accountNumber, name, accountType, detailType, isSystem, systemTag}]}: the accounts the business type would seed. Any signed-in user; no company data is read. 404 for an unknown or hidden template (hidden ones are also left out of /coa-templates/options).",
+        "operationId": "get_api_v1_coa_templates_by_slug",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "accounts": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "accountNumber": {
+                            "maxLength": 20,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "accountType": {
+                            "enum": [
+                              "asset",
+                              "liability",
+                              "equity",
+                              "revenue",
+                              "cogs",
+                              "expense",
+                              "other_revenue",
+                              "other_expense"
+                            ],
+                            "type": "string"
+                          },
+                          "detailType": {
+                            "maxLength": 100,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "isSystem": {
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "maxLength": 255,
+                            "minLength": 1,
+                            "type": "string"
+                          },
+                          "systemTag": {
+                            "anyOf": [
+                              {
+                                "maxLength": 50,
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "accountNumber",
+                          "name",
+                          "accountType",
+                          "detailType",
+                          "isSystem",
+                          "systemTag"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "slug": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "slug",
+                    "label",
+                    "accounts"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Read one chart-of-accounts template",
         "tags": [
           "coa-templates"
         ],

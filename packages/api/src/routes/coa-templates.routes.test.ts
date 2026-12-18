@@ -16,10 +16,11 @@ import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import { eq, inArray } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { tenants, users, coaTemplatesTable } from '../db/schema/index.js';
+import { tenants, users, companies, coaTemplatesTable } from '../db/schema/index.js';
 import { coaTemplatesRouter } from './coa-templates.routes.js';
 import { errorHandler } from '../middleware/error-handler.js';
 import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
+import { BUSINESS_TEMPLATES } from '@kis-books/shared';
 
 const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 const VISIBLE = `cl_read_visible_${suffix}`;
@@ -88,6 +89,16 @@ describe('GET /api/v1/coa-templates/:slug', () => {
     });
   });
 
+  it('works for a signed-in user whose tenant has no company yet (New Company interview)', async () => {
+    const owned = await db.select({ id: companies.id }).from(companies).where(eq(companies.tenantId, tenantId));
+    expect(owned).toEqual([]);
+    await withServer(routerApp(), async (port) => {
+      const r = await fetch(`http://127.0.0.1:${port}/api/v1/coa-templates/${VISIBLE}`, { headers: { Authorization: `Bearer ${token}` } });
+      expect(r.status).toBe(200);
+      expect(((await r.json()) as { accounts: unknown[] }).accounts).toHaveLength(ACCOUNTS.length);
+    });
+  });
+
   it('is 404 for an unknown slug and for a hidden template', async () => {
     await withServer(routerApp(), async (port) => {
       for (const slug of ['no_such_template_x', HIDDEN]) {
@@ -108,10 +119,11 @@ describe('GET /api/v1/coa-templates/:slug', () => {
     const { bootstrapBuiltins } = await import('../services/coa-templates.service.js');
     await bootstrapBuiltins();
     await withServer(routerApp(), async (port) => {
-      const r = await fetch(`http://127.0.0.1:${port}/api/v1/coa-templates/default`, { headers: { Authorization: `Bearer ${token}` } });
+      const r = await fetch(`http://127.0.0.1:${port}/api/v1/coa-templates/general_business`, { headers: { Authorization: `Bearer ${token}` } });
       expect(r.status).toBe(200);
-      const body = (await r.json()) as { accounts: Array<{ isSystem: boolean }> };
-      expect(body.accounts.length).toBeGreaterThan(0);
+      const body = (await r.json()) as { slug: string; accounts: Array<{ accountNumber: string; isSystem: boolean }> };
+      expect(body.slug).toBe('general_business');
+      expect(body.accounts.map((a) => a.accountNumber)).toEqual(BUSINESS_TEMPLATES['general_business']!.map((a) => a.accountNumber));
       expect(body.accounts.some((a) => a.isSystem)).toBe(true);
     });
   });
