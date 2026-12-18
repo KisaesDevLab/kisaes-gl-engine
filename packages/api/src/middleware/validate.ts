@@ -6,6 +6,7 @@ import type { Request, Response, NextFunction } from 'express';
 import type { ZodSchema } from 'zod';
 import { attachOpenApiMeta } from './describe.js';
 import { AppError } from '../utils/errors.js';
+import { parseEditBody } from '../services/stored-subcent.js';
 
 /** Fields middleware takes out of the body itself (stale stamps), never unknown. */
 const MIDDLEWARE_FIELDS = new Set(['expectedUpdatedAt', 'stamps', 'closingPassword']);
@@ -31,13 +32,18 @@ function mcpBound(req: Request): boolean {
   return req.mcpStep !== undefined || req.mcpReversal !== undefined;
 }
 
-export function validate(schema: ZodSchema) {
+/**
+ * `opts.edit`: the route edits a stored document through a service that ends
+ * in ledger.updateTransaction, so in server mode a sub-cent amount that is
+ * already stored may come back unchanged (services/stored-subcent.ts).
+ */
+export function validate(schema: ZodSchema, opts: { edit?: boolean } = {}) {
   // The attached metadata is read only by the OpenAPI export; request
   // handling is unchanged for requests not bound to an MCP change.
   return attachOpenApiMeta(
     (req: Request, _res: Response, next: NextFunction) => {
       const raw: unknown = req.body;
-      const parsed: unknown = schema.parse(raw);
+      const parsed: unknown = opts.edit ? parseEditBody(schema, raw) : schema.parse(raw);
       if (mcpBound(req)) {
         const dropped = droppedFields(raw, parsed);
         if (dropped.length > 0) {

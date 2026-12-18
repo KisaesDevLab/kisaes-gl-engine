@@ -49,6 +49,18 @@ export function hasSubCent(value: unknown): boolean {
   return /[1-9]/.test(frac.slice(CURRENCY_DECIMALS));
 }
 
+let storedSubCentAllowance: (() => boolean) | null = null;
+
+/**
+ * The engine's hook for amounts that are already stored (api
+ * services/stored-subcent.ts): while it answers true, the request-field
+ * check lets a sub-cent amount through to the service, which judges it
+ * against the stored row. Never set in the web; null means the strict rule.
+ */
+export function setStoredSubCentAllowance(fn: (() => boolean) | null): void {
+  storedSubCentAllowance = fn;
+}
+
 /**
  * The refinement every posted-amount field carries on top of its existing
  * rule (sign, size, format are unchanged). The issue carries
@@ -57,6 +69,7 @@ export function hasSubCent(value: unknown): boolean {
  */
 export function currencyAmountIssue(value: unknown, ctx: z.RefinementCtx): void {
   if (hasSubCent(value)) {
+    if (storedSubCentAllowance?.() === true) return;
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: AMOUNT_SUBCENT_MESSAGE, params: { code: AMOUNT_SUBCENT } });
   }
 }

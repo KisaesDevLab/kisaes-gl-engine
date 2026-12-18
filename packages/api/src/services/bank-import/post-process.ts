@@ -59,6 +59,7 @@ import {
   recurringSchedules, transactionClassificationState, transactions,
 } from '../../db/schema/index.js';
 import { cleanBankDescription } from '../../utils/bank-name-cleaner.js';
+import { builtInCleanerOn, cleanBankLineName } from '../bank-cleaner.js';
 import * as bankRulesService from '../bank-rules.service.js';
 import type { RuleFire } from '../bank-feed.service.js';
 import * as conditionalApply from '../conditional-rules-apply.service.js';
@@ -414,15 +415,17 @@ async function cleanse(ctx: RunContext, items: Item[], patch: Patch): Promise<vo
     if (applied) names.set(itemId, applied);
   }
 
+  // feed-fields-v1: the built-in cleaner after check payee, rules and history, when on.
+  const builtIn = builtInCleanerOn();
   for (const item of items) {
     const raw = item.originalDescription || item.description || '';
-    const name = names.get(item.id) || cleanBankDescription(raw);
+    const name = names.get(item.id) || (builtIn ? cleanBankLineName(raw) : null) || cleanBankDescription(raw);
     if (name && name !== item.description) patch(item, { description: name });
   }
 }
 
 /** categorization_history rows by pattern, in the order a findFirst would see them. */
-async function historyByPattern(tenantId: string, patterns: string[]) {
+export async function historyByPattern(tenantId: string, patterns: string[]) {
   const out = new Map<string, Array<{ accountId: string; contactId: string | null; timesConfirmed: number | null; timesOverridden: number | null }>>();
   if (patterns.length === 0) return out;
   const r = await db.execute(sql`

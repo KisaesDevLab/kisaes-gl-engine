@@ -16,6 +16,7 @@ import * as coaTemplatesService from './coa-templates.service.js';
 import { toCsvRow } from './export.service.js';
 import { escapeLike } from '../utils/sql-like.js';
 import { assertAccountNotInventory } from './inventory.service.js';
+import { mergeAccounts } from './account-merge.service.js';
 import { isBankDetailType } from './bank-account-types.js';
 import { hiddenAccountIds, isHiddenAccount, visibleAccount } from './visibility.js';
 
@@ -516,6 +517,8 @@ export async function importFromCsv(
       const accountNumber = row.accountNumber?.trim() || null;
       const name = row.name.trim();
       const detailType = row.detailType?.trim() || null;
+      // accounts-import-description-v1: undefined = not sent (keep on update).
+      const description = row.description === undefined ? undefined : (row.description?.trim() || null);
 
       if (accountNumber && seenInFile.has(accountNumber)) {
         skipped.push({ row: rowNumber, accountNumber, name, reason: 'Duplicate account number within the file' });
@@ -535,7 +538,7 @@ export async function importFromCsv(
         }
         await tx
           .update(accounts)
-          .set({ name, accountType: row.accountType, detailType, updatedAt: new Date() })
+          .set({ name, accountType: row.accountType, detailType, ...(description !== undefined ? { description } : {}), updatedAt: new Date() })
           .where(and(eq(accounts.tenantId, tenantId), eq(accounts.id, match.id)));
         updated++;
         continue;
@@ -545,7 +548,7 @@ export async function importFromCsv(
       // and this insert — a race reports as a skip, never a 500.
       const [account] = await tx
         .insert(accounts)
-        .values({ tenantId, name, accountNumber, accountType: row.accountType, detailType })
+        .values({ tenantId, name, accountNumber, accountType: row.accountType, detailType, description: description ?? null })
         .onConflictDoNothing()
         .returning();
 
@@ -683,40 +686,23 @@ export async function exportToCsv(tenantId: string): Promise<string> {
     .where(and(eq(accounts.tenantId, tenantId), visibleAccount(await hiddenAccountIds(), accounts.id)))
     .orderBy(accounts.accountNumber, accounts.name);
 
-  const header = 'Account Number,Name,Type,Detail Type,Balance,Active,System\n';
+  // Description is last (accounts-import-description-v1) so readers that
+  // take the first seven columns by position keep working.
+  const header = 'Account Number,Name,Type,Detail Type,Balance,Active,System,Description\n';
   const rows = data.map((a) =>
-    toCsvRow([a.accountNumber || '', a.name, a.accountType, a.detailType || '', a.balance, String(a.isActive), String(a.isSystem)]),
+    toCsvRow([a.accountNumber || '', a.name, a.accountType, a.detailType || '', a.balance, String(a.isActive), String(a.isSystem), a.description || '']),
   ).join('\n');
 
   return header + rows;
 }
 
-export async function merge(tenantId: string, sourceId: string, targetId: string, userId?: string) {
-  const source = await getById(tenantId, sourceId);
-  const target = await getById(tenantId, targetId);
-  // Inventory accounts (U-156, S12): 409 ACCOUNT_IN_USE.
-  await assertAccountNotInventory(db, tenantId, [sourceId]);
-
-  if (source.isSystem) {
-    throw AppError.badRequest('Cannot merge a system account');
-  }
-
-  if (source.accountType !== target.accountType) {
-    throw AppError.badRequest('Cannot merge accounts of different types');
-  }
-
-  // Re-point journal_lines will be done when journal_lines table exists (Phase 4)
-  // For now, just deactivate the source. Bulk stamps (stale-all-v1) are
-  // compared under the row locks, in the same transaction (P33 review S4).
-  await db.transaction(async (tx) => {
-    await lockItemStamps(tx, 'accounts', [sourceId, targetId], { tenantId });
-    await tx
-      .update(accounts)
-      .set({ isActive: false, updatedAt: new Date() })
-      .where(and(eq(accounts.tenantId, tenantId), eq(accounts.id, sourceId)));
-    await auditLog(tenantId, 'update', 'account', sourceId, source, { merged_into: targetId }, userId, tx);
-  });
-  return target;
+/**
+ * Merge the source account into the target (account-merge-v1, U-31): its
+ * postings and every reference move to the target in one transaction, under
+ * the closing date; the source is made inactive. See account-merge.service.ts.
+ */
+export async function merge(tenantId: string, sourceId: string, targetId: string, userId?: string, companyId?: string | null) {
+  return mergeAccounts(tenantId, sourceId, targetId, { userId, companyId });
 }
 
 export async function getAccountLedger(tenantId: string, accountId: string, filters: { limit?: number; offset?: number }, companyId?: string | null) {

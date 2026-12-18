@@ -372,6 +372,27 @@ describe('vendor_1099_threshold_no_w9', () => {
     expect(drafts).toEqual([]);
   });
 
+  it("uses the year's 1099 threshold when none is set: $2,000 for 2026, $600 for 2025", async () => {
+    const pay = async (name: string, date: string, total: string) => {
+      const [v] = await db.insert(contacts).values({ tenantId, displayName: name, contactType: 'vendor', taxId: null }).returning();
+      await db.insert(transactions).values({ tenantId, companyId, txnType: 'expense', txnDate: date, total, contactId: v!.id, status: 'posted' });
+      return v!.id;
+    };
+    await pay('Small 2026', '2026-03-10', '700.0000');
+    const big = await pay('Big 2026', '2026-03-10', '2100.0000');
+    const y2026 = await HANDLERS['vendor_1099_threshold_no_w9']!(tenantId, companyId, { periodStart: '2026-03-01', periodEnd: '2026-04-01' });
+    expect(y2026.map((d) => d.vendorId)).toEqual([big]);
+    expect(String((y2026[0]!.payload as Record<string, unknown>)['reason'])).toContain('$2,000.00');
+
+    const old = await pay('Small 2025', '2025-03-10', '700.0000');
+    const y2025 = await HANDLERS['vendor_1099_threshold_no_w9']!(tenantId, companyId, { periodStart: '2025-03-01', periodEnd: '2025-04-01' });
+    expect(y2025.map((d) => d.vendorId)).toEqual([old]);
+
+    // A firm's own setting still wins.
+    const set = await HANDLERS['vendor_1099_threshold_no_w9']!(tenantId, companyId, { thresholdAmount: 600, periodStart: '2026-03-01', periodEnd: '2026-04-01' });
+    expect(set).toHaveLength(2);
+  });
+
   it('leaves out card payments by default (1099-K), counts them when asked', async () => {
     const [vend] = await db.insert(contacts).values({
       tenantId, displayName: 'Card Paid LLC', contactType: 'vendor', taxId: null,

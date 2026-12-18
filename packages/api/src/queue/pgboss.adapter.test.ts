@@ -81,6 +81,51 @@ describe('PgBossQueue against Postgres', () => {
     }
   });
 
+  it('U-345: a job enqueued in this process starts at once even with a 15 s poll', async () => {
+    const wakeSpecs: JobSpecTable<{ wake: { v: number } }> = {
+      wake: { attempts: 1, keepCompleted: 1, keepFailed: 1, activeTimeoutSeconds: 60, concurrency: () => 2, bullmqJobName: 'wake', logLabel: 'wake', logCompleted: false },
+    };
+    const q = new PgBossQueue(wakeSpecs, { connectionString: url, schema: SCHEMA, pollingIntervalSeconds: 15 });
+    try {
+      const seen: Array<{ v: number; at: number }> = [];
+      const h = await q.work('wake', async (data) => {
+        seen.push({ v: data.v, at: Date.now() });
+      });
+      // Let the consumers make their first (empty) fetch and start the 15 s wait.
+      await new Promise((r) => setTimeout(r, 1500));
+      for (const v of [1, 2]) {
+        const t0 = Date.now();
+        await q.enqueue('wake', { v }, { jobId: `wake-${v}` });
+        while (!seen.some((s) => s.v === v) && Date.now() - t0 < 5000) await new Promise((r) => setTimeout(r, 25));
+        const got = seen.find((s) => s.v === v);
+        expect(got, `job ${v} ran`).toBeDefined();
+        expect(got!.at - t0).toBeLessThan(1000);
+      }
+      // A busy consumer does not hold the next job back: with one consumer
+      // stuck in a long job, a new job starts on the other one at once.
+      let release!: () => void;
+      const blocked = new Promise<void>((r) => { release = r; });
+      const h2 = await q.work('wake', async (data) => {
+        if (data.v === 3) await blocked;
+        seen.push({ v: data.v, at: Date.now() });
+      });
+      await h.close();
+      await new Promise((r) => setTimeout(r, 1500));
+      await q.enqueue('wake', { v: 3 }, { jobId: 'wake-3' });
+      await new Promise((r) => setTimeout(r, 300));
+      const t4 = Date.now();
+      await q.enqueue('wake', { v: 4 }, { jobId: 'wake-4' });
+      while (!seen.some((s) => s.v === 4) && Date.now() - t4 < 5000) await new Promise((r) => setTimeout(r, 25));
+      const got4 = seen.find((s) => s.v === 4);
+      expect(got4, 'job 4 ran while job 3 was busy').toBeDefined();
+      expect(got4!.at - t4).toBeLessThan(1000);
+      release();
+      await h2.close();
+    } finally {
+      await q.close();
+    }
+  }, 30_000);
+
   it('refuses to work after close()', async () => {
     const q = new PgBossQueue(specs, { connectionString: url, schema: SCHEMA });
     await q.close();

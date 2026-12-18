@@ -25,6 +25,7 @@ import * as itemsService from '../items.service.js';
 import * as billService from '../bill.service.js';
 import * as invoiceService from '../invoice.service.js';
 import * as salesDocs from '../sales-docs.service.js';
+import * as ledger from '../ledger.service.js';
 import * as unitsService from '../units.service.js';
 import { runExport, type ExportResult } from './export.service.js';
 import { _importTestHooks, runImport } from './import.service.js';
@@ -103,6 +104,8 @@ const bill = (co: Co, date: string, qty: string, price: string, amount: string, 
   contactId: co.vendor, txnDate: date, vendorInvoiceNumber: num,
   lines: [{ accountId: co.asset, amount, itemId: co.itemId, quantity: qty, unitPrice: price }],
 } as never, undefined, co.companyId);
+
+const bankOf = async (tid: string) => (await db.query.accounts.findFirst({ where: and(eq(accounts.tenantId, tid), eq(accounts.detailType, 'bank')) }))!.id;
 
 beforeAll(async () => {
   plan = await buildPortabilityPlan(db);
@@ -410,6 +413,18 @@ describe('the inventory freeze date in tenant archives (U-311, imports-inventory
     await db.transaction(async (tx) => { await rewalkCompany(tx, co.tenantId, co.companyId, 'test'); });
     await q(`UPDATE companies SET inventory_frozen_through = '2026-04-03' WHERE id = $1`, [co.companyId]);
     await bill(co, '2026-04-10', '1', '5.00', '5.00', 'F3');
+    // An imported document's line names the part and has no movement (as U-276 posts history): it moves no stock.
+    const revenue = (await db.query.accounts.findFirst({ where: and(eq(accounts.tenantId, co.tenantId), eq(accounts.accountType, 'revenue')) }))!.id;
+    const history = await ledger.postTransaction(co.tenantId, {
+      txnType: 'cash_sale', txnNumber: 'HIST-1', txnDate: '2026-04-01', total: '9.00',
+      lines: [{ accountId: (await bankOf(co.tenantId)), debit: '9.00', credit: '0' }, { accountId: revenue, debit: '0', credit: '9.00' }],
+    } as never, undefined, co.companyId);
+    await q(`UPDATE journal_lines SET item_id = $1, quantity = 3, unit_price = 3 WHERE transaction_id = $2 AND credit > 0`, [co.itemId, history.id]);
+    const historyLine = async (tid: string) => q(`SELECT i.name, jl.quantity::text AS q, jl.unit_price::text AS p, jl.inventory_movement_id AS m,
+      (SELECT count(*)::int FROM inventory_movements x WHERE x.transaction_id = t.id) AS n
+      FROM journal_lines jl JOIN transactions t ON t.id = jl.transaction_id JOIN items i ON i.id = jl.item_id
+      WHERE jl.tenant_id = $1 AND t.txn_number = 'HIST-1'`, [tid]);
+    expect(await historyLine(co.tenantId)).toEqual([{ name: 'Widget', q: '3.0000', p: '3.0000', m: null, n: 0 }]);
     await invariantsHold(co.tenantId);
     const figures = async (tid: string) => q(`SELECT COALESCE(t.txn_number, t.vendor_invoice_number) AS doc, m.value::text AS v, m.correction::text AS c,
       m.residual::text AS r, m.correction_share::text AS cs FROM inventory_movements m JOIN transactions t ON t.id = m.transaction_id
@@ -421,6 +436,7 @@ describe('the inventory freeze date in tenant archives (U-311, imports-inventory
     expect(frozen!.f).toBe('2026-04-03');
     // Every row on or before the freeze date keeps its figures; no document on or before it was re-costed.
     expect(await figures(imported.tenantId)).toEqual(before);
+    expect(await historyLine(imported.tenantId)).toEqual(await historyLine(co.tenantId));
     await invariantsHold(imported.tenantId);
     // And the freeze holds on the imported tenant.
     await expect(bill(await companyOf(imported.tenantId), '2026-04-02', '1', '1.00', '1.00', 'F4')).rejects.toMatchObject({ code: 'INVENTORY_FROZEN_BEFORE' });

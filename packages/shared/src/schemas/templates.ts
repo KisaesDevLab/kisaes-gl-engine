@@ -41,6 +41,8 @@ export const checkTemplateDraftSchema = z.object({
     description: z.string().max(5000).nullable().optional(),
     tagId: uuid.nullable().optional(),
     contactId: uuid.nullable().optional(),
+    // projects-v1: the line's project (its customer is the line's name).
+    projectId: uuid.nullable().optional(),
     isBillable: z.boolean().optional(),
   }).strict()).min(1).max(MAX_LINES),
 }).strict();
@@ -57,6 +59,8 @@ export const expenseTemplateDraftSchema = z.object({
     description: z.string().max(5000).nullable().optional(),
     tagId: uuid.nullable().optional(),
     contactId: uuid.nullable().optional(),
+    // projects-v1: the line's project (its customer is the line's name).
+    projectId: uuid.nullable().optional(),
     isBillable: z.boolean().optional(),
   }).strict()).min(1).max(MAX_LINES),
 }).strict();
@@ -71,6 +75,8 @@ export const depositTemplateDraftSchema = z.object({
     description: z.string().max(5000).nullable().optional(),
     tagId: uuid.nullable().optional(),
     contactId: uuid.nullable().optional(),
+    // projects-v1: the line's project (its customer is the line's name).
+    projectId: uuid.nullable().optional(),
   }).strict()).min(1).max(MAX_LINES),
   cashBack: z.object({
     accountId: uuid,
@@ -97,6 +103,8 @@ export const journalEntryTemplateDraftSchema = z.object({
     description: z.string().max(5000).nullable().optional(),
     tagId: uuid.nullable().optional(),
     contactId: uuid.nullable().optional(),
+    // projects-v1: the line's project (its customer is the line's name).
+    projectId: uuid.nullable().optional(),
   }).strict()).min(2).max(MAX_LINES),
 }).strict();
 
