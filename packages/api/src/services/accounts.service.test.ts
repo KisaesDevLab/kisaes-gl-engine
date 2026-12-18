@@ -169,7 +169,7 @@ describe('Accounts Service', () => {
       const target = await accountsService.create(tenantId, { name: 'Target', accountType: 'expense' });
 
       const result = await accountsService.merge(tenantId, source.id, target.id);
-      expect(result.id).toBe(target.id);
+      expect(result.account.id).toBe(target.id);
 
       // Source should be deactivated
       const sourceAfter = await accountsService.getById(tenantId, source.id);
@@ -193,7 +193,7 @@ describe('Accounts Service', () => {
 
       await expect(
         accountsService.merge(tenantId, systemAccount!.id, target.id),
-      ).rejects.toThrow('Cannot merge a system account');
+      ).rejects.toThrow('A built-in account can not be merged');
     });
   });
 

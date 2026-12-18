@@ -113,13 +113,13 @@ async function refuseOrThrow(tx: Tx, tenantId: string, source: AccountRow, targe
     throw new AppError(400, 'Both accounts must belong to the same company (or both be shared)', 'ACCOUNT_MERGE_COMPANY');
   }
   if (source.accountType !== target.accountType) throw AppError.badRequest('Cannot merge accounts of different types');
+  // Inventory accounts (U-156, S12): 409 ACCOUNT_IN_USE, first (the inventory asset account is also built in).
+  await assertAccountNotInventory(tx, tenantId, [source.id]);
   for (const a of [source, target]) {
     if (a.isSystem || a.systemTag) {
       throw AppError.conflict('A built-in account can not be merged, or merged into.', 'ACCOUNT_MERGE_SYSTEM', { accountId: a.id });
     }
   }
-  // Inventory accounts (U-156, S12): 409 ACCOUNT_IN_USE.
-  await assertAccountNotInventory(tx, tenantId, [source.id]);
   await assertNoRefusedRows(tx, tenantId, source.id);
   if (source.isSensitive !== target.isSensitive) {
     throw AppError.conflict('Only two hidden accounts, or two accounts that are not hidden, can be merged.', 'ACCOUNT_MERGE_SENSITIVE');

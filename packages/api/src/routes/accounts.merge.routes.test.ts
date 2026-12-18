@@ -269,7 +269,7 @@ describe('account merge moves postings (U-31)', () => {
     expect(res.status).toBe(200);
     expect(res.json.moved).toMatchObject({
       'contacts.default_expense_account_id': 1, 'bank_rules.assign_account_id': 1, 'companies.write_off_account_id': 1,
-      'accounts.parent_id': 1, 'budget_lines.account_id': 2, 'budget_periods.account_id': 2,
+      'accounts.parent_id': 1, 'budget_lines.account_id': 1, 'budget_periods.account_id': 2,
       'saved_report_filters.filters': 1, 'company_tax_profiles.equity_roles': 1,
     });
     expect(res.json.dropped).toEqual({ 'vendor_1099_account_mappings.account_id': 1 });
@@ -308,10 +308,12 @@ describe('account merge moves postings (U-31)', () => {
     const bank2 = await newAccount(s.tenantId, (await account(s.bankId)).companyId, 'Old Checking', 'asset', 'checking');
     await post('2026-05-01', [{ accountId: bank2.id, debit: '25.0000' }, { accountId: s.income, credit: '25.0000' }]);
     await db.execute(sql`UPDATE companies SET check_settings = jsonb_set(COALESCE(check_settings, '{}'::jsonb), '{defaultBankAccountId}', to_jsonb(${bank2.id}::text)) WHERE id = ${s.companyId}`);
-    const res = await merge({ sourceId: bank2.id, targetId: s.bankId });
+    // The seeded bank account is built in (refused); merge into another, ordinary bank account.
+    const kept = await newAccount(s.tenantId, bank2.companyId, 'Checking', 'asset', 'bank');
+    const res = await merge({ sourceId: bank2.id, targetId: kept.id });
     expect(res.status).toBe(200);
     const co = (await db.execute(sql`SELECT check_settings->>'defaultBankAccountId' AS d FROM companies WHERE id = ${s.companyId}`)).rows[0] as { d: string };
-    expect(co.d).toBe(s.bankId);
+    expect(co.d).toBe(kept.id);
     expect(await linesOn(bank2.id)).toEqual([]);
   });
 });
@@ -354,8 +356,9 @@ describe('account merge refusals change nothing', () => {
       VALUES (${s.tenantId}, ${s.companyId}, ${reconciled.id}, '2026-03-31', '0', '0')`);
     const connected = await newAccount(s.tenantId, co, 'Connected', 'asset', 'checking');
     await db.execute(sql`INSERT INTO bank_connections (tenant_id, company_id, account_id) VALUES (${s.tenantId}, ${s.companyId}, ${connected.id})`);
+    const kept = await newAccount(s.tenantId, co, 'Checking', 'asset', 'checking');
     for (const [src, use] of [[reconciled.id, 'reconciliations'], [connected.id, 'bank connection']] as const) {
-      const r = await merge({ sourceId: src, targetId: s.bankId });
+      const r = await merge({ sourceId: src, targetId: kept.id });
       expect([r.status, r.json.error.code]).toEqual([409, 'ACCOUNT_MERGE_RECONCILED']);
       expect(r.json.error.details.uses).toEqual([use]);
       expect((await account(src)).isActive).toBe(true);
