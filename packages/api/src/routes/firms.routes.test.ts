@@ -289,6 +289,39 @@ describe('firms — hardening', () => {
   });
 });
 
+describe('firms — suggested Global rules', () => {
+  it('staff read the suggestions; only a firm admin saves settings, dismisses or restores', async () => {
+    const created = await request('POST', '/api/v1/firms', { name: 'S', slug: `firm-sugg-${Date.now()}` }, superAdminToken);
+    firmId = created.json.id;
+    await db.insert(firmUsers).values({ firmId, userId: outsiderUserId, firmRole: 'firm_staff', isActive: true });
+    await db.insert(firmUsers).values({ firmId, userId: firmAdminUserId, firmRole: 'firm_admin', isActive: true });
+    const base = `/api/v1/firms/${firmId}/rule-suggestions`;
+    const settings = { minClients: 2, months: 12, minLines: 3, agreementPct: 80, nameMatchPct: 70, minAmount: '5.00' };
+    const dismissal = { keyText: 'city power', accountKey: 'tag:expense:standard:utilities' };
+
+    const read = await request('GET', base, undefined, outsiderToken);
+    expect(read.status).toBe(200);
+    expect(read.json).toMatchObject({ canEdit: false, total: 0, suggestions: [] });
+    for (const [method, path, body] of [
+      ['PUT', `${base}/settings`, settings], ['POST', `${base}/dismiss`, dismissal], ['DELETE', `${base}/dismissals`, undefined],
+    ] as const) {
+      const res = await request(method, path, body, outsiderToken);
+      expect(res.status, `${method} ${path}`).toBe(403);
+      expect(res.json?.error?.code ?? res.json?.code).toBe('NOT_FIRM_ADMIN');
+    }
+
+    expect((await request('PUT', `${base}/settings`, { ...settings, minClients: 1 }, firmAdminToken)).status).toBe(400);
+    const saved = await request('PUT', `${base}/settings`, settings, firmAdminToken);
+    expect(saved.status).toBe(200);
+    expect(saved.json.settings.minClients).toBe(2);
+    expect((await request('POST', `${base}/dismiss`, dismissal, firmAdminToken)).status).toBe(200);
+    const asAdmin = await request('GET', base, undefined, firmAdminToken);
+    expect(asAdmin.json).toMatchObject({ canEdit: true, settingsSaved: true });
+    expect((await request('DELETE', `${base}/dismissals`, undefined, firmAdminToken)).json).toEqual({ restored: 1 });
+    await db.delete(auditLogTable).where(eq(auditLogTable.tenantId, firmId));
+  });
+});
+
 describe('firms — superAdminManaged lockdown', () => {
   // The appliance firm spans every tenant on the box; firm_admin
   // membership there must NOT grant firm management. Only super

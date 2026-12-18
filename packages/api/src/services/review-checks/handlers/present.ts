@@ -21,3 +21,20 @@ export function money(v: unknown): string {
 export function summaryLine(...parts: Array<string | null | undefined>): string {
   return parts.filter((p) => p != null && String(p).trim() !== '').join(' · ');
 }
+
+// Transaction types in words for a summary: "Journal entry", not "journal_entry".
+const TXN_TYPE_LABELS: Record<string, string> = {
+  journal_entry: 'Journal entry', aje: 'Adjusting entry', invoice: 'Invoice', bill: 'Bill',
+  bill_payment: 'Bill payment', customer_payment: 'Customer payment', cash_sale: 'Cash sale',
+  credit_memo: 'Credit memo', vendor_credit: 'Vendor credit', expense: 'Expense', check: 'Check',
+  deposit: 'Deposit', transfer: 'Transfer', refund: 'Refund', estimate: 'Estimate',
+};
+
+/** "journal_entry" -> "Journal entry"; an unknown code has its underscores turned to spaces. */
+export function txnTypeLabel(t: string | null | undefined): string {
+  if (!t) return '';
+  const known = TXN_TYPE_LABELS[t];
+  if (known) return known;
+  const words = t.replace(/_/g, ' ');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}

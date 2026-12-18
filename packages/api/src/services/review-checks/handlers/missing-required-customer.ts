@@ -7,7 +7,7 @@ import type { FindingDraft } from '@kis-books/shared';
 import { db } from '../../../db/index.js';
 import type { CheckHandler } from './index.js';
 import { periodDateClause } from './period.js';
-import { money, summaryLine } from './present.js';
+import { money, summaryLine, txnTypeLabel } from './present.js';
 
 // `missing_required_customer` — invoice or customer-payment
 // transaction with no contact_id. The build plan asked for
@@ -37,7 +37,7 @@ export const handler: CheckHandler = async (tenantId, companyId, params): Promis
     checkKey: 'missing_required_customer',
     transactionId: r.id,
     payload: {
-      summary: summaryLine(r.txn_date, r.txn_type.replace('_', ' '), money(r.total)),
+      summary: summaryLine(r.txn_date, txnTypeLabel(r.txn_type), money(r.total)),
       txnType: r.txn_type,
       total: r.total,
       txnDate: r.txn_date,

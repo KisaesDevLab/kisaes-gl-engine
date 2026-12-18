@@ -7,7 +7,7 @@ import type { FindingDraft } from '@kis-books/shared';
 import { db } from '../../../db/index.js';
 import type { CheckHandler } from './index.js';
 import { periodDateClause, hasPeriod } from './period.js';
-import { money, summaryLine } from './present.js';
+import { money, summaryLine, txnTypeLabel } from './present.js';
 
 // `weekend_holiday_posting` — flag transactions dated on a
 // Saturday or Sunday. Holiday calendar deferred per plan §D7
@@ -40,7 +40,7 @@ export const handler: CheckHandler = async (tenantId, companyId, params): Promis
     checkKey: 'weekend_holiday_posting',
     transactionId: r.id,
     payload: {
-      summary: summaryLine(r.txn_date, r.payee ?? r.txn_type, money(r.total)),
+      summary: summaryLine(r.txn_date, r.payee ?? txnTypeLabel(r.txn_type), money(r.total)),
       txnDate: r.txn_date,
       total: r.total,
       txnType: r.txn_type,
