@@ -603,6 +603,9 @@ describe('desktop workspace: initialize without a company', () => {
 
   it('with no company yet, a signed-in user reads the template list and one template (not 409 WORKSPACE_TENANT)', async () => {
     if (!dbReady) return;
+    // Startup (index.ts, not app.ts) copies the built-in templates in.
+    const { bootstrapBuiltins } = await import('../services/coa-templates.service.js');
+    await bootstrapBuiltins();
     const { jwt } = await login(e);
     // The options list is public: 200 with and without a workspace session.
     const anon = await e.call('/api/v1/coa-templates/options');
