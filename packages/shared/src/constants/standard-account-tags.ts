@@ -4,7 +4,7 @@
 
 import type { AccountType } from '../types/accounts.js';
 
-// Standard account tags (accounts.standard_tag, migration 0303).
+// Standard account tags (accounts.standard_tag, migration 0311).
 //
 // A Global rule written at one client names that client's accounts. At
 // another client the rule finds the account to use by, in order: the

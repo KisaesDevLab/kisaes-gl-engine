@@ -207,7 +207,7 @@ async function resolveOneAction(
 //      its managing firm (tenant_firm_account_mappings);
 //   3. the target tenant's active account with the same system_tag;
 //   4. the target tenant's one active account with the same standard_tag
-//      and account type (migration 0303) — none or several: no match.
+//      and account type (migration 0311) — none or several: no match.
 // Returns null when none apply.
 async function resolveAccountIdAcrossTenants(
   targetTenantId: string,

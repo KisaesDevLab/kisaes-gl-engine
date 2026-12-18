@@ -174,13 +174,22 @@ async function loadSources(rule: ConditionalRule, inputs: MatchTargetInput[] | u
 }
 
 /** Clients this firm actively manages that the caller can work, minus the rule's own client(s). */
-async function listMatchClients(userId: string, firmId: string, excludeTenantIds: string[], limit: number, offset: number) {
-  const exclude = sql.join(excludeTenantIds.map((id) => sql`${id}`), sql`, `);
-  const base = sql`
+/**
+ * The firm's clients this user works: an active firm assignment and the
+ * user's active access to the client. FROM/WHERE only (alias t = tenants),
+ * shared by the match step and the suggested Global rules analysis.
+ */
+export function firmClientScope(userId: string, firmId: string) {
+  return sql`
     FROM user_tenant_access uta
     JOIN tenants t ON t.id = uta.tenant_id
     JOIN tenant_firm_assignments tfa ON tfa.tenant_id = t.id AND tfa.is_active = true AND tfa.firm_id = ${firmId}
-    WHERE uta.user_id = ${userId} AND uta.is_active = true AND t.id NOT IN (${exclude})`;
+    WHERE uta.user_id = ${userId} AND uta.is_active = true`;
+}
+
+async function listMatchClients(userId: string, firmId: string, excludeTenantIds: string[], limit: number, offset: number) {
+  const exclude = sql.join(excludeTenantIds.map((id) => sql`${id}`), sql`, `);
+  const base = sql`${firmClientScope(userId, firmId)} AND t.id NOT IN (${exclude})`;
   const [rows, count] = await Promise.all([
     db.execute(sql`SELECT DISTINCT t.id AS tenant_id, t.name AS tenant_name ${base} ORDER BY t.name, t.id LIMIT ${limit} OFFSET ${offset}`),
     db.execute(sql`SELECT count(DISTINCT t.id)::int AS n ${base}`),
