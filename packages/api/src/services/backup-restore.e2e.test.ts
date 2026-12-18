@@ -222,6 +222,8 @@ async function compareDatabases(b: Box): Promise<string[]> {
     const wrong: string[] = [];
     for (const t of await publicTables(src)) {
       if (t in EXCLUDED_SYSTEM_BACKUP_TABLES) { if (after[t]!.rows !== 0) wrong.push(`${t}: should be empty`); continue; }
+      // The desktop feed cannot run without its single state row (readChanges throws).
+      if (t === 'change_feed_state' && after[t]!.rows !== 1) wrong.push(`change_feed_state: ${after[t]!.rows} rows, needs exactly 1`);
       if (t in DIFFERENT) { if (!t.startsWith('change_feed') && t !== 'desktop_maintenance' && after[t]!.rows < before[t]!.rows) wrong.push(`${t}: ${before[t]!.rows} -> ${after[t]!.rows}`); continue; }
       if (after[t]!.digest === before[t]!.digest) continue;
       wrong.push(`${t}: ${before[t]!.rows} -> ${after[t]!.rows} rows; missing ${(await missingRows(src, dst, t, 1))[0]?.slice(0, 300) ?? 'none, extra rows only'}`);
