@@ -32,6 +32,15 @@ async function run(file: string): Promise<void> {
   }
 }
 
+// 0225 re-run recreates the template tables as 0225 made them; later
+// migrations that add columns to them run again after it (idempotent).
+const LATER_TEMPLATE_MIGRATIONS = ['0308_projects.sql'];
+
+async function migrateTemplates(): Promise<void> {
+  await run('0225_templates.sql');
+  for (const f of LATER_TEMPLATE_MIGRATIONS) await run(f);
+}
+
 async function q<T>(text: string, params: unknown[] = []): Promise<T[]> {
   const chunks = text.split(/\$(\d+)/);
   const parts: ReturnType<typeof sql>[] = [];
@@ -68,7 +77,7 @@ async function tableExists(name: string): Promise<boolean> {
 
 afterAll(async () => {
   // Whatever happened, leave the schema migrated.
-  if (!(await tableExists('template_occurrences'))) await run('0225_templates.sql');
+  if (!(await tableExists('template_occurrences'))) await migrateTemplates();
   while (tenantIds.length) await cleanTenant(tenantIds.pop()!);
 });
 
@@ -149,7 +158,7 @@ describe('migration 0225 templates', () => {
       );
     }
 
-    await run('0225_templates.sql');
+    await migrateTemplates();
     const rows = await q<{ sid: string; src: string; tid: string; name: string; kind: string; company_id: string; template_transaction_id: string }>(
       `SELECT rs.id AS sid, rs.template_transaction_id, t.id AS tid, t.name, t.kind, t.company_id, t.source_transaction_id AS src
        FROM recurring_schedules rs JOIN template_transactions t ON t.id = rs.template_id
@@ -168,7 +177,7 @@ describe('migration 0225 templates', () => {
     ].sort());
 
     // Idempotent: a second run adds nothing.
-    await run('0225_templates.sql');
+    await migrateTemplates();
     const again = await q<{ n: number }>(`SELECT count(*)::int AS n FROM template_transactions WHERE tenant_id = $1`, [tenantId]);
     expect(again[0]!.n).toBe(6);
 

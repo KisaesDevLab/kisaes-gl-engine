@@ -5,7 +5,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import type { Action, RuleScope } from '@kis-books/shared';
 import { db } from '../db/index.js';
-import { accounts, contacts, tenantFirmAccountMappings, tenantFirmAssignments } from '../db/schema/index.js';
+import { accounts, contacts, tenantFirmAccountMappings, tenantFirmAssignments, tenantFirmContactMappings } from '../db/schema/index.js';
 import * as firmTagTemplatesService from './firm-tag-templates.service.js';
 
 // 3-tier rules plan, Phase 4 — symbol resolution.
@@ -28,7 +28,8 @@ import * as firmTagTemplatesService from './firm-tag-templates.service.js';
 //     overview); else (c) its system_tag → the target tenant's
 //     account with the same system_tag. Drop the action when none
 //     resolve.
-//   - set_vendor:  source contact id → its display_name →
+//   - set_vendor:  source contact id → the target tenant's confirmed
+//                  mapping (tenant_firm_contact_mappings); else its display_name →
 //     findOrCreateContact in target tenant by exact name. Always
 //     succeeds (creates if missing).
 //   - set_tag:     deferred to Phase 7 (firm tag templates).
@@ -64,6 +65,7 @@ export interface ResolveOptions {
 export interface ResolveCaches {
   sourceAccountById: Map<string, { tenantId: string; systemTag: string | null; isActive: boolean } | null>;
   mappedAccountIdBySource: Map<string, string | null>;
+  mappedContactIdBySource: Map<string, string | null>;
   vendorNameBySourceContactId: Map<string, string | null>;
   targetAccountIdBySystemTag: Map<string, string | null>;
   targetContactIdByName: Map<string, string | null>;
@@ -80,6 +82,7 @@ export function newCaches(): ResolveCaches {
   return {
     sourceAccountById: new Map(),
     mappedAccountIdBySource: new Map(),
+    mappedContactIdBySource: new Map(),
     vendorNameBySourceContactId: new Map(),
     targetAccountIdBySystemTag: new Map(),
     targetContactIdByName: new Map(),
@@ -288,13 +291,47 @@ async function lookupMappedAccount(
   return id;
 }
 
-// Read-only twin of resolveVendorIdAcrossTenants for dry runs: finds the
-// target tenant's contact by the source contact's name, never creates one.
+// The target tenant's vendor a firm admin confirmed for `sourceContactId`
+// (tenant_firm_contact_mappings, migration 0303). Like account mappings, a
+// mapping to a since-deactivated contact reads as unmapped.
+async function lookupMappedContact(
+  targetTenantId: string,
+  sourceContactId: string,
+  caches: ResolveCaches,
+): Promise<string | null> {
+  const cached = caches.mappedContactIdBySource.get(sourceContactId);
+  if (cached !== undefined) return cached;
+  const firmId = await managingFirmFor(targetTenantId, caches);
+  let id: string | null = null;
+  if (firmId) {
+    const [row] = await db
+      .select({ contactId: tenantFirmContactMappings.contactId })
+      .from(tenantFirmContactMappings)
+      .innerJoin(contacts, eq(contacts.id, tenantFirmContactMappings.contactId))
+      .where(and(
+        eq(tenantFirmContactMappings.firmId, firmId),
+        eq(tenantFirmContactMappings.tenantId, targetTenantId),
+        eq(tenantFirmContactMappings.sourceContactId, sourceContactId),
+        eq(contacts.tenantId, targetTenantId),
+        eq(contacts.isActive, true),
+      ))
+      .limit(1);
+    id = row?.contactId ?? null;
+  }
+  caches.mappedContactIdBySource.set(sourceContactId, id);
+  return id;
+}
+
+// Read-only twin of resolveVendorIdAcrossTenants for dry runs: the
+// confirmed mapping, else the target tenant's contact by the source
+// contact's name; never creates one.
 async function lookupVendorIdAcrossTenants(
   targetTenantId: string,
   sourceContactId: string,
   caches: ResolveCaches,
 ): Promise<string | null> {
+  const mapped = await lookupMappedContact(targetTenantId, sourceContactId, caches);
+  if (mapped) return mapped;
   let name = caches.vendorNameBySourceContactId.get(sourceContactId);
   if (name === undefined) {
     const row = await db.query.contacts.findFirst({
@@ -319,7 +356,8 @@ async function lookupVendorIdAcrossTenants(
   return id;
 }
 
-// Looks up `sourceContactId` (a contacts.id from any tenant) to
+// A confirmed per-client vendor mapping (0303) wins. Otherwise looks up
+// `sourceContactId` (a contacts.id from any tenant) to
 // find its display_name, then findOrCreateContact in the target
 // tenant. Always succeeds when the source contact exists — the
 // target gets a vendor row auto-created if missing.
@@ -328,6 +366,8 @@ async function resolveVendorIdAcrossTenants(
   sourceContactId: string,
   caches: ResolveCaches,
 ): Promise<string | null> {
+  const mapped = await lookupMappedContact(targetTenantId, sourceContactId, caches);
+  if (mapped) return mapped;
   let name = caches.vendorNameBySourceContactId.get(sourceContactId);
   if (name === undefined) {
     const row = await db.query.contacts.findFirst({

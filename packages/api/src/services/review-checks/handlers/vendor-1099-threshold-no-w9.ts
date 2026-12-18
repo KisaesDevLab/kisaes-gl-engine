@@ -8,13 +8,21 @@ import { db } from '../../../db/index.js';
 import type { CheckHandler } from './index.js';
 import { money, summaryLine } from './present.js';
 import { hasPeriod } from './period.js';
+import { threshold1099Resolver } from '../../company-1099-thresholds.service.js';
 
 // `vendor_1099_threshold_no_w9` — vendors paid ≥$600 YTD with
 // no tax_id on file. Phase 12 (1099 Center) will add the W-9
 // request workflow; this check just flags the gap today.
-// Default threshold $600 (the IRS 1099-NEC reporting floor).
+// Threshold: a firm's own thresholdAmount when set, else the year's general
+// 1099 figure as the 1099 Center uses it ($600 through 2025, $2,000 from
+// 2026; a company's NEC-1 override wins), for the close period's year.
 export const handler: CheckHandler = async (tenantId, companyId, params): Promise<FindingDraft[]> => {
-  const threshold = Number(params['thresholdAmount'] ?? 600);
+  const year = hasPeriod(params)
+    ? Number(String(params.periodStart).slice(0, 4))
+    : new Date().getUTCFullYear();
+  const threshold = params['thresholdAmount'] !== undefined
+    ? Number(params['thresholdAmount'])
+    : Number((await threshold1099Resolver(tenantId, companyId)).general(year));
   const excludeCard = params['excludeCardSpend'] !== false;
   const companyClause = companyId
     ? sql`AND t.company_id = ${companyId}`

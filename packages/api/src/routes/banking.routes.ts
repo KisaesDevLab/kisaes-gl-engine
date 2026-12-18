@@ -15,6 +15,7 @@ import {
   createManualConnectionSchema, updateFeedItemSchema, bankStatementFiltersSchema,
   confirmStatementLineSchema, createFromStatementLineSchema, importOfxStatementSchema,
   feedDuplicateDecisionSchema, bankFeedCountsQuerySchema, feedSplitsSchema,
+  feedPostDateSchema, feedPostCheckNumberSchema, bulkSetTagSchema, fillPayeesSchema, cleanNamesSchema,
   can,
 } from '@kis-books/shared';
 import { AppError } from '../utils/errors.js';
@@ -36,6 +37,8 @@ import * as depositSuggestions from '../services/deposit-suggestions.service.js'
 import * as feedTransfer from '../services/bank-feed-transfer.service.js';
 import * as feedDeposit from '../services/bank-feed-deposit.service.js';
 import * as feedAccept from '../services/bank-feed-accept.service.js';
+import { fillPayees } from '../services/bank-feed-fill-payees.service.js';
+import { cleanNamesWithAi } from '../services/bank-feed-clean-names.service.js';
 import * as suspenseService from '../services/suspense.service.js';
 import * as reconciliationService from '../services/reconciliation.service.js';
 import * as reconciliationSignoffService from '../services/reconciliation-signoff.service.js';
@@ -54,6 +57,7 @@ import { backfillCheckPayees, backfillFeedItemCheckPayees } from '../services/ch
 // permission the feed already requires (batch's route needs 'batch_entry').
 import { suggestAccountForContact } from '../services/batch.service.js';
 import { agentNotAllowed, isAgentPrincipal } from '../services/principal-context.js';
+import { ownerOnlyGates } from '../services/owner-only-gates.js';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
@@ -160,7 +164,16 @@ bankingRouter.put('/feed/:id', validate(updateFeedItemSchema), async (req, res) 
 // expanded editor: the contact's configured default expense account, else the
 // most-recently-used category account from a prior transaction with that
 // contact. Returns { accountId, source } — accountId null when neither exists.
-bankingRouter.get('/feed/suggest-account', async (req, res) => {
+const suggestAccountQuery = z.object({ contact_id: z.string() });
+bankingRouter.get('/feed/suggest-account', describe({
+  summary: 'The account a payee usually goes to (for the bank feed\'s payee pick)',
+  description: 'Query contact_id (required, else 400). Response {accountId, source}: source default = the contact\'s default '
+    + 'expense account, recent = the category account of the contact\'s latest posted entry (by date, then entry order; active '
+    + 'income, expense and cost of goods accounts), both null when there is neither or the contact is not this tenant\'s. Reads '
+    + 'only. bulk-set-contact with allWaiting (feed-fields-v1) fills empty accounts from the same answer.',
+  query: suggestAccountQuery,
+  response: z.object({ accountId: z.string().uuid().nullable(), source: z.enum(['default', 'recent']).nullable() }),
+}), async (req, res) => {
   const contactId = typeof req.query['contact_id'] === 'string' ? req.query['contact_id'] : '';
   if (!contactId) { res.status(400).json({ error: { message: 'contact_id is required' } }); return; }
   const result = await suggestAccountForContact(req.tenantId, contactId);
@@ -212,6 +225,13 @@ const FEED_CLOSED_PERIOD_NOTE = 'An item dated on or before the closing date nee
   + '`overrideConfirmed: true` when the company has no closing-date password): 423 TB_PERIOD_LOCKED (details: lockDate, '
   + 'canOverride, closingPasswordRequired), 403 CLOSING_PASSWORD_INVALID, 429 CLOSING_PASSWORD_RATE_LIMIT; an allowed one writes a '
   + 'closing_date_override audit row (feed-closing-date-v1).';
+// feed-fields-v1: the entry's own date and check number, and clearing a payee.
+const FEED_FIELDS_NOTE = 'feed-fields-v1: optional `date` (YYYY-MM-DD, a real calendar day) and `checkNumber` (1-9 digits; null = '
+  + 'none) set the posted entry\'s date and check number; omitted, the bank line\'s own are used. They change the entry only: the '
+  + 'bank line keeps the bank\'s date and check number (matching, possible duplicates, reconcile and re-import read those). The '
+  + 'closing date is checked on the date the entry posts on (a date moved into a closed period needs closingPassword; one moved '
+  + 'out of it does not), and Undo checks the entry as posted. `contactId: null` posts the entry with no payee (a staged or '
+  + 'suggested payee is not used); omitted uses the staged, else the suggested one. Not allowed with matchTransactionId.';
 const FEED_BULK_CLOSED_PERIOD_NOTE = 'Closed period (feed-closing-date-v1): optional `closingPassword` (or a staff `overrideConfirmed: true`). '
   + 'A wrong password is 403 CLOSING_PASSWORD_INVALID before any item posts (429 CLOSING_PASSWORD_RATE_LIMIT after repeated failures). '
   + 'An item dated on or before the closing date without it is reported in `failures` as {id, error, code: "TB_PERIOD_LOCKED"}; '
@@ -273,6 +293,9 @@ const feedAcceptItemSchema = z.object({
   splits: feedSplitsSchema.optional(),
   matchTransactionId: z.string().uuid().optional(),
   journalLineId: z.string().uuid().optional(),
+  // feed-fields-v1: the entry's date and check number (the bank line keeps its own).
+  date: feedPostDateSchema.optional(),
+  checkNumber: feedPostCheckNumberSchema.nullable().optional(),
   // feed-accept-draft-v1 (U-181): file this document draft on the row's entry.
   documentDraft: z.object({
     id: z.string().uuid(),
@@ -284,6 +307,8 @@ const feedAcceptItemSchema = z.object({
   message: 'journalLineId goes with matchTransactionId',
 }).refine((i) => !i.matchTransactionId || (!i.accountId && !i.splits), {
   message: 'Send either a match or values to post, not both',
+}).refine((i) => !i.matchTransactionId || (i.date === undefined && i.checkNumber === undefined), {
+  message: 'date and checkNumber go with values to post, not with a match',
 });
 const feedAcceptSchema = z.object({
   items: z.array(feedAcceptItemSchema).min(1).max(feedAccept.FEED_ACCEPT_MAX).optional(),
@@ -348,7 +373,7 @@ const feedAcceptGroupReplay = idempotent({
 bankingRouter.post('/feed/accept', requireIdempotencyKey, closingPasswordLimiter, lockContextMiddleware,
   bulkClosingPasswordPrecheck, requireFeedAcceptDraftPermission, feedAcceptGroupReplay, validate(feedAcceptSchema), describe({
     summary: 'Accept bank feed rows: one, a selection, or all from one rule (feed-accept-v1)',
-    description: 'Body {items: [{id, accountId?, contactId?, tagId?, memo?, splits?, matchTransactionId?, journalLineId?}] (1-500) '
+    description: 'Body {items: [{id, accountId?, contactId?, tagId?, memo?, splits?, date?, checkNumber?, matchTransactionId?, journalLineId?}] (1-500) '
       + '| ruleId + ruleKind (conditional | legacy) + ruleUpdatedAt + bankConnectionId? + afterId?, closingPassword?, transferWindowDays?}. One database '
       + 'transaction: every row is validated first, then the rows that pass post together (all or nothing on an unexpected error). '
       + 'A row posts the owner’s values when sent (accountId without splits is one line), else its staged assignment, else its '
@@ -389,7 +414,7 @@ bankingRouter.post('/feed/accept', requireIdempotencyKey, closingPasswordLimiter
       + 'Matches to an existing entry and money-in rows are not checked. feed-guards-v1: transferWindowDays (integer 1-10, '
       + 'default 3) sets the window of has_match\'s transfer signal (the other side of a transfer waiting on another account), '
       + 'as GET /banking/feed transferWindowDays; send the owner\'s window so both sides of a transfer dated further apart are '
-      + 'held, never posted as two transfers.',
+      + 'held, never posted as two transfers. ' + FEED_FIELDS_NOTE,
     body: feedAcceptSchema,
     response: feedAcceptResultDoc,
   }), async (req, res) => {
@@ -457,7 +482,7 @@ bankingRouter.put('/feed/:id/categorize', closingPasswordLimiter, lockContextMid
   summary: 'Categorize (post) a bank feed item',
   description: 'Response {transaction}. Takes a pending or assigned item (feed-idempotency-v1); the claim, the posting and the '
     + 'status change are one database transaction. ' + FEED_NOT_PENDING_NOTE + ' ' + FEED_POSSIBLE_DUPLICATE_NOTE + ' '
-    + FEED_SPLITS_NOTE + ' ' + FEED_CLOSED_PERIOD_NOTE,
+    + FEED_SPLITS_NOTE + ' ' + FEED_CLOSED_PERIOD_NOTE + ' ' + FEED_FIELDS_NOTE,
 }), async (req, res) => {
   const txn = await bankFeedService.categorize(req.tenantId, req.params['id']!, req.body, req.userId, req.companyId, { ownerChoice: true });
   res.json({ transaction: txn });
@@ -760,9 +785,26 @@ bankingRouter.post('/feed/bulk-post-to-suspense', closingPasswordLimiter, lockCo
 // Bank Feed bulk "set name": overwrite the displayed description for selected items.
 // Bulk "Set payee" from the Uncategorized page: one contact onto many
 // still-pending lines, without staging them (see bankFeedService.bulkSetContact).
-bankingRouter.post('/feed/bulk-set-contact', validate(bulkSetContactSchema), async (req, res) => {
-  const { feedItemIds, contactId } = req.body as { feedItemIds: string[]; contactId: string | null };
-  const result = await bankFeedService.bulkSetContact(req.tenantId, feedItemIds, contactId);
+const feedSkippedDoc = z.array(z.object({ id: z.string().uuid(), reason: z.string() }));
+bankingRouter.post('/feed/bulk-set-contact', validate(bulkSetContactSchema), describe({
+  summary: 'Set one payee on many bank feed lines',
+  description: 'Body {feedItemIds (1-500), contactId (uuid | null = clear), allWaiting?}. Response {updated, skipped: [{id, reason}], '
+    + 'accountsFilled?}. Without allWaiting: pending lines only get the suggested contact (status unchanged); every other line is '
+    + 'skipped (reason already_<status>, not_found_or_wrong_tenant). allWaiting: true (feed-fields-v1) sets the payee on every '
+    + 'waiting line: a pending line gets the suggested contact, an assigned (staged) line the staged contact (what approve and '
+    + 'accept post); any account already chosen is kept; a pending line with no account and no staged split gets the payee\'s '
+    + 'account as GET /banking/feed/suggest-account answers it (matchType history, confidence 0.95 for the contact\'s default '
+    + 'account, 0.80 for the account of its latest entry), listed in accountsFilled [{id, accountId, source: default | recent}]. '
+    + 'Posted, matched and excluded lines are skipped (already_<status>); a line that changed meanwhile is skipped (changed). '
+    + 'contactId null clears the payee and keeps the account. 400 when the contact is not this tenant\'s.',
+  body: bulkSetContactSchema,
+  response: z.object({
+    updated: z.number().int(), skipped: feedSkippedDoc,
+    accountsFilled: z.array(z.object({ id: z.string().uuid(), accountId: z.string().uuid(), source: z.enum(['default', 'recent']) })).optional(),
+  }),
+}), async (req, res) => {
+  const { feedItemIds, contactId, allWaiting } = req.body as { feedItemIds: string[]; contactId: string | null; allWaiting?: boolean };
+  const result = await bankFeedService.bulkSetContact(req.tenantId, feedItemIds, contactId, { allWaiting });
   res.json(result);
 });
 
@@ -781,14 +823,70 @@ bankingRouter.post('/feed/bulk-set-name', async (req, res) => {
 });
 
 // ADR 0XX §7 — Bank Feed bulk "set tag" on already-categorized feed items.
-bankingRouter.post('/feed/bulk-set-tag', async (req, res) => {
-  const { feedItemIds, tagId } = req.body as { feedItemIds?: string[]; tagId?: string | null };
-  if (!Array.isArray(feedItemIds) || feedItemIds.length === 0) {
-    res.status(400).json({ error: { message: 'feedItemIds array required' } });
-    return;
-  }
-  const result = await bankFeedService.bulkSetTag(req.tenantId, feedItemIds, tagId ?? null);
+bankingRouter.post('/feed/bulk-set-tag', validate(bulkSetTagSchema), describe({
+  summary: 'Set one tag on many bank feed lines',
+  description: 'Body {feedItemIds (1-500), tagId (uuid | null = untagged; omitted = null), waitingOnly?}. Response {updated, '
+    + 'failures: [{id, error}], skipped?}. Without waitingOnly: a waiting line gets the staged tag (assigned_tag_id) and a posted '
+    + 'line\'s entry is re-tagged (every journal line); other lines are failures. waitingOnly: true (feed-fields-v1) tags waiting '
+    + 'lines only, where accept reads the tag: a pending line\'s suggested tag, an assigned line\'s staged tag; posted, matched '
+    + 'and excluded lines are never re-tagged and are listed in skipped [{id, reason: already_<status> | not_found_or_wrong_tenant '
+    + '| changed}]. 400 when the tag is not this tenant\'s.',
+  body: bulkSetTagSchema,
+  response: z.object({
+    updated: z.number().int(),
+    failures: z.array(z.object({ id: z.string(), error: z.string() })),
+    skipped: feedSkippedDoc.optional(),
+  }),
+}), async (req, res) => {
+  const { feedItemIds, tagId, waitingOnly } = req.body as { feedItemIds: string[]; tagId?: string | null; waitingOnly?: boolean };
+  const result = await bankFeedService.bulkSetTag(req.tenantId, feedItemIds, tagId ?? null, { waitingOnly });
   res.json(result);
+});
+
+// feed-fields-v1: payees from the bank text, never a new contact.
+bankingRouter.post('/feed/fill-payees', validate(fillPayeesSchema), describe({
+  summary: 'Fill payees from the bank text (feed-fields-v1)',
+  description: 'Body {feedItemIds (1-500) | allPending: true, bankConnectionId?, dryRun?}. Looks at waiting (pending or assigned) '
+    + 'lines of the active company that have no payee (no suggested and no staged contact). A line gets a payee from trusted '
+    + 'categorization history for its bank text (the import\'s history key; 3+ confirmations, under 20% overridden), else when '
+    + 'its cleaned name equals exactly one active contact\'s name (case-insensitive; two or more = skipped). Response '
+    + '{proposals: [{id, contactId, contactName, source: history | name}], filled, scanned, truncated}. dryRun: true writes '
+    + 'nothing (filled 0). Otherwise a pending line gets the suggested contact, an assigned line the staged contact, only while it '
+    + 'still has none. No contact is created; no account, tag, memo, date or amount changes. allPending reads 500 lines a page, '
+    + 'up to 10,000 (truncated: true when it stopped there).',
+  body: fillPayeesSchema,
+  response: z.object({
+    proposals: z.array(z.object({
+      id: z.string().uuid(), contactId: z.string().uuid(), contactName: z.string(), source: z.enum(['history', 'name']),
+    })),
+    filled: z.number().int(), scanned: z.number().int(), truncated: z.boolean(),
+  }),
+}), async (req, res) => {
+  const b = req.body as { feedItemIds?: string[]; allPending?: boolean; bankConnectionId?: string; dryRun?: boolean };
+  res.json(await fillPayees(req.tenantId, req.companyId, b, { dryRun: b.dryRun }));
+});
+
+// feed-fields-v1: AI name clean-up, only when asked.
+bankingRouter.post('/feed/clean-names', validate(cleanNamesSchema), describe({
+  summary: 'Clean up bank line names with AI, on request (feed-fields-v1)',
+  description: 'Body {feedItemIds (1-500) | allPending: true, bankConnectionId?, afterId?}. Waiting (pending or assigned) lines of '
+    + 'the active company; at most 500 a call (allPending: send afterId = nextAfterId to go on). The configured categorization '
+    + 'provider reads each line\'s bank text and only its cleaned name is used: the line\'s description is rewritten; '
+    + 'original_description keeps the bank\'s text, and POST /banking/feed/bulk-recleanse puts the built-in name back. No payee, '
+    + 'account, tag, memo or amount changes and no contact is created. A name equal to an active contact\'s takes that spelling. '
+    + 'Response {cleaned: [{id, description}], unchanged: [id], failures: [{id, code: AI_FAILED, error}], nextAfterId}. '
+    + '409 AI_OFF {reason} when AI is off (ai_disabled_globally, ai_no_provider_configured, ai_function_disabled, '
+    + 'ai_consent_blocked); nothing is sent. 502 AI_UNAVAILABLE when every line failed; nothing is written. Imports and '
+    + 're-cleans never call AI for names on a desktop install.',
+  body: cleanNamesSchema,
+  response: z.object({
+    cleaned: z.array(z.object({ id: z.string().uuid(), description: z.string() })),
+    unchanged: z.array(z.string().uuid()),
+    failures: z.array(z.object({ id: z.string().uuid(), code: z.string(), error: z.string() })),
+    nextAfterId: z.string().uuid().nullable(),
+  }),
+}), async (req, res) => {
+  res.json(await cleanNamesWithAi(req.tenantId, req.companyId, req.body));
 });
 
 bankingRouter.post('/feed/bulk-recleanse', validate(bulkRecleanseSchema), async (req, res) => {
@@ -877,13 +975,35 @@ bankingRouter.post('/feed/import', upload.single('file'), async (req, res) => {
     end: typeof endDate === 'string' && endDate ? endDate : null,
   };
 
-  const result = (ext.endsWith('.ofx') || ext.endsWith('.qfx'))
-    ? await bankFeedService.importFromOfx(req.tenantId, conn.id, content, dateRange)
-    : await bankFeedService.importFromCsv(req.tenantId, conn.id, content, parsedMapping, dateRange);
+  // bank-csv-sign-v1: how a CSV's amount column writes money out. Omitted
+  // keeps the amounts as written (money out positive), as before.
+  const { moneyOut } = req.body as { moneyOut?: unknown };
+  if (moneyOut !== undefined && moneyOut !== '' && moneyOut !== 'negative' && moneyOut !== 'positive') {
+    res.status(400).json({ error: { message: 'moneyOut must be "negative" or "positive"', code: 'VALIDATION_ERROR' } });
+    return;
+  }
+  const csvMoneyOut = moneyOut === 'negative' || moneyOut === 'positive' ? moneyOut : undefined;
+
+  const isOfx = ext.endsWith('.ofx') || ext.endsWith('.qfx');
+  const ofxResult = isOfx ? await bankFeedService.importFromOfx(req.tenantId, conn.id, content, dateRange) : null;
+  const result = ofxResult ?? await bankFeedService.importFromCsv(req.tenantId, conn.id, content, parsedMapping, dateRange, csvMoneyOut);
 
   // Cleansing + categorization pipelines are handled inside the service;
   // `cleansing` (additive) reports whether the AI cleanup step degraded.
-  res.status(201).json({ imported: result.items.length, items: result.items, cleansing: result.cleansing });
+  // `repeatedFitids` (OFX only, additive): bank ids that more than one
+  // different line carried, in this file or against an earlier import; every
+  // such line was imported, so the user should check them for a bank-side
+  // double listing.
+  const repeatedFitids: string[] = ofxResult?.repeatedFitids ?? [];
+  res.status(201).json({
+    imported: result.items.length, items: result.items, cleansing: result.cleansing,
+    repeatedFitids,
+    // Only when this import added lines: a re-import of the same file adds
+    // none, and "all lines were imported" would be untrue.
+    ...(repeatedFitids.length > 0 && result.items.length > 0 ? {
+      warning: `${repeatedFitids.length === 1 ? 'One bank transaction id was' : `${repeatedFitids.length} bank transaction ids were`} also used by a different line, in this file or an earlier import (${repeatedFitids.slice(0, 5).join(', ')}${repeatedFitids.length > 5 ? ', ...' : ''}). Those lines were imported too; check them for a line the bank listed twice.`,
+    } : {}),
+  });
 });
 
 // ─── Bank file import batches (U-06, bank-import-batch-v1) ───────
@@ -1548,14 +1668,15 @@ bankingRouter.post('/reconciliations/:id/complete', closingPasswordLimiter, lock
 });
 
 // Undo is a company-admin act (U-190): the tenant role owner, or a super
-// admin (the tb.routes.ts gate).
+// admin (the tb.routes.ts gate). Desktop mode only (owner-only-gates.ts): in
+// server mode the router's banking write permission decides, as before U-190.
 export function requireReconcileAdmin(req: Request, _res: Response, next: NextFunction) {
   // U-297 / Q-334: undoing a reconciliation is a human act.
   if (isAgentPrincipal(req)) {
     next(agentNotAllowed());
     return;
   }
-  if (req.isSuperAdmin || req.userRole === 'owner') {
+  if (req.isSuperAdmin || req.userRole === 'owner' || !ownerOnlyGates()) {
     next();
     return;
   }
@@ -1565,7 +1686,7 @@ export function requireReconcileAdmin(req: Request, _res: Response, next: NextFu
 bankingRouter.post('/reconciliations/:id/undo', requireReconcileAdmin, closingPasswordLimiter, lockContextMiddleware,
   validate(undoReconciliationSchema), describe({
     summary: 'Undo the latest completed reconciliation (reconcile-undo-v2)',
-    description: 'Owner only (403 RECONCILE_ADMIN_REQUIRED). mode: clear_checks (default; reopen with every line unticked), '
+    description: 'Desktop mode: owner or super admin only (403 RECONCILE_ADMIN_REQUIRED); server mode: the banking write permission decides. Never an AI connection (403 AGENT_NOT_ALLOWED). mode: clear_checks (default; reopen with every line unticked), '
       + 'keep_checks (reopen with the ticks as they were at finish) or discard (reopen and discard in one step). Posted service '
       + 'charge and interest entries stay in the books in every mode and are not posted again. 409 RECONCILIATION_NOT_LATEST '
       + '{latestReconciliationId} unless it is the most recent completed one of its account; 409 RECONCILIATION_IN_PROGRESS '
