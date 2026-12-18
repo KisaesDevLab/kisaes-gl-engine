@@ -259,6 +259,57 @@ describe('Accounts Service', () => {
       expect(result.skipped[0]?.reason).toMatch(/within the file/i);
     });
 
+    it('stores a row description on insert, sets it on updateExisting, and keeps it when the key is absent (accounts-import-description-v1)', async () => {
+      const descOf = async (n: string) =>
+        (await accountsService.list(tenantId, { limit: 500, offset: 0 })).data.find((a) => a.accountNumber === n)?.description;
+
+      const first = await accountsService.importFromCsv(tenantId, {
+        accounts: [
+          { name: 'Feed', accountNumber: '9401', accountType: 'expense' as const, description: '  Hay, grain and supplements  ' },
+          { name: 'Seed', accountNumber: '9402', accountType: 'expense' as const },
+          { name: 'Fuel', accountNumber: '9403', accountType: 'expense' as const, description: 'Diesel' },
+        ],
+      });
+      expect(first.imported).toBe(3);
+      expect(await descOf('9401')).toBe('Hay, grain and supplements');
+      expect(await descOf('9402')).toBeNull();
+      expect(await descOf('9403')).toBe('Diesel');
+
+      const second = await accountsService.importFromCsv(tenantId, {
+        accounts: [
+          { name: 'Feed', accountNumber: '9401', accountType: 'expense' as const },
+          { name: 'Seed', accountNumber: '9402', accountType: 'expense' as const, description: 'Seed and plants' },
+          { name: 'Fuel', accountNumber: '9403', accountType: 'expense' as const, description: null },
+        ],
+        updateExisting: true,
+      });
+      expect(second.updated).toBe(3);
+      expect(await descOf('9401')).toBe('Hay, grain and supplements');
+      expect(await descOf('9402')).toBe('Seed and plants');
+      expect(await descOf('9403')).toBeNull();
+    });
+
+    it('validates an import row description like account create (string or null)', async () => {
+      const { importAccountsSchema } = await import('@kis-books/shared');
+      expect(importAccountsSchema.safeParse({ accounts: [{ name: 'A', accountType: 'asset', description: 'x'.repeat(5000) }] }).success).toBe(true);
+      expect(importAccountsSchema.safeParse({ accounts: [{ name: 'A', accountType: 'asset', description: null }] }).success).toBe(true);
+      expect(importAccountsSchema.safeParse({ accounts: [{ name: 'A', accountType: 'asset', description: 7 }] }).success).toBe(false);
+    });
+
+    it('exports Description as the last column', async () => {
+      await accountsService.importFromCsv(tenantId, {
+        accounts: [
+          { name: 'Feed', accountNumber: '9501', accountType: 'expense' as const, description: 'Hay, "grain"' },
+          { name: 'Seed', accountNumber: '9502', accountType: 'expense' as const },
+        ],
+      });
+      const csv = await accountsService.exportToCsv(tenantId);
+      const [header, ...rows] = csv.split('\n');
+      expect(header).toBe('Account Number,Name,Type,Detail Type,Balance,Active,System,Description');
+      expect(rows.find((r) => r.startsWith('"9501"'))!.endsWith(',"Hay, ""grain"""')).toBe(true);
+      expect(rows.find((r) => r.startsWith('"9502"'))!.endsWith(',""')).toBe(true);
+    });
+
     it('should export to CSV', async () => {
       await accountsService.seedFromTemplate(tenantId, 'default');
       const csv = await accountsService.exportToCsv(tenantId);

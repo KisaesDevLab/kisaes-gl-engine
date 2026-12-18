@@ -108,7 +108,7 @@ export const DESKTOP_KEPT: readonly string[] = [
   '/api/v1/users/me/login-preference', '/api/v1/api-keys', '/api/v1/mcp-connections', '/api/v1/tenant-settings', '/api/v1/company',
   // AI connection switches and Activity (U-300).
   '/api/v1/mcp-settings', '/api/v1/mcp-actions',
-  '/api/v1/coa-templates/options', '/api/v1/fs-fonts',
+  '/api/v1/coa-templates/options', '/api/v1/coa-templates', '/api/v1/fs-fonts',
   // Books.
   '/api/v1/accounts', '/api/v1/contacts', '/api/v1/transactions', '/api/v1/journal-entries', '/api/v1/invoices', '/api/v1/bills',
   '/api/v1/bill-captures', '/api/v1/document-drafts', '/api/v1/vendor-layout-templates', '/api/v1/document-reading', '/api/v1/vendor-credits', '/api/v1/bill-payments', '/api/v1/payment-terms', '/api/v1/estimates', '/api/v1/tags',

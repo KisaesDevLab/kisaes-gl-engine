@@ -79,6 +79,7 @@ import { mcpRawBodyVerify } from './services/mcp-step-ledger.js';
 import { tenantSettingsRouter } from './routes/tenant-settings.routes.js';
 import { tailscaleRouter } from './routes/tailscale.routes.js';
 import { authenticate, requireSuperAdmin } from './middleware/auth.js';
+import { coaTemplatesRouter } from './routes/coa-templates.routes.js';
 import { apiV2Router } from './routes/api-v2.routes.js';
 import { tfaRouter } from './routes/tfa.routes.js';
 import { passkeyRouter } from './routes/passkey.routes.js';
@@ -852,6 +853,11 @@ app.get('/api/v1/coa-templates/options', async (_req, res) => {
   const options = await listOptions();
   res.json({ options });
 });
+
+// One template's accounts for any signed-in user (coa-template-read-v1).
+// Mounted after /options; the router authenticates per route, so the
+// public options list never needs a token.
+app.use('/api/v1/coa-templates', coaTemplatesRouter);
 
 // Public API v2
 app.use('/api/v2', apiV2Router);
