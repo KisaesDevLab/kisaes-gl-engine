@@ -2967,6 +2967,7 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * not), 409 STALE (stamps). Without this flag the route only made the source inactive.
    */
   'account-merge-v1',
+  /**
    * MyBooks owner Q&A 2026-12-03/04 (migration 0312). Suggested Global rules: GET /firms/{firmId}/rule-suggestions (firm
    * staff; limit, offset) analyses, for the firm's active clients the caller works with banking read and RULES_TIERED_V1
    * on, the bank lines a person categorized in the last `months` (one coded line, not voided or changed, not a transfer or

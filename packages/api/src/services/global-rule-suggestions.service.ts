@@ -61,6 +61,8 @@ import { BANK_DETAIL_TYPES } from './bank-account-types.js';
 export const SCAN_LIMIT = 3_000;
 const CONCURRENCY = 4;
 const MAX_KEY_WORDS = 3;
+/** A key is stored on a dismissal (key_text varchar(100)); a longer one is never proposed. */
+export const MAX_KEY_LENGTH = 100;
 
 /** Words a bank adds around the payee: dropped from the front, and a key never ends on one. */
 const FILLER = new Set([
@@ -154,7 +156,7 @@ export function payeeKeys(raw: string): string[] {
     if (FILLER.has(norm)) continue;
     if (counted === 1 && norm.length < 4) continue;
     const key = kept.join(' ').replace(/[^\p{L}\p{N}]+$/u, '');
-    if (key) out.push(key);
+    if (key && key.length <= MAX_KEY_LENGTH) out.push(key);
   }
   return out;
 }
@@ -211,7 +213,8 @@ export interface EvidenceLine {
   /** The descriptor, lower-cased once: `contains` is a lower-case substring test, so this prefilters exactly. */
   lower: string;
   keys: string[];
-  accountId: string;
+  /** The single account a person coded it to; null when coded where a suggestion can't follow (transfer, split, bank or card, hidden or inactive). */
+  accountId: string | null;
 }
 
 export interface ClientEvidence {
@@ -242,31 +245,36 @@ async function loadEvidence(tenantId: string, tenantName: string, settings: Glob
   const hidden = new Set(await sensitiveAccountIds(tenantId));
   const bankTypes = sql.join(BANK_DETAIL_TYPES.map((t) => sql`${t}`), sql`, `);
   const [lineRows, accountRows, ruleRows] = await Promise.all([
+    // Every line a person categorized in the window. A line coded where a
+    // suggestion can't follow (a transfer, a split, the bank or card account
+    // itself, a hidden or inactive account) has no coded account: it still
+    // counts against agreement, since a Global rule would fire on it too.
     db.execute(sql`
       SELECT f.description, f.original_description, f.payee_name_on_check, f.amount::text AS amount,
-             f.feed_date::text AS feed_date, bc.account_id AS bank_account_id, jl.account_id AS coded_account_id
+             f.feed_date::text AS feed_date, bc.account_id AS bank_account_id,
+             CASE WHEN tx.txn_type <> 'transfer' AND cl.n = 1
+                   AND NOT (a.account_type = 'asset' AND COALESCE(a.detail_type, '') IN (${bankTypes}))
+                   AND COALESCE(a.detail_type, '') <> 'credit_card'
+                  THEN cl.account_id END AS coded_account_id
       FROM bank_feed_items f
       JOIN bank_connections bc ON bc.id = f.bank_connection_id AND bc.tenant_id = ${tenantId}
       JOIN transactions tx ON tx.id = f.matched_transaction_id AND tx.tenant_id = ${tenantId}
-      -- The coded line: the entry's line that is not the bank account's
-      -- (older rows have no matched_journal_line_id).
-      JOIN journal_lines jl ON jl.transaction_id = tx.id AND jl.tenant_id = ${tenantId}
-        AND jl.account_id <> bc.account_id AND jl.is_void_reversal = false
-      JOIN accounts a ON a.id = jl.account_id AND a.tenant_id = ${tenantId}
+      -- The coded line(s): the entry's lines that are not the bank account's.
+      LEFT JOIN LATERAL (
+        SELECT (array_agg(jl.account_id))[1] AS account_id, count(*) AS n
+        FROM journal_lines jl
+        WHERE jl.transaction_id = tx.id AND jl.tenant_id = ${tenantId}
+          AND jl.account_id <> bc.account_id AND jl.is_void_reversal = false
+      ) cl ON true
+      LEFT JOIN accounts a ON a.id = cl.account_id AND a.tenant_id = ${tenantId}
       WHERE f.tenant_id = ${tenantId}
         AND f.status = 'categorized'
         AND f.suggested_rule_id IS NULL
         AND f.entry_voided_at IS NULL
         AND f.entry_changed_at IS NULL
         AND tx.status <> 'void'
-        AND tx.txn_type <> 'transfer'
         AND f.feed_date >= (current_date - make_interval(months => ${settings.months}))::date
         AND abs(f.amount) >= ${settings.minAmount}::numeric
-        AND NOT (a.account_type = 'asset' AND a.detail_type IN (${bankTypes}))
-        AND COALESCE(a.detail_type, '') <> 'credit_card'
-        AND (SELECT count(*) FROM journal_lines j2
-             WHERE j2.transaction_id = tx.id AND j2.tenant_id = ${tenantId}
-               AND j2.account_id <> bc.account_id AND j2.is_void_reversal = false) = 1
       ORDER BY f.feed_date DESC, f.id
       LIMIT ${SCAN_LIMIT + 1}`),
     db.select({
@@ -288,12 +296,11 @@ async function loadEvidence(tenantId: string, tenantName: string, settings: Glob
   const raw = lineRows.rows as Array<{
     description: string | null; original_description: string | null; payee_name_on_check: string | null;
     amount: string; feed_date: string;
-    bank_account_id: string; coded_account_id: string;
+    bank_account_id: string; coded_account_id: string | null;
   }>;
   const truncated = raw.length > SCAN_LIMIT;
   const lines: EvidenceLine[] = [];
   for (const r of raw.slice(0, SCAN_LIMIT)) {
-    if (!accountMap.has(r.coded_account_id)) continue; // sensitive or inactive
     // As the feed pipeline builds it: a check's payee (read off the image) is part of the descriptor.
     const ctx = contextFromFeedItem({
       description: r.description, originalDescription: r.original_description, amount: r.amount,
@@ -301,7 +308,9 @@ async function loadEvidence(tenantId: string, tenantName: string, settings: Glob
     });
     const lower = String(ctx.descriptor ?? '').toLowerCase();
     const keys = [...new Set([...payeeKeys(lower), ...(r.payee_name_on_check ? payeeKeys(r.payee_name_on_check) : [])])];
-    lines.push({ ctx, lower, keys, accountId: r.coded_account_id });
+    // Sensitive or inactive: coded elsewhere, as far as a suggestion goes.
+    const accountId = r.coded_account_id && accountMap.has(r.coded_account_id) ? r.coded_account_id : null;
+    lines.push({ ctx, lower, keys, accountId });
   }
 
   const rules: ClientEvidence['rules'] = [];
@@ -355,7 +364,8 @@ function entryFor(client: ClientEvidence, key: string, settings: GlobalRuleSugge
   const cond: ConditionAST = { type: 'leaf', field: 'descriptor', operator: 'contains', value: key };
   const matching = client.lines.filter((l) => l.lower.includes(key) && fires(cond, l.ctx));
   const counts = new Map<string, number>();
-  for (const l of matching) counts.set(l.accountId, (counts.get(l.accountId) ?? 0) + 1);
+  // A line with no coded account never agrees, but stays in matching.length.
+  for (const l of matching) if (l.accountId) counts.set(l.accountId, (counts.get(l.accountId) ?? 0) + 1);
   let top: string | null = null;
   for (const [id, n] of counts) {
     if (top === null || n > counts.get(top)! || (n === counts.get(top)! && id < top)) top = id;

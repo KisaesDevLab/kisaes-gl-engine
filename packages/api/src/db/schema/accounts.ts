@@ -16,7 +16,7 @@ export const accounts = pgTable('accounts', {
   isActive: boolean('is_active').default(true),
   isSystem: boolean('is_system').default(false),
   systemTag: varchar('system_tag', { length: 50 }),
-  // Standard account tag (migration 0303): an everyday starter-chart account
+  // Standard account tag (migration 0311): an everyday starter-chart account
   // a Global rule can find at another client. Set only when a chart is seeded
   // from a template; cleared when the account's type changes.
   standardTag: varchar('standard_tag', { length: 50 }),

@@ -210,22 +210,15 @@ describe('analyse', () => {
     expect((await service.analyse(userId, firmId, settings({ minClients: 4 }))).suggestions).toHaveLength(1);
   });
 
-  it('leaves out rule-posted, voided, split, transfer, small and sensitive lines', async () => {
-    const rentAt = new Map<string, string>();
-    for (const t of clients.slice(0, 5)) {
-      const util = await cityPowerAt(t, 2);
-      const other = await addAccount(t, 'Office Expense');
-      rentAt.set(t, other);
-    }
-    const [a, b, c, d, e] = clients as [string, string, string, string, string];
+  it('leaves out rule-posted, voided and small lines', async () => {
+    for (const t of clients.slice(0, 5)) await cityPowerAt(t, 2);
+    const [a, b, , , e] = clients as [string, string, string, string, string];
     const [ruleRow] = await db.insert(conditionalRules).values({
       tenantId: a, scope: 'tenant_user', ownerUserId: userId, name: 'old', priority: 100, active: false,
       conditions: { type: 'leaf', field: 'descriptor', operator: 'contains', value: 'zzz' }, actions: [],
     }).returning();
     await post(a, 'CITY POWER & LIGHT 77', '99.00', await utilitiesOf(a), { ruleId: ruleRow!.id });
     await post(b, 'CITY POWER & LIGHT 77', '99.00', await utilitiesOf(b), { voided: true });
-    await post(c, 'CITY POWER & LIGHT 77', '99.00', await utilitiesOf(c), { split: rentAt.get(c)! });
-    await post(d, 'CITY POWER & LIGHT 77', '99.00', await utilitiesOf(d), { txnType: 'transfer' });
     await post(e, 'CITY POWER & LIGHT 77', '2.00', await utilitiesOf(e));
     // None of those count, so each client has two lines: under a minimum of three.
     expect((await service.analyse(userId, firmId, settings())).suggestions).toEqual([]);
@@ -233,11 +226,28 @@ describe('analyse', () => {
     expect(two).toHaveLength(1);
     expect(two[0]!.lineCount).toBe(10);
 
-    // F codes City Power to a sensitive account: never evidence.
+    // F codes City Power only to a sensitive account: never a client of the suggestion.
     const hidden = await addAccount(clients[5]!, 'Owner Utilities', { sensitive: true });
     for (let i = 0; i < 3; i++) await post(clients[5]!, CITY_POWER[0]!(i), '50.00', hidden);
     const again = (await service.analyse(userId, firmId, settings({ minLines: 2 }))).suggestions;
     expect(again[0]!.clients.map((x) => x.tenantId)).not.toContain(clients[5]);
+  });
+
+  it('a split, a transfer or a line to a hidden account counts against agreement', async () => {
+    // A Global rule would fire on those lines too, so they are lines the suggestion would code differently.
+    for (const t of clients.slice(0, 5)) await cityPowerAt(t);
+    const [a, , c, d] = clients as [string, string, string, string];
+    const hidden = await addAccount(a, 'Owner Utilities', { sensitive: true });
+    await post(a, 'CITY POWER & LIGHT 77', '99.00', hidden);
+    await post(c, 'CITY POWER & LIGHT 77', '99.00', await utilitiesOf(c), { split: await addAccount(c, 'Office Expense') });
+    await post(d, 'CITY POWER & LIGHT 77', '99.00', await utilitiesOf(d), { txnType: 'transfer' });
+    // 3 of 4 = 75% at A, C and D: under the default 80%, so two clients are left.
+    expect((await service.analyse(userId, firmId, settings())).suggestions).toEqual([]);
+    const at75 = (await service.analyse(userId, firmId, settings({ agreementPct: 75 }))).suggestions;
+    expect(at75).toHaveLength(1);
+    for (const t of [a, c, d]) {
+      expect(at75[0]!.clients.find((x) => x.tenantId === t)).toMatchObject({ matchingLines: 4, agreeingLines: 3, agreementPct: 75 });
+    }
   });
 
   it('counts a client only when one account has the agreement share', async () => {

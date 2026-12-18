@@ -165,7 +165,7 @@ export async function update(tenantId: string, id: string, input: UpdateAccountI
   delete sanitized['isSensitive'];
   delete sanitized['is_sensitive'];
   // The standard tag comes only from the starter chart, and it describes an
-  // account of one type: a type change drops it (migration 0303).
+  // account of one type: a type change drops it (migration 0311).
   delete sanitized['standardTag'];
   delete sanitized['standard_tag'];
   if (input.accountType && input.accountType !== existing.accountType) sanitized['standardTag'] = null;
@@ -335,7 +335,7 @@ export async function bulkUpdate(tenantId: string, input: BulkUpdateAccountsInpu
         .set({
           ...(u.name !== undefined ? { name: u.name } : {}),
           ...(u.accountType !== undefined ? { accountType: u.accountType } : {}),
-          // A standard tag (migration 0303) describes an account of one type.
+          // A standard tag (migration 0311) describes an account of one type.
           ...(u.accountType !== undefined && u.accountType !== before.accountType ? { standardTag: null } : {}),
           ...(u.detailType !== undefined ? { detailType: u.detailType || null } : {}),
           // Card last 4 (U-92) belongs to credit card accounts only.
@@ -437,7 +437,7 @@ export async function seedFromTemplate(
     existingRows.map((r) => r.accountNumber).filter((n): n is string => !!n),
   );
 
-  // Standard tags by name and type, at most one account per tag (migration 0303).
+  // Standard tags by name and type, at most one account per tag (migration 0311).
   const standardTags = standardTagsForTemplate(source);
   const values = source
     .map((t, i) => ({ t, standardTag: standardTags[i] ?? null }))
