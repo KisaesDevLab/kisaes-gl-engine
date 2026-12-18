@@ -1,19 +1,26 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import type { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import { eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { JwtPayload } from '@kis-books/shared';
 import { env } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
 import { db } from '../db/index.js';
-import { users } from '../db/schema/index.js';
+import { users, sessions } from '../db/schema/index.js';
 import { apiKeyAuth } from './api-key-auth.js';
 import { consumeDownloadToken } from '../utils/download-token.js';
-import { isDesktop } from '../desktop/profile.js';
+import { desktopProfile, isDesktop } from '../desktop/profile.js';
 import { workspaceFence } from '../desktop/workspace.js';
+import { tenantFenceGate } from '../services/tenant-portability/tenant-fence.js';
+import { hiddenAccountIdsFor, refuseHiddenIds, refuseUnconvertedReport, runAsViewer } from '../services/visibility.js';
+import { refuseReportOutsideArea } from '../services/report-areas.js';
+import { refuseSimpleModeReport, refuseSimpleModeWrite } from '../services/simple-mode/guard.js';
+import { assertUserUsable } from './principal-check.js';
+import { runAsPrincipal } from '../services/principal-context.js';
+import { sessionRevokedByExtension } from '../services/auth-extension.js';
 
 declare global {
   namespace Express {
@@ -39,6 +46,10 @@ declare global {
        *  refuse anything but a real session — a scoped/expiring API key
        *  must never be upgradable into a full JWT+refresh pair. */
       authKind?: 'session' | 'api_key' | 'download_token';
+      /** JWT `sid` claim: the session chain (U-290). */
+      sessionChainId?: string;
+      /** Set when authenticate() has run all its checks for this request. */
+      authenticated?: true;
     }
   }
 }
@@ -57,7 +68,81 @@ function parseExpiryToSeconds(expiry: string): number {
   }
 }
 
+/**
+ * Authenticates the request (session JWT, API key or download token). On
+ * success the rest of the request runs with this principal as the viewer
+ * for sensitive accounts (U-33, services/visibility.ts), and an unconverted
+ * reporting route is refused (403 SENSITIVE_HIDDEN) when the viewer has
+ * hidden accounts. A report route outside the viewer's report areas is
+ * refused with 403 PERMISSION_DENIED (U-227, services/report-areas.ts). On a
+ * Simple Mode company a restricted caller's blocked write or report is 403
+ * SIMPLE_MODE_RESTRICTED (U-344, services/simple-mode/guard.ts).
+ * Mounting it twice is harmless.
+ */
 export async function authenticate(req: Request, res: Response, next: NextFunction) {
+  // Once per request. Several routers share a mount (five on
+  // /api/v1/reports) and each runs authenticate, which repeated every
+  // lookup below for one request. Every check here reads the request's full
+  // URL (originalUrl), never the mount-relative path, so a second run would
+  // decide the same way; the async-local viewer and principal set by the
+  // first run stay in effect for the rest of the request.
+  if (req.authenticated === true) {
+    next();
+    return;
+  }
+  return authenticatePrincipal(req, res, (err?: unknown) => {
+    if (err) {
+      next(err);
+      return;
+    }
+    // U-05 E5b (tenant-delete-v1): a company being deleted (or deleted) refuses its sessions.
+    Promise.resolve()
+      .then(() => tenantFenceGate(req, res))
+      .then(() => refuseUnconvertedReport(req))
+      .then(() => refuseReportOutsideArea(req))
+      // U-344 (simple-mode-policy-v1): the host's Simple Mode policy for a restricted caller.
+      .then(() => refuseSimpleModeReport(req))
+      .then(() => refuseSimpleModeWrite(req))
+      .then(() => refuseHiddenIds(req))
+      // Resolve the hidden set now, on the pool, so no service ever needs a
+      // second pool connection for it while holding a transaction open.
+      .then(() => hiddenAccountIdsFor(req))
+      // A11 review: a stamp-less request shaped like a compensation passes LAN 428 only when bound as one
+      // (the agent gate bound it during authentication).
+      .then(() => (req.clStaleDeferred !== undefined
+        ? import('./stale-required.js').then((m) => m.enforceDeferredStaleRequired(req)) : undefined))
+      // U-302 (mcp-undo-v1): a person's X-CL-Action only undoes an `undoing` change (409 MCP_ACTION_MISMATCH otherwise).
+      .then(() => (req.headers['x-cl-action'] !== undefined && req.principalKind !== 'agent'
+        ? import('../services/mcp-undo.js').then((m) => m.bindHumanReversal(req)) : undefined))
+      // An agent principal (U-297) also runs in its own store (audit origin).
+      .then(() => {
+        req.authenticated = true;
+        return runAsViewer(req, () => runAsPrincipal(req, () => next()));
+      }, next);
+  });
+}
+
+/**
+ * Desktop LAN mode (U-290, lan-sessions-v1): the access token's session
+ * chain must still have a live row, created from this request's device
+ * (none for the host app). Revoking a session (deleting its rows) or
+ * evicting it therefore ends its access tokens at the next request.
+ */
+async function assertLiveSession(userId: string, sid: string | undefined, device: string | undefined): Promise<void> {
+  if (!sid || !UUID_RE.test(sid)) throw AppError.unauthorized('Sign in again.', 'SESSION_REVOKED');
+  const [row] = await db.select({ deviceId: sessions.deviceId })
+    .from(sessions)
+    .where(and(eq(sessions.chainId, sid), eq(sessions.userId, userId), sql`${sessions.expiresAt} > NOW()`))
+    .limit(1);
+  if (!row) throw AppError.unauthorized('This sign-in has ended. Sign in again.', 'SESSION_REVOKED');
+  if ((row.deviceId ?? null) !== (device ?? null)) {
+    throw AppError.unauthorized('This sign-in belongs to another computer. Sign in again.', 'SESSION_DEVICE_MISMATCH');
+  }
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function authenticatePrincipal(req: Request, res: Response, next: NextFunction) {
   const hasApiKey = !!req.headers['x-api-key'];
   const hasJwt = !!req.headers.authorization?.startsWith('Bearer ');
 
@@ -67,6 +152,10 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
 
   if (hasApiKey) {
     if (!isDesktop()) return apiKeyAuth(req, res, next);
+    // LAN (U-290): a workstation signs in; an API key is bound to no device.
+    if (req.lanClass === 'workstation') {
+      throw AppError.unauthorized('API keys are not accepted from other computers. Sign in instead.', 'API_KEY_NOT_ON_LAN');
+    }
     // Desktop: the workspace fence runs once the key's tenant is known.
     return apiKeyAuth(req, res, (err?: unknown) => {
       if (err) {
@@ -94,6 +183,12 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
     }
     const payload = consumeDownloadToken(dlToken);
     if (!payload) throw AppError.unauthorized('Invalid or expired download token');
+    // Security review S3: a token minted before its user was turned off or given a temporary password stops
+    // working at once, as the session it came from does.
+    const dlUser = await db.query.users.findFirst({ where: eq(users.id, payload.userId) });
+    assertUserUsable(req, dlUser);
+    // U-297: an agent user never holds a session, so no download token either.
+    if (dlUser?.userType === 'agent') throw AppError.unauthorized('Invalid or expired download token');
     req.userId = payload.userId;
     req.tenantId = payload.tenantId;
     req.userRole = payload.userRole;
@@ -124,6 +219,7 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
   }
 
   const token = authHeader.slice(7);
+  let sid: string | undefined;
   try {
     const payload = jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] }) as JwtPayload & {
       iat?: number; typ?: string; tfa_pending?: boolean; checks_stepup?: boolean;
@@ -144,14 +240,18 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
 
     // Verify user is still active
     const user = await db.query.users.findFirst({ where: eq(users.id, payload.userId) });
-    if (!user || !user.isActive) {
-      throw AppError.unauthorized('Account is deactivated');
-    }
+    // U-230: after a temporary password (desktop only) the session may only
+    // change the password, read /auth/me and sign out until it does.
+    assertUserUsable(req, user);
+    if (!user) throw AppError.unauthorized('Account is deactivated');
+    // U-297: an agent user (an AI connection) authenticates with its API key
+    // only; a session token naming one is refused whatever minted it.
+    if (user.userType === 'agent') throw AppError.unauthorized('Invalid or expired token');
 
     req.userId = payload.userId;
     req.tenantId = payload.tenantId;
     req.userRole = payload.role;
-    // user.userType is constrained at the DB layer (CHECK IN ('staff','client'))
+    // user.userType is constrained at the DB layer (CHECK IN ('staff','client','agent'); agents refused above)
     // but defaults to 'staff' for any column null/legacy edge.
     req.userType = user.userType === 'client' ? 'client' : 'staff';
     req.isSuperAdmin = !!user.isSuperAdmin;
@@ -159,6 +259,13 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
     req.tokenIssuedAt = typeof payload.iat === 'number' ? payload.iat : undefined;
     req.authTime = typeof payload.auth_time === 'number' ? payload.auth_time : undefined;
     req.authKind = 'session';
+    sid = typeof payload.sid === 'string' ? payload.sid : undefined;
+    req.sessionChainId = sid;
+    // A host sign-in extension (single sign-on) may have signed this user
+    // out at its identity provider after the token was issued.
+    if (!isDesktop() && await sessionRevokedByExtension({ userId: payload.userId, tenantId: payload.tenantId, sid }, payload.iat)) {
+      throw AppError.unauthorized('You were signed out. Sign in again.', 'SESSION_REVOKED');
+    }
     if (!isDesktop()) next();
   } catch (err) {
     if (err instanceof AppError) throw err;
@@ -167,6 +274,7 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
   // Desktop: the workspace fence runs outside the token try/catch so a
   // database error is not reported as an invalid token.
   if (isDesktop()) {
+    if (desktopProfile().lan) await assertLiveSession(req.userId, sid, req.lanDevice);
     await workspaceFence(req);
     next();
   }

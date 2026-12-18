@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // Registry of every table/column that references an uploaded or generated
 // FILE, so system backups bundle (and restores write back) all of them —
@@ -52,7 +52,28 @@ export const FILE_EXPORT_REGISTRY: FileRegistryEntry[] = [
   // system bundle already carries) to render them.
   { table: 'check_signatures', columns: ['file_path'], source: 'localPath', tenantColumn: 'tenant_id' },
   { table: 'report_instances', columns: ['pdf_url'], source: 'provider', tenantColumn: 'tenant_id' },
+  // Issued financial statements (their hash is recorded, they cannot be made again) and trial-balance exports.
+  { table: 'fs_report_versions', columns: ['pdf_storage_key'], source: 'provider', tenantColumn: 'tenant_id' },
+  { table: 'tb_exports', columns: ['storage_key'], source: 'provider', tenantColumn: 'tenant_id' },
 ];
+
+// Like the table plan, a system backup fails open: every other file in the
+// upload folder (logos today, whatever is added tomorrow) goes in under its
+// path, so a kind of upload nobody listed above is still backed up.
+const UPLOAD_ENTRY_PREFIX = 'u:';
+
+/** Bundle entry id for a file named by its path under UPLOAD_DIR (with forward slashes). */
+export function encodeUploadEntryId(relPath: string): string {
+  return UPLOAD_ENTRY_PREFIX + Buffer.from(relPath, 'utf8').toString('base64url');
+}
+
+/** The path of an upload entry, or null for other ids and for paths that leave the folder. */
+export function decodeUploadEntryId(id: string): string | null {
+  if (!id.startsWith(UPLOAD_ENTRY_PREFIX)) return null;
+  const rel = Buffer.from(id.slice(UPLOAD_ENTRY_PREFIX.length), 'base64url').toString('utf8');
+  const ok = rel !== '' && !rel.includes('\0') && !rel.includes('\\') && rel.split('/').every((p) => p !== '' && p !== '..' && !p.startsWith('.'));
+  return ok ? rel : null;
+}
 
 const FILE_ENTRY_PREFIX = 'f:';
 

@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // End-to-end desktop boot: spawns the real `src/bootstrap.ts` (through tsx)
 // with CL_MODE=desktop and NO Redis, against a fresh database created for
@@ -204,6 +204,19 @@ describe('desktop startup refusals', () => {
       await stopEngine(e);
     }
   }, BOOT_TIMEOUT_MS);
+
+  it('an invalid SIMPLE_MODE_POLICY is fatal before the preflight (U-349)', async () => {
+    const e = spawnEngine({ SIMPLE_MODE_POLICY: '{"exempt":[],"blocked":["payslip"]', DATABASE_URL: urlFor('unused') });
+    try {
+      expect(await e.ready).toEqual({ exitCode: 78 });
+      expect(fatalLine(e)).toMatchObject({
+        code: 'SIMPLE_MODE_POLICY_INVALID',
+        message: expect.stringContaining('SIMPLE_MODE_POLICY'),
+      });
+    } finally {
+      await stopEngine(e);
+    }
+  }, BOOT_TIMEOUT_MS);
 });
 
 // --- a running desktop engine ---------------------------------------------
@@ -346,6 +359,8 @@ describe('desktop first run: info and initialize', () => {
       userId: expect.any(String),
       companyTenantId: expect.any(String),
       warnings: [],
+      // U-23: the owner's recovery key, returned once.
+      recoveryKey: expect.stringMatching(/^[A-HJ-NP-Z2-9]{5}(-[A-HJ-NP-Z2-9]{5}){4}$/),
     });
     workspaceTenantId = r.json.workspaceTenantId;
     companyTenantId = r.json.companyTenantId;
@@ -459,11 +474,11 @@ describe('database role (non-superuser owner)', () => {
 });
 
 describe('CL_LAN=1', () => {
-  it('is refused until LAN mode has TLS: one fatal JSON line, exit 78', async () => {
-    const e = spawnEngine({ DATABASE_URL: urlFor('unused'), CL_BIND: '0.0.0.0:0', CL_LAN: '1' });
+  it('never binds a non-loopback address, also in LAN mode: one fatal JSON line, exit 78', async () => {
+    const e = spawnEngine({ DATABASE_URL: urlFor('unused'), CL_BIND: '0.0.0.0:0', CL_LAN: '1', CL_LAN_TOKEN: 'lan_' + 'w'.repeat(44) });
     try {
       expect(await e.ready).toEqual({ exitCode: 78 });
-      expect(fatalLine(e)).toMatchObject({ event: 'fatal', code: 'CL_LAN_UNSUPPORTED' });
+      expect(fatalLine(e)).toMatchObject({ event: 'fatal', code: 'CL_BIND_NOT_LOOPBACK' });
     } finally {
       await stopEngine(e);
     }

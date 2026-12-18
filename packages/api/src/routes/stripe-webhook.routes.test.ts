@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import express from 'express';
@@ -41,7 +41,11 @@ async function postWebhook(): Promise<number> {
 }
 
 describe('stripe webhook dispatch — expected vs unexpected error mapping', () => {
-  beforeEach(() => handleWebhookEvent.mockReset());
+  // Block body: a function returned from beforeEach is run as a teardown, and
+  // mockReset() returns the mock, which Vitest 4 would then call (rejecting).
+  beforeEach(() => {
+    handleWebhookEvent.mockReset();
+  });
   afterEach(() => vi.restoreAllMocks());
 
   it('acks 200 on success', async () => {

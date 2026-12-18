@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 //
 // Test support for the receivables suites (ClientLedger P22: credit memos,
 // refunds, statements, finance charges): an HTTP harness over the real
@@ -9,7 +9,7 @@
 // *.test.ts files.
 
 import 'express-async-errors';
-import express, { type Router } from 'express';
+import express, { type Router, type RequestHandler } from 'express';
 import http from 'http';
 import crypto from 'crypto';
 import { readFileSync } from 'node:fs';
@@ -23,7 +23,7 @@ import { db } from '../db/index.js';
 import {
   tenants, users, userTenantAccess, sessions, companies, accounts, auditLog, transactions, journalLines,
   contacts, items, tags, transactionTags, userPermissions, idempotencyKeys, paymentApplications, documentSendEvents,
-  depositLines,
+  depositLines, projects, projectTypes,
 } from '../db/schema/index.js';
 import { errorHandler } from '../middleware/error-handler.js';
 import * as authService from '../services/auth.service.js';
@@ -51,8 +51,10 @@ export class Harness {
   /** Extra cleanup run before the standard tables (tables added by later rows). */
   extraCleanup: Array<(tenantId: string) => Promise<void>> = [];
 
-  async start(mounts: Array<[string, Router]>) {
+  /** `before`: app-level middleware ahead of the JSON parser (route-specific parsers, as app.ts mounts them). */
+  async start(mounts: Array<[string, Router]>, opts: { before?: RequestHandler[] } = {}) {
     const app = express();
+    for (const m of opts.before ?? []) app.use(m);
     app.use(express.json({ limit: '12mb' }));
     for (const [p, r] of mounts) app.use(p, r);
     app.use(errorHandler);
@@ -68,7 +70,8 @@ export class Harness {
 
   request(method: string, pathname: string, token: string, body?: unknown, headers: Record<string, string> = {}): Promise<Res> {
     return new Promise((resolve, reject) => {
-      const data = body !== undefined ? Buffer.from(JSON.stringify(body)) : undefined;
+      // A Buffer is sent as is (exact bytes); anything else as its JSON.
+      const data = body === undefined ? undefined : Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body));
       const req = http.request({
         hostname: '127.0.0.1', port: this.port, path: pathname, method,
         headers: {
@@ -102,6 +105,8 @@ export class Harness {
     await db.delete(auditLog).where(eq(auditLog.tenantId, tid));
     await db.delete(journalLines).where(eq(journalLines.tenantId, tid));
     await db.delete(transactions).where(eq(transactions.tenantId, tid));
+    await db.delete(projects).where(eq(projects.tenantId, tid));
+    await db.delete(projectTypes).where(eq(projectTypes.tenantId, tid));
     await db.delete(items).where(eq(items.tenantId, tid));
     await db.delete(tags).where(eq(tags.tenantId, tid));
     await db.delete(contacts).where(eq(contacts.tenantId, tid));

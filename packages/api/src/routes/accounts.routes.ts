@@ -1,7 +1,8 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
+import { expectStamp, expectItemStamps } from '../services/stale-context.js';
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
@@ -9,13 +10,19 @@ import { can } from '@kis-books/shared';
 import { createAccountSchema, updateAccountSchema, accountFiltersSchema, mergeAccountsSchema, bulkUpdateAccountsSchema, importAccountsSchema } from '@kis-books/shared';
 import { authenticate } from '../middleware/auth.js';
 import { requireResource, resolvePermissionsForRequest } from '../middleware/permission.js';
+import { requireTenantCapability } from '../middleware/firm-capabilities.js';
+import { companyContext, importFenceForTenantLists } from '../middleware/company.js';
 import { db } from '../db/index.js';
 import { firms, firmUsers, tenantFirmAssignments } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import { validate } from '../middleware/validate.js';
 import { describe } from '../middleware/describe.js';
+import { closingPasswordLimiter } from '../middleware/closing-password-limiter.js';
+import { lockContextMiddleware } from '../services/lock-context.js';
 import { idempotent } from '../middleware/idempotent.js';
 import * as accountsService from '../services/accounts.service.js';
+import { aiOriginOf } from '../services/ai-origin.js';
+import { agentReadCompany } from '../services/principal-context.js';
 import * as registerService from '../services/register.service.js';
 import { parseLimit, parseOffset } from '../utils/pagination.js';
 
@@ -48,7 +55,9 @@ async function canCreateAccount(req: Request, _res: Response, next: NextFunction
 
 // Registered before the router-wide guard so a firm member without the
 // accounts permission still reaches the create handler.
-accountsRouter.post('/', canCreateAccount, idempotent({
+// Tagged for the MCP accept check (U-300): accepting an AI's new account needs the accounts right (stricter than the
+// route, which also lets firm staff in; never looser). Without the tag no person could accept, reject or stop one.
+accountsRouter.post('/', Object.assign(canCreateAccount, { resourceGuard: 'accounts' as const }), importFenceForTenantLists, idempotent({
   successStatus: 201,
   replay: async (req, entity) => ({ account: await accountsService.getById(req.tenantId, entity!.id) }),
 }), validate(createAccountSchema), async (req, res) => {
@@ -57,10 +66,12 @@ accountsRouter.post('/', canCreateAccount, idempotent({
 });
 
 accountsRouter.use(requireResource('accounts'));
+accountsRouter.use(importFenceForTenantLists); // U-310; P35.1 review E-M4: after the permission guard, so only a caller with the right sees the running batch.
 
 accountsRouter.get('/', async (req, res) => {
   const filters = accountFiltersSchema.parse(req.query);
-  const result = await accountsService.list(req.tenantId, filters);
+  // company-scope-v2: an AI connection lists its company's and the shared accounts; people the whole chart.
+  const result = await accountsService.list(req.tenantId, filters, agentReadCompany(req));
   res.json(result);
 });
 
@@ -81,17 +92,48 @@ const INVENTORY_ACCOUNT_NOTE = 'An account inventory needs (the inventory asset 
   + 'item names: an active item, or an inactive one with stock movements) can not be made inactive, deleted, merged away or change its type: '
   + '409 ACCOUNT_IN_USE (details.accountId or details.itemIds).';
 
-accountsRouter.post('/merge', validate(mergeAccountsSchema), describe({
-  summary: 'Merge an account into another',
-  description: `Response {account}. ${INVENTORY_ACCOUNT_NOTE}`,
+// Account merge (account-merge-v1, U-31): the source's postings and every
+// reference move to the target in one transaction. A moved line dated on or
+// before the closing date makes it a closed-period edit (U-47): 423
+// TB_PERIOD_LOCKED without `closingPassword`, 403 CLOSING_PASSWORD_INVALID
+// when wrong (rate limited, 429); nothing changes either way.
+const mergeAccountsBodyDoc = mergeAccountsSchema.extend({
+  closingPassword: z.string().optional().describe('closing-date password (closing-password-v1); needed when a moved transaction is in a closed period; never stored or echoed'),
+});
+
+accountsRouter.post('/merge', companyContext, idempotent({
+  successStatus: 200,
+  // A replay without a stored body: the kept account as it is now.
+  replay: async (req, entity) => ({ account: await accountsService.getById(req.tenantId, entity?.id ?? String(req.body?.targetId ?? '')) }),
+}), expectItemStamps('accounts', 'refuse'), closingPasswordLimiter, lockContextMiddleware, validate(mergeAccountsSchema), describe({
+  summary: 'Merge an account into another (moves postings and references; account-merge-v1)',
+  description: 'account-merge-v1 (U-31): the source account\'s journal lines and every record that names it (defaults, items, '
+    + 'bank rules, templates, budgets, saved reports, ...) move to the target in one transaction; both balances are '
+    + 'recomputed from posted lines; the source is made inactive (name and number unchanged). Response {account (the '
+    + 'target), moved: {"<table>.<column>": n}, dropped: {"<table>.<column>": n} (source rows whose key the target already '
+    + 'had; tax_est_account_treatment_splits.treatment_id counts the splits deleted with them), transactions: n, '
+    + 'closedPeriodOverride: boolean}. moved may include report_definitions.skipped (saved reports left as they were) '
+    + 'and fs_company_layouts.skipped (statement lines that keep the empty merged account because the layout already '
+    + 'places the target). Budgets holding the source get version + 1. Idempotency-Key as idempotency-v1 (a replay sends the '
+    + 'stored reply; only when none was stored, {account} alone). Refused '
+    + 'before anything changes: the same account, '
+    + 'different types, or one shared and one company account (400, ACCOUNT_MERGE_COMPANY); a bank or card register with '
+    + 'any other kind, either way (400 ACCOUNT_MERGE_REGISTER); a target under the source (400 ACCOUNT_MERGE_DESCENDANT); '
+    + 'an inactive target (409 ACCOUNT_MERGE_INACTIVE_TARGET); a built-in '
+    + 'account on either side (409 ACCOUNT_MERGE_SYSTEM); a source with reconciliations, a bank connection, bank file '
+    + 'imports or statements (409 ACCOUNT_MERGE_RECONCILED {uses}); a firm-wide rule naming the source (409 '
+    + 'ACCOUNT_MERGE_FIRM_RULE); an inventory asset account as the target (409 ACCOUNT_IN_USE); one hidden and one not (409 '
+    + 'ACCOUNT_MERGE_SENSITIVE). Closing date: 423 TB_PERIOD_LOCKED / 403 CLOSING_PASSWORD_INVALID. A transaction saved to '
+    + `the source while the merge ran: 409 RETRY, nothing changed. ${INVENTORY_ACCOUNT_NOTE}`,
+  body: mergeAccountsBodyDoc,
 }), async (req, res) => {
-  const result = await accountsService.merge(req.tenantId, req.body.sourceId, req.body.targetId, req.userId);
-  res.json({ account: result });
+  const result = await accountsService.merge(req.tenantId, req.body.sourceId, req.body.targetId, req.userId, req.companyId);
+  res.json(result);
 });
 
 // Bulk inline edit (COA Bulk Edit table). Registered before the
 // parameterized routes below so "bulk" is never captured as an :id.
-accountsRouter.put('/bulk', validate(bulkUpdateAccountsSchema), describe({
+accountsRouter.put('/bulk', expectItemStamps('accounts', 'drop'), validate(bulkUpdateAccountsSchema), describe({
   summary: 'Edit several accounts',
   description: `Response {updated, accounts}. ${INVENTORY_ACCOUNT_NOTE}`,
 }), async (req, res) => {
@@ -99,24 +141,51 @@ accountsRouter.put('/bulk', validate(bulkUpdateAccountsSchema), describe({
   res.json({ updated: updated.length, accounts: updated });
 });
 
-accountsRouter.get('/:id', async (req, res) => {
-  const account = await accountsService.getById(req.tenantId, req.params['id']!);
-  res.json({ account });
+// Sensitive accounts (U-33, sensitive-accounts-v1): only the company Admin
+// (owner or super admin, team_management) marks or unmarks one.
+const setSensitiveSchema = z.object({ isSensitive: z.boolean() }).strict();
+// The writes by id keep to the request's company (security PR after A11): another company's account is 404.
+accountsRouter.put('/:id/sensitive', companyContext, expectStamp('accounts'), requireTenantCapability('team_management', 'Only the Admin can mark accounts sensitive'),
+  validate(setSensitiveSchema), describe({
+    summary: 'Mark or unmark an account sensitive',
+    description: 'Body {isSensitive}. Response {account}. Admin only (owner or super admin): 403 OWNER_REQUIRED otherwise. '
+      + 'A sensitive account and its sub-accounts are hidden from users without the sensitive_accounts right. '
+      + 'Idempotent: setting the current value changes nothing and writes no audit row; otherwise one audit row '
+      + '(entity account, action update, before/after {isSensitive}). Marking a bank or credit card account, or a built-in '
+      + 'account (A/R, A/P, undeposited funds, payments clearing, retained earnings, opening balances, sales tax payable, '
+      + 'customer deposits, unapplied receipts, inventory asset, suspense) is 422 SENSITIVE_NOT_ALLOWED; unmarking is always '
+      + 'allowed. PUT /accounts/:id and /accounts/bulk ignore isSensitive.',
+  }), async (req, res) => {
+    const account = await accountsService.setSensitive(req.tenantId, req.params['id']!, req.body.isSensitive, req.userId, req.companyId);
+    res.json({ account });
+  });
+
+accountsRouter.get('/:id', describe({
+  summary: 'Get an account',
+  description: 'Response {account}. mcp-pra3-v1: createdByAi, createdByAiAt, createdByAiAccepted and aiUnreviewed (an AI connection '
+    + 'created it and no person has saved it since), from the audit trail.',
+}), async (req, res) => {
+  // company-scope-v2: another company's account is 404 for an AI connection.
+  const account = await accountsService.getById(req.tenantId, req.params['id']!, agentReadCompany(req));
+  res.json({ account: { ...account, ...(await aiOriginOf(req.tenantId, 'account', req.params['id']!)) } });
 });
 
-accountsRouter.put('/:id', validate(updateAccountSchema), describe({
+accountsRouter.put('/:id', companyContext, idempotent({
+  successStatus: 200,
+  replay: async (req) => ({ account: await accountsService.getById(req.tenantId, req.params['id']!) }),
+}), expectStamp('accounts'), validate(updateAccountSchema), describe({
   summary: 'Edit an account',
   description: `Response {account}. ${INVENTORY_ACCOUNT_NOTE}`,
 }), async (req, res) => {
-  const account = await accountsService.update(req.tenantId, req.params['id']!, req.body, req.userId);
+  const account = await accountsService.update(req.tenantId, req.params['id']!, req.body, req.userId, req.companyId);
   res.json({ account });
 });
 
-accountsRouter.delete('/:id', describe({
+accountsRouter.delete('/:id', companyContext, expectStamp('accounts'), describe({
   summary: 'Make an account inactive',
   description: `Response {account}. ${INVENTORY_ACCOUNT_NOTE}`,
 }), async (req, res) => {
-  const account = await accountsService.deactivate(req.tenantId, req.params['id']!, req.userId);
+  const account = await accountsService.deactivate(req.tenantId, req.params['id']!, req.userId, req.companyId);
   res.json({ account });
 });
 
@@ -124,7 +193,7 @@ accountsRouter.get('/:id/ledger', async (req, res) => {
   const result = await accountsService.getAccountLedger(req.tenantId, req.params['id']!, {
     limit: parseLimit(req.query['limit']),
     offset: parseOffset(req.query['offset']),
-  });
+  }, agentReadCompany(req));
   res.json(result);
 });
 
@@ -238,7 +307,7 @@ accountsRouter.get('/:id/register', describe({
     perPage: q['per_page'] ? parseInt(q['per_page']) : undefined,
     tagId: tagIdFilter(q['tag_id']),
     exact: exactRequested(q['exact']),
-  });
+  }, agentReadCompany(req)); // company-scope-v2: an AI connection sees its company's and company-less entries only
   res.json(result);
 });
 
@@ -266,6 +335,6 @@ accountsRouter.get('/:id/register/summary', describe({
   const result = await registerService.getRegisterSummary(req.tenantId, req.params['id']!, {
     exact: exactRequested(q['exact']),
     endDate,
-  });
+  }, agentReadCompany(req));
   res.json(result);
 });

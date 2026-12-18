@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 export * from './auth.js';
 export * from './audit-log.js';
@@ -50,6 +50,7 @@ export * from './portal-1099.js';
 export * from './bank-connect-invites.js';
 export * from './portal-reports.js';
 export * from './report-packs.js';
+export * from './report-definitions.js';
 export * from './report-letters.js';
 export * from './portal-receipts.js';
 export * from './recurring-doc-requests.js';
@@ -57,6 +58,7 @@ export * from './firms.js';
 export * from './firm-invites.js';
 export * from './firm-tag-templates.js';
 export * from './firm-account-mappings.js';
+export * from './firm-contact-mappings.js';
 export * from './imports.js';
 export * from './extraction.js';
 export * from './daily-sales.js';
@@ -85,8 +87,11 @@ export * from './idempotency-keys.js';
 export * from './spoiled-check-numbers.js';
 export * from './document-send-events.js';
 export * from './price-levels.js';
+export * from './custom-fields.js';
+export * from './projects.js';
 export * from './form-email-queue.js';
 export * from './customer-statements.js';
 export * from './finance-charges.js';
 export * from './sales-tax.js';
 export * from './billable-cost-links.js';
+export * from './transfer-user-names.js';

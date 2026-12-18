@@ -1,27 +1,39 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { eq, and, or, sql, lte, count, inArray, notInArray, isNull } from 'drizzle-orm';
 import DecimalLib from 'decimal.js';
 const Decimal = DecimalLib.default || DecimalLib;
 import type { JournalLineInput, TxnType, TxnStatus, PaymentMethod, BulkUpdateTransactionsInput, BulkUpdateTransactionsResult } from '@kis-books/shared';
+import { AMOUNT_SUBCENT, AMOUNT_SUBCENT_MESSAGE, CURRENCY_DECIMALS, hasSubCent } from '@kis-books/shared';
+import { isCopyingStoredDocument, keepsStoredSubCent } from './stored-subcent.js';
 import { db, type DbOrTx, type Tx } from '../db/index.js';
-import { transactions, journalLines, accounts, companies, contacts, reconciliations, reconciliationLines, bankFeedItems, transactionTags, items } from '../db/schema/index.js';
+import { transactionWithRetry } from '../db/transaction.js';
+import { transactions, journalLines, accounts, companies, contacts, reconciliations, reconciliationLines, bankFeedItems, transactionTags, items, tags, projects } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
+import { assertGroupStructure, parseGroupQuantity, GROUP_TXN_TYPES } from '../utils/item-groups.js';
+import { isAgentPrincipal } from './principal-context.js';
 import { auditLog } from '../middleware/audit.js';
 import { env } from '../config/env.js';
 import { deriveHeaderTags } from './tags/derive-header-tags.js';
 import { getLockContext } from './lock-context.js';
+import { assertNoImportRunning, currentImportJob } from './imports/import-fence.js';
 import { claimIdempotency, recordIdempotentEntity } from './idempotency.service.js';
 import { closingPasswordMatches, closingPasswordInvalid, auditClosingPasswordFailed } from './closing-password.service.js';
 import { resolveDefaultTag } from './tags/resolve-default-tag.js';
 import { escapeLike } from '../utils/sql-like.js';
 import { assertNotDeposited, releaseDepositLinks, liveDepositsForSource } from './deposit-links.service.js';
 import { releaseBilledCosts, assertSourceLinksIntact, billedInvoicesForLines } from './billable-links.js';
+import * as customFieldsSvc from './custom-fields.service.js';
+import { applyProjects, assertBilledLineProjects, SALES_PROJECT_TYPES, type ProjectWarning } from './project-lines.js';
 import * as salesTaxRows from './sales-tax.service.js';
 import * as costing from './inventory-costing.service.js';
+import { isHistorical, historicalLockedError } from './imports/historical-lock.js';
 import { resolveLineUnits } from './unit-lines.service.js';
+import { reopenDraftsOfDeletedTransaction } from './document-draft-reopen.service.js';
+import { carryLineReferences } from './line-identity.service.js';
+import { assertNoHiddenLines, hiddenAccountIds, isHiddenSql } from './visibility.js';
 
 // ADR 0XY §3.2 — belt-and-suspenders default-tag resolution at the
 // ledger write path. When the split-level tags flag is on we batch-load
@@ -89,7 +101,7 @@ async function loadItemDefaultTagMap(
 // silently dropping the secondary tags. We detect that here and audit-log
 // it so multi-tag tenants have a paper trail and can reconcile with
 // ADR 0XX §5.3 multi-tag-per-line future work.
-async function syncTransactionTagsFromLines(
+export async function syncTransactionTagsFromLines(
   executor: DbOrTx,
   tenantId: string,
   companyId: string | null,
@@ -232,6 +244,25 @@ function planBillableColumns(
   inputLines: readonly LedgerLine[],
   billedLines: Array<{ id: string; accountId: string; debit: string | null; credit: string | null; contactId: string | null }>,
 ): (line: LedgerLine) => BillableCols {
+  const { carried, unmatched } = matchBilledLines(inputLines, billedLines);
+  if (unmatched) throw billedLineConflict(unmatched);
+  return (line) => {
+    const id = carried.get(line);
+    return id ? { id, isBillable: true, billedStatus: 'billed' } : billableColumns(line);
+  };
+}
+
+/**
+ * The pairing planBillableColumns uses (U-50), without refusing: each billed
+ * line in line order takes the first billable input line with the same
+ * account, customer, debit and credit. `unmatched` is the first billed line
+ * with no match. The projects keep rule (PB1 pass a) reads the same pairing,
+ * so a billed line keeps its own stored project.
+ */
+function matchBilledLines(
+  inputLines: readonly LedgerLine[],
+  billedLines: ReadonlyArray<{ id: string; accountId: string; debit: string | null; credit: string | null; contactId: string | null }>,
+): { carried: Map<LedgerLine, string>; unmatched: (typeof billedLines)[number] | null } {
   const amt = (v: string | null | undefined) => new Decimal(v || '0');
   const carried = new Map<LedgerLine, string>();
   for (const billed of billedLines) {
@@ -241,13 +272,10 @@ function planBillableColumns(
       && (l.contactId ?? null) === (billed.contactId ?? null)
       && amt(l.debit).equals(amt(billed.debit))
       && amt(l.credit).equals(amt(billed.credit)));
-    if (!match) throw billedLineConflict(billed);
+    if (!match) return { carried, unmatched: billed };
     carried.set(match, billed.id);
   }
-  return (line) => {
-    const id = carried.get(line);
-    return id ? { id, isBillable: true, billedStatus: 'billed' } : billableColumns(line);
-  };
+  return { carried, unmatched: null };
 }
 
 /**
@@ -279,6 +307,26 @@ async function releaseBillableLines(executor: DbOrTx, tenantId: string, txnId: s
  */
 // Exported so divergent posting paths (bill payments) can apply the
 // same tenant/company account-scope guard as postTransaction.
+/** 400 when the header contact, a line contact or a line tag is not this tenant's. */
+async function assertRefsInTenant(
+  tx: Tx,
+  tenantId: string,
+  input: { contactId?: string | null; lines: Array<{ contactId?: string | null; tagId?: string | null }> },
+): Promise<void> {
+  const contactIds = [...new Set([input.contactId, ...input.lines.map((l) => l.contactId)].filter((v): v is string => !!v))];
+  if (contactIds.length > 0) {
+    const found = await tx.select({ id: contacts.id }).from(contacts)
+      .where(and(eq(contacts.tenantId, tenantId), inArray(contacts.id, contactIds)));
+    if (found.length !== contactIds.length) throw AppError.badRequest('A contact on this entry was not found', 'VALIDATION_ERROR');
+  }
+  const tagIds = [...new Set(input.lines.map((l) => l.tagId).filter((v): v is string => !!v))];
+  if (tagIds.length > 0) {
+    const found = await tx.select({ id: tags.id }).from(tags)
+      .where(and(eq(tags.tenantId, tenantId), inArray(tags.id, tagIds)));
+    if (found.length !== tagIds.length) throw AppError.badRequest('A tag on this entry was not found', 'VALIDATION_ERROR');
+  }
+}
+
 export async function assertAccountsInScope(
   executor: DbOrTx,
   tenantId: string,
@@ -332,6 +380,9 @@ export interface LockDateContext {
   // cleared with the password). A batch posting many rows into a closed
   // period compares the password once per hash instead of once per row.
   verifiedClosingPasswordHashes?: Set<string>;
+  // A Bulk Import batch job (U-262) writes ONE closing_date_override audit row
+  // for the whole batch; the postings inside it write none of their own.
+  batchOverrideAudit?: boolean;
 }
 
 /** A permitted closed-period posting, for the closing_date_override audit row. */
@@ -343,6 +394,8 @@ export interface LockOverride {
   lockDateSetAt: unknown;
   txnDate: string;
   userId?: string;
+  /** Audited once by the batch that posted it (U-262); auditLockOverride writes nothing. */
+  batched?: boolean;
 }
 
 /** What the override touched: the transaction and its old/new date. */
@@ -363,6 +416,7 @@ export async function auditLockOverride(
   override: LockOverride,
   facts: LockOverrideFacts = {},
 ) {
+  if (override.batched) return;
   await auditLog(tenantId, 'override', 'closing_date_override', facts.txnId ?? override.companyId ?? tenantId,
     { lockDate: override.lockDate, lockDateSetBy: override.lockDateSetBy, lockDateSetAt: override.lockDateSetAt },
     {
@@ -375,6 +429,41 @@ export async function auditLockOverride(
       companyId: override.companyId,
     },
     override.userId, executor as Tx);
+}
+
+/**
+ * U-298 (agent-no-override-v1): the 423 an AI connection gets for any date on
+ * or before the closing date. Same code as every closed-period refusal (bulk
+ * routes report it per item); `details.agent` tells the bridge that no
+ * password or confirmation can open it.
+ */
+export function agentPeriodLocked(lockDate: string): AppError {
+  return AppError.locked(
+    `This period is closed (closing date ${lockDate}). An AI connection can't change it; a person with the closing-date password can.`,
+    'TB_PERIOD_LOCKED',
+    { lockDate, canOverride: false, closingPasswordRequired: false, agent: true },
+  );
+}
+
+/**
+ * U-298: refuses an AI connection (423, agentPeriodLocked) when `date` is on
+ * or before the closing date of `companyId` (or, without one, the latest of
+ * the tenant, as checkLockDate). A no-op for everyone else, so human
+ * behaviour is unchanged. For acts that post nothing themselves but belong
+ * to a closed period (a reconciliation's statement date).
+ */
+export async function refuseAgentInClosedPeriod(
+  executor: DbOrTx,
+  tenantId: string,
+  date: string,
+  companyId?: string | null,
+): Promise<void> {
+  if (!isAgentPrincipal()) return;
+  const result = companyId
+    ? await executor.execute(sql`SELECT lock_date::text AS lock_date FROM companies WHERE tenant_id = ${tenantId} AND id = ${companyId}`)
+    : await executor.execute(sql`SELECT MAX(lock_date)::text AS lock_date FROM companies WHERE tenant_id = ${tenantId}`);
+  const lockDate = (result.rows as Array<{ lock_date: string | null }>)[0]?.lock_date;
+  if (lockDate && String(date).slice(0, 10) <= lockDate) throw agentPeriodLocked(lockDate);
 }
 
 /**
@@ -394,6 +483,10 @@ export async function checkLockDate(
   // Explicit ctx wins; otherwise pick up the request-scoped store set
   // by lockContextMiddleware (see services/lock-context.ts).
   ctx = ctx ?? getLockContext();
+  // U-310 (imports-fence-v1): every write that passes the closed-period check
+  // is refused (409 IMPORT_RUNNING) while an import batch of the company is
+  // committing or undoing; the batch's own job passes.
+  await assertNoImportRunning(executor, tenantId, companyId);
   const result = companyId
     ? await executor.execute(sql`
         SELECT lock_date, lock_date_set_by, lock_date_set_at,
@@ -409,6 +502,11 @@ export async function checkLockDate(
   const row = (result.rows as any[])[0];
   const lockDate = row?.lock_date;
   if (!lockDate || txnDate > lockDate) return undefined;
+  // U-298 (agent-no-override-v1, Q-332 / S1): an AI connection never changes
+  // a closed period: 423 before the AJE exemption, the closing-date password
+  // and the staff override, whatever the request or the caller's ctx carries.
+  // Nothing is audited as an override or a failed password.
+  if (isAgentPrincipal()) throw agentPeriodLocked(lockDate);
   const passwordSet = row?.password_set === true;
   // AJEs (TB5) are exempt from the closing date unless the company has a
   // closing-date password (U-15): then the closed period is locked for
@@ -424,6 +522,7 @@ export async function checkLockDate(
       lockDateSetAt: row?.lock_date_set_at ?? null,
       txnDate,
       userId: ctx?.userId,
+      ...(ctx?.batchOverrideAudit ? { batched: true } : {}),
     };
     if (!opts.deferAudit) await auditLockOverride(executor, tenantId, override, opts);
     return override;
@@ -538,6 +637,24 @@ interface PostTransactionInput {
   // Automatic reversing entry (U-61): the journal entry this one reverses.
   // Create only.
   reversesTransactionId?: string;
+  // Edit only (custom-fields-v1): the lines sent carry every custom value the
+  // transaction keeps. Without it, an edit whose lines send no customValues
+  // keeps the stored values on matching lines (same account and amount).
+  customValuesComplete?: boolean;
+  // Edit only (item-groups-v1): the lines sent are every line the document
+  // keeps. Without it, an edit whose lines carry no group on a document with
+  // group lines is 409 GROUP_LINES_MISSING (a client that doesn't know groups
+  // would strip them).
+  groupLinesComplete?: boolean;
+  // Projects (projects-v1, U-35): a sales document's one project (invoice,
+  // sales receipt, credit memo), stamped on every line; undefined on an edit
+  // keeps the stored one (dropped, audited, when the customer changes), null
+  // clears it. Other types carry projects per line (lines[].projectId).
+  projectId?: string | null;
+  // Edit only (projects-v1): the lines sent carry every project the
+  // transaction keeps. Without it, an edit whose lines send no projectId keeps
+  // the stored projects on matching lines (the keep rule, carryLineProjects).
+  projectsComplete?: boolean;
   // Posted as part of another transaction (U-132): a returned_payment -> the
   // payment it returns; a bounce's bank fee -> the bounce. Create only.
   sourceTxnId?: string;
@@ -596,7 +713,209 @@ export function assertBalanced(lines:ReadonlyArray<{ debit?: string | null; cred
   return { debits, credits };
 }
 
+/**
+ * The whole-cent guarantee (U-303, whole-cent-postings-v1): every journal
+ * line a posting writes, and every document amount stored with it, has at
+ * most CURRENCY_DECIMALS significant places. A non-zero third or fourth
+ * decimal is 400 AMOUNT_SUBCENT naming the field (`lines.2.debit`, `total`),
+ * never rounded. Called by every writer of new amounts: postTransaction,
+ * updateTransaction and bill payments. Writers that copy stored lines
+ * (void and delete reversals, reinstate, tenant import) are exempt so a
+ * legacy sub-cent document can still be voided, deleted or restored.
+ * Server mode also keeps an amount that is already stored on an edit or a
+ * server-made copy (stored-subcent.ts, assertSubCentAmountsStored).
+ */
+export function assertWholeCents(
+  lines: ReadonlyArray<{ debit?: string | null; credit?: string | null }>,
+  header: Readonly<Record<string, string | null | undefined>> = {},
+): void {
+  lines.forEach((line, i) => {
+    assertWholeCentAmount(line.debit, `lines.${i}.debit`);
+    assertWholeCentAmount(line.credit, `lines.${i}.credit`);
+  });
+  for (const [field, value] of Object.entries(header)) assertWholeCentAmount(value, field);
+}
+
+/**
+ * One amount of the whole-cent rule (U-303), judged by its exact decimal
+ * value (so "5e-3" is caught as well as "0.005"; "10.5000" passes). A value
+ * that is not a number is left to the caller's own parse.
+ */
+export function assertWholeCentAmount(value: unknown, field: string): void {
+  if (value === null || value === undefined || value === '') return;
+  let places: number;
+  try {
+    places = (value instanceof Decimal ? value : new Decimal(String(value).trim())).decimalPlaces();
+  } catch {
+    return;
+  }
+  if (hasSubCent(value) || places > CURRENCY_DECIMALS) {
+    throw AppError.badRequest(`${field}: ${AMOUNT_SUBCENT_MESSAGE}`, AMOUNT_SUBCENT, { field });
+  }
+}
+
+/**
+ * Server mode (stored-subcent.ts): an edit may send back a sub-cent amount
+ * that is already stored. Each submitted line with one must equal a stored
+ * line of the transaction (same account, debit and credit, exactly; one
+ * stored line covers one submitted line), and each header amount with one
+ * must equal the stored header amount. Anything else is 400 AMOUNT_SUBCENT
+ * naming the field, as in assertWholeCents.
+ */
+async function assertSubCentAmountsStored(
+  tx: Tx,
+  tenantId: string,
+  txnId: string,
+  existing: Readonly<Record<string, unknown>>,
+  input: PostTransactionInput,
+): Promise<void> {
+  const exact = (v: string | null | undefined) => new Decimal(v || '0').toString();
+  const keyOf = (accountId: string, debit?: string | null, credit?: string | null) => `${accountId}|${exact(debit)}|${exact(credit)}`;
+  const stored = await tx.select({ accountId: journalLines.accountId, debit: journalLines.debit, credit: journalLines.credit })
+    .from(journalLines)
+    .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId), eq(journalLines.isVoidReversal, false)));
+  const pool = new Map<string, number>();
+  for (const l of stored) {
+    const k = keyOf(l.accountId, l.debit, l.credit);
+    pool.set(k, (pool.get(k) ?? 0) + 1);
+  }
+  const isSubCent = (v: unknown) => {
+    try { assertWholeCentAmount(v, ''); return false; } catch { return true; }
+  };
+  input.lines.forEach((line, i) => {
+    if (!isSubCent(line.debit) && !isSubCent(line.credit)) return;
+    const k = keyOf(line.accountId, line.debit, line.credit);
+    const left = pool.get(k) ?? 0;
+    if (left > 0) { pool.set(k, left - 1); return; }
+    assertWholeCentAmount(line.debit, `lines.${i}.debit`);
+    assertWholeCentAmount(line.credit, `lines.${i}.credit`);
+  });
+  for (const [field, value] of Object.entries(headerAmounts(input))) {
+    if (!isSubCent(value)) continue;
+    const was = existing[field];
+    const same = (typeof was === 'string' || typeof was === 'number') && new Decimal(was).equals(new Decimal(String(value).trim()));
+    if (!same) assertWholeCentAmount(value, field);
+  }
+}
+
+/** The document amounts of a posting that are stored with it (transactions header). */
+function headerAmounts(input: PostTransactionInput): Record<string, string | null | undefined> {
+  return {
+    subtotal: input.subtotal, taxAmount: input.taxAmount, total: input.total,
+    amountPaid: input.amountPaid, balanceDue: input.balanceDue, creditsApplied: input.creditsApplied,
+  };
+}
+
 export { PostTransactionInput };
+
+/** Group item kinds and print defaults the gate read for a posting's lines (item-groups-v1). */
+type GroupItemInfo = ReadonlyMap<string, { itemType: string; printMembers: boolean | null }>;
+
+/**
+ * The group gate (item-groups-v1, U-339), run by postTransaction and
+ * updateTransaction for every new line set (re-review RS1: the legacy cash
+ * sale, duplicates and clones post here directly). Lines that name a group,
+ * discount or subtotal item are looked up (one query, only when a line names
+ * an item). A group item or a `group` on any type but invoice, sales receipt
+ * (cash_sale) or credit memo is 400 GROUP_NOT_ALLOWED (Q-P47e); a bad
+ * structure is 400 GROUP_INVALID {key, reason} (utils/item-groups.ts). A
+ * history import posts as given and skips it (Q-P47x: history is flat).
+ */
+async function assertGroupLines(
+  executor: DbOrTx, tenantId: string, txnType: string, lines: readonly JournalLineInput[],
+): Promise<GroupItemInfo> {
+  const itemIds = [...new Set(lines.map((l) => l.itemId).filter((v): v is string => !!v))];
+  const sentGroup = lines.some((l) => !!l.group || (l.groupQuantity ?? null) !== null || (l.printMembers ?? null) !== null);
+  if (itemIds.length === 0 && !sentGroup) return new Map();
+  const rows = itemIds.length === 0 ? [] : await executor.select({ id: items.id, itemType: items.itemType, printMembers: items.printMembers })
+    .from(items)
+    .where(and(eq(items.tenantId, tenantId), inArray(items.id, itemIds), inArray(items.itemType, ['group', 'discount', 'subtotal'])));
+  const info: GroupItemInfo = new Map(rows.map((r) => [r.id, { itemType: r.itemType, printMembers: r.printMembers }]));
+  const groupItem = rows.some((r) => r.itemType === 'group');
+  if (!sentGroup && !groupItem) return info;
+  if (!GROUP_TXN_TYPES.includes(txnType)) {
+    throw AppError.badRequest('Group items go on invoices, sales receipts and credit memos only.', 'GROUP_NOT_ALLOWED', { txnType });
+  }
+  assertGroupStructure(lines.map((l) => ({
+    itemType: l.itemId ? info.get(l.itemId)?.itemType ?? 'item' : null,
+    group: l.group ?? null,
+    billable: l.lineRole === 'billable_cost' || l.lineRole === 'billable_markup',
+    groupQuantity: l.group?.role === 'header' ? undefined : l.groupQuantity,
+    printMembers: l.group?.role === 'header' ? undefined : l.printMembers,
+  })));
+  for (const l of lines) if (l.group?.role === 'header') parseGroupQuantity(l.groupQuantity, l.group.key);
+  return info;
+}
+
+/**
+ * journal_lines group columns of a line (item-groups-v1), the one place they
+ * are written: unit_price_source is 'group' exactly when the line is a group
+ * header (journal_lines_group_header_ck ties the two), so no writer can store
+ * a header without its kind. A header's printMembers left out takes the
+ * group item's default (a snapshot); its quantity left out is 1.
+ */
+export function groupColumns(
+  line: Pick<JournalLineInput, 'group' | 'groupQuantity' | 'printMembers' | 'unitPriceSource' | 'itemId'>, info?: GroupItemInfo,
+) {
+  const g = line.group ?? null;
+  const source = line.unitPriceSource === 'group' ? null : line.unitPriceSource ?? null;
+  if (!g) return { groupKey: null, groupRole: null, groupQuantity: null, groupPrintMembers: null, unitPriceSource: source };
+  if (g.role === 'header') {
+    const printDefault = line.itemId ? info?.get(line.itemId)?.printMembers ?? true : true;
+    return {
+      groupKey: g.key, groupRole: 'header' as const,
+      groupQuantity: line.groupQuantity ? new Decimal(line.groupQuantity).toFixed(4) : '1.0000',
+      groupPrintMembers: line.printMembers ?? printDefault, unitPriceSource: 'group',
+    };
+  }
+  return { groupKey: g.key, groupRole: 'member' as const, groupQuantity: null, groupPrintMembers: null, unitPriceSource: source };
+}
+
+/**
+ * A document's lines as GET returns them (item-groups-v1): each line's
+ * `group` ({key, role} or null); a header adds groupQuantity, printMembers,
+ * groupAmount (the sum of its member amounts in the form's sense, 2 places;
+ * a credit memo's lines post reversed) and groupRate (groupAmount /
+ * groupQuantity when that ends within 4 places, else null). The raw group
+ * columns are not returned.
+ */
+export function withGroupView<T extends {
+  groupKey: number | null; groupRole: string | null; groupQuantity: string | null; groupPrintMembers: boolean | null;
+  debit: string | null; credit: string | null;
+}>(lines: readonly T[], txnType: string) {
+  const sign = txnType === 'credit_memo' ? -1 : 1;
+  const sums = new Map<number, InstanceType<typeof Decimal>>();
+  for (const l of lines) {
+    if (l.groupRole !== 'member' || l.groupKey === null) continue;
+    sums.set(l.groupKey, (sums.get(l.groupKey) ?? new Decimal(0)).plus(new Decimal(l.credit || '0').minus(l.debit || '0')));
+  }
+  return lines.map((l) => {
+    const { groupKey, groupRole, groupQuantity, groupPrintMembers, ...rest } = l;
+    if (groupRole === null || groupKey === null) return { ...rest, group: null };
+    const group = { key: groupKey, role: groupRole as 'header' | 'member' };
+    if (groupRole !== 'header') return { ...rest, group };
+    const amount = (sums.get(groupKey) ?? new Decimal(0)).times(sign).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    const qty = new Decimal(groupQuantity || '1');
+    const rate = amount.dividedBy(qty);
+    return {
+      ...rest, group, groupQuantity: groupQuantity ?? '1.0000', printMembers: groupPrintMembers ?? true,
+      groupAmount: (amount.isZero() ? new Decimal(0) : amount).toFixed(2),
+      groupRate: rate.decimalPlaces() <= 4 ? rate.toFixed(4) : null,
+    };
+  });
+}
+
+/**
+ * The dimension columns of a journal line written from a line input: the
+ * group columns (item-groups-v1) and the project (projects-v1, after
+ * applyProjects). Every writer that builds a line from an input spreads it;
+ * tags and custom values keep their own resolution (defaults, the keep rule).
+ */
+export function lineDimensionColumns(
+  line: Pick<JournalLineInput, 'group' | 'groupQuantity' | 'printMembers' | 'unitPriceSource' | 'itemId' | 'projectId'>, info?: GroupItemInfo,
+) {
+  return { ...groupColumns(line, info), projectId: line.projectId ?? null };
+}
 
 /** journal_lines.unit_id and base_quantity of a line (U-161): set only when the line names a unit (resolveLineUnits). */
 function unitColumns(line: { itemId?: string | null; unitId?: string | null; baseQuantity?: string | null }) {
@@ -618,19 +937,59 @@ export async function postTransaction(
   // savepoints), so callers MUST pass `outerTx` rather than starting
   // their own and calling this unsupplied.
   outerTx?: Tx,
+  // U-276 (imports-historical-v1): the history an import of a whole source
+  // file brings in posts exactly as given: no default tags, no costing (an
+  // inventory part on a line moves no stock), and a zero-amount or line-less transaction (a
+  // void, a payment of 0.00 that applies a credit) is allowed. Only inside an
+  // import batch job of the same company (403 IMPORT_HISTORICAL_OUTSIDE_BATCH).
+  // Balanced, whole cents, the closed-period check and the audit row stay.
+  // deferBalances (historical only): the posted lines go to this callback
+  // instead of accounts.balance; the import applies one net update per
+  // account at the end of its commit (U-276 review S5: no system account row
+  // held from the first posting to the last).
+  // U-311 (imports-inventory-freeze-v1): an import's opening stock (an
+  // inventory adjustment) takes its value as given: no correction, no
+  // residual, value at quantity 0 kept. Same import-job rule as historical.
+  opts: {
+    historical?: boolean; inventoryAsGiven?: boolean;
+    deferBalances?: (lines: ReadonlyArray<{ accountId: string; debit?: string; credit?: string }>) => void;
+    // A copy of a stored document (recurring, duplicate; projects-v1 RS3): it
+    // keeps its projects even when one is now inactive, with a warning
+    // (Q-P47af), and its line custom values even when a field was archived.
+    copy?: boolean;
+  } = {},
 ) {
+  const historical = opts.historical === true;
+  if (opts.inventoryAsGiven === true) {
+    const job = currentImportJob();
+    if (!job || job.kind !== 'qbd_sdk' || job.tenantId !== tenantId || !companyId || job.companyId !== companyId
+      || input.txnType !== 'inventory_adjustment') {
+      throw AppError.forbidden('Opening stock as given is only for an import batch of this company.', 'IMPORT_HISTORICAL_OUTSIDE_BATCH');
+    }
+  }
+  if (historical) {
+    const job = currentImportJob();
+    if (!job || job.kind !== 'qbd_sdk' || job.tenantId !== tenantId || !companyId || job.companyId !== companyId) {
+      throw AppError.forbidden('Historical posting is only for an import batch of this company.', 'IMPORT_HISTORICAL_OUTSIDE_BATCH');
+    }
+  }
   // Validate debits = credits BEFORE opening a database transaction —
   // there's no point holding a tx open while we add up two numbers in
   // memory, and a fast-fail on bad input avoids unnecessary lock churn.
   // Exact decimal comparison, no tolerance (U-65).
   const { debits: totalDebits, credits: totalCredits } = assertBalanced(input.lines);
+  // Whole cents (U-303): 400 AMOUNT_SUBCENT, never rounded. A server-made copy
+  // of a stored document keeps its amounts in server mode (stored-subcent.ts).
+  if (!isCopyingStoredDocument()) assertWholeCents(input.lines, headerAmounts(input));
+  // Sensitive accounts (U-33): 403 SENSITIVE_ACCOUNT before the closed-period check.
+  await assertNoHiddenLines(input.lines.map((l) => l.accountId));
 
   // A document with no amount is refused, except one that moves inventory
   // (U-157, U-158): a quantity-only adjustment or a $0 sale of a part (a
   // free sample) has no amount until the costing walk values it; its
   // derived lines carry the cost. Checked once the costing lock is known.
   const noAmount = totalDebits.isZero() && totalCredits.isZero();
-  if (noAmount && !input.lines.some((l) => l.itemId)) {
+  if (noAmount && !historical && !input.lines.some((l) => l.itemId)) {
     throw AppError.badRequest('Transaction must have non-zero amounts');
   }
 
@@ -650,8 +1009,21 @@ export async function postTransaction(
     // Units of measure (U-161): each line naming a unit gets its base quantity (400 UNIT_NOT_IN_SET /
     // UNIT_QUANTITY_TOO_SMALL); the units are share-locked so their factors can't change before commit.
     await resolveLineUnits(tx, tenantId, input.lines);
-    const costingLock = await costing.prepareNew(tx, tenantId, companyId ?? null, input.txnType, input.txnDate, input.lines);
-    if (noAmount && !costingLock) throw AppError.badRequest('Transaction must have non-zero amounts');
+    // Projects (projects-v1): the named projects share-locked (id order) beside the units, their customer
+    // and active flag read from the locked rows; a sales document's header project on every line.
+    const projectInfo = await applyProjects(tx, tenantId, companyId ?? null, {
+      salesDoc: SALES_PROJECT_TYPES.includes(input.txnType), contactId: input.contactId, headerProjectId: input.projectId,
+      lines: input.lines, copy: opts.copy === true, trusted: historical,
+    });
+    // Group items (item-groups-v1): 400 GROUP_NOT_ALLOWED / GROUP_INVALID before anything is written.
+    const groupInfo = historical ? undefined : await assertGroupLines(tx, tenantId, input.txnType, input.lines);
+    // U-276: a historical line may carry the source's derived role (cogs, inventory_relief: hidden from the form as
+    // the costing walk's lines are) and an inventory part; it moves no stock, so the costing guards see it without
+    // them (no lock, no movement) and only keep it off the inventory asset accounts.
+    const costingLock = await costing.prepareNew(tx, tenantId, companyId ?? null, input.txnType, input.txnDate,
+      historical ? input.lines.map((l) => ({ ...l, lineRole: null, itemId: null })) : input.lines);
+    if (costingLock && opts.inventoryAsGiven === true) costingLock.asGiven = true;
+    if (noAmount && !costingLock && !historical) throw AppError.badRequest('Transaction must have non-zero amounts');
     // AJEs bypass the closing-date lock by design (TB module D10 /
     // CLAUDE.md TB5): AJE CRUD is firm-only at all times — the tb
     // router is the only path that posts txn_type 'aje', and closing a
@@ -667,6 +1039,11 @@ export async function postTransaction(
       companyId ?? null,
       input.lines.map((l) => l.accountId),
     );
+    // Every contact and tag an entry names must be this tenant's. The
+    // document services check their own lines; this is the last gate for
+    // the header contact and for callers that post here directly, so no
+    // entry can carry another tenant's id.
+    await assertRefsInTenant(tx, tenantId, input);
 
     // Insert transaction header
     const [txn] = await tx.insert(transactions).values({
@@ -713,6 +1090,7 @@ export async function postTransaction(
       fromDepositId: input.fromDepositId || null,
       recurringScheduleId: input.recurringScheduleId || null,
       salesTaxId: input.salesTaxId || null,
+      projectId: projectInfo.headerProjectId,
     }).returning();
 
     if (!txn) throw AppError.internal('Failed to create transaction');
@@ -721,10 +1099,17 @@ export async function postTransaction(
     // ADR 0XY §3.2 — resolve default tags once per transaction before
     // inserting lines. Contact + item defaults are batch-loaded here;
     // bank-rule and AI sources ride along on each line from the caller.
-    const [contactDefaultTagId, itemDefaultTagMap] = await Promise.all([
+    // U-276: historical lines carry only the tag they were given.
+    const [contactDefaultTagId, itemDefaultTagMap] = historical ? [null, new Map<string, string>()] : await Promise.all([
       loadContactDefaultTagId(tx, tenantId, input.contactId),
       loadItemDefaultTagMap(tx, tenantId, input.lines),
     ]);
+
+    // Custom line values (custom-fields-v1): line fields of the company, checked and normalized.
+    // U-276: a history import writes what it staged.
+    const customValues = historical ? input.lines.map((l) => (l.customValues as customFieldsSvc.CustomValues | null | undefined) ?? null)
+      : await customFieldsSvc.lineValues(tx, tenantId, companyId, input.lines,
+        opts.copy === true ? input.lines.map((l) => (l.customValues as customFieldsSvc.CustomValues | null | undefined) ?? null) : []);
 
     // Insert journal lines
     const lineValues = input.lines.map((line, i) => ({
@@ -747,10 +1132,11 @@ export async function postTransaction(
       contactId: line.contactId ?? null,
       serviceDate: line.serviceDate || null,
       discountPercent: line.discountPercent ?? null,
-      unitPriceSource: line.unitPriceSource ?? null,
+      ...lineDimensionColumns(line, groupInfo),
       ...billableColumns(line),
       ...settlementColumns(line),
-      tagId: resolveDefaultTag({
+      customValues: customValues[i] ?? null,
+      tagId: historical ? (line.tagId ?? null) : resolveDefaultTag({
         explicitUserTagId: line.tagId,
         bankRuleTagId: line.bankRuleTagId ?? undefined,
         aiSuggestedTagId: line.aiSuggestedTagId ?? undefined,
@@ -759,7 +1145,8 @@ export async function postTransaction(
       }),
     }));
 
-    const lines = await tx.insert(journalLines).values(lineValues).returning();
+    // U-276: a void or a zero-amount historical transaction may have no lines.
+    const lines = lineValues.length > 0 ? await tx.insert(journalLines).values(lineValues).returning() : [];
 
     await syncTransactionTagsFromLines(tx, tenantId, companyId || null, txn.id, lineValues);
     // U-147: the document's tax rows, in this transaction (S3: every path).
@@ -767,19 +1154,24 @@ export async function postTransaction(
 
     // Update account balances (only for posted transactions)
     if (txn.status === 'posted') {
-      await updateAccountBalances(tx, tenantId, input.lines);
+      if (historical && opts.deferBalances) opts.deferBalances(input.lines);
+      else await updateAccountBalances(tx, tenantId, input.lines);
     }
     // Stock movements, the item walks and the derived COGS lines (U-157).
     const inventoryWarnings = costingLock && txn.status === 'posted'
       ? await costing.apply(tx, tenantId, txn.id, { lock: costingLock, userId })
       : [];
 
-    await auditLog(tenantId, 'create', 'transaction', txn.id, null, { txnType: txn.txnType, total: input.total }, userId, tx);
+    // txnDate (U-204): Closing Date Exceptions reads the date a transaction was created with.
+    await auditLog(tenantId, 'create', 'transaction', txn.id, null, { txnType: txn.txnType, total: input.total, txnDate: txn.txnDate }, userId, tx);
     if (lockOverride) {
       await auditLockOverride(tx, tenantId, lockOverride, { txnId: txn.id, oldDate: null, newDate: input.txnDate });
     }
 
-    return { ...txn, lines, ...(inventoryWarnings.length > 0 ? { inventoryWarnings } : {}) };
+    return {
+      ...txn, lines, ...(inventoryWarnings.length > 0 ? { inventoryWarnings } : {}),
+      ...(projectInfo.warnings.length > 0 ? { projectWarnings: projectInfo.warnings } : {}),
+    };
   };
 
   // Reuse the outer tx if one was passed in (caller is already inside a
@@ -806,6 +1198,82 @@ export function inOtherCompany(row: { companyId: string | null }, companyId: str
   return !!companyId && !!row.companyId && row.companyId !== companyId;
 }
 
+/**
+ * Locks (FOR UPDATE) every reconciliation header whose worksheet holds a line
+ * of this entry, in any status, before the "cleared in a completed
+ * reconciliation" guard reads (U-193). complete(), refresh, ticks and undo
+ * hold the same header lock, so under READ COMMITTED an edit, void or delete
+ * waits for a Finish in flight and then sees it committed — it can no longer
+ * pass the guard on the in-progress state and replace or void lines of a
+ * reconciliation that completes under it. No status filter in the locking
+ * query: the recheck after the wait would drop a header Finish just flipped.
+ * Lock order stays entry → header → account balances, as complete() is
+ * header → account balances.
+ */
+export async function lockReconciliationsOfTransaction(tx: Tx, tenantId: string, txnId: string): Promise<void> {
+  await tx.execute(sql`
+    SELECT r.id FROM ${reconciliations} r
+    WHERE r.tenant_id = ${tenantId}
+      AND EXISTS (
+        SELECT 1 FROM ${reconciliationLines} rl
+        JOIN ${journalLines} jl ON jl.id = rl.journal_line_id
+        WHERE rl.reconciliation_id = r.id AND jl.transaction_id = ${txnId}
+      )
+    ORDER BY r.id
+    FOR UPDATE
+  `);
+}
+
+/** The completed reconciliation that cleared a line of a transaction (U-195). */
+export interface ReconciledBy {
+  reconciliationId: string;
+  /** YYYY-MM-DD */
+  statementDate: string;
+}
+
+/**
+ * The latest completed reconciliation (statement date, then finish) in which
+ * a line of `txnId` is cleared, or null when none is.
+ */
+export async function completedReconciliationOfTransaction(
+  executor: DbOrTx, tenantId: string, txnId: string,
+): Promise<ReconciledBy | null> {
+  const res = await executor.execute(sql`
+    SELECT r.id AS reconciliation_id, r.statement_date::text AS statement_date
+    FROM ${reconciliationLines} rl
+    JOIN ${reconciliations} r ON r.id = rl.reconciliation_id
+    JOIN ${journalLines} jl ON jl.id = rl.journal_line_id
+    WHERE r.tenant_id = ${tenantId}
+      AND r.status = 'complete'
+      AND rl.is_cleared = true
+      AND jl.transaction_id = ${txnId}
+    ORDER BY r.statement_date DESC, r.completed_at DESC NULLS LAST
+    LIMIT 1
+  `);
+  const row = (res.rows as Array<{ reconciliation_id: string; statement_date: string }>)[0];
+  return row ? { reconciliationId: row.reconciliation_id, statementDate: row.statement_date } : null;
+}
+
+/**
+ * The refusal for changing an entry a completed reconciliation cleared:
+ * 409 RECONCILED_TRANSACTION {action, field?, reconciliationId,
+ * statementDate} (U-195). The message text is unchanged from the older
+ * code-less refusals, so clients matching on it keep working.
+ */
+export function reconciledTransactionError(
+  message: string,
+  action: 'void' | 'update' | 'delete',
+  by: ReconciledBy,
+  field?: 'txnDate' | 'lines',
+): AppError {
+  return AppError.conflict(message, 'RECONCILED_TRANSACTION', {
+    action,
+    ...(field ? { field } : {}),
+    reconciliationId: by.reconciliationId,
+    statementDate: by.statementDate,
+  });
+}
+
 export async function voidTransaction(tenantId: string, txnId: string, reason: string, userId?: string, opts: VoidTransactionOptions = {}) {
   // Wrap in a database transaction AND lock the row up front. Without the
   // row lock, two concurrent void calls on the same transaction can both
@@ -814,7 +1282,9 @@ export async function voidTransaction(tenantId: string, txnId: string, reason: s
   // the trial balance. SELECT … FOR UPDATE serializes the void path so
   // the second caller blocks until the first commits, then reads the
   // already-voided state and throws "already void" cleanly.
-  return await db.transaction((tx) => voidTransactionInTx(tx, tenantId, txnId, reason, userId, opts));
+  // Retried once on a deadlock (U-197): the reconciliation header lock (U-193)
+  // can deadlock, rarely, with a multi-entry payment void.
+  return await transactionWithRetry((tx) => voidTransactionInTx(tx, tenantId, txnId, reason, userId, opts), { label: 'void' });
 }
 
 /** voidTransaction inside the caller's database transaction. */
@@ -842,6 +1312,8 @@ export async function voidTransactionInTx(tx: Tx, tenantId: string, txnId: strin
       .limit(1);
 
     if (!txn || txn.status === 'deleted' || inOtherCompany(txn, opts.companyId)) throw AppError.notFound('Transaction not found');
+    // Sensitive accounts (U-33): before the closed-period check.
+    await assertTxnVisible(tx, tenantId, txnId);
     if (opts.expectType && txn.txnType !== opts.expectType) {
       throw AppError.badRequest(opts.expectType === 'bill' ? 'Not a bill' : opts.expectType === 'vendor_credit' ? 'Not a vendor credit'
         : opts.expectType === 'invoice' ? 'Not an invoice' : 'Wrong transaction type');
@@ -880,21 +1352,14 @@ export async function voidTransactionInTx(tx: Tx, tenantId: string, txnId: strin
     // lines onto the cleared journal_lines themselves, which leaves
     // the rec's cleared total stale and unreconcilable. Operator must
     // undo the rec first, then void + post a correction.
-    const clearedInCompleted = await tx.execute(sql`
-      SELECT 1
-      FROM ${reconciliationLines} rl
-      JOIN ${reconciliations} r ON r.id = rl.reconciliation_id
-      JOIN ${journalLines} jl ON jl.id = rl.journal_line_id
-      WHERE r.tenant_id = ${tenantId}
-        AND r.status = 'complete'
-        AND rl.is_cleared = true
-        AND jl.transaction_id = ${txnId}
-      LIMIT 1
-    `);
-    if ((clearedInCompleted.rows as unknown[]).length > 0) {
-      throw AppError.badRequest(
+    await lockReconciliationsOfTransaction(tx, tenantId, txnId);
+    const reconciledBy = await completedReconciliationOfTransaction(tx, tenantId, txnId);
+    if (reconciledBy) {
+      throw reconciledTransactionError(
         'Cannot void a transaction whose lines are cleared in a completed bank reconciliation. ' +
           'Undo the reconciliation first, then void and post a correcting entry.',
+        'void',
+        reconciledBy,
       );
     }
 
@@ -969,16 +1434,19 @@ export async function voidTransactionInTx(tx: Tx, tenantId: string, txnId: strin
     // don't affect any report — but SUM(debit−credit) over ALL lines
     // now nets to zero per voided transaction, and the transaction
     // detail view shows exactly what the void did.
-    if (originalLines.length > 0) {
+    // Only the entry's own lines are reversed: on a reinstated entry (U-301)
+    // the flagged lines already net to zero, account by account.
+    const ownLines = originalLines.filter((line) => !line.isVoidReversal);
+    if (ownLines.length > 0) {
       const maxOrder = originalLines.reduce((m, l) => Math.max(m, l.lineOrder ?? 0), 0);
-      const reversingLines = originalLines.map((line) => ({
+      const reversingLines = ownLines.map((line) => ({
         accountId: line.accountId,
         debit: line.credit,
         credit: line.debit,
         description: `Void: ${line.description || ''}`.trim(),
       }));
 
-      await tx.insert(journalLines).values(originalLines.map((line, i) => ({
+      await tx.insert(journalLines).values(ownLines.map((line, i) => ({
         tenantId,
         companyId: line.companyId,
         transactionId: txnId,
@@ -990,6 +1458,10 @@ export async function voidTransactionInTx(tx: Tx, tenantId: string, txnId: strin
         // The line's name stays on its reversal, as on delete (U-81), so
         // reports by name over all lines net to zero for the void.
         contactId: line.contactId,
+        // Custom line values ride on the reversal too, so a report by a custom field nets to zero (custom-fields-v1).
+        customValues: line.customValues,
+        // The line's project too (projects-v1), so a project report nets to zero.
+        projectId: line.projectId,
         lineOrder: maxOrder + 1 + i,
         isVoidReversal: true,
       })));
@@ -1010,6 +1482,7 @@ export async function voidTransactionInTx(tx: Tx, tenantId: string, txnId: strin
     // Full before-image: the header AND the lines as they stood before the
     // void (the reversing lines are new rows, so originalLines is exact).
     await auditLog(tenantId, 'void', 'transaction', txnId, { ...txn, lines: originalLines }, {
+      status: 'void',
       reason,
       ...(releasedLinks.length > 0 ? { releasedDepositLinks: releasedLinks } : {}),
       ...(releasedCosts.length > 0 ? { releasedBillableCosts: releasedCosts } : {}),
@@ -1023,28 +1496,17 @@ export async function voidTransactionInTx(tx: Tx, tenantId: string, txnId: strin
 }
 
 /**
- * Optimistic concurrency on a locked row (U-84, ap-edit-v1): `expected` is
- * the record's updatedAt as the caller last read it (ISO 8601). Compared to
- * the millisecond, as JSON carries it, after the row is read FOR UPDATE, so
- * two writers can't both pass. Mismatch: 409 STALE, details.updatedAt = the
- * stored value; nothing changes. Omitted: no check (old behaviour).
+ * Journal lines for an audit image (U-347): stored rows in line order, then
+ * id, so a before- and after-image list the same lines in the same places.
  */
-export function assertNotStale(
-  row: { updatedAt: Date | null },
-  expected: string | undefined,
-  what = 'This transaction',
-): void {
-  if (expected === undefined) return;
-  const stored = row.updatedAt ? row.updatedAt.getTime() : null;
-  const wanted = Date.parse(expected);
-  if (stored === null || Number.isNaN(wanted) || stored !== wanted) {
-    throw AppError.conflict(
-      `${what} was changed by someone else since you opened it. Reload it and make your change again.`,
-      'STALE',
-      { updatedAt: row.updatedAt ? row.updatedAt.toISOString() : null },
-    );
-  }
+function auditLines<T extends { lineOrder: number | null; id: string }>(lines: ReadonlyArray<T>): T[] {
+  return [...lines].sort((a, b) => ((a.lineOrder ?? 0) - (b.lineOrder ?? 0)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
+
+// assertNotStale moved to utils/record-stamps.ts (U-291); re-exported for existing callers.
+import { assertNotStale } from '../utils/record-stamps.js';
+import { checkExpectedStamp } from './stale-context.js';
+export { assertNotStale };
 
 /**
  * An invoice may be voided only while no live payment or credit is applied
@@ -1255,7 +1717,17 @@ export async function deleteTransaction(
   txnId: string,
   opts: DeleteTransactionOptions = {},
 ) {
-  return await db.transaction((tx) => deleteTransactionInTx(tx, tenantId, txnId, opts));
+  // Retried once on a deadlock (U-197): the reconciliation header lock (U-193)
+  // can deadlock, rarely, with a multi-entry payment void.
+  return await transactionWithRetry((tx) => deleteTransactionInTx(tx, tenantId, txnId, opts), { label: 'delete' });
+}
+
+export interface DeleteTransactionResult {
+  id: string;
+  status: 'deleted';
+  /** Document drafts reopened because they were entered as or attached to the entry (U-180), sorted per entry. */
+  reopenedDrafts: string[];
+  inventoryWarnings?: Awaited<ReturnType<typeof costing.apply>>;
 }
 
 /** deleteTransaction inside the caller's database transaction. */
@@ -1264,7 +1736,7 @@ export async function deleteTransactionInTx(
   tenantId: string,
   txnId: string,
   opts: DeleteTransactionOptions = {},
-) {
+): Promise<DeleteTransactionResult> {
   {
     await claimIdempotency(tx);
     await recordIdempotentEntity(tx, 'transaction', txnId);
@@ -1281,6 +1753,8 @@ export async function deleteTransactionInTx(
     if (txn.status === 'deleted') {
       throw AppError.conflict('This transaction has already been deleted.', 'TXN_ALREADY_DELETED');
     }
+    // Sensitive accounts (U-33): before the closed-period check.
+    await assertTxnVisible(tx, tenantId, txnId);
     if (txn.txnType === 'aje') {
       throw AppError.badRequest('Adjusting journal entries are managed in the Trial Balance module', 'TB_AJE_ROUTE');
     }
@@ -1303,22 +1777,14 @@ export async function deleteTransactionInTx(
       txnId, oldDate: txn.txnDate, newDate: null,
     });
 
-    const clearedInCompleted = await tx.execute(sql`
-      SELECT 1
-      FROM ${reconciliationLines} rl
-      JOIN ${reconciliations} r ON r.id = rl.reconciliation_id
-      JOIN ${journalLines} jl ON jl.id = rl.journal_line_id
-      WHERE r.tenant_id = ${tenantId}
-        AND r.status = 'complete'
-        AND rl.is_cleared = true
-        AND jl.transaction_id = ${txnId}
-      LIMIT 1
-    `);
-    if ((clearedInCompleted.rows as unknown[]).length > 0) {
-      throw AppError.conflict(
+    await lockReconciliationsOfTransaction(tx, tenantId, txnId);
+    const reconciledBy = await completedReconciliationOfTransaction(tx, tenantId, txnId);
+    if (reconciledBy) {
+      throw reconciledTransactionError(
         'This transaction is part of a completed bank reconciliation, so it can’t be deleted. ' +
           'Undo the reconciliation first.',
-        'RECONCILED_TRANSACTION',
+        'delete',
+        reconciledBy,
       );
     }
 
@@ -1384,6 +1850,10 @@ export async function deleteTransactionInTx(
         description: `Deleted: ${line.description || ''}`.trim(),
         tagId: line.tagId,
         contactId: line.contactId,
+        // Custom line values ride on the reversal too, so a report by a custom field nets to zero (custom-fields-v1).
+        customValues: line.customValues,
+        // The line's project too (projects-v1), so a project report nets to zero.
+        projectId: line.projectId,
         lineOrder: maxOrder + 1 + i,
         isVoidReversal: true,
       })));
@@ -1402,6 +1872,9 @@ export async function deleteTransactionInTx(
     const deleteWarnings = costingLock
       ? await costing.apply(tx, tenantId, txnId, { lock: costingLock, userId: opts.userId })
       : [];
+    // U-180 (document-drafts-reopen-v1): documents entered as or attached to
+    // this entry go back to the review queue with their files.
+    const reopenedDrafts = await reopenDraftsOfDeletedTransaction(tx, tenantId, txnId, opts.userId);
 
     await auditLog(tenantId, 'delete', 'transaction', txnId,
       { ...txn, lines: originalLines },
@@ -1410,13 +1883,20 @@ export async function deleteTransactionInTx(
         reason: opts.reason ?? null,
         ...(releasedLinks.length > 0 ? { releasedDepositLinks: releasedLinks } : {}),
         ...(releasedCosts.length > 0 ? { releasedBillableCosts: releasedCosts } : {}),
+        ...(reopenedDrafts.length > 0 ? { reopenedDrafts } : {}),
       },
       opts.userId, tx);
 
     // The reversal has its own updatedAt; the caller's token was for the original.
-    if (reversal) await deleteTransactionInTx(tx, tenantId, reversal.id, { ...opts, expectedUpdatedAt: undefined });
+    if (reversal) {
+      const r = await deleteTransactionInTx(tx, tenantId, reversal.id, { ...opts, expectedUpdatedAt: undefined });
+      reopenedDrafts.push(...r.reopenedDrafts);
+    }
 
-    return { id: txnId, status: 'deleted' as const, ...(deleteWarnings.length > 0 ? { inventoryWarnings: deleteWarnings } : {}) };
+    return {
+      id: txnId, status: 'deleted' as const, reopenedDrafts,
+      ...(deleteWarnings.length > 0 ? { inventoryWarnings: deleteWarnings } : {}),
+    };
   }
 }
 
@@ -1497,13 +1977,25 @@ export async function updateTransaction(
   // Validate the new lines balance up front (in-memory, no DB access);
   // exact, no tolerance (U-65).
   assertBalanced(input.lines);
+  // Whole cents (U-303): every new line, kept lines included (a legacy
+  // sub-cent document is corrected or voided, not re-saved as it was).
+  // Server mode (stored-subcent.ts): a sub-cent amount is judged against the
+  // stored row below, under the lock; one that is already stored is kept.
+  let subCentPending = false;
+  try {
+    assertWholeCents(input.lines, headerAmounts(input));
+  } catch (err) {
+    if (!keepsStoredSubCent() || !(err instanceof AppError) || err.code !== AMOUNT_SUBCENT) throw err;
+    subCentPending = true;
+  }
 
   // Wrap in a database transaction AND lock the row. Without the lock,
   // two concurrent updates of the same transaction can interleave their
   // reverse-old-balances → delete-lines → insert-new-lines → apply-new
   // balances steps and corrupt account balances + leave duplicated /
   // missing journal lines. SELECT … FOR UPDATE serializes them.
-  const run = <T>(fn: (tx: Tx) => Promise<T>): Promise<T> => (outerTx ? fn(outerTx) : db.transaction(fn));
+  // Its own transaction retries once on a deadlock (U-197); an outer one is the caller's.
+  const run = <T>(fn: (tx: Tx) => Promise<T>): Promise<T> => (outerTx ? fn(outerTx) : transactionWithRetry(fn, { label: 'update' }));
   return await run(async (tx) => {
     await claimIdempotency(tx);
     await recordIdempotentEntity(tx, 'transaction', txnId);
@@ -1518,6 +2010,12 @@ export async function updateTransaction(
       throw AppError.notFound('Transaction not found');
     }
     if (existing.status === 'void') throw AppError.badRequest('Cannot update a void transaction');
+    // The caller's stamp (U-291, stale-all-v1), compared under the row lock.
+    checkExpectedStamp('transactions', txnId, existing);
+    // Sensitive accounts (U-33): old and new lines, before the closed-period check.
+    await assertTxnVisible(tx, tenantId, txnId);
+    await assertNoHiddenLines(input.lines.map((l) => l.accountId));
+    if (subCentPending) await assertSubCentAmountsStored(tx, tenantId, txnId, existing, input);
 
     // An invoice keeps its client while anything points at it (U-145, U-146
     // B1). Every edit path (PUT /invoices/:id, PUT /transactions/:id) comes
@@ -1546,6 +2044,13 @@ export async function updateTransaction(
       throw AppError.badRequest('A recovered bad debt cannot be edited; void it and record it again.', 'TXN_EDIT_UNSUPPORTED', { txnType: 'bad_debt_recovery' });
     }
 
+    // A transaction a history import posted keeps its posting
+    // (imports-historical-edit-v1): the document routes write a header-only
+    // edit without coming here, so every edit that reaches the ledger is 409
+    // IMPORT_HISTORICAL_LOCKED (INVENTORY_FROZEN_BEFORE for one with parts
+    // inside the freeze date, as before). Void and delete don't come here.
+    if (isHistorical(existing)) throw await historicalLockedError(tx, tenantId, txnId);
+
     // A check or journal entry linked to a sales tax agency (U-150): its paid
     // lines carry its date and its Sales Tax Payable debit, so an edit that
     // changes either is 409 SALES_TAX_LINKED (unlink first, edit, link again).
@@ -1556,6 +2061,115 @@ export async function updateTransaction(
     // before the closing date is 409 INVENTORY_PERIOD_CLOSED, before the
     // closing-date check (owner decision 2026-11-06).
     await resolveLineUnits(tx, tenantId, input.lines); // U-161, as postTransaction
+    // Custom line values (custom-fields-v1). Values already stored may be sent
+    // back unchanged even when their field was archived since. An edit whose
+    // lines send no customValues at all, without customValuesComplete (a
+    // client that doesn't know custom fields, e.g. MyBooks Online), keeps the
+    // stored values on the lines it can match (owner decision 2026-12-12):
+    // same account, same debit and credit, each stored line used once, in
+    // stored order. The values it can't match are dropped and an audit note
+    // names the transaction and how many were dropped. With
+    // customValuesComplete the lines sent are exact.
+    const storedCustomLines = await tx.select({
+      accountId: journalLines.accountId, debit: journalLines.debit, credit: journalLines.credit, cv: journalLines.customValues,
+      groupKey: journalLines.groupKey,
+    }).from(journalLines)
+      .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId), eq(journalLines.isVoidReversal, false)))
+      .orderBy(journalLines.lineOrder, journalLines.id);
+    // Group items fail closed (item-groups-v1, review B4): the stored document
+    // has group lines and the lines sent carry none, so a client that doesn't
+    // know groups (MyBooks Online's web form, api-v2, an older MCP form, the
+    // legacy cash-sale payload) would strip them. 409 GROUP_LINES_MISSING
+    // {keys} and nothing changes, unless groupLinesComplete says the lines
+    // sent are all the document keeps. Every full edit comes through here,
+    // PUT /transactions/:id sent as another type included.
+    const storedGroupKeys = [...new Set(storedCustomLines.flatMap((l) => (l.groupKey !== null ? [l.groupKey] : [])))].sort((a, b) => a - b);
+    if (storedGroupKeys.length > 0 && input.groupLinesComplete !== true && !input.lines.some((l) => !!l.group)) {
+      throw AppError.conflict(
+        'This document has group lines this change leaves out. Reload it and send its group lines (group), or send groupLinesComplete: true.',
+        'GROUP_LINES_MISSING', { keys: storedGroupKeys },
+      );
+    }
+    // The new lines' groups (400 GROUP_NOT_ALLOWED / GROUP_INVALID), as on a new posting.
+    const groupInfo = await assertGroupLines(tx, tenantId, input.txnType ?? existing.txnType, input.lines);
+    const storedCustomValues = storedCustomLines.map((r) => r.cv);
+    const customValues = await customFieldsSvc.lineValues(tx, tenantId, companyId ?? existing.companyId, input.lines, storedCustomValues);
+    if (input.customValuesComplete !== true && !input.lines.some((l) => l.customValues !== undefined)
+      && customFieldsSvc.anyValues(storedCustomValues)) {
+      const carried = customFieldsSvc.carryLineValues(storedCustomLines, input.lines);
+      carried.values.forEach((v, i) => { customValues[i] = v; });
+      if (carried.droppedValues > 0) {
+        await auditLog(tenantId, 'update', 'custom_values', txnId, null,
+          { transactionId: txnId, droppedValues: carried.droppedValues, reason: 'lines_sent_without_custom_values' }, userId, tx);
+      }
+    }
+    const customValuesOf = (line: (typeof input.lines)[number]) => customValues[input.lines.indexOf(line)] ?? null;
+    // Projects (projects-v1). The keep rule (the owner's custom-values rule
+    // applied to projects; projects re-check PB1): an edit whose lines send no
+    // projectId at all, without projectsComplete (a client that doesn't know
+    // projects: MyBooks Online after a transfer file, api-v2, an older MCP
+    // form), is never refused for leaving them out.
+    //  - A sales document (or any edit of a document with a header project,
+    //    PUT /transactions/:id sent as another type included) keeps its header
+    //    project on every line; a header projectId left out keeps it, null
+    //    clears it. Left out while the customer changes: dropped from the
+    //    header and every line, audited (reason customer_changed); never 400.
+    //  - Other documents pair the sent lines with the stored form lines (no
+    //    void reversals, no derived costing lines): billed lines first, by the
+    //    planBillableColumns pairing, then the same account, debit, credit,
+    //    contact and item in line order (carryLineProjects). Stored projects
+    //    left unpaired are dropped with one audit row naming them.
+    // The fill runs before the project share-lock, so the lock and the
+    // customer and active checks read the filled projects. A project the
+    // transaction already had passes while inactive (Q-P47af).
+    const storedProjectLines = await tx.select({
+      id: journalLines.id, accountId: journalLines.accountId, debit: journalLines.debit, credit: journalLines.credit,
+      contactId: journalLines.contactId, itemId: journalLines.itemId, projectId: journalLines.projectId, lineRole: journalLines.lineRole,
+    }).from(journalLines)
+      .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId), eq(journalLines.isVoidReversal, false)))
+      .orderBy(journalLines.lineOrder, journalLines.id);
+    const billedBefore = await loadBilledLines(tx, tenantId, txnId);
+    const keptProjects = new Set([existing.projectId, ...storedProjectLines.map((l) => l.projectId)].filter((v): v is string => !!v));
+    const exactProjects = input.projectsComplete === true || input.lines.some((l) => l.projectId !== undefined);
+    const salesProjectDoc = SALES_PROJECT_TYPES.includes(input.txnType ?? existing.txnType) || !!existing.projectId;
+    // A document in a project keeps its customer when the edit sends no
+    // header name (PUT /transactions/:id sent as a journal entry, whose body
+    // has none): the project is kept with it (PB1 step 2). Only documents
+    // with a project, so no edit that existed before projects changes.
+    if (salesProjectDoc && existing.projectId && input.projectId === undefined && input.contactId === undefined) {
+      input.contactId = existing.contactId ?? undefined;
+    }
+    let headerProjectId = input.projectId;
+    let droppedProjects: Array<{ projectId: string; accountId: string; debit: string | null; credit: string | null }> = [];
+    let dropReason = 'lines_sent_without_projects';
+    if (salesProjectDoc) {
+      if (headerProjectId === undefined) {
+        const customerChanged = (input.contactId || null) !== (existing.contactId || null);
+        if (existing.projectId && customerChanged && !exactProjects) {
+          headerProjectId = null;
+          dropReason = 'customer_changed';
+          droppedProjects = storedProjectLines.flatMap((l) => (l.projectId && !costing.isDerivedRole(l.lineRole)
+            ? [{ projectId: l.projectId, accountId: l.accountId, debit: l.debit, credit: l.credit }] : []));
+          if (droppedProjects.length === 0) droppedProjects = [{ projectId: existing.projectId, accountId: '', debit: null, credit: null }];
+        } else {
+          headerProjectId = existing.projectId ?? null;
+        }
+      }
+    } else if (!exactProjects && keptProjects.size > 0) {
+      const { carried } = matchBilledLines(input.lines, billedBefore);
+      const billedCarry = new Map<number, string>();
+      input.lines.forEach((l, i) => { const id = carried.get(l); if (id) billedCarry.set(i, id); });
+      const filled = customFieldsSvc.carryLineProjects(
+        storedProjectLines.filter((l) => !costing.isDerivedRole(l.lineRole)), input.lines, billedCarry);
+      filled.projects.forEach((p, i) => { input.lines[i]!.projectId = p; });
+      droppedProjects = filled.dropped;
+    }
+    const projectInfo = await applyProjects(tx, tenantId, companyId ?? existing.companyId ?? null, {
+      salesDoc: salesProjectDoc, contactId: input.contactId, headerProjectId, lines: input.lines, kept: keptProjects,
+    });
+    if (droppedProjects.length > 0) {
+      await auditLog(tenantId, 'update', 'transaction', txnId, null, { droppedProjects, reason: dropReason }, userId, tx);
+    }
     const costingLock = await costing.prepareEdit(tx, tenantId, companyId ?? existing.companyId ?? null, txnId, input.txnType ?? existing.txnType,
       existing.txnDate, input.txnDate, input.lines);
     // Check lock date for both old and new dates (company-scoped).
@@ -1597,14 +2211,22 @@ export async function updateTransaction(
 
     // Lines already billed to a customer keep their billed state by
     // identity, or the edit is refused (409 LINE_BILLED) — U-50.
-    const billedBefore = await loadBilledLines(tx, tenantId, txnId);
     const billableFor = planBillableColumns(input.lines, billedBefore);
+    // A carried billed cost keeps its invoice's project (PB3, Q-P47al): a new
+    // project that differs is 400 PROJECT_MISMATCH, none stays allowed. Every
+    // line sent, so both the full and the reconciled partial edit are covered.
+    await assertBilledLineProjects(tx, tenantId, input.lines.flatMap((l) => {
+      const b = billableFor(l);
+      return b.id ? [{ lineId: b.id, projectId: l.projectId }] : [];
+    }));
 
     // Refuse to edit if any of this transaction's journal lines were
     // marked cleared inside a completed reconciliation. Allowing the edit
     // would silently decouple the reconciliation's cleared total from the
     // actual line amounts, which is an audit-trail integrity break that
-    // isn't recoverable without re-doing the reconciliation.
+    // isn't recoverable without re-doing the reconciliation. The header
+    // lock first, so a Finish in flight is seen committed (U-193).
+    await lockReconciliationsOfTransaction(tx, tenantId, txnId);
     const clearedRows = await tx.execute(sql`
       SELECT DISTINCT jl.id AS journal_line_id
       FROM ${reconciliationLines} rl
@@ -1621,14 +2243,16 @@ export async function updateTransaction(
       throw AppError.conflict('This transaction moves inventory and is part of a completed bank reconciliation. Undo the reconciliation first.', 'INVENTORY_DOCUMENT');
     }
     if (clearedLineIds.size > 0) {
-      // Reconciled transaction. The reconciliation cleared this txn's
-      // balance-sheet line(s) (the bank / credit-card account). Those lines
-      // must NOT change — their amount is the reconciled total, and their
-      // journal_line ids are referenced by reconciliation_lines (no FK, so a
-      // delete/recreate would leave dangling references and corrupt the rec).
-      // The OTHER (income/expense) lines don't touch the reconciled balance,
-      // so the user may recategorize / split / re-tag them freely — as long as
-      // the balance-sheet lines and the date stay put.
+      // Reconciled transaction. A completed reconciliation cleared some of
+      // this txn's lines (the bank / credit-card side). Every line on a
+      // reconciled account must NOT change: its amount is in the reconciled
+      // total, and the cleared line ids are referenced by reconciliation_lines
+      // (no FK, so a delete/recreate would leave dangling references and
+      // corrupt the rec). The OTHER lines don't touch the reconciled balance,
+      // so the user may recategorize / split / re-tag them freely, also a
+      // balance-sheet one such as A/R, owner's equity or a loan (U-198; before,
+      // every balance-sheet line was kept), as long as the reconciled lines
+      // and the date stay put.
       const existingLines = await tx.select().from(journalLines)
         .where(and(
           eq(journalLines.tenantId, tenantId),
@@ -1648,10 +2272,16 @@ export async function updateTransaction(
       const keyOf = (accountId: string, debit?: string | null, credit?: string | null) =>
         `${accountId}|${new Decimal(debit || '0').toFixed(4)}|${new Decimal(credit || '0').toFixed(4)}`;
 
-      const existingBS = existingLines.filter((l) => isBalanceSheet(l.accountId));
-      const existingPL = existingLines.filter((l) => !isBalanceSheet(l.accountId));
+      // The accounts a completed reconciliation cleared a line on; every
+      // line on them must come back unchanged.
+      const reconciledAccounts = new Set(existingLines.filter((l) => clearedLineIds.has(l.id)).map((l) => l.accountId));
+      const mustKeep = existingLines.filter((l) => reconciledAccounts.has(l.accountId));
+      // Other balance-sheet lines are kept in place (same id, so an
+      // in-progress worksheet row or bank-file link on them holds) when the
+      // input has them unchanged; else they are replaced like P&L lines.
+      const mayKeep = existingLines.filter((l) => !reconciledAccounts.has(l.accountId) && isBalanceSheet(l.accountId));
 
-      // Match each existing balance-sheet line to an UNCHANGED input line.
+      // Match each kept line to an UNCHANGED input line.
       const inputPool = new Map<string, Array<{ idx: number; line: (typeof input.lines)[number] }>>();
       input.lines.forEach((line, idx) => {
         const k = keyOf(line.accountId, line.debit, line.credit);
@@ -1661,24 +2291,38 @@ export async function updateTransaction(
       const bsPairs: Array<{ lineId: string; input: (typeof input.lines)[number] }> = [];
       let ok = existing.txnDate === input.txnDate;
       if (ok) {
-        for (const bs of existingBS) {
+        for (const bs of mustKeep) {
           const match = inputPool.get(keyOf(bs.accountId, bs.debit, bs.credit))?.shift();
           if (!match) { ok = false; break; }
           preservedIdx.add(match.idx);
           bsPairs.push({ lineId: bs.id, input: match.line });
         }
       }
-      // Remaining input lines replace the P&L side; none may be a balance-sheet
-      // account (that would add/alter the reconciled side).
-      const newPLLines = ok ? input.lines.filter((_, idx) => !preservedIdx.has(idx)) : [];
-      if (ok && newPLLines.some((l) => isBalanceSheet(l.accountId))) ok = false;
+      if (ok) {
+        for (const bs of mayKeep) {
+          const match = inputPool.get(keyOf(bs.accountId, bs.debit, bs.credit))?.shift();
+          if (!match) continue;
+          preservedIdx.add(match.idx);
+          bsPairs.push({ lineId: bs.id, input: match.line });
+        }
+      }
+      // Remaining input lines replace the rest; none may be on a reconciled
+      // account (that would add to or alter the reconciled side).
+      const newLines = ok ? input.lines.filter((_, idx) => !preservedIdx.has(idx)) : [];
+      if (ok && newLines.some((l) => reconciledAccounts.has(l.accountId))) ok = false;
 
       if (!ok) {
-        throw AppError.badRequest(
-          'This transaction is part of a completed bank reconciliation, so its reconciled (balance-sheet) line and date can’t change. ' +
-            'You can still recategorize or re-tag the income/expense lines. To change the reconciled amount, undo the reconciliation, or void and re-post.',
+        const reconciledBy = await completedReconciliationOfTransaction(tx, tenantId, txnId);
+        const message = 'This transaction is part of a completed bank reconciliation, so its reconciled (balance-sheet) line and date can’t change. ' +
+          'You can still recategorize or re-tag the income/expense lines. To change the reconciled amount, undo the reconciliation, or void and re-post.';
+        // clearedLineIds is non-empty here, so the lookup finds one.
+        if (!reconciledBy) throw AppError.badRequest(message);
+        throw reconciledTransactionError(
+          message, 'update', reconciledBy, existing.txnDate !== input.txnDate ? 'txnDate' : 'lines',
         );
       }
+      const keptIds = new Set(bsPairs.map((p) => p.lineId));
+      const replaced = existingLines.filter((l) => !keptIds.has(l.id));
 
       const [contactDefaultTagId, itemDefaultTagMap] = await Promise.all([
         loadContactDefaultTagId(tx, tenantId, input.contactId),
@@ -1692,42 +2336,48 @@ export async function updateTransaction(
         contactDefaultTagId,
       });
 
-      // 1. Preserve balance-sheet lines: update tag/description IN PLACE (no
-      //    amount/account change → reconciliation references untouched).
+      // 1. Kept lines: update tag/description IN PLACE (no amount/account
+      //    change, so reconciliation references stay untouched).
       for (const { lineId, input: inLine } of bsPairs) {
-        await tx.update(journalLines).set({ tagId: tagFor(inLine), description: inLine.description || null, ...settlementColumns(inLine) })
+        await tx.update(journalLines).set({ tagId: tagFor(inLine), description: inLine.description || null, ...settlementColumns(inLine), customValues: customValuesOf(inLine), ...lineDimensionColumns(inLine, groupInfo) })
           .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.id, lineId)));
       }
-      // 2. Replace P&L lines: reverse old balances, delete, insert new, apply.
-      if (existingPL.length > 0) {
-        await updateAccountBalances(tx, tenantId, existingPL.map((l) => ({ accountId: l.accountId, debit: l.credit, credit: l.debit })));
+      // 2. Replace the other lines: delete, reverse old balances, insert new,
+      //    apply. Lines before balances (see the full edit below).
+      if (replaced.length > 0) {
         await tx.delete(journalLines).where(and(
           eq(journalLines.tenantId, tenantId),
-          inArray(journalLines.id, existingPL.map((l) => l.id)),
+          inArray(journalLines.id, replaced.map((l) => l.id)),
         ));
+        await updateAccountBalances(tx, tenantId, replaced.map((l) => ({ accountId: l.accountId, debit: l.credit, credit: l.debit })));
       }
-      const newPLValues = newPLLines.map((line, i) => ({
+      const newPLValues = newLines.map((line, i) => ({
         tenantId, companyId: companyId || null, transactionId: txnId,
         accountId: line.accountId, debit: line.debit || '0', credit: line.credit || '0',
         description: line.description || null, itemId: line.itemId || null,
         quantity: line.quantity || null, unitPrice: line.unitPrice || null, ...unitColumns(line),
         isTaxable: line.isTaxable || false, taxRate: storedTaxRate(line.taxRate), taxAmount: line.taxAmount || '0', taxCodeId: line.taxCodeId ?? null,
-        lineOrder: existingBS.length + i, contactId: line.contactId ?? null, tagId: tagFor(line),
+        lineOrder: bsPairs.length + i, contactId: line.contactId ?? null, tagId: tagFor(line),
         serviceDate: line.serviceDate || null,
         discountPercent: line.discountPercent ?? null,
-        unitPriceSource: line.unitPriceSource ?? null,
+        ...lineDimensionColumns(line, groupInfo),
         ...billableFor(line),
         ...settlementColumns(line),
+        customValues: customValuesOf(line),
       }));
-      if (newPLValues.length > 0) {
-        await tx.insert(journalLines).values(newPLValues);
-        await updateAccountBalances(tx, tenantId, newPLLines);
-      }
+      const inserted = newPLValues.length > 0
+        ? await tx.insert(journalLines).values(newPLValues).returning()
+        : [];
+      if (newLines.length > 0) await updateAccountBalances(tx, tenantId, newLines);
+      // U-192: a replaced balance-sheet line's in-progress worksheet row or
+      // bank-file link follows it to its successor (same account and side).
+      await carryLineReferences(tx, tenantId, txnId, replaced, inserted, userId);
       // 3. Ledger-neutral header fields (memo / contact / basis / number /
       //    adjusting flag).
       await tx.update(transactions).set({
         memo: input.memo || null,
         contactId: input.contactId || null,
+        projectId: projectInfo.headerProjectId,
         ...(input.basis ? { basis: input.basis } : {}),
         ...(input.txnNumber !== undefined ? { txnNumber: input.txnNumber } : {}),
         ...(input.isAdjusting !== undefined ? { isAdjusting: input.isAdjusting } : {}),
@@ -1744,19 +2394,31 @@ export async function updateTransaction(
       await salesTaxRows.writeTransactionTaxRows(tx, tenantId, existing,
         await tx.select().from(journalLines).where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId), eq(journalLines.isVoidReversal, false))),
         input.taxRows);
-      // Full before-image: header plus every line as it stood before the edit.
-      await auditLog(tenantId, 'update', 'transaction', txnId, { ...existing, lines: existingLines }, { reconciledPartialEdit: true }, userId, tx);
-      // Every billed cost still has its line (U-128 review B1); else 500, rolled back.
-      if (billedBefore.length > 0) await assertSourceLinksIntact(tx, tenantId, txnId);
       const refreshed = await tx.select().from(journalLines)
         .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId)));
       const [updatedTxn] = await tx.select().from(transactions)
         .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, txnId))).limit(1);
+      // Full before- and after-image (U-347): header plus every line as it
+      // stood before and after the edit, in the same stored shape, so the
+      // trail shows the new memo, account or tag, not only the old ones.
+      await auditLog(tenantId, 'update', 'transaction', txnId, { ...existing, lines: auditLines(existingLines) },
+        { ...updatedTxn, lines: auditLines(refreshed), reconciledPartialEdit: true }, userId, tx);
+      // Every billed cost still has its line (U-128 review B1); else 500, rolled back.
+      if (billedBefore.length > 0) await assertSourceLinksIntact(tx, tenantId, txnId);
       return { ...updatedTxn, lines: refreshed };
     }
 
-    // Get original lines and reverse their balances
+    // Get original lines, delete them, then reverse their balances. Lines
+    // before balances, as every posting does (postTransaction, void, delete):
+    // a journal_lines write takes the company's gl_version_stamps row
+    // (0144), so a path that moved balances first took the account rows
+    // before that row while a new posting took them after it, and the two
+    // deadlocked (U-291 race fix, ClientLedger P33 soak).
     const originalLines = await tx.select().from(journalLines)
+      .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId)));
+
+    // Delete old lines (tenant_id scoped — defense in depth per CLAUDE.md #17)
+    await tx.delete(journalLines)
       .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId)));
 
     if (originalLines.length > 0 && existing.status === 'posted') {
@@ -1767,10 +2429,6 @@ export async function updateTransaction(
       }));
       await updateAccountBalances(tx, tenantId, reversingLines);
     }
-
-    // Delete old lines (tenant_id scoped — defense in depth per CLAUDE.md #17)
-    await tx.delete(journalLines)
-      .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId)));
 
     // Update transaction
     await tx.update(transactions).set({
@@ -1784,6 +2442,7 @@ export async function updateTransaction(
       // Adjusting flag (U-60): only a caller that sends it changes it.
       ...(input.isAdjusting !== undefined ? { isAdjusting: input.isAdjusting } : {}),
       contactId: input.contactId || null,
+      projectId: projectInfo.headerProjectId,
       memo: input.memo || null,
       subtotal: input.subtotal || null,
       taxAmount: input.taxAmount || '0',
@@ -1819,9 +2478,10 @@ export async function updateTransaction(
       contactId: line.contactId ?? null,
       serviceDate: line.serviceDate || null,
       discountPercent: line.discountPercent ?? null,
-      unitPriceSource: line.unitPriceSource ?? null,
+      ...lineDimensionColumns(line, groupInfo),
       ...billableFor(line),
       ...settlementColumns(line),
+      customValues: customValues[i] ?? null,
       tagId: resolveDefaultTag({
         explicitUserTagId: line.tagId,
         bankRuleTagId: line.bankRuleTagId ?? undefined,
@@ -1832,6 +2492,9 @@ export async function updateTransaction(
     }));
 
     const lines = await tx.insert(journalLines).values(lineValues).returning();
+    // U-192: in-progress worksheet rows and bank-file rows that named a
+    // deleted line follow it to its successor (same account and side).
+    await carryLineReferences(tx, tenantId, txnId, originalLines, lines, userId);
 
     await syncTransactionTagsFromLines(tx, tenantId, companyId ?? existing.companyId ?? null, txnId, lineValues, headerOnlyTags);
     // U-147: the edited document's tax rows (S3: every edit path).
@@ -1850,15 +2513,22 @@ export async function updateTransaction(
       ? await costing.apply(tx, tenantId, txnId, { lock: costingLock, userId })
       : [];
 
-    // Full before-image: header plus the lines this edit deleted, so the
-    // audit trail can show (and restore) what the transaction was.
-    await auditLog(tenantId, 'update', 'transaction', txnId, { ...existing, lines: originalLines }, input, userId, tx);
-    // Every billed cost still has its line (U-128 review B1); else 500, rolled back.
-    if (billedBefore.length > 0) await assertSourceLinksIntact(tx, tenantId, txnId);
-
     const [updated] = await tx.select().from(transactions)
       .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, txnId)))
       .limit(1);
+    // Full before-image: header plus the lines this edit deleted, so the
+    // audit trail can show (and restore) what the transaction was. The
+    // after-image (U-347) is the request as before (its keys kept for
+    // existing readers) overlaid with the stored header and every stored
+    // line after the edit, derived costing lines included, in the
+    // before-image's shape, so old and new compare field by field.
+    const linesAfter = await tx.select().from(journalLines)
+      .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId)));
+    await auditLog(tenantId, 'update', 'transaction', txnId, { ...existing, lines: auditLines(originalLines) },
+      { ...input, ...updated, lines: auditLines(linesAfter) }, userId, tx);
+    // Every billed cost still has its line (U-128 review B1); else 500, rolled back.
+    if (billedBefore.length > 0) await assertSourceLinksIntact(tx, tenantId, txnId);
+
     return { ...updated, lines, ...(inventoryWarnings.length > 0 ? { inventoryWarnings } : {}) };
   });
 }
@@ -1871,7 +2541,8 @@ export async function applyAccountDeltas(executor: DbOrTx, tenantId: string, del
   await updateAccountBalances(executor, tenantId, [...deltas].map(([accountId, v]) => ({ accountId, debit: v.toFixed(4), credit: '0' })));
 }
 
-async function updateAccountBalances(
+/** Applies lines to accounts.balance (exported for reinstate, U-301). */
+export async function updateAccountBalances(
   executor: DbOrTx,
   tenantId: string,
   lines: Array<{ accountId: string; debit?: string; credit?: string }>,
@@ -1898,10 +2569,15 @@ async function updateAccountBalances(
   for (const accountId of [...deltas.keys()].sort()) {
     const delta = deltas.get(accountId)!;
     if (!delta.isZero()) {
-      await executor.update(accounts).set({
+      const updated = await executor.update(accounts).set({
         balance: sql`${accounts.balance} + ${delta.toFixed(4)}::decimal`,
         updatedAt: new Date(),
-      }).where(and(eq(accounts.tenantId, tenantId), eq(accounts.id, accountId)));
+      }).where(and(eq(accounts.tenantId, tenantId), eq(accounts.id, accountId))).returning({ id: accounts.id });
+      // P31 review S5: an account deleted while this posting waited for its row (an import undo)
+      // must not leave journal lines pointing at nothing (journal_lines.account_id has no FK).
+      if (updated.length === 0) {
+        throw AppError.conflict('An account on this transaction no longer exists.', 'ACCOUNT_NOT_FOUND', { accountId });
+      }
     }
   }
 }
@@ -2062,6 +2738,19 @@ export async function getTransactionType(tenantId: string, txnId: string): Promi
  * transaction's own): a billed cost line names its invoice only when that
  * invoice is of this company (review S-5).
  */
+/**
+ * Sensitive accounts (U-33): 403 SENSITIVE_ACCOUNT when any line of the
+ * transaction (void reversals and derived lines included) is on an account
+ * hidden from the current viewer. No query when nothing is hidden.
+ */
+export async function assertTxnVisible(executor: DbOrTx, tenantId: string, txnId: string): Promise<void> {
+  const hidden = await hiddenAccountIds();
+  if (hidden.length === 0) return;
+  const rows = await executor.select({ accountId: journalLines.accountId }).from(journalLines)
+    .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.transactionId, txnId)));
+  await assertNoHiddenLines(rows.map((r) => r.accountId));
+}
+
 export async function getTransaction(tenantId: string, txnId: string, companyId?: string | null) {
   const txn = await db.query.transactions.findFirst({
     where: and(eq(transactions.tenantId, tenantId), eq(transactions.id, txnId)),
@@ -2078,6 +2767,10 @@ export async function getTransaction(tenantId: string, txnId: string, companyId?
     });
     contactName = c?.displayName ?? null;
   }
+
+  // Sensitive accounts (U-33): a transaction with any line on an account
+  // hidden from the viewer is 403 SENSITIVE_ACCOUNT, never a masked copy.
+  await assertTxnVisible(db, tenantId, txnId);
 
   const allLines = await db.select({
     id: journalLines.id,
@@ -2112,6 +2805,14 @@ export async function getTransaction(tenantId: string, txnId: string, companyId?
     // U-161: the line's unit (null = base) and its quantity in base units.
     unitId: journalLines.unitId,
     baseQuantity: journalLines.baseQuantity,
+    // custom-fields-v1: the line's custom values (null = none).
+    customValues: journalLines.customValues,
+    projectId: journalLines.projectId,
+    // item-groups-v1: shaped by withGroupView below.
+    groupKey: journalLines.groupKey,
+    groupRole: journalLines.groupRole,
+    groupQuantity: journalLines.groupQuantity,
+    groupPrintMembers: journalLines.groupPrintMembers,
   }).from(journalLines)
     .leftJoin(accounts, eq(journalLines.accountId, accounts.id))
     // Exclude the persisted void-reversal rows (rule 23) so the detail
@@ -2127,7 +2828,8 @@ export async function getTransaction(tenantId: string, txnId: string, companyId?
   // saves the document back sends only what it entered. They come back as
   // inventoryLines [{role, accountId, amount (debit positive), movementId}].
   const { lines: enteredLines, inventoryLines } = costing.splitDerived(allLines);
-  const rawLines = enteredLines;
+  // Group items (item-groups-v1): each line's group; headers with groupAmount and groupRate.
+  const rawLines = withGroupView(enteredLines, txn.txnType);
 
   // Billed cost lines (U-128): the invoice each is on (same company as the
   // source: a claim requires it).
@@ -2243,6 +2945,13 @@ export async function listTransactions(tenantId: string, filters: {
   }
   if (filters.tagId) {
     conditions.push(sql`EXISTS (SELECT 1 FROM journal_lines jl WHERE jl.transaction_id = ${transactions.id} AND jl.tenant_id = ${tenantId} AND jl.tag_id = ${filters.tagId})`);
+  }
+  // Sensitive accounts (U-33): a transaction with any line on a hidden
+  // account is left out (no condition, so identical SQL, when none is hidden).
+  const hidden = await hiddenAccountIds();
+  if (hidden.length > 0) {
+    conditions.push(sql`NOT EXISTS (SELECT 1 FROM journal_lines jlh WHERE jlh.transaction_id = ${transactions.id}
+      AND jlh.tenant_id = ${tenantId} AND ${isHiddenSql(hidden, sql`jlh.account_id`)})`);
   }
   if (filters.search) {
     const term = '%' + escapeLike(filters.search) + '%';
@@ -2411,9 +3120,13 @@ export async function listTransactions(tenantId: string, filters: {
       )`,
     }).from(transactions)
       .leftJoin(contacts, eq(transactions.contactId, contacts.id))
+      // Compare as uuid (a guarded cast: source_id is free text for other
+      // sources) so the join can use bank_feed_items' primary key; the old
+      // `source_id = id::text` could not, and joined every tenant's items.
       .leftJoin(bankFeedItems, and(
         eq(transactions.source, 'bank_feed'),
-        sql`${transactions.sourceId} = ${bankFeedItems.id}::text`,
+        eq(bankFeedItems.tenantId, transactions.tenantId),
+        sql`${bankFeedItems.id} = (CASE WHEN ${transactions.sourceId} ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ${transactions.sourceId}::uuid END)`,
       ))
       .where(where)
       .orderBy(orderBy)
@@ -2564,10 +3277,14 @@ export async function bulkUpdateTransactions(
   companyId?: string,
 ): Promise<BulkUpdateTransactionsResult> {
   const { txnIds, setPayeeContactId, setCategoryAccountId, setTagId, tagAccountId, moveFromAccountId, moveToAccountId } = input;
-  const skipped: Array<{ id: string; reason: string }> = [];
+  const skipped: Array<{ id: string; reason: string; updatedAt?: string | null }> = [];
   let updated = 0;
 
   return await db.transaction(async (tx) => {
+    // Sensitive accounts (U-33): a hidden target, or any selected transaction
+    // touching a hidden account, refuses the whole batch (403 SENSITIVE_ACCOUNT).
+    await assertNoHiddenLines([setCategoryAccountId, tagAccountId, moveFromAccountId, moveToAccountId]);
+    for (const id of txnIds) await assertTxnVisible(tx, tenantId, id);
     // Validate targets once up front — a bad account/contact id should 400
     // the whole batch rather than silently no-op per transaction.
     if (setCategoryAccountId !== undefined) {
@@ -2608,12 +3325,18 @@ export async function bulkUpdateTransactions(
       if (row.lock_date && (!maxLock || row.lock_date > maxLock)) maxLock = row.lock_date;
     }
 
-    for (const txnId of txnIds) {
+    // Id order (U-291): two batches over the same entries lock them in the same order.
+    for (const txnId of [...new Set(txnIds)].sort()) {
       const conds = [eq(transactions.tenantId, tenantId), eq(transactions.id, txnId)];
       if (companyId) conds.push(eq(transactions.companyId, companyId));
       const [txn] = await tx.select().from(transactions).where(and(...conds)).for('update').limit(1);
 
       if (!txn || txn.status === 'deleted') { skipped.push({ id: txnId, reason: 'not_found' }); continue; }
+      const expected = input.stamps?.[txnId];
+      if (expected !== undefined && (txn.updatedAt?.getTime() ?? null) !== Date.parse(expected)) {
+        skipped.push({ id: txnId, reason: 'stale', updatedAt: txn.updatedAt ? txn.updatedAt.toISOString() : null });
+        continue;
+      }
       if (txn.status === 'void') { skipped.push({ id: txnId, reason: 'void' }); continue; }
       // TB3: AJE lifecycle is firm-only and runs through the tb router —
       // bulk recategorize/retag must never rewrite an adjusting entry.
@@ -2622,6 +3345,23 @@ export async function bulkUpdateTransactions(
       // M5): a bulk payee change would move a bill to another vendor under
       // its payments, a category or source move would rewrite its lines.
       if (AP_DOCUMENT_TYPES.includes(txn.txnType)) { skipped.push({ id: txnId, reason: 'ap_document' }); continue; }
+      // A history import's transaction keeps its posting
+      // (imports-historical-edit-v1): a category, source-account or payee
+      // change is skipped. A tag-only rewrite goes through (tags are
+      // reporting only; they post nothing).
+      if (isHistorical(txn) && (setCategoryAccountId !== undefined || moveToAccountId !== undefined || setPayeeContactId !== undefined)) {
+        skipped.push({ id: txnId, reason: 'import_historical' }); continue;
+      }
+      // A sale in a project keeps its project's customer (projects-v1, PB2,
+      // Q-P47ak): a payee change to anyone else is skipped and nothing on it
+      // changes (clearing the project would move its income to "No project"
+      // from what looks like a rename). The project is read under the row
+      // lock, after the transaction (posting-lock order).
+      if (setPayeeContactId !== undefined && txn.projectId) {
+        const [p] = await tx.select({ customerId: projects.customerId }).from(projects)
+          .where(and(eq(projects.tenantId, tenantId), eq(projects.id, txn.projectId))).for('share').limit(1);
+        if (!p || p.customerId !== setPayeeContactId) { skipped.push({ id: txnId, reason: 'project' }); continue; }
+      }
       // A payment linked to a sales tax agency (U-150): a category or source
       // move could take its Sales Tax Payable line away from its paid lines.
       if ((setCategoryAccountId !== undefined || moveToAccountId !== undefined) && await hasSalesTaxLink(tx, tenantId, txnId)) {
@@ -2683,16 +3423,20 @@ export async function bulkUpdateTransactions(
         if (catLines.length === 1 && !billedMove) {
           const line = catLines[0]!;
           if (line.accountId !== setCategoryAccountId) {
+            // The line first, then the balances, both accounts in one call
+            // (id order): the lock order of every posting (U-291 race fix).
+            await tx.update(journalLines)
+              .set({ accountId: setCategoryAccountId })
+              .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.id, line.id)));
             if (txn.status === 'posted') {
               // Move the denormalised balance: reverse the line off its old
               // account, apply it to the new one. Amounts are unchanged so the
               // trial balance still balances; only the per-account split moves.
-              await updateAccountBalances(tx, tenantId, [{ accountId: line.accountId, debit: line.credit, credit: line.debit }]);
-              await updateAccountBalances(tx, tenantId, [{ accountId: setCategoryAccountId, debit: line.debit, credit: line.credit }]);
+              await updateAccountBalances(tx, tenantId, [
+                { accountId: line.accountId, debit: line.credit, credit: line.debit },
+                { accountId: setCategoryAccountId, debit: line.debit, credit: line.credit },
+              ]);
             }
-            await tx.update(journalLines)
-              .set({ accountId: setCategoryAccountId })
-              .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.id, line.id)));
           }
           changed = true;
         } else if (setPayeeContactId === undefined && setTagId === undefined) {
@@ -2737,6 +3481,13 @@ export async function bulkUpdateTransactions(
           if ((cleared.rows as unknown[]).length > 0) {
             if (soleChange) { skipped.push({ id: txnId, reason: 'reconciled' }); continue; }
           } else {
+            // The lines first, then the balances in one call (U-291 race fix).
+            await tx.update(journalLines)
+              .set({ accountId: moveToAccountId })
+              .where(and(
+                eq(journalLines.tenantId, tenantId),
+                inArray(journalLines.id, moveLines.map((l) => l.id)),
+              ));
             if (txn.status === 'posted') {
               // Shift the denormalised balances: reverse the lines off the from
               // account, apply them to the to account. Amounts are unchanged so
@@ -2744,15 +3495,11 @@ export async function bulkUpdateTransactions(
               let d = new Decimal('0');
               let c = new Decimal('0');
               for (const l of moveLines) { d = d.plus(l.debit || '0'); c = c.plus(l.credit || '0'); }
-              await updateAccountBalances(tx, tenantId, [{ accountId: moveFromAccountId, debit: c.toFixed(4), credit: d.toFixed(4) }]);
-              await updateAccountBalances(tx, tenantId, [{ accountId: moveToAccountId, debit: d.toFixed(4), credit: c.toFixed(4) }]);
+              await updateAccountBalances(tx, tenantId, [
+                { accountId: moveFromAccountId, debit: c.toFixed(4), credit: d.toFixed(4) },
+                { accountId: moveToAccountId, debit: d.toFixed(4), credit: c.toFixed(4) },
+              ]);
             }
-            await tx.update(journalLines)
-              .set({ accountId: moveToAccountId })
-              .where(and(
-                eq(journalLines.tenantId, tenantId),
-                inArray(journalLines.id, moveLines.map((l) => l.id)),
-              ));
             changed = true;
           }
         }

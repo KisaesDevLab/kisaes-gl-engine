@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { sql } from 'drizzle-orm';
 import { pgTable, uuid, varchar, text, decimal, numeric, boolean, date, timestamp, index, uniqueIndex, jsonb, integer, char, smallint } from 'drizzle-orm/pg-core';
@@ -97,6 +97,10 @@ export const bankFeedItems = pgTable('bank_feed_items', {
   // and when the entry the item points at was voided (Q-P26u).
   matchedJournalLineId: uuid('matched_journal_line_id'),
   entryVoidedAt: timestamp('entry_voided_at', { withTimezone: true }),
+  // Migration 0273 (U-199, feed-entry-changed-v1): when an edit of the entry
+  // changed this item's line (amount or account; Q-PR5a). Status and entry
+  // are kept; "Review again" clears it.
+  entryChangedAt: timestamp('entry_changed_at', { withTimezone: true }),
   // Migration 0266 (U-168, U-174): the rule that staged the suggestion
   // ('conditional' = conditional_rules, 'legacy' = bank_rules), written with
   // the suggestion; why an excluded item was excluded ('duplicate' or NULL).
@@ -127,6 +131,8 @@ export const bankFeedItems = pgTable('bank_feed_items', {
   matchedTxnIdx: index('idx_bfi_matched_txn').on(table.tenantId, table.matchedTransactionId)
     .where(sql`matched_transaction_id IS NOT NULL`),
   entryVoidedIdx: index('idx_bfi_entry_voided').on(table.tenantId, table.entryVoidedAt).where(sql`entry_voided_at IS NOT NULL`),
+  // Migration 0273.
+  entryChangedIdx: index('idx_bfi_entry_changed').on(table.tenantId, table.entryChangedAt).where(sql`entry_changed_at IS NOT NULL`),
   // Migration 0268: the transfer-twin match signal (bank-feed-buckets.ts).
   waitingAmountIdx: index('idx_bfi_waiting_amount').on(table.tenantId, table.amount)
     .where(sql`status IN ('pending', 'assigned')`),
@@ -225,9 +231,27 @@ export const reconciliations = pgTable('reconciliations', {
   status: varchar('status', { length: 20 }).default('in_progress'),
   completedAt: timestamp('completed_at', { withTimezone: true }),
   completedBy: uuid('completed_by'),
+  // Service charge and interest entered at Begin (migration 0271, U-189):
+  // counted in the cleared balance while *_txn_id is null, posted by Finish
+  // (txn ids set once, never posted again after an Undo).
+  serviceChargeAmount: decimal('service_charge_amount', { precision: 19, scale: 4 }),
+  serviceChargeDate: date('service_charge_date'),
+  serviceChargeAccountId: uuid('service_charge_account_id'),
+  serviceChargeTxnId: uuid('service_charge_txn_id'),
+  interestAmount: decimal('interest_amount', { precision: 19, scale: 4 }),
+  interestDate: date('interest_date'),
+  interestAccountId: uuid('interest_account_id'),
+  interestTxnId: uuid('interest_txn_id'),
+  // The worksheet also holds uncleared lines dated after the statement date.
+  includeLaterLines: boolean('include_later_lines').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
-});
+}, (table) => ({
+  // One in-progress reconciliation per account (migration 0272, U-188).
+  oneInProgress: uniqueIndex('uq_reconciliations_one_in_progress')
+    .on(table.tenantId, table.accountId)
+    .where(sql`status = 'in_progress'`),
+}));
 
 export const reconciliationLines = pgTable('reconciliation_lines', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -235,7 +259,12 @@ export const reconciliationLines = pgTable('reconciliation_lines', {
   journalLineId: uuid('journal_line_id').notNull(),
   isCleared: boolean('is_cleared').default(false),
   clearedAt: timestamp('cleared_at', { withTimezone: true }),
-});
+}, (table) => ({
+  // Migration 0310 (scaling review): the register looks up each line's
+  // reconciliation; queries by reconciliation read its lines.
+  journalLineIdx: index('idx_recon_lines_journal_line').on(table.journalLineId),
+  reconciliationIdx: index('idx_recon_lines_reconciliation').on(table.reconciliationId),
+}));
 
 // Electronic sign-off on a completed reconciliation (migration 0214).
 // Preparer, then Reviewer (a different user, firm staff). `fingerprint` hashes

@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // Practice -> Uncategorized: one screen for everything not yet classified.
 //
@@ -220,7 +220,7 @@ uncategorizedRouter.get('/in-suspense', async (req, res) => {
   // and the Practice tab can show "a teammate already suggested X".
   if (req.query['includeSuggestions'] === 'true' && result.rows.length > 0) {
     const live = await categorization.liveSuggestionsFor(req.tenantId, result.rows.map((r) => r.transactionId));
-    const names = await suggestionReview.submitterNames(live.values());
+    const names = await suggestionReview.submitterNames(live.values(), req.tenantId);
     const rows = result.rows.map((r) => {
       const l = live.get(r.transactionId);
       const pendingSuggestion = l ? {

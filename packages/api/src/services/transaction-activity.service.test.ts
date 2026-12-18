@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // Transaction Activity card: the timeline stitched from the audit log, the
 // bank-feed item the transaction came from, review marks and attachments.
@@ -12,7 +12,9 @@ import {
   tenants, users, sessions, companies, accounts, auditLog, contacts, attachments,
   bankConnections, bankFeedItems, transactions, journalLines,
   categorizationHistory, transactionClassificationState, transactionTags,
+  reconciliations, reconciliationLines,
 } from '../db/schema/index.js';
+import * as ledger from './ledger.service.js';
 import * as authService from './auth.service.js';
 import * as bankFeedService from './bank-feed.service.js';
 import * as closeFeedReview from './close-feed-review.service.js';
@@ -32,6 +34,9 @@ async function cleanDb() {
   await db.delete(bankFeedItems).where(eq(bankFeedItems.tenantId, tenantId));
   await db.delete(bankConnections).where(eq(bankConnections.tenantId, tenantId));
   await db.delete(transactionTags).where(eq(transactionTags.tenantId, tenantId));
+  const recs = await db.select({ id: reconciliations.id }).from(reconciliations).where(eq(reconciliations.tenantId, tenantId));
+  for (const r of recs) await db.delete(reconciliationLines).where(eq(reconciliationLines.reconciliationId, r.id));
+  await db.delete(reconciliations).where(eq(reconciliations.tenantId, tenantId));
   await db.delete(journalLines).where(eq(journalLines.tenantId, tenantId));
   await db.delete(transactions).where(eq(transactions.tenantId, tenantId));
   await db.delete(auditLog).where(eq(auditLog.tenantId, tenantId));
@@ -131,6 +136,28 @@ describe('getTransactionActivity', () => {
       .where(and(eq(auditLog.tenantId, tenantId), eq(auditLog.entityType, 'close_feed_review')));
     expect(rows).toHaveLength(1);
     expect(rows[0]!.entityId).toBe(feedItemId);
+  });
+
+  it('describes a reconciled edit from its after-image (U-347)', async () => {
+    const [txn] = await db.select().from(transactions).where(eq(transactions.id, txnId));
+    const lines = await db.select().from(journalLines)
+      .where(and(eq(journalLines.transactionId, txnId), eq(journalLines.isVoidReversal, false)));
+    const bankLine = lines.find((l) => l.credit !== '0.0000')!;
+    const [rec] = await db.insert(reconciliations).values({
+      tenantId, companyId, accountId: bankLine.accountId, statementDate: '2026-08-31',
+      statementEndingBalance: '-8.75', beginningBalance: '0', status: 'complete',
+    }).returning();
+    await db.insert(reconciliationLines).values({ reconciliationId: rec!.id, journalLineId: bankLine.id, isCleared: true });
+
+    await ledger.updateTransaction(tenantId, txnId, {
+      txnType: txn!.txnType as 'expense', txnDate: txn!.txnDate, memo: 'toner', contactId: txn!.contactId ?? undefined,
+      lines: lines.map((l) => ({ accountId: l.accountId, debit: l.debit, credit: l.credit })),
+    }, userId, companyId);
+
+    const events = await getTransactionActivity(tenantId, txnId, companyId);
+    const edit = events.find((e) => e.kind === 'edited')!;
+    expect(edit.detail).toContain('memo changed');
+    expect(edit.detail).toContain('(reconciled transaction)');
   });
 
   it("does not show another tenant's transaction", async () => {

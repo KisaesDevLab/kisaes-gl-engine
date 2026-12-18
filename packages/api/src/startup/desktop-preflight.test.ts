@@ -1,8 +1,9 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
+import type { MockInstance } from 'vitest';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -36,7 +37,7 @@ function loadDesktop(extra: Record<string, string> = {}) {
   });
 }
 
-let warnSpy: ReturnType<typeof vi.spyOn>;
+let warnSpy: MockInstance<typeof console.warn>;
 beforeEach(() => {
   warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 });

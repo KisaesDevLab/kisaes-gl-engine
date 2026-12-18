@@ -1,18 +1,20 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
+import { lockTransactionHeaders } from '../utils/record-stamps.js';
 import { resolveCompanyForConnection } from './feed-item-company.service.js';
-import { eq, and, sql, count, inArray, type SQL } from 'drizzle-orm';
+import { eq, and, sql, count, inArray, isNull, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { BankFeedFilters, CategorizeInput, CsvColumnMapping, FeedSplitLine } from '@kis-books/shared';
 import DecimalLib from 'decimal.js';
 import { db, type DbOrTx, type Tx } from '../db/index.js';
-import { bankFeedItems, bankConnections, accounts, transactions, journalLines, contacts, tags, transactionTags as transactionTagsTable } from '../db/schema/index.js';
+import { bankFeedItems, bankConnections, accounts, transactions, journalLines, contacts, tags, transactionTags as transactionTagsTable, projects } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
 import * as ledger from './ledger.service.js';
 import { cleanBankDescription } from '../utils/bank-name-cleaner.js';
+import { builtInCleanerOn, cleanBankLineName } from './bank-cleaner.js';
 import { parseCheckNumber } from '../utils/check-number.js';
 import { matchByName } from './ai-name-match.js';
 import { cleanNameViaRules } from './bank-rules.service.js';
@@ -23,6 +25,7 @@ import { escapeLike } from '../utils/sql-like.js';
 import { computeSplitLines, type StagedSplitsConfig } from './bank-feed-splits.js';
 import { lineCandidatePredicate, resolveMatchLine, matchMismatch } from './bank-feed-lines.js';
 import { claimIdempotency } from './idempotency.service.js';
+import { transactionsTouchingHidden, assertTransactionsVisible } from './visibility.js';
 import { errorSummaryForLog } from '../utils/log-safe.js';
 import { isDesktop } from '../desktop/profile.js';
 import { bucketSql, transferCandidateSql, waitingSql } from './bank-feed-buckets.js';
@@ -58,7 +61,8 @@ function scopeConditions(tenantId: string, filters: Pick<BankFeedFilters, 'bankC
  * predicates as GET /feed?bucket= / status / entryVoided / possibleDuplicate,
  * so each count equals that list's total. `waiting` = ready + review +
  * matches (pending and assigned rows); `accepted` = categorized and matched
- * rows, `entryVoided` included (Accepted · Entry voided); `inProgress` =
+ * rows, `entryVoided` included (Accepted · Entry voided) and `entryChanged`
+ * (Accepted · Entry changed, U-199); `inProgress` =
  * rows being posted right now.
  */
 export async function counts(
@@ -72,10 +76,13 @@ export async function counts(
     possibleDuplicate: sql<number>`COUNT(*) FILTER (WHERE ${waitingSql()} AND ${bankFeedItems.possibleDuplicate})::int`,
     accepted: sql<number>`COUNT(*) FILTER (WHERE ${bankFeedItems.status} IN ('categorized', 'matched'))::int`,
     entryVoided: sql<number>`COUNT(*) FILTER (WHERE ${bankFeedItems.entryVoidedAt} IS NOT NULL)::int`,
+    entryChanged: sql<number>`COUNT(*) FILTER (WHERE ${bankFeedItems.entryChangedAt} IS NOT NULL)::int`,
     excluded: sql<number>`COUNT(*) FILTER (WHERE ${bankFeedItems.status} = 'excluded')::int`,
     inProgress: sql<number>`COUNT(*) FILTER (WHERE ${bankFeedItems.status} = 'categorizing')::int`,
   }).from(bankFeedItems).where(and(...scopeConditions(tenantId, filters)));
-  const r = row ?? { ready: 0, review: 0, matches: 0, possibleDuplicate: 0, accepted: 0, entryVoided: 0, excluded: 0, inProgress: 0 };
+  const r = row ?? {
+    ready: 0, review: 0, matches: 0, possibleDuplicate: 0, accepted: 0, entryVoided: 0, entryChanged: 0, excluded: 0, inProgress: 0,
+  };
   return { waiting: r.ready + r.review + r.matches, ...r };
 }
 
@@ -110,6 +117,9 @@ export async function list(tenantId: string, filters: BankFeedFilters) {
   if (filters.entryVoided !== undefined) {
     conditions.push(filters.entryVoided ? sql`${bankFeedItems.entryVoidedAt} IS NOT NULL` : sql`${bankFeedItems.entryVoidedAt} IS NULL`);
   }
+  if (filters.entryChanged !== undefined) {
+    conditions.push(filters.entryChanged ? sql`${bankFeedItems.entryChangedAt} IS NOT NULL` : sql`${bankFeedItems.entryChangedAt} IS NULL`);
+  }
 
   // Separate aliases for the payee/vendor contact display names so the
   // feed's NAME column can show the resolved payee (rule- or AI-set, or
@@ -122,10 +132,13 @@ export async function list(tenantId: string, filters: BankFeedFilters) {
     const term = '%' + escapeLike(String((filters as any).search)) + '%';
     // Search the same NAME the feed's column shows (assigned/suggested contact)
     // and the AMOUNT (as text, so "12.50" matches "12.5000"), in addition to
-    // the bank descriptor, category and raw memo. The contact aliases must
-    // therefore be joined on BOTH the data and count queries below.
+    // the bank descriptor, category and raw memo. The bank's original text is
+    // searched too: a name cleaner may have shortened the descriptor, and the
+    // owner still searches by the reference or code the bank sent. The contact
+    // aliases must therefore be joined on BOTH the data and count queries below.
     conditions.push(sql`(
       ${bankFeedItems.description} ILIKE ${term}
+      OR ${bankFeedItems.originalDescription} ILIKE ${term}
       OR ${bankFeedItems.category} ILIKE ${term}
       OR ${bankFeedItems.memo} ILIKE ${term}
       OR ${assignedContact.displayName} ILIKE ${term}
@@ -230,6 +243,9 @@ export async function list(tenantId: string, filters: BankFeedFilters) {
       matchedJournalLineId: bankFeedItems.matchedJournalLineId,
       entryVoided: sql<boolean>`(${bankFeedItems.entryVoidedAt} IS NOT NULL)`,
       entryVoidedAt: bankFeedItems.entryVoidedAt,
+      // U-199 (feed-entry-changed-v1): an edit of the entry changed this row's line.
+      entryChanged: sql<boolean>`(${bankFeedItems.entryChangedAt} IS NOT NULL)`,
+      entryChangedAt: bankFeedItems.entryChangedAt,
       exclusionReason: bankFeedItems.exclusionReason,
       // U-174: the waiting row's review bucket (null when not waiting).
       bucket,
@@ -397,7 +413,11 @@ export async function checkPayrollOverlap(
       })}
     ORDER BY ABS(t.txn_date - CAST(${item.feedDate} AS date)), t.id, jl.line_order NULLS LAST, jl.id`);
   const amount = new Decimal(item.amount).toFixed(2);
-  return (rows.rows as Array<{ txn_id: string; journal_line_id: string; memo: string | null; txn_date: string }>).map((r) => ({
+  const found = rows.rows as Array<{ txn_id: string; journal_line_id: string; memo: string | null; txn_date: string }>;
+  // U-247: an entry with a line on an account hidden from the viewer (wages
+  // marked sensitive) is left out; nothing of it is shown.
+  const hiddenTxns = await transactionsTouchingHidden(tenantId, found.map((r) => r.txn_id));
+  return found.filter((r) => !hiddenTxns.has(r.txn_id)).map((r) => ({
     txnId: r.txn_id,
     journalLineId: r.journal_line_id,
     memo: r.memo || 'Payroll JE',
@@ -479,6 +499,21 @@ export interface PostAssignmentValues {
   tagId?: string | null;
   memo?: string | null;
   splitsConfig?: FeedSplitsConfig;
+  /** feed-fields-v1: the entry's date (YYYY-MM-DD); undefined = the bank line's feedDate. */
+  date?: string;
+  /** feed-fields-v1: the entry's check number; undefined = the bank line's, null = none. */
+  checkNumber?: number | null;
+}
+
+/** The date a feed row posts on: the owner's (feed-fields-v1), else the bank line's. */
+export function postingDateOf(item: Pick<typeof bankFeedItems.$inferSelect, 'feedDate'>, values: Pick<PostAssignmentValues, 'date'>): string {
+  return values.date ?? item.feedDate;
+}
+
+/** A check number from the API (1-9 digits, feed-fields-v1) as the column's integer; undefined and null pass through. */
+export function feedCheckNumberOf(v: string | null | undefined): number | null | undefined {
+  if (v === undefined || v === null) return v;
+  return Number.parseInt(v, 10);
 }
 
 /** 409 FEED_ITEM_NOT_PENDING {status} (U-173): the item isn't waiting for this action any more. */
@@ -487,6 +522,21 @@ export function feedItemNotPending(status: string | null, message?: string): App
     message ?? `Bank feed item is not pending (current status: ${status}). It may already be posted, matched, excluded or in progress.`,
     'FEED_ITEM_NOT_PENDING', { status },
   );
+}
+
+/**
+ * feed-guards-v1 (U-200, PR-5 N2): a waiting row still flagged as a possible
+ * duplicate (Q-P25c) is not posted or matched by a single-row route
+ * (categorize, approve, match, a payment received or a bill paid for the
+ * line): 409 FEED_ITEM_POSSIBLE_DUPLICATE {id, possibleDuplicateOf}, as the
+ * transfer and deposit routes answer. The owner decides first with POST
+ * /banking/feed/:id/duplicate (keep clears the flag; remove excludes it).
+ * POST /feed/accept skips such rows (possible_duplicate).
+ */
+export function assertNotPossibleDuplicate(item: Pick<typeof bankFeedItems.$inferSelect, 'id' | 'possibleDuplicate' | 'possibleDuplicateOf'>): void {
+  if (!item.possibleDuplicate) return;
+  throw AppError.conflict('This bank line may be a duplicate of one already imported. Keep it or remove it first.',
+    'FEED_ITEM_POSSIBLE_DUPLICATE', { id: item.id, possibleDuplicateOf: item.possibleDuplicateOf ?? null });
 }
 
 /**
@@ -521,6 +571,7 @@ async function postFeedItem(
       throw feedItemNotPending(item.status, item.status === 'pending' && !allowed.includes('pending')
         ? 'Bank feed item is not assigned (current status: pending). Assign a category before approving.' : undefined);
     }
+    assertNotPossibleDuplicate(item);
     const posted = await postFeedItemInTx(tx, tenantId, item, resolve(item), userId, companyId);
     // U-169: the accept record Undo works from (B5).
     await recordAcceptGroup(tx, {
@@ -558,10 +609,14 @@ export function learnFromFeed(tenantId: string, feedItemId: string, l: FeedLearn
 /** The values an Accept sends for one row (feed-accept-v1). */
 export interface AcceptRowInput {
   accountId?: string;
+  /** feed-fields-v1: null posts with no payee; undefined uses the staged or suggested one. */
   contactId?: string | null;
   tagId?: string | null;
   memo?: string | null;
   splits?: FeedSplitLine[];
+  /** feed-fields-v1: the entry's date and check number (the bank line keeps its own). */
+  date?: string;
+  checkNumber?: string | null;
 }
 
 /**
@@ -573,23 +628,28 @@ export interface AcceptRowInput {
  */
 export function acceptValuesFor(item: typeof bankFeedItems.$inferSelect, input: AcceptRowInput): PostAssignmentValues | null {
   const tagOr = (fallback: string | null | undefined) => (input.tagId === undefined ? (fallback ?? null) : (input.tagId ?? null));
+  // feed-fields-v1: an explicit null clears the payee (tri-state like the tag).
+  const contactOr = (fallback: string | null | undefined) => (input.contactId === null ? null : (input.contactId || fallback || undefined));
+  const posting = { date: input.date, checkNumber: feedCheckNumberOf(input.checkNumber) };
   const ownSplits = input.splits && input.splits.length > 0 ? manualSplitsConfig(input.splits) : null;
   if (input.accountId || ownSplits) {
     return {
       accountId: input.accountId ?? ownSplits!.splits[0]!.accountId,
-      contactId: input.contactId || (item.suggestedContactId ?? undefined),
+      contactId: contactOr(item.suggestedContactId),
       tagId: tagOr(item.suggestedTagId),
       memo: resolveFeedMemo(item, input.memo),
       splitsConfig: ownSplits,
+      ...posting,
     };
   }
   if (item.status === 'assigned' && item.assignedAccountId) {
     return {
       accountId: item.assignedAccountId,
-      contactId: input.contactId || item.assignedContactId || item.suggestedContactId || undefined,
+      contactId: contactOr(item.assignedContactId || item.suggestedContactId),
       tagId: tagOr(item.assignedTagId),
       memo: resolveFeedMemo(item, input.memo ?? (item.assignedMemo as string | null)),
       splitsConfig: item.splitsConfig as FeedSplitsConfig,
+      ...posting,
     };
   }
   const staged = (item.splitsConfig as FeedSplitsConfig) ?? null;
@@ -597,10 +657,11 @@ export function acceptValuesFor(item: typeof bankFeedItems.$inferSelect, input: 
   if (!account) return null;
   return {
     accountId: account,
-    contactId: input.contactId || (item.suggestedContactId ?? undefined),
+    contactId: contactOr(item.suggestedContactId),
     tagId: tagOr(item.suggestedTagId),
     memo: resolveFeedMemo(item, input.memo),
     splitsConfig: staged,
+    ...posting,
   };
 }
 
@@ -695,7 +756,9 @@ export async function postFeedItemInTx(
 
     const t = await ledger.postTransaction(tenantId, {
       txnType: isExpense ? 'expense' : 'deposit',
-      txnDate: item.feedDate,
+      // feed-fields-v1: the owner's date changes the entry only; the bank
+      // line keeps the bank's date (matching, duplicates, reconcile).
+      txnDate: postingDateOf(item, values),
       contactId: values.contactId || undefined,
       // Memo chain resolved by the caller; item.description is the final
       // fallback. The provider category hint ("FOOD_AND_DRINK") deliberately
@@ -712,9 +775,12 @@ export async function postFeedItemInTx(
 
     // STATEMENT_CHECK_PAYEE_V1 — stamp the parsed check number and the payee
     // read off the check image onto the posted transaction (metadata only).
-    if (item.checkNumber != null || item.payeeNameOnCheck) {
+    // feed-fields-v1: the owner's check number (null = none) wins over the
+    // bank line's, on the entry only.
+    const checkNumber = values.checkNumber === undefined ? item.checkNumber : values.checkNumber;
+    if (checkNumber != null || item.payeeNameOnCheck) {
       await tx.update(transactions).set({
-        checkNumber: item.checkNumber ?? undefined,
+        checkNumber: checkNumber ?? undefined,
         payeeNameOnCheck: item.payeeNameOnCheck ?? undefined,
       }).where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, t.id)));
     }
@@ -735,6 +801,7 @@ export async function postFeedItemInTx(
       matchedTransactionId: t.id,
       matchedJournalLineId: cash?.id ?? null,
       entryVoidedAt: null,
+      entryChangedAt: null,
       updatedAt: new Date(),
     }).where(and(eq(bankFeedItems.tenantId, tenantId), eq(bankFeedItems.id, feedItemId)));
     return {
@@ -793,10 +860,13 @@ export async function categorize(
       : (input.tagId ?? null);
     return {
       accountId: input.accountId,
-      contactId: input.contactId || (item.suggestedContactId ?? undefined),
+      // feed-fields-v1: an explicit null posts with no payee.
+      contactId: input.contactId === null ? null : (input.contactId || (item.suggestedContactId ?? undefined)),
       tagId: resolvedTagId,
       memo: resolveFeedMemo(item, input.memo),
       splitsConfig,
+      date: input.date,
+      checkNumber: feedCheckNumberOf(input.checkNumber),
     };
   }, userId, companyId);
 }
@@ -938,6 +1008,14 @@ export interface MatchOptions {
  * Idempotency-Key). See matchInTx.
  */
 export async function match(tenantId: string, feedItemId: string, transactionId: string, opts: MatchOptions = {}) {
+  // U-247: an entry (or the entry of the named line) with a line on an
+  // account hidden from the viewer is 403 SENSITIVE_ACCOUNT, as the payroll
+  // overlap list leaves it out. No-op when nothing is hidden.
+  const lineTxn = opts.journalLineId
+    ? (await db.select({ transactionId: journalLines.transactionId }).from(journalLines)
+        .where(and(eq(journalLines.tenantId, tenantId), eq(journalLines.id, opts.journalLineId))).limit(1))[0]?.transactionId
+    : undefined;
+  await assertTransactionsVisible(tenantId, [transactionId, lineTxn]);
   return db.transaction(async (tx) => {
     await claimIdempotency(tx);
     return matchInTx(tx, tenantId, feedItemId, transactionId, opts);
@@ -966,6 +1044,7 @@ export async function matchInTx(
     throw AppError.notFound('Bank feed item not found');
   }
   if (item.status !== 'pending' && item.status !== 'assigned') throw feedItemNotPending(item.status);
+  assertNotPossibleDuplicate(item);
   const [conn] = await executor.select({ accountId: bankConnections.accountId }).from(bankConnections)
     .where(and(eq(bankConnections.tenantId, tenantId), eq(bankConnections.id, item.bankConnectionId))).limit(1);
   if (!conn) throw AppError.notFound('Bank connection not found');
@@ -989,6 +1068,7 @@ export async function matchInTx(
         matchedTransactionId: transactionId,
         matchedJournalLineId: lineId,
         entryVoidedAt: null,
+        entryChangedAt: null,
         updatedAt: new Date(),
       })
       .where(and(eq(bankFeedItems.tenantId, tenantId), eq(bankFeedItems.id, feedItemId)))
@@ -1012,9 +1092,12 @@ export async function matchInTx(
     await recordAcceptItem(executor, { tenantId, companyId: opts.companyId, groupId: opts.acceptGroupId, ...record });
     opts.onRecorded?.(opts.acceptGroupId);
   } else {
-    opts.onRecorded?.(await recordAcceptGroup(executor, {
+    // Recorded also without onRecorded (api-v2, match-apply): `f?.(await g())`
+    // would skip g() when f is absent, leaving the match without its Undo record.
+    const groupId = await recordAcceptGroup(executor, {
       tenantId, companyId: opts.companyId, userId: opts.userId, source: record.kind, items: [record],
-    }));
+    });
+    opts.onRecorded?.(groupId);
   }
   return matched;
 }
@@ -1234,11 +1317,11 @@ export function setPriorStateRestorer(fn: PriorStateRestorer | null): void {
 }
 
 /**
- * "Review again" on a row whose entry was voided (Q-P26u, U-166): unlinks
- * it (clears the entry, its line and entry_voided_at) and puts it back to
- * waiting, audited, in one database transaction (claims the
- * Idempotency-Key). 409 ENTRY_NOT_VOIDED {status} on any other row. The void
- * entry itself stays as it is (void, in the audit trail).
+ * "Review again" on a row whose entry was voided (Q-P26u, U-166) or changed
+ * (entry_changed_at, U-199): unlinks it (clears the entry, its line and both
+ * flags) and puts it back to waiting, audited, in one database transaction
+ * (claims the Idempotency-Key). 409 ENTRY_NOT_VOIDED {status} on any other
+ * row. The entry itself stays as it is (void, or as edited).
  */
 export async function reviewAgain(tenantId: string, feedItemId: string, userId?: string, companyId?: string) {
   return db.transaction(async (tx) => {
@@ -1247,8 +1330,8 @@ export async function reviewAgain(tenantId: string, feedItemId: string, userId?:
       .where(and(eq(bankFeedItems.tenantId, tenantId), eq(bankFeedItems.id, feedItemId)))
       .for('update');
     if (!item || (companyId && item.companyId && item.companyId !== companyId)) throw AppError.notFound('Bank feed item not found');
-    if (!item.entryVoidedAt) {
-      throw AppError.conflict('The entry for this bank line was not voided, so there is nothing to review again.', 'ENTRY_NOT_VOIDED',
+    if (!item.entryVoidedAt && !item.entryChangedAt) {
+      throw AppError.conflict('The entry for this bank line was not voided or changed, so there is nothing to review again.', 'ENTRY_NOT_VOIDED',
         { status: item.status });
     }
     const restored = priorStateRestorer ? await priorStateRestorer(tx, tenantId, item) : null;
@@ -1264,12 +1347,14 @@ export async function reviewAgain(tenantId: string, feedItemId: string, userId?:
       matchedTransactionId: null,
       matchedJournalLineId: null,
       entryVoidedAt: null,
+      entryChangedAt: null,
       closeReviewedAt: null,
       closeReviewedBy: null,
       updatedAt: new Date(),
     }).where(and(eq(bankFeedItems.tenantId, tenantId), eq(bankFeedItems.id, feedItemId))).returning();
     await auditLog(tenantId, 'update', 'bank_feed', feedItemId,
-      { status: item.status, matchedTransactionId: item.matchedTransactionId, entryVoidedAt: item.entryVoidedAt },
+      { status: item.status, matchedTransactionId: item.matchedTransactionId, matchedJournalLineId: item.matchedJournalLineId,
+        entryVoidedAt: item.entryVoidedAt, entryChangedAt: item.entryChangedAt },
       { action: 'review_again', status: updated!.status }, userId, tx);
     return updated!;
   });
@@ -1441,17 +1526,35 @@ export async function bulkCategorize(tenantId: string, feedItemIds: string[], ac
  * line has a human-staged contact this must not silently override, and a
  * posted line's payee lives on the transaction.
  */
+export interface BulkSetContactOptions {
+  /**
+   * feed-fields-v1 (opt-in): every waiting line gets the payee, staged
+   * (assigned) lines included (their assigned contact, which approve and
+   * accept read first); an account already chosen is kept; a pending line
+   * with no account (and no staged split) gets the payee's account from
+   * suggestAccountForContact (the contact's default account, else the
+   * account of its latest posted entry), stamped matchType 'history',
+   * confidence 0.95 for a default and 0.80 for a latest-entry account.
+   */
+  allWaiting?: boolean;
+}
+
+/** One line whose empty account bulk set contact filled from the payee's history (feed-fields-v1). */
+export interface FilledAccount { id: string; accountId: string; source: 'default' | 'recent' }
+
 export async function bulkSetContact(
   tenantId: string,
   feedItemIds: string[],
   contactId: string | null,
-): Promise<{ updated: number; skipped: Array<{ id: string; reason: string }> }> {
+  opts: BulkSetContactOptions = {},
+): Promise<{ updated: number; skipped: Array<{ id: string; reason: string }>; accountsFilled?: FilledAccount[] }> {
   if (contactId) {
     const contact = await db.query.contacts.findFirst({
       where: and(eq(contacts.tenantId, tenantId), eq(contacts.id, contactId)),
     });
     if (!contact) throw AppError.badRequest('Contact not found in this tenant');
   }
+  if (opts.allWaiting) return bulkSetContactAllWaiting(tenantId, feedItemIds, contactId);
   const ids = [...new Set(feedItemIds)];
   const rows = await db.select({ id: bankFeedItems.id, status: bankFeedItems.status })
     .from(bankFeedItems)
@@ -1479,6 +1582,68 @@ export async function bulkSetContact(
     ))
     .returning({ id: bankFeedItems.id });
   return { updated: updated.length, skipped };
+}
+
+/** confidence_score of an account bulk set contact fills from the payee (feed-fields-v1). */
+const PAYEE_ACCOUNT_CONFIDENCE = { default: '0.95', recent: '0.80' } as const;
+
+/** bulkSetContact with allWaiting (feed-fields-v1, Q-P26.1f). */
+async function bulkSetContactAllWaiting(
+  tenantId: string,
+  feedItemIds: string[],
+  contactId: string | null,
+): Promise<{ updated: number; skipped: Array<{ id: string; reason: string }>; accountsFilled: FilledAccount[] }> {
+  const ids = [...new Set(feedItemIds)];
+  const rows = await db.select({
+    id: bankFeedItems.id, status: bankFeedItems.status,
+    suggestedAccountId: bankFeedItems.suggestedAccountId, splitsConfig: bankFeedItems.splitsConfig,
+  }).from(bankFeedItems)
+    .where(and(eq(bankFeedItems.tenantId, tenantId), inArray(bankFeedItems.id, ids)));
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  // One payee for the whole call: its account is looked up once, and only
+  // when some pending line has no account.
+  let payeeAccount: { accountId: string | null; source: 'default' | 'recent' | null } | null = null;
+  const accountFor = async () => {
+    if (!contactId) return null;
+    // The resolver GET /banking/feed/suggest-account uses (loaded lazily: the
+    // batch service pulls in every document service).
+    const { suggestAccountForContact } = await import('./batch.service.js');
+    payeeAccount ??= await suggestAccountForContact(tenantId, contactId);
+    return payeeAccount.accountId && payeeAccount.source ? { accountId: payeeAccount.accountId, source: payeeAccount.source } : null;
+  };
+
+  const skipped: Array<{ id: string; reason: string }> = [];
+  const accountsFilled: FilledAccount[] = [];
+  let updated = 0;
+  for (const id of ids) {
+    const row = byId.get(id);
+    if (!row) { skipped.push({ id, reason: 'not_found_or_wrong_tenant' }); continue; }
+    if (row.status !== 'pending' && row.status !== 'assigned') { skipped.push({ id, reason: `already_${row.status}` }); continue; }
+    const now = new Date();
+    if (row.status === 'assigned') {
+      // A staged line keeps its staged account; its staged payee is what
+      // approve and accept post, so that is the one to set.
+      const done = await db.update(bankFeedItems).set({ assignedContactId: contactId, updatedAt: now })
+        .where(and(eq(bankFeedItems.tenantId, tenantId), eq(bankFeedItems.id, id), eq(bankFeedItems.status, 'assigned')))
+        .returning({ id: bankFeedItems.id });
+      if (done.length > 0) updated++; else skipped.push({ id, reason: 'changed' });
+      continue;
+    }
+    const fill = !row.suggestedAccountId && !row.splitsConfig ? await accountFor() : null;
+    const done = await db.update(bankFeedItems).set({
+      suggestedContactId: contactId,
+      ...(fill ? { suggestedAccountId: fill.accountId, matchType: 'history', confidenceScore: PAYEE_ACCOUNT_CONFIDENCE[fill.source] } : {}),
+      updatedAt: now,
+    }).where(and(
+      eq(bankFeedItems.tenantId, tenantId), eq(bankFeedItems.id, id), eq(bankFeedItems.status, 'pending'),
+      // The account is filled only while the line still has none.
+      ...(fill ? [isNull(bankFeedItems.suggestedAccountId), isNull(bankFeedItems.splitsConfig)] : []),
+    )).returning({ id: bankFeedItems.id });
+    if (done.length === 0) { skipped.push({ id, reason: 'changed' }); continue; }
+    updated++;
+    if (fill) accountsFilled.push({ id, accountId: fill.accountId, source: fill.source });
+  }
+  return { updated, skipped, accountsFilled };
 }
 
 export async function bulkSetName(tenantId: string, feedItemIds: string[], name: string) {
@@ -1542,6 +1707,17 @@ export async function bulkSetName(tenantId: string, feedItemIds: string[], name:
         // leaves journal-line contactId null (except lines explicitly given
         // one). Stamping every line here (incl. the bank leg) diverged from
         // that and skewed any contact-grouped journal-line reporting.
+        // projects-v1 (PB2, Q-P47ak): the header row locked first, as bulkSetTag
+        // does; a sale in a project of another customer is refused and nothing
+        // on it changes (the owner changes the customer on the form instead).
+        await lockTransactionHeaders(tx, tenantId, [item.matchedTransactionId!]);
+        const [head] = await tx.select({ projectId: transactions.projectId }).from(transactions)
+          .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, item.matchedTransactionId!))).limit(1);
+        if (head?.projectId) {
+          const [p] = await tx.select({ customerId: projects.customerId }).from(projects)
+            .where(and(eq(projects.tenantId, tenantId), eq(projects.id, head.projectId))).for('share').limit(1);
+          if (!p || p.customerId !== contactId) throw new Error('This sale belongs to a project of another customer.');
+        }
         await tx.update(transactions).set({ contactId, updatedAt: new Date() })
           .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, item.matchedTransactionId!)));
         await tx.update(bankFeedItems).set({ assignedContactId: contactId, updatedAt: new Date() })
@@ -1562,11 +1738,21 @@ export async function bulkSetName(tenantId: string, feedItemIds: string[], name:
   };
 }
 
-export async function bulkSetTag(tenantId: string, feedItemIds: string[], tagId: string | null) {
+export interface BulkSetTagOptions {
+  /**
+   * feed-fields-v1 (opt-in): tag waiting lines only, where accept reads the
+   * tag (a pending line's suggested tag, an assigned line's staged tag); a
+   * posted, matched or excluded line is skipped and never re-tagged.
+   */
+  waitingOnly?: boolean;
+}
+
+export async function bulkSetTag(tenantId: string, feedItemIds: string[], tagId: string | null, opts: BulkSetTagOptions = {}) {
   // Cross-tenant guard: a client could otherwise know another tenant's
   // tag UUID and stamp it onto their own journal lines. Validate once
   // up front so the loop below doesn't repeat the check per item.
   if (tagId) await assertTagsInTenant(tenantId, [tagId]);
+  if (opts.waitingOnly) return bulkSetTagWaitingOnly(tenantId, feedItemIds, tagId);
   let updated = 0;
   const failures: Array<{ id: string; error: string }> = [];
   for (const id of feedItemIds) {
@@ -1602,6 +1788,8 @@ export async function bulkSetTag(tenantId: string, feedItemIds: string[], tagId:
       // partial-progress visibility — the failures[] result still
       // identifies which item didn't apply.
       await db.transaction(async (tx) => {
+        // The entry first, then its lines (U-291: the editor's lock order).
+        await lockTransactionHeaders(tx, tenantId, [item.matchedTransactionId!]);
         await tx.update(journalLines).set({ tagId })
           .where(and(
             eq(journalLines.tenantId, tenantId),
@@ -1627,6 +1815,35 @@ export async function bulkSetTag(tenantId: string, feedItemIds: string[], tagId:
     }
   }
   return { updated, failures };
+}
+
+/** bulkSetTag with waitingOnly (feed-fields-v1). */
+async function bulkSetTagWaitingOnly(tenantId: string, feedItemIds: string[], tagId: string | null) {
+  const ids = [...new Set(feedItemIds)];
+  const rows = await db.select({ id: bankFeedItems.id, status: bankFeedItems.status, matchedTransactionId: bankFeedItems.matchedTransactionId })
+    .from(bankFeedItems)
+    .where(and(eq(bankFeedItems.tenantId, tenantId), inArray(bankFeedItems.id, ids)));
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const skipped: Array<{ id: string; reason: string }> = [];
+  let updated = 0;
+  for (const id of ids) {
+    const row = byId.get(id);
+    if (!row) { skipped.push({ id, reason: 'not_found_or_wrong_tenant' }); continue; }
+    const status = row.status ?? '';
+    if ((status !== 'pending' && status !== 'assigned') || row.matchedTransactionId) {
+      skipped.push({ id, reason: `already_${status}` });
+      continue;
+    }
+    // Accept and categorize read a pending line's suggested tag and an
+    // assigned line's staged tag (acceptValuesFor), so each gets its own.
+    const set = status === 'pending' ? { suggestedTagId: tagId } : { assignedTagId: tagId };
+    const done = await db.update(bankFeedItems).set({ ...set, updatedAt: new Date() })
+      .where(and(eq(bankFeedItems.tenantId, tenantId), eq(bankFeedItems.id, id), eq(bankFeedItems.status, status),
+        isNull(bankFeedItems.matchedTransactionId)))
+      .returning({ id: bankFeedItems.id });
+    if (done.length > 0) updated++; else skipped.push({ id, reason: 'changed' });
+  }
+  return { updated, failures: [] as Array<{ id: string; error: string }>, skipped };
 }
 
 export async function bulkExclude(tenantId: string, feedItemIds: string[], userId?: string) {
@@ -1888,6 +2105,7 @@ export async function runCleansingPipeline(
     : new Map();
 
   // ── Pass 2: apply LLM results, regex fallback, and write descriptions ──
+  const builtIn = builtInCleanerOn();
   for (const s of stash) {
     let cleanedName = s.cleanedName;
     if (!cleanedName && s.wouldNeedLlm) {
@@ -1920,8 +2138,9 @@ export async function runCleansingPipeline(
       }
     }
 
-    // Basic cleaning (last resort).
-    if (!cleanedName) cleanedName = cleanBankDescription(s.raw);
+    // Basic cleaning (last resort): the built-in cleaner when it is on
+    // (feed-fields-v1), else, or when it finds no name, the legacy one.
+    if (!cleanedName) cleanedName = (builtIn ? cleanBankLineName(s.raw) : null) ?? cleanBankDescription(s.raw);
 
     if (cleanedName && cleanedName !== s.item.description) {
       await db.update(bankFeedItems).set({ description: cleanedName, updatedAt: new Date() })
@@ -2038,7 +2257,9 @@ async function runRulesStages(
     }
   }
 
-  // Stage 2 — legacy bank rules (+ autoConfirm posting).
+  // Stage 2 — legacy bank rules (+ autoConfirm posting). The rules are read
+  // once for the whole batch, not twice per item.
+  const loadedRules = items.length > 1 ? await bankRulesService.loadActiveRules(tenantId) : undefined;
   for (const item of items) {
     if (conditionalShortCircuited.has(item.id)) continue;
     const current = await db.query.bankFeedItems.findFirst({
@@ -2053,7 +2274,7 @@ async function runRulesStages(
         ? `${current.description ?? ''} ${current.payeeNameOnCheck}`.trim()
         : current.description,
       amount: parseFloat(current.amount),
-    });
+    }, loadedRules);
     if (ruleResult.matched) {
       // Capture which rule fired — even if autoConfirm is false.
       ruleFiredByItem.set(item.id, { ruleId: ruleResult.ruleId ?? null, kind: 'legacy' });
@@ -2400,6 +2621,14 @@ export interface ImportDateRange {
   end?: string | null; // YYYY-MM-DD inclusive
 }
 
+/**
+ * How the file's single amount column writes money out (bank-csv-sign-v1).
+ * The feed stores money out positive. 'negative' (most banks) flips each
+ * amount; 'positive' keeps it. Omitted keeps it too, as before this option.
+ * A debit/credit column pair already says which side a row is on.
+ */
+export type CsvMoneyOut = 'negative' | 'positive';
+
 // Parse a date string (ISO YYYY-MM-DD, US M/D/YYYY, or anything Date.parse
 // handles) to a UTC day timestamp for range comparison. Returns null when
 // unparseable so the caller can choose not to silently drop the row.
@@ -2440,6 +2669,7 @@ export async function importFromCsv(
   csvText: string,
   mapping: CsvColumnMapping,
   dateRange?: ImportDateRange,
+  moneyOut?: CsvMoneyOut,
 ) {
   await assertConnectionInTenant(tenantId, bankConnectionId);
   // Byte ceiling: a single 50MB line would sail past the row-count check
@@ -2475,6 +2705,8 @@ export async function importFromCsv(
       amount = debit - credit; // positive = spend, negative = deposit
     } else {
       amount = parseFloat(cols[mapping.amount] || '0') || 0;
+      // The feed stores money out positive (bank-csv-sign-v1).
+      if (moneyOut === 'negative') amount = -amount;
     }
 
     if (!dateStr || amount === 0) continue;
@@ -2581,25 +2813,36 @@ export async function importFromOfx(tenantId: string, bankConnectionId: string, 
 
   if (items.length === 0) throw AppError.badRequest('No transactions found in OFX file');
 
-  // A FITID that occurs more than once in this file: this route keeps its
-  // long-standing rule (owner Q-P25z, 2026-11-07) — the first row with the
-  // FITID imports, the later rows with it are skipped. Before U-163 the
-  // repeats reached the insert and the unique index failed the whole file
-  // with a 500. (The bank-import-batch route keeps both rows instead.)
+  // A FITID that occurs more than once in this file (some banks send FITID 0
+  // or reuse one id): every row imports (owner, 2026-12-04, replacing Q-P25z,
+  // which kept only the first and silently dropped the rest). The first row
+  // keeps the FITID; each later row imports without it, so the per-connection
+  // unique index (0262) holds, and is deduplicated on a re-import by date,
+  // amount and description like any row without a FITID. The response names
+  // the repeated FITIDs so the screen can ask the user to check the lines.
   const seenFitids = new Set<string>();
-  const firstOccurrences = items.filter((item) => {
-    if (!item.providerTransactionId) return true;
-    if (seenFitids.has(item.providerTransactionId)) return false;
+  const repeatedFitids = new Set<string>();
+  const firstOccurrences = items.map((item) => {
+    if (!item.providerTransactionId) return item;
+    if (seenFitids.has(item.providerTransactionId)) {
+      repeatedFitids.add(item.providerTransactionId);
+      return { ...item, providerTransactionId: null };
+    }
     seenFitids.add(item.providerTransactionId);
-    return true;
+    return item;
   });
 
   // Duplicate detection: OFX has FITID (provider transaction ID) — skip if
   // this connection already imported it. A FITID is unique per bank
   // account, not per tenant: another account's transaction with the same
   // FITID is not a duplicate (U-163, migration 0262).
+  // Only an id this file itself repeats is treated as unreliable across
+  // files too; a bank with real FITIDs that re-sends a line with a revised
+  // description or date is still a duplicate, as before.
+  const repeatedInFile = new Set(repeatedFitids);
   const dedupedOfx = [];
-  for (const item of firstOccurrences) {
+  for (const candidate of firstOccurrences) {
+    let item = candidate;
     if (item.providerTransactionId) {
       const existing = await db.query.bankFeedItems.findFirst({
         where: and(
@@ -2608,8 +2851,21 @@ export async function importFromOfx(tenantId: string, bankConnectionId: string, 
           eq(bankFeedItems.providerTransactionId, item.providerTransactionId),
         ),
       });
-      if (existing) continue;
-    } else {
+      // A stored line with this FITID is the same line, so skip it, unless
+      // this file repeats the id (a bank sending FITID 0 on every line) and
+      // the stored line differs in date, amount or description: then it is
+      // another transaction, imported without the FITID (deduplicated like
+      // any line without one) and reported.
+      if (existing) {
+        const sameLine = existing.feedDate === item.feedDate
+          && Number(existing.amount) === Number(item.amount)
+          && existing.originalDescription === item.originalDescription;
+        if (sameLine || !repeatedInFile.has(item.providerTransactionId)) continue;
+        repeatedFitids.add(item.providerTransactionId);
+        item = { ...item, providerTransactionId: null };
+      }
+    }
+    if (!item.providerTransactionId) {
       const existing = await db.query.bankFeedItems.findFirst({
         where: and(
           eq(bankFeedItems.tenantId, tenantId),
@@ -2624,7 +2880,7 @@ export async function importFromOfx(tenantId: string, bankConnectionId: string, 
     dedupedOfx.push(item);
   }
 
-  if (dedupedOfx.length === 0) return { items: [], cleansing: emptyCleansingAggregate() };
+  if (dedupedOfx.length === 0) return { items: [], cleansing: emptyCleansingAggregate(), repeatedFitids: [...repeatedFitids] };
 
   const ofxCompanyId = await resolveCompanyForConnection(tenantId, bankConnectionId);
   // A concurrent import of the same file may have inserted a FITID since
@@ -2634,7 +2890,7 @@ export async function importFromOfx(tenantId: string, bankConnectionId: string, 
     .values(dedupedOfx.map((d) => ({ ...d, companyId: ofxCompanyId })))
     .onConflictDoNothing()
     .returning();
-  if (insertedOfx.length === 0) return { items: [], cleansing: emptyCleansingAggregate() };
+  if (insertedOfx.length === 0) return { items: [], cleansing: emptyCleansingAggregate(), repeatedFitids: [...repeatedFitids] };
 
   // Run full cleansing pipeline on each item
   const cleansing = await runCleansingPipeline(tenantId, insertedOfx);
@@ -2642,7 +2898,7 @@ export async function importFromOfx(tenantId: string, bankConnectionId: string, 
   // Run categorization pipeline (rules autoConfirm + AI suggestions)
   await runCategorizationPipeline(tenantId, insertedOfx);
 
-  return { items: insertedOfx, cleansing };
+  return { items: insertedOfx, cleansing, repeatedFitids: [...repeatedFitids] };
 }
 
 export async function importStatementItems(

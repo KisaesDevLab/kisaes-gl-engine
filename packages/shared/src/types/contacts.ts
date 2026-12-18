@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 export type ContactType = 'customer' | 'vendor' | 'both';
 
@@ -31,6 +31,8 @@ export interface Contact {
   defaultDiscountPercent?: string | null;
   defaultDiscountDays?: number | null;
   priceLevelId?: string | null;
+  /** Custom field values keyed by field id (custom-fields-v1); null = none. */
+  customValues?: Record<string, string | boolean> | null;
   // Suggested markup on billable costs, a percent (U-128).
   defaultMarkupPercent?: string | null;
   /** Invoice layout new invoices start on (U-130); null = the company default. */
@@ -100,6 +102,8 @@ export interface CreateContactInput {
   vendorAccountNumber?: string | null;
   is1099Eligible?: boolean;
   notes?: string | null;
+  /** Custom fields (custom-fields-v1): values keyed by field id; a key sent sets or (null / "") clears it, keys left out keep theirs. */
+  customValues?: Record<string, string | boolean | null>;
 }
 
 export interface UpdateContactInput {
@@ -141,6 +145,8 @@ export interface UpdateContactInput {
   is1099Eligible?: boolean;
   notes?: string | null;
   isActive?: boolean;
+  /** Custom fields (custom-fields-v1): values keyed by field id; a key sent sets or (null / "") clears it, keys left out keep theirs. */
+  customValues?: Record<string, string | boolean | null>;
 }
 
 export type ContactSortKey = 'name' | 'type' | 'email' | 'phone' | 'status';

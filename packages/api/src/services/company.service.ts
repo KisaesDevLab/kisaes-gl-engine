@@ -1,15 +1,17 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { seedEquityRolesBestEffort } from './equity-roles.service.js';
 import { seedUnappliedReceiptsBestEffort } from './system-accounts.service.js';
 import { eq, and, notInArray, count } from 'drizzle-orm';
+import { checkExpectedStamp } from './stale-context.js';
 import type { UpdateCompanyInput } from '@kis-books/shared';
 import DecimalLib from 'decimal.js';
 import { db, type DbOrTx } from '../db/index.js';
 import { accounts, companies, accountantCompanyExclusions, transactions, bankFeedItems, bankConnections } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
+import { clearAccessCache } from './access-cache.js';
 import { auditLog } from '../middleware/audit.js';
 import { authorizeLockDateChange, withoutClosingPasswordHash, type ClosingPasswordActor } from './closing-password.service.js';
 import { isDesktop } from '../desktop/profile.js';
@@ -134,6 +136,8 @@ const COMPANY_UPDATABLE_FIELDS = [
   'salesTaxSsuta',
   // Inventory switch (U-25 / U-156); applied in updateCompany.
   'inventoryEnabled',
+  // Simple Mode (U-343); turning it on sets cash basis in updateCompany.
+  'simpleMode',
 ] as const;
 
 export async function updateCompany(
@@ -154,6 +158,12 @@ export async function updateCompany(
       updates[key] = (input as Record<string, unknown>)[key];
     }
   }
+  // Simple Mode (U-343, D4 / Q-ADD13f): turning it on sets cash basis in the
+  // same update, whatever accountingMethod the request sends; turning it off
+  // leaves the method alone, and the method can be changed back afterwards.
+  if (updates['simpleMode'] === true && existing.simpleMode !== true) {
+    updates['accountingMethod'] = 'cash';
+  }
 
   // Closing date (TB rule TB5 / U-15): a change records who and when, as
   // PUT /tb/closing-date does, and needs the closing-date password when
@@ -163,17 +173,20 @@ export async function updateCompany(
   // so a concurrent password or closing-date change can't slip between.
   const requestedLock = (input as Record<string, unknown>)['lockDate'];
   const updated = await db.transaction(async (tx) => {
-    const [locked] = await tx.select({ lockDate: companies.lockDate }).from(companies)
+    const [locked] = await tx.select({ lockDate: companies.lockDate, updatedAt: companies.updatedAt }).from(companies)
       .where(and(eq(companies.tenantId, tenantId), eq(companies.id, companyId)))
       .for('update')
       .limit(1);
     if (!locked) throw AppError.notFound('Company not found');
+    // The route's stamp (U-291), compared under this row lock (race fix).
+    checkExpectedStamp('companies', companyId, locked, 'The company settings');
     const lockChanges = requestedLock !== undefined && ((requestedLock as string | null) || null) !== (locked.lockDate || null);
     let passwordSetNow = false;
     if (lockChanges || closing?.password !== undefined) {
+      // U-229: a date change is owner / super admin only (no actor: refused).
       const { newHash } = await authorizeLockDateChange(tx, tenantId, companyId, closing?.password, {
         userId, ...closing?.actor,
-      });
+      }, { dateChanges: lockChanges });
       if (newHash) {
         updates['closingPasswordHash'] = newHash;
         passwordSetNow = true;
@@ -276,6 +289,7 @@ export async function getSettings(tenantId: string, companyId?: string) {
     defaultLineEntryMode: company.defaultLineEntryMode || 'category',
     lockDate: company.lockDate || null,
     chatSupportEnabled: company.chatSupportEnabled ?? false,
+    simpleMode: company.simpleMode === true,
     billDiscountAccountId: company.billDiscountAccountId ?? null,
     billableMarkupAccountId: company.billableMarkupAccountId ?? null,
     nsfBankFeeAccountId: company.nsfBankFeeAccountId ?? null,
@@ -524,6 +538,7 @@ export async function deleteCompany(tenantId: string, companyId: string, userId?
   }
 
   await db.delete(companies).where(and(eq(companies.tenantId, tenantId), eq(companies.id, companyId)));
+  clearAccessCache();
   await auditLog(tenantId, 'delete', 'company', companyId, { businessName: company.businessName }, null, userId);
 
   return { deleted: true, companyId };

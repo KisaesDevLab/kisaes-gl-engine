@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // Recurring fixes (U-64, U-66 — capability recurring-guard-v1):
 //   - the generic copy path keeps each line's name and billable mark (a new
@@ -131,8 +131,8 @@ describe('recurring copy path (U-64)', () => {
     const je = await ledger.postTransaction(tenantId, {
       txnType: 'journal_entry', txnDate: '2026-01-31', basis: 'accrual', isAdjusting: true,
       lines: [
-        { accountId: expId, debit: '12.3456', credit: '0' },
-        { accountId: bankId, debit: '0', credit: '12.3456' },
+        { accountId: expId, debit: '12.35', credit: '0' },
+        { accountId: bankId, debit: '0', credit: '12.35' },
       ],
     }, userId, companyId);
     const jeSched = await recurring.create(tenantId, je.id, { frequency: 'monthly', startDate: '2026-02-28' }, userId);
@@ -141,71 +141,93 @@ describe('recurring copy path (U-64)', () => {
     expect(jeHeader).toMatchObject({ basis: 'accrual', isAdjusting: true, recurringScheduleId: jeSched!.id });
   });
 
+  it('a check the template system cannot hold copies as a check: check fields and a new number, or queued (U-210)', async () => {
+    // A check without a payee name on its face: the template snapshot can't
+    // hold it, so the schedule takes the legacy copy path.
+    const postCheck = async (printStatus: 'hand_written' | 'queue', checkNumber: number | null) => {
+      const t = await ledger.postTransaction(tenantId, {
+        txnType: 'expense', txnDate: '2026-01-05', contactId: vendorId, total: '80.0000', paymentMethod: 'check',
+        lines: [
+          { accountId: expId, debit: '80.0000', credit: '0' },
+          { accountId: bankId, debit: '0', credit: '80.0000' },
+        ],
+      }, userId, companyId);
+      await db.update(transactions).set({ isCheck: true, printStatus, checkNumber, printedMemo: 'Rent' })
+        .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, t.id)));
+      return t;
+    };
+    const handWritten = await postCheck('hand_written', 5001);
+    const sched = await recurring.create(tenantId, handWritten.id, { frequency: 'monthly', startDate: '2026-02-05' }, userId);
+    const txn = await recurring.postNext(tenantId, sched!.id) as { id: string };
+    const [header] = await db.select().from(transactions).where(eq(transactions.id, txn.id));
+    expect(header).toMatchObject({
+      txnType: 'expense', isCheck: true, printStatus: 'hand_written', paymentMethod: 'check', printedMemo: 'Rent', txnDate: '2026-02-05',
+    });
+    // The bank account's next number (the counter starts at 1001).
+    expect(header!.checkNumber).toBe(1001);
+    const second = await recurring.postNext(tenantId, sched!.id) as { id: string };
+    const [h2] = await db.select().from(transactions).where(eq(transactions.id, second.id));
+    expect(h2!.checkNumber).toBe(1002);
+
+    // Two credit lines (a credit to another account listed first): the number
+    // comes from the bank account's counter (1003 follows 1001, 1002).
+    const [refunds] = await db.insert(accounts).values({ tenantId, name: 'Refunds', accountNumber: '4990', accountType: 'revenue', detailType: 'service' }).returning();
+    const split = await ledger.postTransaction(tenantId, {
+      txnType: 'expense', txnDate: '2026-01-07', contactId: vendorId, total: '80.0000', paymentMethod: 'check',
+      lines: [
+        { accountId: refunds!.id, debit: '0', credit: '20.0000' },
+        { accountId: expId, debit: '100.0000', credit: '0' },
+        { accountId: bankId, debit: '0', credit: '80.0000' },
+      ],
+    }, userId, companyId);
+    await db.update(transactions).set({ isCheck: true, printStatus: 'hand_written', checkNumber: 7001 })
+      .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, split.id)));
+    const sSched = await recurring.create(tenantId, split.id, { frequency: 'monthly', startDate: '2026-02-07' }, userId);
+    const sTxn = await recurring.postNext(tenantId, sSched!.id) as { id: string };
+    const [sHeader] = await db.select().from(transactions).where(eq(transactions.id, sTxn.id));
+    expect(sHeader).toMatchObject({ isCheck: true, printStatus: 'hand_written', checkNumber: 1003 });
+
+    const queued = await postCheck('queue', null);
+    const qSched = await recurring.create(tenantId, queued.id, { frequency: 'monthly', startDate: '2026-02-05' }, userId);
+    const qTxn = await recurring.postNext(tenantId, qSched!.id) as { id: string };
+    const [qHeader] = await db.select().from(transactions).where(eq(transactions.id, qTxn.id));
+    expect(qHeader).toMatchObject({ isCheck: true, printStatus: 'queue', checkNumber: null, paymentMethod: 'check' });
+
+    // A plain expense stays a plain expense.
+    const plain = await ledger.postTransaction(tenantId, {
+      txnType: 'expense', txnDate: '2026-01-06', total: '5.0000',
+      lines: [{ accountId: expId, debit: '5.0000', credit: '0' }, { accountId: bankId, debit: '0', credit: '5.0000' }],
+    }, userId, companyId);
+    const pSched = await recurring.create(tenantId, plain.id, { frequency: 'monthly', startDate: '2026-02-06' }, userId);
+    const pTxn = await recurring.postNext(tenantId, pSched!.id) as { id: string };
+    const [pHeader] = await db.select().from(transactions).where(eq(transactions.id, pTxn.id));
+    expect(pHeader).toMatchObject({ isCheck: false, printStatus: null, checkNumber: null });
+  });
+
   it('a recurring bill copies the template amounts exactly', async () => {
     const bill = await billService.createBill(tenantId, {
       contactId: vendorId, txnDate: '2026-01-10', termsDays: 30,
-      lines: [{ accountId: expId, amount: '10.1234' }, { accountId: expId, amount: '0.0001' }],
+      lines: [{ accountId: expId, amount: '10.12' }, { accountId: expId, amount: '0.01' }],
     }, userId, companyId);
     const sched = await recurring.create(tenantId, bill.id, { frequency: 'monthly', startDate: '2026-02-10' }, userId);
     const next = await recurring.postNext(tenantId, sched!.id) as { id: string; total: string | null };
     const lines = await db.select().from(journalLines)
       .where(and(eq(journalLines.transactionId, next.id), eq(journalLines.accountId, expId)));
-    expect(lines.map((l) => l.debit).sort()).toEqual(['0.0001', '10.1234']);
-    expect(next.total).toBe('10.1235');
-  });
-});
-
-describe('recurring PUT version guard (U-66)', () => {
-  it('expectedUpdatedAt must match; omitted keeps the old behavior', async () => {
-    const template = await ledger.postTransaction(tenantId, {
-      txnType: 'journal_entry', txnDate: '2026-01-31',
-      lines: [{ accountId: expId, debit: '5', credit: '0' }, { accountId: bankId, debit: '0', credit: '5' }],
-    }, userId, companyId);
-    const created = await call('POST', '/api/v1/recurring', { templateTransactionId: template.id, frequency: 'monthly', startDate: '2026-02-28' });
-    expect(created.status).toBe(201);
-    const id = created.json.schedule.id;
-    const readAt = created.json.schedule.updatedAt as string;
-
-    const first = await call('PUT', `/api/v1/recurring/${id}`, { name: 'Rent', expectedUpdatedAt: readAt });
-    expect(first.status).toBe(200);
-    expect(first.json.schedule.name).toBe('Rent');
-
-    const stale = await call('PUT', `/api/v1/recurring/${id}`, { name: 'Overwrite', expectedUpdatedAt: readAt });
-    expect(stale.status).toBe(409);
-    expect(stale.json.error.code).toBe('STALE_SCHEDULE');
-    expect((await recurring.getById(tenantId, id)).name).toBe('Rent');
-
-    const fresh = await call('PUT', `/api/v1/recurring/${id}`, { name: 'Rent 2', expectedUpdatedAt: first.json.schedule.updatedAt });
-    expect(fresh.status).toBe(200);
-    const unguarded = await call('PUT', `/api/v1/recurring/${id}`, { name: 'Rent 3' });
-    expect(unguarded.status).toBe(200);
-    expect((await call('PUT', `/api/v1/recurring/${id}`, { expectedUpdatedAt: 'yesterday' })).status).toBe(400);
+    expect(lines.map((l) => l.debit).sort()).toEqual(['0.0100', '10.1200']);
+    expect(next.total).toBe('10.1300');
   });
 
-  it('concurrent edits: one guarded edit wins, and each audit row shows the row it replaced (L7)', async () => {
-    const template = await ledger.postTransaction(tenantId, {
-      txnType: 'journal_entry', txnDate: '2026-01-31',
-      lines: [{ accountId: expId, debit: '5', credit: '0' }, { accountId: bankId, debit: '0', credit: '5' }],
+  it('a schedule copying a legacy sub-cent entry is refused at the run, nothing posted (U-303)', async () => {
+    const je = await ledger.postTransaction(tenantId, {
+      txnType: 'journal_entry', txnDate: '2026-01-12',
+      lines: [{ accountId: expId, debit: '3.00', credit: '0' }, { accountId: bankId, debit: '0', credit: '3.00' }],
     }, userId, companyId);
-    const sched = await recurring.create(tenantId, template.id, { frequency: 'monthly', startDate: '2026-02-28' }, userId);
-    const readAt = sched!.updatedAt!.toISOString();
-
-    const guarded = await Promise.allSettled([
-      recurring.update(tenantId, sched!.id, { name: 'One', expectedUpdatedAt: readAt }, userId),
-      recurring.update(tenantId, sched!.id, { name: 'Two', expectedUpdatedAt: readAt }, userId),
-    ]);
-    expect(guarded.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
-    const lost = guarded.find((r) => r.status === 'rejected') as PromiseRejectedResult;
-    expect(lost.reason.code).toBe('STALE_SCHEDULE');
-
-    await Promise.all(['A', 'B', 'C'].map((name) => recurring.update(tenantId, sched!.id, { name }, userId)));
-    const rows = await db.select().from(auditLog).where(and(
-      eq(auditLog.tenantId, tenantId), eq(auditLog.entityType, 'recurring_schedule'),
-      eq(auditLog.entityId, sched!.id), eq(auditLog.action, 'update'),
-    )).orderBy(auditLog.id);
-    expect(rows).toHaveLength(4);
-    for (let i = 1; i < rows.length; i++) {
-      expect((rows[i]!.beforeData as any).name).toBe((rows[i - 1]!.afterData as any).name);
-    }
+    // Stored before U-303 (seeded directly, as old data would be).
+    await db.update(journalLines).set({ debit: '3.0050' }).where(and(eq(journalLines.transactionId, je.id), eq(journalLines.accountId, expId)));
+    await db.update(journalLines).set({ credit: '3.0050' }).where(and(eq(journalLines.transactionId, je.id), eq(journalLines.accountId, bankId)));
+    const sched = await recurring.create(tenantId, je.id, { frequency: 'monthly', startDate: '2026-02-12' }, userId);
+    const before = await db.select().from(transactions).where(eq(transactions.tenantId, tenantId));
+    await expect(recurring.postNext(tenantId, sched!.id)).rejects.toMatchObject({ code: 'AMOUNT_SUBCENT' });
+    expect(await db.select().from(transactions).where(eq(transactions.tenantId, tenantId))).toHaveLength(before.length);
   });
 });

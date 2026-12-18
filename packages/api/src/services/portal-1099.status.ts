@@ -1,12 +1,16 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // VIBE_MYBOOKS_PRACTICE_BUILD_PLAN Phase 14/15 — pure decoder for
 // the 1099-status pill shown in the bookkeeper vendor table.
 // Lifted out of the service module so it's unit-testable and so
 // the rule precedence is in one place. Threshold values are
 // passed as args (rather than imported) to keep the module pure.
+
+import DecimalLib from 'decimal.js';
+
+const Decimal = DecimalLib.default || DecimalLib;
 
 export type VendorStatus = 'compliant' | 'warning' | 'blocked' | 'excluded';
 
@@ -39,7 +43,8 @@ export interface VendorStatusInputs {
   ytdTotal: number;
   w9OnFile: boolean;
   exclusionReason: string | null;
-  necThreshold: number;
+  /** The threshold as the setting's decimal string (or a number); compared exactly (review S5). */
+  necThreshold: number | string;
 }
 
 /**
@@ -57,12 +62,14 @@ export interface VendorStatusInputs {
  */
 export function decodeVendorStatus(inputs: VendorStatusInputs): VendorStatus {
   if (inputs.exclusionReason) return 'excluded';
-  if (inputs.is1099Eligible && inputs.ytdTotal >= inputs.necThreshold && !inputs.w9OnFile) {
+  const total = new Decimal(String(inputs.ytdTotal));
+  const threshold = new Decimal(String(inputs.necThreshold));
+  if (inputs.is1099Eligible && total.gte(threshold) && !inputs.w9OnFile) {
     return 'blocked';
   }
   if (
     inputs.is1099Eligible &&
-    inputs.ytdTotal >= inputs.necThreshold * 0.8 &&
+    total.gte(threshold.times('0.8')) &&
     !inputs.w9OnFile
   ) {
     return 'warning';

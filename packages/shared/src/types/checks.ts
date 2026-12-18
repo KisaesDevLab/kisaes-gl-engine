@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 export type PrintStatus = 'queue' | 'printed' | 'hand_written';
 
@@ -39,8 +39,16 @@ export interface WriteCheckInput {
     unitId?: string | null;
     quantity?: string | null;
     unitPrice?: string | null;
+    /** Custom line fields (custom-fields-v1): the line's value map keyed by field id. */
+    customValues?: Record<string, string | boolean | null> | null;
+    /** projects-v1: the line's project (null = none; left out keeps stored projects on an edit). */
+    projectId?: string | null;
   }>;
   tagIds?: string[];
+  /** PUT only (custom-fields-v1): the lines sent carry every custom value the document keeps. */
+  customValuesComplete?: boolean;
+  /** PUT only (projects-v1): the lines sent carry every project the document keeps. */
+  projectsComplete?: boolean;
   /** Draft id the form's attachments were uploaded against, relinked to the
    *  created check by POST /checks. */
   draftAttachmentId?: string;

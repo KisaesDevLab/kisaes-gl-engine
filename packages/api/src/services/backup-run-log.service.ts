@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // Backup run log — persists one backup_runs row per backup execution so
 // operators can see a history of backups and their state (success /
@@ -49,6 +49,8 @@ export interface DestinationResult {
 }
 
 export interface RunDestinations {
+  /** Documents that could not be put into the backup. */
+  files?: DestinationResult;
   local?: DestinationResult;
   remote?: DestinationResult;
   mirror?: DestinationResult;
@@ -111,7 +113,7 @@ export async function finishBackupRun(
     if (!row) return;
     const merged: RunDestinations = { ...(row.destinations as RunDestinations), ...(outcome.destinations ?? {}) };
     let status = outcome.status;
-    if (status === 'success' && (destinationFailed(merged.remote) || destinationFailed(merged.mirror))) {
+    if (status === 'success' && (destinationFailed(merged.remote) || destinationFailed(merged.mirror) || destinationFailed(merged.files))) {
       status = 'partial';
     }
     await db.update(backupRuns).set({
@@ -137,12 +139,47 @@ export async function updateRunRemote(id: string | null, result: DestinationResu
     if (!row) return;
     const merged: RunDestinations = { ...(row.destinations as RunDestinations), remote: result };
     const downgrade = row.status === 'success' && destinationFailed(result);
+    // A later attempt delivered what was missing.
+    const complete = row.status === 'partial' && result.ok === true && !destinationFailed(merged.mirror) && !destinationFailed(merged.files);
     await db.update(backupRuns).set({
       destinations: merged,
-      ...(downgrade ? { status: 'partial' as const } : {}),
+      ...(downgrade ? { status: 'partial' as const } : complete ? { status: 'success' as const } : {}),
     }).where(eq(backupRuns.id, id));
   } catch (err) {
     log.warn({ component: 'backup-run-log', event: 'remote_update_failed', id, message: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+/** The off-site copy of an artifact arrived after its run had ended. */
+export async function recordLateUpload(artifactName: string, result: DestinationResult): Promise<void> {
+  try {
+    const [row] = await db.select({ id: backupRuns.id }).from(backupRuns)
+      .where(and(eq(backupRuns.artifactName, artifactName), sql`${backupRuns.kind} <> 'verify'`))
+      .orderBy(desc(backupRuns.startedAt)).limit(1);
+    if (row) await updateRunRemote(row.id, result);
+  } catch (err) {
+    log.warn({ component: 'backup-run-log', event: 'late_upload_failed', artifactName, message: err instanceof Error ? err.message : String(err) });
+  }
+}
+
+/** Per company (and for the system) the newest backup that left no document out. Retention keeps it. */
+export async function lastWholeBackups(): Promise<Set<string>> {
+  const rows = (await db.execute(sql`
+    SELECT DISTINCT ON (kind, tenant_id) artifact_name FROM backup_runs
+    WHERE artifact_name IS NOT NULL AND destinations->'files'->>'ok' = 'true'
+    ORDER BY kind, tenant_id, started_at DESC`)).rows as Array<{ artifact_name: string }>;
+  return new Set(rows.map((r) => r.artifact_name));
+}
+
+/** Say in the backup history that scheduled backups cannot run. Once a day, so it does not bury the rest. */
+export async function recordScheduleBlocked(reason: string): Promise<void> {
+  try {
+    const [last] = await db.select({ id: backupRuns.id }).from(backupRuns)
+      .where(and(eq(backupRuns.trigger, 'scheduled'), eq(backupRuns.error, reason), sql`${backupRuns.startedAt} > now() - interval '1 day'`)).limit(1);
+    if (last) return;
+    await finishBackupRun(await startBackupRun({ kind: 'system_backup', trigger: 'scheduled' }), { status: 'failed', error: reason });
+  } catch (err) {
+    log.warn({ component: 'backup-run-log', event: 'blocked_record_failed', message: err instanceof Error ? err.message : String(err) });
   }
 }
 

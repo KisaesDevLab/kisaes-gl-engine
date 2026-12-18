@@ -1,7 +1,8 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
+import { expectStamp } from '../services/stale-context.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import type { Request } from 'express';
@@ -19,10 +20,12 @@ import { validate } from '../middleware/validate.js';
 import { describe } from '../middleware/describe.js';
 import { and, eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { accounts, contacts } from '../db/schema/index.js';
+import { accounts, contacts, conditionalRules } from '../db/schema/index.js';
 import * as applyService from '../services/conditional-rules-apply.service.js';
 import { assertContactsInScope } from '../services/line-contacts.service.js';
-import { companyContext } from '../middleware/company.js';
+import { companyContext, resolveRequestCompanyId } from '../middleware/company.js';
+import { withAcceptCheck, bodyObject, referencedCreateBody, isStepRef } from '../middleware/accept-check.js';
+import { agentReadCompany, isAgentPrincipal } from '../services/principal-context.js';
 import { auditLog } from '../middleware/audit.js';
 import { requirePracticeAccess } from '../middleware/practice-access.js';
 import { AppError } from '../utils/errors.js';
@@ -34,11 +37,26 @@ import * as featureFlagsService from '../services/feature-flags.service.js';
 import * as tenantFirmAssignmentService from '../services/tenant-firm-assignment.service.js';
 import * as firmUsersService from '../services/firm-users.service.js';
 import * as tiersService from '../services/conditional-rule-tiers.service.js';
+import * as globalMatchService from '../services/global-rule-match.service.js';
+import { idempotent } from '../middleware/idempotent.js';
 
 export const conditionalRulesRouter = Router();
 
 conditionalRulesRouter.use(authenticate);
 conditionalRulesRouter.use(requirePracticeAccess('CONDITIONAL_RULES_V1'));
+
+// mcp-accept-guard-v2 (security scope 3): a rule stamped with another company of the tenant is 404 on every write by
+// id (edit, delete, promote, demote, fork), for every caller, before any stale-stamp answer; on reads by id, for an AI
+// connection. A rule with no company is shared. People keep reading every rule of the file (the list shows them).
+const RULE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+conditionalRulesRouter.use('/:id', async (req, _res, next) => {
+  const id = req.params['id'] ?? '';
+  if (!RULE_ID.test(id) || (req.method === 'GET' && !isAgentPrincipal(req))) return next();
+  const [row] = await db.select({ companyId: conditionalRules.companyId }).from(conditionalRules)
+    .where(and(eq(conditionalRules.tenantId, req.tenantId), eq(conditionalRules.id, id))).limit(1);
+  if (row?.companyId && row.companyId !== (await resolveRequestCompanyId(req))) throw AppError.notFound('Rule not found');
+  next();
+});
 
 // 3-tier rules plan, Phase 2 — firm-context resolver. Looks up
 // the current tenant's managing firm + the caller's role within
@@ -125,7 +143,10 @@ conditionalRulesRouter.get('/', async (req, res) => {
     crudService.statsForTenant(req.tenantId),
   ]);
   const statsById = new Map(stats.map((s) => [s.ruleId, s]));
-  const merged = rules.map((r) => ({ ...r, stats: statsById.get(r.id) ?? null }));
+  // company-scope: an AI connection lists its company's rules and the shared ones (people: every rule, as before).
+  const agentCompany = agentReadCompany(req);
+  const merged = rules.filter((r) => !agentCompany || !r.companyId || r.companyId === agentCompany)
+    .map((r) => ({ ...r, stats: statsById.get(r.id) ?? null }));
   res.json({ rules: merged, firmId: ctx.firmId, firmRole: ctx.firmRole });
 });
 
@@ -273,6 +294,58 @@ conditionalRulesRouter.post('/:id/promote', async (req, res) => {
     req.userId,
   );
   res.json(after);
+});
+
+// Global-rule ranked matching: for each client the firm manages that the
+// caller can work, rank that client's accounts / vendors against text for
+// each of the rule's targets (preview), then save the confirmed choices as
+// per-client mappings. Behind RULES_TIERED_V1 like promote.
+const matchTargetSchema = z.object({
+  kind: z.enum(['account', 'vendor']),
+  sourceId: z.string().uuid(),
+  matchText: z.string().max(100).optional(),
+});
+const globalMatchPreviewSchema = z.object({
+  targets: z.array(matchTargetSchema).max(40).optional(),
+  limit: z.number().int().min(1).max(100).default(25),
+  offset: z.number().int().min(0).default(0),
+});
+const globalMatchSaveSchema = z.object({
+  choices: z.array(z.object({
+    tenantId: z.string().uuid(),
+    kind: z.enum(['account', 'vendor']),
+    sourceId: z.string().uuid(),
+    targetId: z.string().uuid(),
+  })).min(1).max(500),
+});
+
+conditionalRulesRouter.post('/:id/global-match/preview', async (req, res) => {
+  const ctx = await resolveFirmContext(req);
+  if (!ctx.tieredEnabled) throw AppError.notFound('Feature not available');
+  const body = globalMatchPreviewSchema.parse(req.body ?? {});
+  const rule = await crudService.getById(req.tenantId, req.params['id']!, { firmId: ctx.firmId });
+  const out = await globalMatchService.previewGlobalMatches(
+    { userId: req.userId, tenantId: req.tenantId, firmId: ctx.firmId, firmRole: ctx.firmRole },
+    rule,
+    body,
+  );
+  res.json(out);
+});
+
+conditionalRulesRouter.post('/:id/global-match', async (req, res) => {
+  const ctx = await resolveFirmContext(req);
+  if (!ctx.tieredEnabled) throw AppError.notFound('Feature not available');
+  const body = globalMatchSaveSchema.parse(req.body ?? {});
+  const rule = await crudService.getById(req.tenantId, req.params['id']!, { firmId: ctx.firmId });
+  const out = await globalMatchService.saveGlobalMatches(
+    { userId: req.userId, tenantId: req.tenantId, firmId: ctx.firmId, firmRole: ctx.firmRole },
+    rule,
+    body.choices,
+  );
+  // Each client's mapping is audited in that client; this records the batch on the rule's own client.
+  await auditLog(req.tenantId, 'update', 'conditional_rule_global_match', rule.id, null,
+    { saved: out.saved, clients: [...new Set(body.choices.map((c) => c.tenantId))].length }, req.userId);
+  res.json(out);
 });
 
 const demoteBodySchema = z.object({
@@ -464,7 +537,35 @@ conditionalRulesRouter.post('/import', async (req, res) => {
   res.status(201).json(report);
 });
 
-conditionalRulesRouter.post('/', validate(createConditionalRuleSchema), async (req, res) => {
+/** The tier a create asks for: the body's scope with tiers on, else tenant_user (the handler's rule). */
+function createScopeOf(body: unknown, ctx: { tieredEnabled: boolean }): RuleScope {
+  const s = (body as { scope?: unknown } | null | undefined)?.scope;
+  return ctx.tieredEnabled && typeof s === 'string' && s ? s as RuleScope : 'tenant_user';
+}
+
+function canAuthorScope(scope: RuleScope, ctx: { firmId: string | null; firmRole: FirmRole | null }): boolean {
+  try {
+    assertCanAuthorScope(scope, ctx);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The create's authoring-scope check ahead of idempotent() (the handler checks again), tagged with the same rule for
+// a person accepting an AI connection's proposed rule (mcp-accept-guard-v2).
+const requireRuleCreateScope = withAcceptCheck(async (req: Request, _res: unknown, next: () => void) => {
+  const ctx = await resolveFirmContext(req);
+  assertCanAuthorScope(createScopeOf(req.body, ctx), ctx);
+  next();
+}, async (req, step) => {
+  const ctx = await resolveFirmContext(req);
+  if (!ctx.tieredEnabled) return true; // always tenant_user: practice access (the router guard) decides
+  const body = bodyObject(step);
+  return body !== null && canAuthorScope(createScopeOf(body, ctx), ctx);
+});
+
+conditionalRulesRouter.post('/', requireRuleCreateScope, idempotent({ successStatus: 201 }), validate(createConditionalRuleSchema), async (req, res) => {
   const ctx = await resolveFirmContext(req);
   // Default scope is 'tenant_user' — preserves the Phase-1 wire
   // contract for clients that pre-date scope. Server-side gate
@@ -494,7 +595,44 @@ conditionalRulesRouter.post('/', validate(createConditionalRuleSchema), async (r
   res.status(201).json(rule);
 });
 
-conditionalRulesRouter.put('/:id', validate(updateConditionalRuleSchema), async (req, res) => {
+// Authoring-scope check of an edit, as middleware ahead of idempotent() so a
+// replay is checked too (the handler checks again).
+async function visibleRule(req: Request, id: string, ctx: { firmId: string | null }) {
+  // A rule the caller can't see is left to validation and the handler (400 before 404, as before).
+  return crudService.getById(req.tenantId, id, { firmId: ctx.firmId }).catch((err: unknown) => {
+    if (err instanceof AppError && err.statusCode === 404) return null;
+    throw err;
+  });
+}
+
+const requireRuleEditScope = withAcceptCheck(async (req: Request, _res: unknown, next: () => void) => {
+  const ctx = await resolveFirmContext(req);
+  const before = await visibleRule(req, req.params['id']!, ctx);
+  if (before) assertCanAuthorScope(before.scope, ctx);
+  next();
+}, async (req, step) => {
+  // mcp-accept-guard-v2: the same rule for a person accepting a proposed edit. An edit of a rule made earlier in the
+  // same change takes that create's tier; a rule not found is left to the route (404, nothing changes).
+  const ctx = await resolveFirmContext(req);
+  if (isStepRef(step)) {
+    const created = referencedCreateBody(step, 'POST /api/v1/practice/conditional-rules');
+    return created !== null && canAuthorScope(createScopeOf(created, ctx), ctx);
+  }
+  const id = step.params['id'] ?? '';
+  if (!RULE_ID.test(id)) return false;
+  const before = await visibleRule(req, id, ctx);
+  return !before || canAuthorScope(before.scope, ctx);
+});
+
+// Idempotency-Key (U-300): the edit and its audit row commit in one
+// transaction with the key.
+conditionalRulesRouter.put('/:id', requireRuleEditScope, idempotent({
+  successStatus: 200,
+  replay: async (req) => {
+    const ctx = await resolveFirmContext(req);
+    return crudService.getById(req.tenantId, req.params['id']!, { firmId: ctx.firmId });
+  },
+}), expectStamp('conditional_rules', 'id', { precheck: true }), validate(updateConditionalRuleSchema), async (req, res) => {
   const ctx = await resolveFirmContext(req);
   const before = await crudService.getById(req.tenantId, req.params['id']!, {
     firmId: ctx.firmId,
@@ -502,22 +640,14 @@ conditionalRulesRouter.put('/:id', validate(updateConditionalRuleSchema), async 
   // Authoring-scope check: editing a tenant_firm or global_firm
   // rule requires the appropriate firm role.
   assertCanAuthorScope(before.scope, ctx);
+  // The audit row is written by the service, in the edit's transaction.
   const after = await crudService.update(req.tenantId, req.params['id']!, req.body, {
-    firmId: ctx.firmId,
+    firmId: ctx.firmId, userId: req.userId,
   });
-  await auditLog(
-    req.tenantId,
-    'update',
-    'conditional_rule',
-    after.id,
-    { name: before.name, priority: before.priority, active: before.active },
-    { name: after.name, priority: after.priority, active: after.active },
-    req.userId,
-  );
   res.json(after);
 });
 
-conditionalRulesRouter.delete('/:id', async (req, res) => {
+conditionalRulesRouter.delete('/:id', expectStamp('conditional_rules', 'id', { precheck: true }), async (req, res) => {
   // Owner-only for tenant_user; firm_admin for tenant_firm /
   // global_firm. Destructive op cascades per-fire audit history.
   // Bookkeepers should mark inactive instead.

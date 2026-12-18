@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Price levels (U-40, price-levels-v1, Q-P20l): a name and a signed percent
@@ -18,8 +18,10 @@ import { db, type DbOrTx, type Tx } from '../db/index.js';
 import { priceLevels, priceLevelItems, items, contacts } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
+import { claimAndRecord } from './idempotency.service.js';
 import { roundLevelItemPrice, type PricingLevel } from '../utils/invoice-compute.js';
 import * as ledger from './ledger.service.js';
+import { checkExpectedStamp } from './stale-context.js';
 
 type LevelRow = typeof priceLevels.$inferSelect;
 
@@ -91,8 +93,8 @@ async function normalizeItemPrices(
   if (rows.length !== ids.length || rows.some((r) => ledger.inOtherCompany(r, companyId))) {
     throw AppError.badRequest('One or more items do not belong to this company', 'VALIDATION_ERROR');
   }
-  if (rows.some((r) => r.itemType === 'discount' || r.itemType === 'subtotal')) {
-    throw AppError.badRequest('Discount and subtotal items don’t take a level price', 'VALIDATION_ERROR');
+  if (rows.some((r) => r.itemType === 'discount' || r.itemType === 'subtotal' || r.itemType === 'group')) {
+    throw AppError.badRequest('Discount, subtotal and group items don’t take a level price', 'VALIDATION_ERROR');
   }
   return input.map((p, i) => ({ itemId: p.itemId, unitPrice: roundLevelItemPrice(p.unitPrice, `itemPrices[${i}].unitPrice`) }));
 }
@@ -112,6 +114,7 @@ export async function create(tenantId: string, input: CreatePriceLevelInput, use
       tenantId, companyId: companyId ?? null, name: input.name, percent: input.percent ?? '0',
     }).returning();
     if (!row) throw AppError.internal('Failed to create price level');
+    await claimAndRecord(tx, 'price_level', row.id);
     await writeItemPrices(tx, tenantId, row.id, prices);
     await auditLog(tenantId, 'create', 'price_level', row.id, null, { ...row, itemPrices: prices }, userId, tx);
     return row.id;
@@ -124,6 +127,8 @@ export async function update(
 ): Promise<PriceLevelView> {
   await db.transaction(async (tx) => {
     const existing = await loadRow(tx, tenantId, id, companyId, true);
+    // The route's stamp (U-291), compared under this row lock (race fix).
+    checkExpectedStamp('price_levels', id, existing, 'This price level');
     const before = { ...existing, itemPrices: await itemPricesOf(tx, tenantId, id) };
     if (input.name !== undefined && input.name.toLowerCase() !== existing.name.toLowerCase()) {
       await assertNameFree(tx, tenantId, input.name, existing.companyId ?? companyId, id);
@@ -137,6 +142,8 @@ export async function update(
       updatedAt: new Date(),
     }).where(and(eq(priceLevels.tenantId, tenantId), eq(priceLevels.id, id))).returning();
     if (prices) await writeItemPrices(tx, tenantId, id, prices);
+    // U-300: the edit, its Idempotency-Key and the MCP step commit together.
+    await claimAndRecord(tx, 'price_level', id);
     await auditLog(tenantId, 'update', 'price_level', id, before, { ...row, itemPrices: prices ?? before.itemPrices }, userId, tx);
   });
   return getById(tenantId, id, companyId);
@@ -146,6 +153,7 @@ export async function update(
 export async function remove(tenantId: string, id: string, userId?: string, companyId?: string) {
   await db.transaction(async (tx) => {
     const existing = await loadRow(tx, tenantId, id, companyId, true);
+    checkExpectedStamp('price_levels', id, existing, 'This price level'); // U-291 race fix
     const [used] = await tx.select({ n: sql<number>`count(*)::int` }).from(contacts)
       .where(and(eq(contacts.tenantId, tenantId), eq(contacts.priceLevelId, id)));
     if ((used?.n ?? 0) > 0) {

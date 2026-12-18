@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { pgTable, uuid, varchar, char, text, decimal, boolean, timestamp, index, uniqueIndex } from 'drizzle-orm/pg-core';
 
@@ -21,6 +21,12 @@ export const accounts = pgTable('accounts', {
   // Last four digits of a credit card account (U-92, migration 0233): four
   // digits or null, only on detail type credit_card (accounts.service).
   cardLast4: char('card_last4', { length: 4 }),
+  // Sensitive account (U-33, migration 0278): hidden, with its sub-accounts,
+  // from anyone without the `sensitive_accounts` right. Set only through
+  // PUT /accounts/:id/sensitive (Admin); create/update/bulk ignore it.
+  isSensitive: boolean('is_sensitive').notNull().default(false),
+  // U-261 (migration 0282): the Bulk Import batch that created this row (undo finds it by this).
+  importBatchId: uuid('import_batch_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({

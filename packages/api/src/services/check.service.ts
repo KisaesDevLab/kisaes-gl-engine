@@ -1,10 +1,12 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
+import { checkExpectedStamp } from './stale-context.js';
 import { eq, and, sql, count, inArray } from 'drizzle-orm';
 import type { WriteCheckInput, UpdateCheckInput } from '@kis-books/shared';
 import { db, type DbOrTx, type Tx } from '../db/index.js';
+import { transactionWithRetry } from '../db/transaction.js';
 import {
   transactions, companies, journalLines as journalLinesTable, tags, transactionTags, spoiledCheckNumbers,
 } from '../db/schema/index.js';
@@ -23,6 +25,9 @@ import crypto from 'crypto';
 import { itemLineDetails } from '../utils/line-amount.js';
 import { assertItemsInScope } from './bill.service.js';
 import { splitDerived } from './inventory-costing.service.js';
+import { BANK_DETAIL_TYPES } from './bank-account-types.js';
+import { COMPANY_ROW_LOCK_SQL } from './company-row-lock.js';
+import * as historicalEdit from './imports/historical-edit.js';
 
 // Check numbers are tracked PER BANK ACCOUNT in
 // check_settings.nextCheckNumbers keyed by the bank GL account id. This SQL
@@ -115,10 +120,12 @@ function counterScope(tenantId: string, companyId: string | undefined) {
  * Row-lock the counter's companies row(s) until the end of the
  * transaction. Taken BEFORE assertCheckNumberFree on the manual paths, so
  * two concurrent saves of the same number serialize: the second one sees
- * the first one's check once it commits and is refused (409).
+ * the first one's check once it commits and is refused (409). FOR NO KEY
+ * UPDATE, in (created_at, id) order, as every posting path takes the row
+ * (company-row-lock.ts).
  */
 export async function lockCheckCounter(executor: DbOrTx, tenantId: string, companyId: string | undefined) {
-  await executor.execute(sql`SELECT 1 FROM companies WHERE ${counterScope(tenantId, companyId)} FOR UPDATE`);
+  await executor.execute(sql`SELECT 1 FROM companies WHERE ${counterScope(tenantId, companyId)} ORDER BY created_at, id ${COMPANY_ROW_LOCK_SQL}`);
 }
 
 // Advance the bank account's auto counter past a manually entered number
@@ -223,6 +230,8 @@ export function buildCheckLines(input: CheckBody) {
       tagId: l.tagId,
       contactId: l.contactId ?? null,
       isBillable: l.isBillable === true,
+      customValues: l.customValues, // custom-fields-v1
+      projectId: l.projectId, // projects-v1: as sent (undefined and null pass through)
       // An inventory item bought on the check (U-158): costed by the ledger core.
       ...itemLineDetails(l, lineAmounts[i]!, i),
     })),
@@ -242,7 +251,12 @@ export async function assertCheckRefsInScope(
 ) {
   await assertLineContacts(tenantId, input.lines, tx, companyId);
   await assertItemsInScope(tx, tenantId, companyId, input.lines.map((l) => l.itemId ?? null));
-  const tagIds = [...new Set(input.tagIds ?? [])];
+  await assertHeaderTagsInScope(tx, tenantId, companyId, input.tagIds);
+}
+
+/** 400 VALIDATION_ERROR unless every header tag is this tenant's and in the company scope (a shared tag is). */
+async function assertHeaderTagsInScope(tx: DbOrTx, tenantId: string, companyId: string | undefined, tagIdsIn: readonly string[] | undefined) {
+  const tagIds = [...new Set(tagIdsIn ?? [])];
   if (tagIds.length === 0) return;
   const rows = await tx.select({ id: tags.id, companyId: tags.companyId }).from(tags)
     .where(and(eq(tags.tenantId, tenantId), inArray(tags.id, tagIds)));
@@ -326,6 +340,105 @@ export async function createCheck(
   const txn = outerTx ? await post(outerTx) : await db.transaction(post);
 
   return { ...txn, checkNumber, printStatus, payeeNameOnCheck: input.payeeNameOnCheck };
+}
+
+/** Whether the transaction was posted by a history import (read without a lock; the edit re-reads it under one). */
+async function isHistoricalTxn(tx: Tx, tenantId: string, txnId: string): Promise<boolean> {
+  const [row] = await tx.select({ source: transactions.source }).from(transactions)
+    .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, txnId))).limit(1);
+  return historicalEdit.isHistorical(row);
+}
+
+/** Header tags replaced by `tagIds`; with TAGS_SPLIT_LEVEL_V2 the tags of the check's lines stay in the set. */
+async function replaceHeaderTags(
+  tx: Tx, tenantId: string, existing: typeof transactions.$inferSelect, tagIds: readonly string[],
+  lines: ReadonlyArray<{ tagId: string | null; isVoidReversal?: boolean | null }>,
+) {
+  const keep = new Set<string>(tagIds);
+  if (env.TAGS_SPLIT_LEVEL_V2) {
+    for (const tagId of deriveHeaderTags(lines.filter((l) => !l.isVoidReversal))) keep.add(tagId);
+  }
+  await tx.delete(transactionTags)
+    .where(and(eq(transactionTags.tenantId, tenantId), eq(transactionTags.transactionId, existing.id)));
+  if (keep.size > 0) {
+    await tx.insert(transactionTags).values([...keep].map((tagId) => ({
+      transactionId: existing.id, tagId, tenantId, companyId: existing.companyId ?? null,
+    })));
+  }
+}
+
+/** A check or expense line as historical-edit.ts compares it (imports-historical-expense-v1). */
+export function historicalExpenseLine(l: {
+  accountId: string; amount: string; description?: string; tagId?: string | null; contactId?: string | null; isBillable?: boolean;
+  itemId?: string | null; quantity?: string | null; unitPrice?: string | null; unitId?: string | null;
+  customValues?: Record<string, string | boolean | null> | null;
+  projectId?: string | null;
+}): historicalEdit.SentLine {
+  return {
+    accountId: l.accountId, amount: l.amount, description: l.description, tagId: l.tagId, contactId: l.contactId, itemId: l.itemId,
+    quantity: l.quantity, unitPrice: l.unitPrice, unitId: l.unitId, customValues: l.customValues, projectId: l.projectId, extras: { isBillable: l.isBillable },
+  };
+}
+
+/**
+ * The edit of a check a history import posted (imports-historical-expense-v1): the request must send it back as
+ * stored (date, payee contact when sent, amount, bank account, and every line but the bank line; historical-edit.ts)
+ * and not send printLater true. Then memo, the name, address and memo printed on the check, the check number (a new
+ * number is checked for duplicates on the bank account and advances the counter, as on a native edit; the imported
+ * number unchanged is never re-checked; txnNumber follows it when it held the check number) and tags are written (header
+ * tags first checked to be this company's, 400 VALIDATION_ERROR; the tag set before and after is in the audit row);
+ * its lines, amount and number of lines stay as imported.
+ * Else 409 IMPORT_HISTORICAL_LOCKED {changed}.
+ */
+async function historicalCheckEdit(
+  tx: Tx, tenantId: string, existing: typeof transactions.$inferSelect, input: UpdateCheckInput, userId?: string, companyId?: string,
+) {
+  // Header tags are scope-checked before anything is written (transaction_tags has no key on the tag).
+  await assertHeaderTagsInScope(tx, tenantId, companyId ?? existing.companyId ?? undefined, input.tagIds);
+  const lineEdit = await historicalEdit.formLines(tx, tenantId, existing.id, 'expense', input.lines.map(historicalExpenseLine));
+  const payFrom = await historicalEdit.storedPayFrom(tx, tenantId, existing.id);
+  await historicalEdit.assertHeaderOnly(tx, tenantId, existing.id, [
+    ...historicalEdit.headerChanges([
+      ['txnDate', input.txnDate, existing.txnDate],
+      ['contactId', input.contactId, existing.contactId],
+      ['amount', input.amount, existing.total, 'dec'],
+      ['bankAccountId', input.bankAccountId, payFrom, 'exact'],
+      ['printLater', input.printLater === true ? true : undefined, false, 'exact'],
+    ]),
+    ...lineEdit.changes,
+  ]);
+  const numberChanged = input.checkNumber !== undefined && input.checkNumber !== existing.checkNumber;
+  if (numberChanged) {
+    await advanceCounterPast(tx, tenantId, input.bankAccountId, input.checkNumber!, companyId);
+    await assertCheckNumberFree(tx, tenantId, input.bankAccountId, input.checkNumber!, existing.id);
+  }
+  await historicalEdit.applyHeaderEdit(tx, tenantId, existing, {
+    memo: input.memo || null,
+    payeeNameOnCheck: input.payeeNameOnCheck,
+    payeeAddress: input.payeeAddress || null,
+    printedMemo: input.printedMemo || null,
+    ...(numberChanged ? { checkNumber: input.checkNumber!, printStatus: 'hand_written' } : {}),
+    // The reference number follows the check number when it was the check number (or empty); another reference
+    // the source gave (not the check number) stays as the source's.
+    ...(numberChanged && (existing.txnNumber === null || existing.txnNumber === String(existing.checkNumber ?? ''))
+      ? { txnNumber: String(input.checkNumber) } : {}),
+  }, userId, {
+    lineTags: lineEdit.lineTags,
+    ...(input.tagIds !== undefined ? { headerTags: async () => {
+      const tagSet = async () => (await tx.select({ tagId: transactionTags.tagId }).from(transactionTags)
+        .where(and(eq(transactionTags.tenantId, tenantId), eq(transactionTags.transactionId, existing.id)))).map((r) => r.tagId).sort();
+      const before = await tagSet();
+      const current = await tx.select({ tagId: journalLinesTable.tagId, isVoidReversal: journalLinesTable.isVoidReversal }).from(journalLinesTable)
+        .where(and(eq(journalLinesTable.tenantId, tenantId), eq(journalLinesTable.transactionId, existing.id)));
+      await replaceHeaderTags(tx, tenantId, existing, input.tagIds!, current);
+      return { before, after: await tagSet() };
+    } } : {}),
+  });
+  const { lines, inventoryLines } = splitDerived(await tx.select().from(journalLinesTable)
+    .where(and(eq(journalLinesTable.tenantId, tenantId), eq(journalLinesTable.transactionId, existing.id))));
+  const [txn] = await tx.select().from(transactions)
+    .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, existing.id))).limit(1);
+  return { ...txn!, lines, inventoryLines, checkNumber: txn!.checkNumber, printStatus: txn!.printStatus ?? '', payeeNameOnCheck: input.payeeNameOnCheck };
 }
 
 /** The printed face of a check: what a PRINTED check carries on paper. */
@@ -452,9 +565,15 @@ export async function assertPrintedFaceKeptOnExpenseEdit(
 export async function updateCheck(
   tenantId: string, checkId: string, input: UpdateCheckInput, userId?: string, companyId?: string,
 ) {
-  const journalLines = buildCheckLines(input);
+  // An imported check (imports-historical-expense-v1) is sent back as stored, which the native line rules may refuse
+  // (a negative line, a source amount that is not quantity x cost): its lines are compared, never built.
+  let journalLines: ReturnType<typeof buildCheckLines> | undefined;
+  let buildError: unknown;
+  try { journalLines = buildCheckLines(input); } catch (e) { buildError = e; }
 
-  return await db.transaction(async (tx) => {
+  // Retried once on a deadlock (U-197; reconciliation header locks, U-193).
+  return await transactionWithRetry(async (tx) => {
+    if (buildError !== undefined && !(await isHistoricalTxn(tx, tenantId, checkId))) throw buildError;
     // Lock order (U-117 S4): the check counter's companies row BEFORE the
     // check row, as printChecks does. Every numbering branch below locks the
     // counter; taking it after the check row deadlocked against a print run
@@ -466,9 +585,14 @@ export async function updateCheck(
     if (!existing || !isCheckRow(existing) || existing.status === 'deleted') {
       throw AppError.notFound('Check not found');
     }
+    checkExpectedStamp('transactions', checkId, existing, 'This check');
     if (existing.txnType !== 'expense') {
       throw AppError.badRequest('A check that pays bills is changed from its bill payment.', 'CHECK_NOT_EDITABLE');
     }
+    if (historicalEdit.isHistorical(existing) && existing.status === 'posted') {
+      return historicalCheckEdit(tx, tenantId, existing, input, userId, companyId);
+    }
+    if (buildError !== undefined || !journalLines) throw buildError;
 
     // A printed check's face may only change with an explicit answer to
     // "reprint it, or keep its number?" — refused before anything moves.
@@ -508,6 +632,8 @@ export async function updateCheck(
       memo: input.memo,
       total: input.amount,
       paymentMethod: 'check',
+      customValuesComplete: input.customValuesComplete,
+      projectsComplete: input.projectsComplete,
       lines: journalLines,
     }, userId, companyId, tx);
 
@@ -591,19 +717,7 @@ export async function updateCheck(
     // Header tags: sent → the set is replaced (with TAGS_SPLIT_LEVEL_V2 the
     // line-derived tags the ledger just wrote stay in it); absent → as the
     // ledger edit left it.
-    if (input.tagIds !== undefined) {
-      const keep = new Set<string>(input.tagIds);
-      if (env.TAGS_SPLIT_LEVEL_V2) {
-        for (const tagId of deriveHeaderTags(lines.filter((l) => !l.isVoidReversal))) keep.add(tagId);
-      }
-      await tx.delete(transactionTags)
-        .where(and(eq(transactionTags.tenantId, tenantId), eq(transactionTags.transactionId, checkId)));
-      if (keep.size > 0) {
-        await tx.insert(transactionTags).values([...keep].map((tagId) => ({
-          transactionId: checkId, tagId, tenantId, companyId: existing.companyId ?? null,
-        })));
-      }
-    }
+    if (input.tagIds !== undefined) await replaceHeaderTags(tx, tenantId, existing, input.tagIds, lines);
 
     // The ledger row above carries the before-image lines; this one the
     // check fields and, for a printed check, the reprint / keep-number choice.
@@ -718,18 +832,20 @@ export async function getPrintQueue(tenantId: string, bankAccountId?: string, co
  * void reversal. `t` is the transactions alias.
  */
 function bankAccountSubselect(t: ReturnType<typeof sql>) {
+  // Every bank register detail type (U-194), as a SQL value list.
+  const bankDetailTypesSql = sql.join(BANK_DETAIL_TYPES.map((d) => sql`${d}`), sql`, `);
   return sql`(
     SELECT jl.account_id FROM journal_lines jl
     JOIN accounts a ON a.id = jl.account_id
     WHERE jl.transaction_id = ${t}.id AND jl.tenant_id = ${t}.tenant_id
       AND jl.credit > 0 AND COALESCE(jl.is_void_reversal, false) = false
-    ORDER BY (a.account_type = 'asset') DESC, (a.detail_type = 'bank') DESC, jl.credit DESC, jl.account_id
+    ORDER BY (a.account_type = 'asset') DESC, (a.detail_type IN (${bankDetailTypesSql})) DESC, jl.credit DESC, jl.account_id
     LIMIT 1
   )`;
 }
 
-/** The bank account a check is drawn on (see bankAccountSubselect), or null. */
-async function checkBankAccountId(executor: DbOrTx, tenantId: string, txnId: string): Promise<string | null> {
+/** The bank account a check is drawn on (see bankAccountSubselect), or null. Exported for recurring copies (U-210). */
+export async function checkBankAccountId(executor: DbOrTx, tenantId: string, txnId: string): Promise<string | null> {
   const res = await executor.execute(sql`
     SELECT ${bankAccountSubselect(sql`t`)} AS bank_account_id
     FROM transactions t WHERE t.tenant_id = ${tenantId} AND t.id = ${txnId}
@@ -774,7 +890,7 @@ export async function listSpoiledCheckNumbers(tenantId: string, bankAccountId?: 
   if (bankAccountId) conds.push(sql`s.bank_account_id = ${bankAccountId}`);
   const rows = await db.execute(sql`
     SELECT s.check_number, s.transaction_id, s.bank_account_id, s.reason, s.spoiled_at, s.spoiled_by,
-      u.display_name AS spoiled_by_name, t.txn_date
+      COALESCE(u.display_name, (SELECT n.display_name || ' (ClientLedger)' FROM transfer_user_names n WHERE n.tenant_id = s.tenant_id AND n.user_id = s.spoiled_by)) AS spoiled_by_name, t.txn_date
     FROM spoiled_check_numbers s
     LEFT JOIN users u ON u.id = s.spoiled_by
     LEFT JOIN transactions t ON t.id = s.transaction_id AND t.tenant_id = s.tenant_id
@@ -988,7 +1104,9 @@ async function updatePrintedMemoInTx(
 ) {
   const conds = [eq(transactions.tenantId, tenantId), eq(transactions.id, checkId)];
   if (companyId) conds.push(eq(transactions.companyId, companyId));
-  const [txn] = await tx.select().from(transactions).where(and(...conds)).limit(1);
+  // Locked (U-291): the memo edit compares the caller's stamp under the lock.
+  const [txn] = await tx.select().from(transactions).where(and(...conds)).for('update').limit(1);
+  if (txn) checkExpectedStamp('transactions', checkId, txn, 'This check');
 
   if (!txn || !isCheckRow(txn)) throw AppError.notFound('Check not found');
   if (txn.status === 'void') throw AppError.badRequest('Cannot edit the memo on a voided check');
@@ -1021,6 +1139,8 @@ async function updatePrintedMemoInTx(
     throw AppError.badRequest('This check printed while you were editing it. Reprint the batch to return it to the queue before editing its memo.');
   }
 
+  // U-300: the memo, its Idempotency-Key and the MCP step commit together.
+  await claimAndRecord(tx, 'transaction', checkId);
   await auditLog(tenantId, 'update', 'check', checkId,
     { printedMemo: txn.printedMemo }, { printedMemo: next }, userId, tx);
 

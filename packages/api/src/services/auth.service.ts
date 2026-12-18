@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
@@ -8,8 +8,8 @@ import crypto from 'crypto';
 import { eq, and, sql, asc, inArray } from 'drizzle-orm';
 import type { RegisterInput, LoginInput, AuthTokens, JwtPayload } from '@kis-books/shared';
 import { entityTypes } from '@kis-books/shared';
-import { db } from '../db/index.js';
-import { tenants, users, sessions, userTenantAccess, companies, passwordResetTokens } from '../db/schema/index.js';
+import { db, type DbOrTx } from '../db/index.js';
+import { apiKeys, tenants, users, sessions, userTenantAccess, companies, passwordResetTokens } from '../db/schema/index.js';
 import { env } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
@@ -24,13 +24,26 @@ import { seedDefaultsForNewTenant as seedFeatureFlags } from './feature-flags.se
 import { assignTenantToApplianceFirm, resolveFirmForNewClient } from './firm-provisioning.service.js';
 import * as tenantFirmAssignmentService from './tenant-firm-assignment.service.js';
 import { isDesktop } from '../desktop/profile.js';
-import { assertNotWorkspace, requireWorkspaceTenantId } from '../desktop/workspace.js';
+import { currentLanContext } from '../desktop/lan-context.js';
+import { assertMaintenanceAllowsChain, assertMaintenanceAllowsUser, holdChain, followHoldInTx, forgetMaintenanceCache } from '../desktop/maintenance.js';
+import { assertNotWorkspace, auditTenantsForUser, requireWorkspaceTenantId } from '../desktop/workspace.js';
+import { assertTenantNotFenced } from './tenant-portability/tenant-fence.js';
 
-// Cap per CLOUDFLARE_TUNNEL_PLAN Phase 3: max 3 concurrent sessions per
-// user. Oldest refresh token is revoked when the limit is exceeded —
-// prevents an attacker who grabs one refresh token from holding it
-// indefinitely after the user logs in elsewhere.
-const MAX_SESSIONS_PER_USER = 3;
+// Cap per CLOUDFLARE_TUNNEL_PLAN Phase 3: env.MAX_SESSIONS_PER_USER (default
+// 3) concurrent sessions per user. Oldest refresh token is revoked when the
+// limit is exceeded — prevents an attacker who grabs one refresh token from
+// holding it indefinitely after the user logs in elsewhere. The desktop LAN
+// host sets 6 (U-290).
+
+/**
+ * U-290: a session belongs to the device it was created from (NULL: the host
+ * app, the server, desktop without LAN). Any other caller is refused.
+ */
+function assertSessionDevice(sessionDevice: string | null | undefined): void {
+  if ((sessionDevice ?? null) !== (currentLanContext()?.device ?? null)) {
+    throw AppError.unauthorized('This sign-in belongs to another computer. Sign in again.', 'SESSION_DEVICE_MISMATCH');
+  }
+}
 
 // Email is used as the unique-identifier primary key for a user. Case
 // variations would otherwise create separate accounts (Alice@example and
@@ -77,6 +90,27 @@ function hashToken(token: string): string {
 }
 
 /**
+ * Fingerprint of the current signing secret (session-secret-generation-v1):
+ * an HMAC of a fixed label keyed with JWT_SECRET, so the secret is never
+ * stored. Each session row records it; a refresh under another secret is
+ * refused. Read from env on every call so a changed secret takes effect.
+ */
+export function sessionSecretFingerprint(): string {
+  return crypto.createHmac('sha256', env.JWT_SECRET).update('kis-books:session-secret-generation:v1').digest('hex');
+}
+
+/**
+ * False only for a row stamped under another secret; a row from before
+ * migration 0304 (NULL) passes. Compared in constant time.
+ */
+function sessionFromCurrentSecret(secretFp: string | null | undefined): boolean {
+  if (secretFp == null) return true;
+  const a = Buffer.from(secretFp, 'utf8');
+  const b = Buffer.from(sessionSecretFingerprint(), 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+/**
  * Mint a fresh access+refresh pair for an already-authenticated user and
  * persist the refresh-token session, enforcing MAX_SESSIONS_PER_USER.
  *
@@ -92,9 +126,9 @@ function hashToken(token: string): string {
  */
 export async function issueSession(payload: JwtPayload): Promise<AuthTokens> {
   const authTime = payload.auth_time ? new Date(payload.auth_time * 1000) : new Date();
-  const accessToken = generateAccessToken({ ...payload, auth_time: Math.floor(authTime.getTime() / 1000) });
   const refreshToken = generateRefreshToken();
-  await createSession(payload.userId, refreshToken, { tenantId: payload.tenantId, role: payload.role, authTime });
+  const sid = await createSession(payload.userId, refreshToken, { tenantId: payload.tenantId, role: payload.role, authTime });
+  const accessToken = generateAccessToken({ ...payload, auth_time: Math.floor(authTime.getTime() / 1000), sid });
   return { accessToken, refreshToken };
 }
 
@@ -103,18 +137,29 @@ function authTimeClaim(authTime?: Date | null): number {
   return Math.floor((authTime ?? new Date()).getTime() / 1000);
 }
 
+/**
+ * Stores a refresh-token session and returns its chain id (the access
+ * token's `sid`). A refresh passes the chain it continues; a sign-in starts
+ * one. The LAN device of the request, if any, is bound to the row (U-290).
+ */
 async function createSession(
   userId: string,
   refreshToken: string,
-  context?: { tenantId?: string | null; role?: string | null; authTime?: Date | null },
-): Promise<void> {
+  context?: { tenantId?: string | null; role?: string | null; authTime?: Date | null; chainId?: string },
+  exec: DbOrTx = db,
+): Promise<string> {
+  // U-297: an agent user (an AI connection) never holds a session; every
+  // sign-in and refresh path stores its session here.
+  const [principal] = await exec.select({ userType: users.userType }).from(users).where(eq(users.id, userId)).limit(1);
+  if (principal?.userType === 'agent') throw AppError.unauthorized('Invalid email or password', 'INVALID_CREDENTIALS');
+  const chainId = context?.chainId ?? crypto.randomUUID();
   // 7 days from now, computed as an exact 7-day offset rather than via
   // `setDate(getDate() + 7)` which is TZ-sensitive during DST transitions.
   // Using millisecond arithmetic gives a true UTC offset regardless of
   // the container's local TZ.
   const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
-  await db.insert(sessions).values({
+  await exec.insert(sessions).values({
     userId,
     refreshTokenHash: hashToken(refreshToken),
     expiresAt,
@@ -123,13 +168,17 @@ async function createSession(
     tenantId: context?.tenantId ?? null,
     role: context?.role ?? null,
     authTime: context?.authTime ?? new Date(),
+    chainId,
+    deviceId: currentLanContext()?.device ?? null,
+    secretFp: sessionSecretFingerprint(),
   });
 
   // Running the trim AFTER the insert keeps the new session the most-
   // recent row so a rapid re-login never revokes its own token. Shared
   // with switchTenant's post-transaction path so cap enforcement lives
   // in exactly one place.
-  await trimOldestSessions(userId);
+  await trimOldestSessions(userId, exec);
+  return chainId;
 }
 
 /** Shared tenant provisioning: tenant row + company + COA seed + feature
@@ -453,9 +502,9 @@ export async function register(input: RegisterInput): Promise<{ user: typeof use
   // Generate tokens
   const regAuthTime = new Date();
   const jwtPayload: JwtPayload = { userId: user.id, tenantId: tenant.id, role: user.role, isSuperAdmin: user.isSuperAdmin || false, auth_time: authTimeClaim(regAuthTime) };
-  const accessToken = generateAccessToken(jwtPayload);
   const refreshToken = generateRefreshToken();
-  await createSession(user.id, refreshToken, { tenantId: tenant.id, role: user.role, authTime: regAuthTime });
+  const regSid = await createSession(user.id, refreshToken, { tenantId: tenant.id, role: user.role, authTime: regAuthTime });
+  const accessToken = generateAccessToken({ ...jwtPayload, sid: regSid });
 
   await auditLog(tenant.id, 'create', 'user', user.id, null, { email: user.email }, user.id);
 
@@ -557,15 +606,18 @@ export async function login(input: LoginInput): Promise<{ user: typeof users.$in
     // row is attributable even when the attempt is from a third party
     // guessing the email — the audit trail still captures which account
     // was targeted.
-    await auditLog(
-      user.tenantId,
-      'login',
-      'user_login_failed',
-      user.id,
-      null,
-      { attempts, locked: !!lockUntil, reason: 'invalid_password' },
-      user.id,
-    );
+    // Desktop: the user's companies, not the unreadable workspace.
+    for (const t of await auditTenantsForUser(user.tenantId, user.id)) {
+      await auditLog(
+        t,
+        'login',
+        'user_login_failed',
+        user.id,
+        null,
+        { attempts, locked: !!lockUntil, reason: 'invalid_password' },
+        user.id,
+      );
+    }
     throw AppError.unauthorized('Invalid email or password', 'INVALID_CREDENTIALS');
   }
 
@@ -600,6 +652,9 @@ export async function login(input: LoginInput): Promise<{ user: typeof users.$in
     .set({ lastLoginAt: new Date() })
     .where(eq(users.id, user.id));
 
+  // U-293: during maintenance only the holder's user signs in (503 MAINTENANCE).
+  await assertMaintenanceAllowsUser(user.id);
+
   // Get accessible tenants
   const accessibleTenants = await getAccessibleTenants(user.id);
 
@@ -610,9 +665,9 @@ export async function login(input: LoginInput): Promise<{ user: typeof users.$in
 
   const authTime = new Date();
   const jwtPayload: JwtPayload = { userId: user.id, tenantId, role, isSuperAdmin: user.isSuperAdmin || false, auth_time: authTimeClaim(authTime) };
-  const accessToken = generateAccessToken(jwtPayload);
   const refreshToken = generateRefreshToken();
-  await createSession(user.id, refreshToken, { tenantId, role, authTime });
+  const loginSid = await createSession(user.id, refreshToken, { tenantId, role, authTime });
+  const accessToken = generateAccessToken({ ...jwtPayload, sid: loginSid });
 
   await auditLog(tenantId, 'login', 'user', user.id, null, null, user.id);
 
@@ -629,6 +684,8 @@ export async function switchTenant(
   priorRefreshToken?: string,
   /** `auth_time` (unix seconds) of the JWT that authorised this call. */
   callerAuthTime?: number,
+  /** The session chain (`sid`) of the JWT that authorised this call (desktop maintenance follows it). */
+  callerChainId?: string,
 ): Promise<AuthTokens> {
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user) throw AppError.notFound('User not found');
@@ -640,6 +697,9 @@ export async function switchTenant(
       && !!(await db.query.tenants.findFirst({ where: eq(tenants.id, targetTenantId), columns: { id: true } }));
     if (!exists) throw new AppError(404, 'That company does not exist.', 'TENANT_NOT_FOUND');
   }
+
+  // U-05 E5b: a company being deleted (or deleted) can not become a session.
+  assertTenantNotFenced(targetTenantId);
 
   // A scratch (test-restore) copy of an archive can never be opened, super
   // admins included (U-05, N4): it is a verified copy that the sweep removes.
@@ -669,10 +729,20 @@ export async function switchTenant(
   // prior session row's auth_time and the calling JWT's auth_time claim;
   // "now" is only for a caller that carries neither (pre-0157 chains).
   const candidates: Date[] = [];
+  // The switch continues the prior session's chain (U-290), so revoking that
+  // chain still ends this one; without a prior session it starts a chain.
+  let switchChainId: string = crypto.randomUUID();
   if (priorRefreshToken) {
-    const prior = await db.query.sessions.findFirst({ where: eq(sessions.refreshTokenHash, hashToken(priorRefreshToken)) });
+    const found = await db.query.sessions.findFirst({ where: eq(sessions.refreshTokenHash, hashToken(priorRefreshToken)) });
+    // A prior row from another signing secret counts as absent (its chain and
+    // auth time are not carried on); it is still deleted below.
+    const prior = found && sessionFromCurrentSecret(found.secretFp) ? found : undefined;
     const fromPrior = prior?.authTime ?? prior?.createdAt ?? null;
     if (fromPrior) candidates.push(fromPrior);
+    if (prior) {
+      assertSessionDevice(prior.deviceId);
+      switchChainId = prior.chainId;
+    }
   }
   if (typeof callerAuthTime === 'number' && Number.isFinite(callerAuthTime) && callerAuthTime > 0) {
     candidates.push(new Date(callerAuthTime * 1000));
@@ -680,7 +750,7 @@ export async function switchTenant(
   const switchAuthTime: Date | null = candidates.length
     ? new Date(Math.min(...candidates.map((d) => d.getTime())))
     : null;
-  const jwtPayload: JwtPayload = { userId: user.id, tenantId: targetTenantId, role, isSuperAdmin: user.isSuperAdmin || false, auth_time: authTimeClaim(switchAuthTime) };
+  const jwtPayload: JwtPayload = { userId: user.id, tenantId: targetTenantId, role, isSuperAdmin: user.isSuperAdmin || false, auth_time: authTimeClaim(switchAuthTime), sid: switchChainId };
   const accessToken = generateAccessToken(jwtPayload);
   const refreshToken = generateRefreshToken();
 
@@ -703,13 +773,20 @@ export async function switchTenant(
       tenantId: targetTenantId,
       role,
       authTime: switchAuthTime ?? new Date(),
+      chainId: switchChainId,
+      deviceId: currentLanContext()?.device ?? null,
+      secretFp: sessionSecretFingerprint(),
     });
+    // Desktop: a switch that starts a new chain takes the caller's maintenance
+    // hold with it, so the holder keeps the books (P33 review B1).
+    await followHoldInTx(tx, callerChainId, switchChainId);
     // Mark this tenant as most-recently-accessed for the switcher's "recent"
     // ordering. No-ops for a super-admin with no explicit access row.
     await tx.update(userTenantAccess)
       .set({ lastAccessedAt: new Date() })
       .where(and(eq(userTenantAccess.userId, userId), eq(userTenantAccess.tenantId, targetTenantId)));
   });
+  forgetMaintenanceCache();
 
   // Enforce the per-user session cap. The `priorRefreshToken` branch
   // above keeps net count unchanged, but the api-v2 switchTenant path
@@ -726,8 +803,8 @@ export async function switchTenant(
  * remain. Called after any flow that might push the user over the cap.
  * Idempotent — a no-op when the user already has ≤ the cap.
  */
-async function trimOldestSessions(userId: string): Promise<void> {
-  const active = await db.select({ id: sessions.id, createdAt: sessions.createdAt })
+async function trimOldestSessions(userId: string, exec: DbOrTx = db): Promise<void> {
+  const active = await exec.select({ id: sessions.id, createdAt: sessions.createdAt, chainId: sessions.chainId })
     .from(sessions)
     .where(and(
       eq(sessions.userId, userId),
@@ -735,13 +812,30 @@ async function trimOldestSessions(userId: string): Promise<void> {
     ))
     .orderBy(asc(sessions.createdAt));
 
-  if (active.length > MAX_SESSIONS_PER_USER) {
-    const toDrop = active.slice(0, active.length - MAX_SESSIONS_PER_USER).map((s) => s.id);
-    await db.delete(sessions).where(inArray(sessions.id, toDrop));
+  const max = env.MAX_SESSIONS_PER_USER;
+  if (active.length > max) {
+    // Desktop: the maintenance holder's chain is never trimmed (P33 review B1);
+    // it still counts toward the cap, so the oldest other chains go instead.
+    const holder = await holdChain();
+    const candidates = holder ? active.filter((s) => s.chainId !== holder) : active;
+    const toDrop = candidates.slice(0, active.length - max).map((s) => s.id);
+    if (toDrop.length > 0) await exec.delete(sessions).where(inArray(sessions.id, toDrop));
   }
 }
 
+/**
+ * Rotates a refresh token. The old row's delete, the lookups and the new
+ * row's insert are one transaction, so the session chain is never without a
+ * live row (LAN mode checks it on every request, U-290). Refusals commit the
+ * delete (a refused token is spent) and are thrown after it.
+ */
 export async function refresh(refreshToken: string): Promise<AuthTokens> {
+  const out = await db.transaction((tx) => refreshWithin(tx, refreshToken));
+  if (out instanceof AppError) throw out;
+  return out;
+}
+
+async function refreshWithin(exec: DbOrTx, refreshToken: string): Promise<AuthTokens | AppError> {
   const tokenHash = hashToken(refreshToken);
 
   // Atomic delete-and-return: only the caller that wins the race actually
@@ -757,26 +851,50 @@ export async function refresh(refreshToken: string): Promise<AuthTokens> {
   // That's fine for usability but breaks replay protection — an attacker
   // who somehow got a copy of the refresh token would be able to use it
   // alongside the legitimate user instead of being detected.
-  const [session] = await db.delete(sessions)
+  const [session] = await exec.delete(sessions)
     .where(eq(sessions.refreshTokenHash, tokenHash))
     .returning();
 
   if (!session) {
-    throw AppError.unauthorized('Invalid refresh token');
+    return AppError.unauthorized('Invalid refresh token');
   }
 
   if (new Date() > session.expiresAt) {
-    throw AppError.unauthorized('Refresh token expired');
+    return AppError.unauthorized('Refresh token expired');
+  }
+
+  // session-secret-generation-v1: a session issued under another JWT_SECRET
+  // (desktop: before a full restore moved the secret on) does not refresh.
+  // A row from before migration 0304 has no fingerprint: it refreshes, and
+  // the rotated row below records the current one.
+  if (!sessionFromCurrentSecret(session.secretFp)) {
+    return AppError.unauthorized('Session was issued under an earlier signing secret', 'SESSION_SECRET_CHANGED');
+  }
+
+  // U-293: during maintenance only the holder's chain refreshes (503 MAINTENANCE).
+  try {
+    await assertMaintenanceAllowsChain(session.chainId);
+  } catch (err) {
+    if (err instanceof AppError) return err;
+    throw err;
+  }
+  // U-290: a session refreshes only from the device it was created on (the
+  // row is already gone, so a stolen token is spent either way).
+  try {
+    assertSessionDevice(session.deviceId);
+  } catch (err) {
+    if (err instanceof AppError) return err;
+    throw err;
   }
 
   // Get user (after we've claimed the session row, so even if user lookup
   // fails the old refresh token is already invalidated)
-  const user = await db.query.users.findFirst({
+  const user = await exec.query.users.findFirst({
     where: eq(users.id, session.userId),
   });
 
   if (!user || !user.isActive) {
-    throw AppError.unauthorized('User not found or deactivated');
+    return AppError.unauthorized('User not found or deactivated');
   }
 
   // Preserve the TENANT the session was operating under, so an expired
@@ -797,7 +915,7 @@ export async function refresh(refreshToken: string): Promise<AuthTokens> {
   // has active access before re-issuing — revoked access must not keep
   // refreshing into it. Super-admins retain cross-tenant access.
   if (effectiveTenantId !== user.tenantId) {
-    const access = await db.query.userTenantAccess.findFirst({
+    const access = await exec.query.userTenantAccess.findFirst({
       where: and(eq(userTenantAccess.userId, user.id), eq(userTenantAccess.tenantId, effectiveTenantId)),
     });
     if (access?.isActive) {
@@ -816,7 +934,7 @@ export async function refresh(refreshToken: string): Promise<AuthTokens> {
   // the workspace access row's (readonly for everyone but the owner), as
   // login reports it; without an active row, readonly.
   if (isDesktop() && effectiveTenantId === user.tenantId) {
-    const wsAccess = await db.query.userTenantAccess.findFirst({
+    const wsAccess = await exec.query.userTenantAccess.findFirst({
       where: and(eq(userTenantAccess.userId, user.id), eq(userTenantAccess.tenantId, user.tenantId)),
     });
     effectiveRole = wsAccess?.isActive ? (wsAccess.role || 'readonly') : 'readonly';
@@ -826,9 +944,9 @@ export async function refresh(refreshToken: string): Promise<AuthTokens> {
   // back to the row's createdAt) so auth_time never resets on refresh.
   const chainAuthTime = session.authTime ?? session.createdAt ?? new Date();
   const jwtPayload: JwtPayload = { userId: user.id, tenantId: effectiveTenantId, role: effectiveRole, isSuperAdmin: user.isSuperAdmin || false, auth_time: authTimeClaim(chainAuthTime) };
-  const newAccessToken = generateAccessToken(jwtPayload);
   const newRefreshToken = generateRefreshToken();
-  await createSession(user.id, newRefreshToken, { tenantId: effectiveTenantId, role: effectiveRole, authTime: chainAuthTime });
+  const sid = await createSession(user.id, newRefreshToken, { tenantId: effectiveTenantId, role: effectiveRole, authTime: chainAuthTime, chainId: session.chainId }, exec);
+  const newAccessToken = generateAccessToken({ ...jwtPayload, sid });
 
   return { accessToken: newAccessToken, refreshToken: newRefreshToken };
 }
@@ -842,6 +960,9 @@ export async function logout(refreshToken: string): Promise<void> {
 // Shared by the self-service forgot-password flow and the owner/admin
 // "send password reset" actions (Team page, admin user list).
 async function issuePasswordReset(userId: string, email: string): Promise<void> {
+  // U-297: an agent user has no password to reset (forgot-password stays silent).
+  const [target] = await db.select({ userType: users.userType }).from(users).where(eq(users.id, userId)).limit(1);
+  if (target?.userType === 'agent') return;
   const rawToken = crypto.randomBytes(32).toString('hex');
   const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
   const expiresAt = new Date();
@@ -942,7 +1063,7 @@ export async function resetPassword(token: string, newPassword: string): Promise
 
   // Update password
   const passwordHash = await bcrypt.hash(newPassword, env.BCRYPT_ROUNDS);
-  await db.update(users).set({ passwordHash, updatedAt: new Date() })
+  await db.update(users).set({ passwordHash, passwordChangeRequired: false, updatedAt: new Date() })
     .where(eq(users.id, resetRecord.userId));
 
   // Mark this token as used and purge any other outstanding reset tokens for
@@ -972,9 +1093,17 @@ export async function resetPassword(token: string, newPassword: string): Promise
 export async function changePassword(
   userId: string,
   input: { currentPassword: string; newPassword: string },
+  // The session's tenant. Desktop: the row goes to this company, or to the
+  // user's companies from a workspace session (auditTenantsForUser).
+  contextTenantId?: string | null,
 ): Promise<void> {
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user) throw AppError.notFound('User not found');
+  const audit = async (entityType: string, after: unknown | null) => {
+    for (const t of await auditTenantsForUser(user.tenantId, userId, contextTenantId)) {
+      await auditLog(t, 'update', entityType, userId, null, after, userId);
+    }
+  };
 
   const validPassword = await bcrypt.compare(input.currentPassword, user.passwordHash);
   if (!validPassword) {
@@ -982,7 +1111,7 @@ export async function changePassword(
     // admin-unlock-only, so counting here would let anyone at an unlocked
     // browser lock the account out. The per-user rate limit on the route
     // bounds guessing instead.
-    await auditLog(user.tenantId, 'update', 'user_password_change_failed', userId, null, null, userId);
+    await audit('user_password_change_failed', null);
     // 400, not 401 — the web apiClient treats any 401 as an expired access
     // token and burns a refresh+retry cycle on it.
     throw AppError.badRequest('Current password is incorrect', 'INVALID_CURRENT_PASSWORD');
@@ -1001,11 +1130,12 @@ export async function changePassword(
   }
 
   const passwordHash = await bcrypt.hash(input.newPassword, env.BCRYPT_ROUNDS);
-  await db.update(users).set({ passwordHash, updatedAt: new Date() }).where(eq(users.id, userId));
+  // Choosing a password clears a temporary password's must-change (U-230).
+  await db.update(users).set({ passwordHash, passwordChangeRequired: false, updatedAt: new Date() }).where(eq(users.id, userId));
 
   await db.delete(sessions).where(eq(sessions.userId, userId));
 
-  await auditLog(user.tenantId, 'update', 'user_password_change', userId, null, { sessionsRevoked: true }, userId);
+  await audit('user_password_change', { sessionsRevoked: true });
 }
 
 export async function inviteUser(tenantId: string, input: { email: string; displayName: string; role: string; userType?: 'staff' | 'client' }, inviterUserId?: string): Promise<{ user: typeof users.$inferSelect; temporaryPassword: string | null; existingUser: boolean }> {
@@ -1074,6 +1204,9 @@ export async function inviteUser(tenantId: string, input: { email: string; displ
     displayName: input.displayName,
     role,
     userType,
+    // Desktop (U-230): the invite's temporary password must be changed at
+    // the first sign-in. The server keeps its flow (no must-change screen).
+    passwordChangeRequired: isDesktop(),
   }).returning();
 
   if (!user) throw AppError.internal('Failed to create user');
@@ -1112,7 +1245,7 @@ export async function listTenantUsers(tenantId: string) {
   const rows = await db.execute(sql`
     SELECT u.id, u.email, u.display_name, u.role as user_role, u.user_type, u.is_active as user_active,
       u.is_super_admin, u.last_login_at, u.created_at, u.tenant_id, u.share_allowed,
-      u.login_locked_until, u.login_failed_attempts,
+      u.login_locked_until, u.login_failed_attempts, u.password_change_required,
       uta.role as tenant_role, uta.is_active as tenant_active
     FROM user_tenant_access uta
     JOIN users u ON u.id = uta.user_id
@@ -1125,6 +1258,8 @@ export async function listTenantUsers(tenantId: string) {
     displayName: r.display_name,
     role: r.tenant_role || r.user_role,
     userType: r.user_type === 'client' ? 'client' : 'staff',
+    // U-297: an AI connection (agent user); userType stays 'staff' for older clients.
+    isAgent: r.user_type === 'agent',
     isActive: r.tenant_active && r.user_active,
     tenantActive: r.tenant_active,
     isSuperAdmin: r.is_super_admin,
@@ -1138,6 +1273,8 @@ export async function listTenantUsers(tenantId: string) {
     // was removed (see login()); only an explicit admin unlock clears it.
     isLocked: !!r.login_locked_until,
     loginFailedAttempts: r.login_failed_attempts ?? 0,
+    // Must choose a new password at the next sign-in (U-230).
+    passwordChangeRequired: r.password_change_required === true,
   }));
 }
 
@@ -1172,6 +1309,49 @@ export async function unlockUserForTenant(tenantId: string, userId: string, acti
     actingUserId,
   );
   return { unlocked: true, wasLocked, email: user.email };
+}
+
+/**
+ * An Admin sets a temporary password for another user of this tenant (U-230,
+ * temp-password-v1; the route is desktop only). 64 random bits, returned
+ * once and never stored or logged; the user must change it at the next
+ * sign-in (password_change_required). Clears the lockout and ends every
+ * session of the target. Refused (403) for yourself, for a user without
+ * access to this tenant, and for a super admin.
+ */
+export async function setTemporaryPassword(
+  tenantId: string,
+  userId: string,
+  actingUserId: string,
+): Promise<{ temporaryPassword: string }> {
+  if (userId === actingUserId) {
+    throw AppError.forbidden('Use Change password for your own account', 'CANNOT_TARGET_SELF');
+  }
+  const access = await db.query.userTenantAccess.findFirst({
+    where: and(eq(userTenantAccess.userId, userId), eq(userTenantAccess.tenantId, tenantId)),
+  });
+  if (!access) throw AppError.forbidden('This person is not on this company\'s team', 'USER_NOT_IN_TENANT');
+  const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
+  if (!user) throw AppError.forbidden('This person is not on this company\'s team', 'USER_NOT_IN_TENANT');
+  if (user.isSuperAdmin) {
+    throw AppError.forbidden('The main Admin resets their password with the recovery key', 'SUPER_ADMIN_TARGET');
+  }
+  if (user.userType === 'agent') {
+    throw AppError.badRequest('An AI connection has no password. Remove the connection instead.', 'AGENT_USER');
+  }
+  const temporaryPassword = crypto.randomBytes(8).toString('hex');
+  const passwordHash = await bcrypt.hash(temporaryPassword, env.BCRYPT_ROUNDS);
+  await db.transaction(async (tx) => {
+    await tx.update(users).set({
+      passwordHash, passwordChangeRequired: true, loginFailedAttempts: 0, loginLockedUntil: null, updatedAt: new Date(),
+    }).where(eq(users.id, userId));
+    await tx.delete(sessions).where(eq(sessions.userId, userId));
+    // Security review S3: a reset ends every way in, API keys included.
+    await tx.update(apiKeys).set({ isActive: false }).where(and(eq(apiKeys.userId, userId), eq(apiKeys.isActive, true)));
+  });
+  await auditLog(tenantId, 'update', 'user_temporary_password', userId, null,
+    { passwordChangeRequired: true, sessionsRevoked: true, apiKeysRevoked: true, lockoutCleared: true }, actingUserId);
+  return { temporaryPassword };
 }
 
 export async function deactivateUser(tenantId: string, userId: string) {
@@ -1261,6 +1441,10 @@ export async function updateUser(
     if (actorUserId && userId === actorUserId) {
       throw AppError.badRequest('You cannot change your own role', 'CANNOT_CHANGE_OWN_ROLE');
     }
+    // A11 security review 2 (M6): an AI connection is never an owner.
+    if (input.role === 'owner' && target.userType === 'agent') {
+      throw AppError.badRequest('An AI connection cannot be an owner. Choose Accountant, Bookkeeper or View only.', 'AGENT_ROLE_OWNER');
+    }
 
     const effectiveRole = access.role || target.role;
     if (effectiveRole !== input.role) {
@@ -1275,6 +1459,7 @@ export async function updateUser(
             AND uta.user_id != ${userId}
             AND uta.is_active = true
             AND u.is_active = true
+            AND u.user_type <> 'agent'
             AND COALESCE(uta.role, u.role) = 'owner'
           LIMIT 1
         `);

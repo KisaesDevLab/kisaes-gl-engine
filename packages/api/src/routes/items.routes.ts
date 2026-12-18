@@ -1,30 +1,39 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
-import { Router } from 'express';
+import { expectStamp } from '../services/stale-context.js';
+import { Router, type Request, type Response, type NextFunction } from 'express';
 import { z } from 'zod';
 import { createItemSchema, updateItemSchema, itemsImportSchema, itemFiltersSchema } from '@kis-books/shared';
 import { authenticate } from '../middleware/auth.js';
 import { requireResource } from '../middleware/permission.js';
-import { companyContext } from '../middleware/company.js';
+import { companyContext, importFenceForTenantLists } from '../middleware/company.js';
 import { validate } from '../middleware/validate.js';
 import { idempotent } from '../middleware/idempotent.js';
 import { describe } from '../middleware/describe.js';
 import * as itemsService from '../services/items.service.js';
+import { agentReadCompany } from '../services/principal-context.js';
 import * as inventoryReports from '../services/inventory-report.service.js';
 
 export const itemsRouter = Router();
 itemsRouter.use(authenticate);
 itemsRouter.use(companyContext);
 itemsRouter.use(requireResource('items'));
+// P35.1 review E-M9: items are tenant-wide lists an import writes, as accounts, contacts and tags (U-310).
+itemsRouter.use(importFenceForTenantLists);
 
 const idParams = z.object({ id: z.string().uuid() });
 
 const kindRules = 'Item kinds (item-kinds-sales-v1, item-types-v1): itemType service (default) | non_inventory | other_charge | discount | subtotal | '
   + 'inventory_part. A discount item takes discountPercent (0 < p <= 100, at most 4 places) or unitPrice (the amount off, 0 or more), not both, and is '
   + 'taxable unless isTaxable is false (a taxable discount reduces the taxable base); a subtotal item takes neither; other kinds take no discountPercent. '
-  + 'Otherwise 400 VALIDATION_ERROR. Invoices price them per invoice-pricing-v1 (POST /invoices/preview).';
+  + 'Otherwise 400 VALIDATION_ERROR. Invoices price them per invoice-pricing-v1 (POST /invoices/preview). '
+  + 'Group items (item-groups-v1): itemType group takes no price or percent, and members [{itemId, quantity}] (1 to 50 service, '
+  + 'non_inventory, other_charge or inventory_part items of the company, one level, quantity above 0 with at most 4 places; '
+  + 'sent on PUT the list replaces) and printMembers (the default for a new sales line, true when omitted). Every item returns '
+  + 'members ([] on other kinds) and printMembers (null on other kinds). Moving the kind to or from group while transaction '
+  + 'lines name the item, or turning a member into a group, discount or subtotal, is 409 ITEM_IN_USE.';
 
 const partRules = 'Purchase side on every kind (item-types-v1): purchaseDescription, purchaseCost (a string, 0 or more, at most 4 places), '
   + 'expenseAccountId, preferredVendorId (a vendor of the company). An inventory_part needs inventory on for the company (400 INVENTORY_OFF), '
@@ -43,7 +52,8 @@ itemsRouter.get('/', describe({
   description: `{data, total}. itemType filters by kind. ${kindRules} ${partRules}`,
   query: itemFiltersSchema,
 }), async (req, res) => {
-  const result = await itemsService.list(req.tenantId, itemFiltersSchema.parse(req.query), req.companyId);
+  // company-scope-v2: an AI connection lists its company's and shared items; people the whole file.
+  const result = await itemsService.list(req.tenantId, itemFiltersSchema.parse(req.query), req.companyId, agentReadCompany(req));
   res.json(result);
 });
 
@@ -87,11 +97,16 @@ itemsRouter.get('/:id', describe({
   description: `Response {item} with the read-only stock figures of a part (item-types-v1). ${partRules}`,
   params: idParams,
 }), async (req, res) => {
+  // company-scope-v2: another company's item is 404 for an AI connection.
+  await itemsService.assertItemInCompany(req.tenantId, req.params['id']!, agentReadCompany(req));
   const item = await itemsService.getWithFigures(req.tenantId, req.params['id']!, undefined, req.companyId);
   res.json({ item });
 });
 
-itemsRouter.put('/:id', validate(updateItemSchema), describe({
+itemsRouter.put('/:id', idempotent({
+  successStatus: 200,
+  replay: async (req) => ({ item: await itemsService.getWithFigures(req.tenantId, req.params['id']!, undefined, req.companyId) }),
+}), validate(updateItemSchema), describe({
   summary: 'Edit an item',
   description: 'Response {item}; omitted fields keep their values and the kind rules apply to the result. The row is locked; '
     + 'expectedUpdatedAt (updatedAt as last read) that no longer matches is 409 STALE (details.updatedAt). Moving the kind to or from '
@@ -105,11 +120,17 @@ itemsRouter.put('/:id', validate(updateItemSchema), describe({
   res.json({ item });
 });
 
-itemsRouter.delete('/:id', describe({
+// Security PR after A11: another company's item is 404 before the stamp precheck (no 409 that tells it exists).
+async function itemInCompany(req: Request, _res: Response, next: NextFunction) {
+  await itemsService.assertItemInCompany(req.tenantId, req.params['id']!, req.companyId);
+  next();
+}
+
+itemsRouter.delete('/:id', itemInCompany, expectStamp('items', 'id', { precheck: true }), describe({
   summary: 'Make an item inactive',
   description: 'Response {message}. Items are never deleted (an item with stock movements keeps its history); the item becomes inactive.',
   params: idParams,
 }), async (req, res) => {
-  await itemsService.deactivate(req.tenantId, req.params['id']!, req.userId);
+  await itemsService.deactivate(req.tenantId, req.params['id']!, req.userId, req.companyId);
   res.json({ message: 'Deactivated' });
 });

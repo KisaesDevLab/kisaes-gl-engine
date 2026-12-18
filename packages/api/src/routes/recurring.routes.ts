@@ -1,7 +1,8 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
+import { expectStamp } from '../services/stale-context.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { authenticate } from '../middleware/auth.js';
@@ -46,6 +47,12 @@ export const updateScheduleSchema = z.object({
 export const recurringRouter = Router();
 recurringRouter.use(authenticate);
 recurringRouter.use(requireResource('recurring'));
+// Sensitive accounts (U-33): a schedule whose template touches a hidden account is 403 SENSITIVE_ACCOUNT on every
+// /:id door (change, stop, post now, archive).
+recurringRouter.param('id', (req, _res, next, id: string) => {
+  if (!z.string().uuid().safeParse(id).success) { next(); return; }
+  recurringService.assertScheduleVisible(req.tenantId, id).then(() => next(), next);
+});
 
 recurringRouter.get('/', async (req, res) => {
   const limit = req.query['limit'] ? Number(req.query['limit']) : undefined;
@@ -72,7 +79,7 @@ recurringRouter.put('/:id', validate(updateScheduleSchema), async (req, res) => 
   res.json({ schedule: sched });
 });
 
-recurringRouter.delete('/:id', async (req, res) => {
+recurringRouter.delete('/:id', expectStamp('recurring_schedules', 'id', { precheck: true }), async (req, res) => {
   await recurringService.deactivate(req.tenantId, req.params['id']!, req.userId);
   res.json({ message: 'Deactivated' });
 });

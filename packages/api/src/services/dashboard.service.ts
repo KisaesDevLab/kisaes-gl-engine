@@ -1,11 +1,18 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import DecimalLib from 'decimal.js';
 import { listPendingDepositItems } from './payment.service.js';
+import { BANK_DETAIL_TYPES } from './bank-account-types.js';
+import { andVisible, hiddenAccountIds } from './visibility.js';
+
+/** BANK_DETAIL_TYPES as a SQL list: `a.detail_type IN (${bankDetailTypesSql()})`. */
+function bankDetailTypesSql(): SQL {
+  return sql.join(BANK_DETAIL_TYPES.map((d) => sql`${d}`), sql`, `);
+}
 
 const Decimal = DecimalLib.default || DecimalLib;
 type DecimalT = InstanceType<typeof Decimal>;
@@ -78,8 +85,9 @@ async function getFiscalYearStart(tenantId: string, today: string): Promise<stri
   return `${year}-${pad2(fyStartMonth)}-01`;
 }
 
-/** Revenue and expenses posted between two dates, signed by normal balance. */
+/** Revenue and expenses posted between two dates, signed by normal balance; accounts hidden from the viewer left out (U-33). */
 async function profitAndLoss(tenantId: string, start: string, end: string): Promise<{ revenue: DecimalT; expenses: DecimalT }> {
+  const visible = andVisible(await hiddenAccountIds(), sql`a.id`);
   const rows = await db.execute(sql`
     SELECT a.account_type,
       COALESCE(SUM(jl.debit), 0)::text as total_debit,
@@ -89,7 +97,7 @@ async function profitAndLoss(tenantId: string, start: string, end: string): Prom
     JOIN transactions t ON t.id = jl.transaction_id
     WHERE jl.tenant_id = ${tenantId} AND t.status = 'posted'
       AND t.txn_date >= ${start} AND t.txn_date <= ${end}
-      AND a.account_type IN ('revenue', 'cogs', 'expense', 'other_revenue', 'other_expense')
+      AND a.account_type IN ('revenue', 'cogs', 'expense', 'other_revenue', 'other_expense')${visible}
     GROUP BY a.account_type
   `);
 
@@ -150,7 +158,7 @@ export async function getCashPosition(tenantId: string, opts: DashboardOptions =
     FROM accounts a
     WHERE a.tenant_id = ${tenantId} AND a.is_active = true
       AND (
-        (a.account_type = 'asset' AND a.detail_type IN ('bank', 'checking', 'savings', 'cash', 'petty_cash'))
+        (a.account_type = 'asset' AND a.detail_type IN (${bankDetailTypesSql()}))
         OR (a.account_type = 'liability' AND a.detail_type = 'credit_card')
       )
     ORDER BY a.account_type, a.account_number, a.name
@@ -310,14 +318,16 @@ export async function getActionItems(tenantId: string, companyId?: string, opts:
   `);
   const overdueInvoiceCount = Number(rowsOf<{ count: number }>(overdueResult)[0]?.count ?? 0);
 
-  // Stale reconciliations — bank accounts not reconciled in the 30 days before today
+  // Stale reconciliations — bank accounts (every bank detail type, U-197) not
+  // reconciled in the 30 days before today
   const staleResult = await db.execute(sql`
     SELECT s.name, s.last_reconciled FROM (
       SELECT a.name,
         (SELECT MAX(r.statement_date) FROM reconciliations r
          WHERE r.tenant_id = ${tenantId} AND r.account_id = a.id AND r.status = 'complete') as last_reconciled
       FROM accounts a
-      WHERE a.tenant_id = ${tenantId} AND a.is_active = true AND a.detail_type = 'bank'
+      WHERE a.tenant_id = ${tenantId} AND a.is_active = true
+        AND a.account_type = 'asset' AND a.detail_type IN (${bankDetailTypesSql()})
     ) s
     WHERE s.last_reconciled IS NULL OR s.last_reconciled < (${today}::date - 30)
   `);
@@ -405,7 +415,7 @@ export async function getAccountBalances(tenantId: string, companyId?: string): 
     ) f ON TRUE
     WHERE a.tenant_id = ${tenantId} AND a.is_active = true ${companyCond}
       AND (
-        (a.account_type = 'asset' AND a.detail_type IN ('bank', 'checking', 'savings', 'cash', 'petty_cash'))
+        (a.account_type = 'asset' AND a.detail_type IN (${bankDetailTypesSql()}))
         OR (a.account_type = 'liability' AND a.detail_type = 'credit_card')
       )
     ORDER BY a.account_type, a.account_number, a.name, a.id

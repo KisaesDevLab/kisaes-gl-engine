@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import fs from 'node:fs';
@@ -232,8 +232,13 @@ describe('multi-part vmx: failure detection (nothing silently lost)', () => {
     if (pkg instanceof Error) {
       expect(pkg.message).toMatch(/inventory|tampered|corrupted/i);
     } else {
-      await expect((async () => { for await (const a of pkg.attachments()) void a; })())
-        .rejects.toThrow(/inventory|tampered|corrupted/i);
+      // The damaged file is named, once, and the ones after it still come.
+      const bad: string[] = [];
+      let good = 0;
+      for await (const a of pkg.attachments()) if (a.error) bad.push(a.error); else good += 1;
+      expect(bad).toHaveLength(1);
+      expect(bad[0]).toMatch(/inventory|tampered|corrupted/i);
+      expect(good).toBeGreaterThan(0);
     }
   });
 
@@ -273,8 +278,13 @@ describe('multi-part vmx: failure detection (nothing silently lost)', () => {
     if (pkg instanceof Error) {
       expect(pkg.message).toMatch(/inventory|tampered|corrupted/i);
     } else {
-      await expect((async () => { for await (const a of pkg.attachments()) void a; })())
-        .rejects.toThrow(/inventory|tampered|corrupted/i);
+      // The damaged file is named, once, and the ones after it still come.
+      const bad: string[] = [];
+      let good = 0;
+      for await (const a of pkg.attachments()) if (a.error) bad.push(a.error); else good += 1;
+      expect(bad).toHaveLength(1);
+      expect(bad[0]).toMatch(/inventory|tampered|corrupted/i);
+      expect(good).toBeGreaterThan(0);
     }
   });
 

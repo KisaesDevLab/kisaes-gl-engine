@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // TB workpaper cache (ADR-TB-01). Keys embed the glVersionStamp, so
 // invalidation is exact by construction — the TTL below is garbage
@@ -52,11 +52,11 @@ export async function tbCacheGet<T>(key: string): Promise<T | null> {
   }
 }
 
-export async function tbCacheSet(key: string, value: unknown): Promise<void> {
+export async function tbCacheSet(key: string, value: unknown, ttlSeconds: number = TTL_SECONDS): Promise<void> {
   try {
     const c = getClient();
     if (!c) return;
-    await c.set(key, JSON.stringify(value), 'EX', TTL_SECONDS);
+    await c.set(key, JSON.stringify(value), 'EX', ttlSeconds);
   } catch {
     // Cache write failures are invisible to correctness.
   }

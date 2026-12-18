@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 //
 // Closing-date password (U-15) over HTTP: setting and changing it, the
 // password gate on a closing-date change through PUT /company/settings, the
@@ -8,7 +8,17 @@
 // `closingPassword`, the audit rows it leaves, the rate limit, and that the
 // password and its hash never come back out (responses, audit trail).
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
+import { _setOwnerOnlyGatesForTests } from '../services/owner-only-gates.js';
+
+// The owner-only rules asserted in this file are the desktop product's (owner-only-gates.ts). The tests
+// named "server mode" switch to the MyBooks Online rule for their own duration.
+beforeAll(() => _setOwnerOnlyGatesForTests(true));
+afterAll(() => _setOwnerOnlyGatesForTests(null));
+async function inServerMode<T>(fn: () => Promise<T>): Promise<T> {
+  _setOwnerOnlyGatesForTests(false);
+  try { return await fn(); } finally { _setOwnerOnlyGatesForTests(true); }
+}
 import 'express-async-errors';
 import express from 'express';
 import http from 'http';
@@ -214,18 +224,29 @@ describe('closing-date password: set, change, clear', () => {
   it('only an owner (or super admin) sets the first password; short ones are refused', async () => {
     const short = await call('PUT', '/api/v1/company/closing-password', { newPassword: 'abc' });
     expect(short.status).toBe(400);
-    // The minimum is 8 characters (L1): 7 is refused, also as a first
-    // password given with a closing-date change.
-    const seven = await call('PUT', '/api/v1/company/closing-password', { newPassword: 'abcdefg' });
-    expect(seven.status).toBe(400);
-    expect(seven.json.error.code).toBe('VALIDATION_ERROR');
-    expect((await call('PUT', '/api/v1/company/settings', { lockDate: '2026-03-31', closingPassword: 'abcdefg' })).status).toBe(400);
+    // The minimum is 12 characters (closing-password-min-12): 11 is refused,
+    // also as a first password given with a closing-date change.
+    const eleven = await call('PUT', '/api/v1/company/closing-password', { newPassword: 'abcdefghijk' });
+    expect(eleven.status).toBe(400);
+    expect(eleven.json.error.code).toBe('VALIDATION_ERROR');
+    expect(eleven.json.error.message).toContain('at least 12 characters');
+    expect((await call('PUT', '/api/v1/company/settings', { lockDate: '2026-03-31', closingPassword: 'abcdefghijk' })).status).toBe(400);
     const accountant = await seedUser('accountant');
     const r = await call('PUT', '/api/v1/company/closing-password', { newPassword: PASSWORD }, accountant.token);
     expect(r.status).toBe(403);
     expect(['CLOSING_PASSWORD_OWNER_REQUIRED', 'PERMISSION_DENIED']).toContain(r.json.error.code);
     expect((await call('GET', '/api/v1/company/closing-password')).json.closingPasswordSet).toBe(false);
-    expect((await call('PUT', '/api/v1/company/closing-password', { newPassword: 'abcdefgh' })).json).toEqual({ closingPasswordSet: true });
+    expect((await call('PUT', '/api/v1/company/closing-password', { newPassword: 'abcdefghijkl' })).json).toEqual({ closingPasswordSet: true });
+  });
+
+  it('a password set before the 12-character minimum still unlocks; changing it needs 12', async () => {
+    const old = 'oldpass8';
+    await db.update(companies).set({ closingPasswordHash: await bcrypt.hash(old, 4) }).where(eq(companies.id, companyId));
+    const ok = await call('PUT', '/api/v1/company/settings', { lockDate: '2026-03-31', closingPassword: old });
+    expect(ok.status).toBe(200);
+    const short = await call('PUT', '/api/v1/company/closing-password', { currentPassword: old, newPassword: 'newpass-11c' });
+    expect(short.status).toBe(400);
+    expect((await call('PUT', '/api/v1/company/closing-password', { currentPassword: old, newPassword: 'newpass-12ch' })).status).toBe(200);
   });
 
   it('the service refuses a first password from a non-owner', async () => {
@@ -444,12 +465,12 @@ describe('owner reset of a forgotten closing-date password (Q-239)', () => {
   it('the owner replaces it with their sign-in password; the old one stops working', async () => {
     await giveOwnerSignInPassword();
     await setPassword();
-    const r = await call('POST', '/api/v1/company/closing-password/reset', { accountPassword: SIGN_IN, newPassword: 'fresh-pass' });
+    const r = await call('POST', '/api/v1/company/closing-password/reset', { accountPassword: SIGN_IN, newPassword: 'fresh-pass-12345' });
     expect(r.status).toBe(200);
     expect(r.json).toEqual({ closingPasswordSet: true });
 
     expect((await call('POST', '/api/v1/transactions', deposit('2026-05-01', '5.00', { closingPassword: PASSWORD }))).status).toBe(403);
-    expect((await call('POST', '/api/v1/transactions', deposit('2026-05-01', '5.00', { closingPassword: 'fresh-pass' }))).status).toBe(201);
+    expect((await call('POST', '/api/v1/transactions', deposit('2026-05-01', '5.00', { closingPassword: 'fresh-pass-12345' }))).status).toBe(201);
 
     const rows = await db.select().from(auditLog)
       .where(and(eq(auditLog.tenantId, tenantId), eq(auditLog.entityType, 'closing_password_reset')));
@@ -459,7 +480,7 @@ describe('owner reset of a forgotten closing-date password (Q-239)', () => {
     expect(after).toMatchObject({ closingDateProtected: true, method: 'account_password' });
     const [company] = await db.select({ hash: companies.closingPasswordHash }).from(companies).where(eq(companies.id, companyId));
     const audits = await auditText();
-    for (const secret of [SIGN_IN, 'fresh-pass', PASSWORD, company!.hash!]) expect(audits).not.toContain(secret);
+    for (const secret of [SIGN_IN, 'fresh-pass-12345', PASSWORD, company!.hash!]) expect(audits).not.toContain(secret);
   });
 
   it('newPassword null clears it', async () => {
@@ -510,5 +531,134 @@ describe('owner reset of a forgotten closing-date password (Q-239)', () => {
     const limited = await call('POST', '/api/v1/company/closing-password/reset', { accountPassword: SIGN_IN, newPassword: null });
     expect(limited.status).toBe(429);
     expect(limited.json.error.code).toBe('CLOSING_PASSWORD_RATE_LIMIT');
+  });
+});
+
+describe('closing date and password are Admin only (U-229, closing-date-admin-v1)', () => {
+  async function company() {
+    const [row] = await db.select().from(companies).where(eq(companies.id, companyId));
+    return row!;
+  }
+  async function failedContexts() {
+    const rows = await db.select().from(auditLog)
+      .where(and(eq(auditLog.tenantId, tenantId), eq(auditLog.entityType, 'closing_password_failed')));
+    return rows.map((r) => (typeof r.afterData === 'string' ? JSON.parse(r.afterData) : r.afterData as any).context as string).sort();
+  }
+
+  for (const role of ['accountant', 'bookkeeper']) {
+    it(`a ${role} who knows the password can't move or clear the date; other settings still save`, async () => {
+      await setPassword();
+      const staff = await seedUser(role);
+      const hashBefore = (await company()).closingPasswordHash;
+      for (const lockDate of ['2026-09-30', null]) {
+        const r = await call('PUT', '/api/v1/company/settings', { lockDate, currency: 'EUR', closingPassword: PASSWORD }, staff.token);
+        expect(r.status).toBe(403);
+        expect(r.json.error.code).toBe('CLOSING_DATE_ADMIN_ONLY');
+      }
+      const after = await company();
+      expect(after.lockDate).toBe('2026-06-30');
+      expect(after.currency).not.toBe('EUR');
+      expect(after.closingPasswordHash).toBe(hashBefore);
+      // The same user still saves other settings, and an unchanged date.
+      expect((await call('PUT', '/api/v1/company/settings', { currency: 'USD' }, staff.token)).status).toBe(200);
+      expect((await call('PUT', '/api/v1/company/settings', { lockDate: '2026-06-30', currency: 'USD' }, staff.token)).status).toBe(200);
+      // A password sent along with an unchanged date is ignored, wrong or right.
+      expect((await call('PUT', '/api/v1/company/settings', { lockDate: '2026-06-30', closingPassword: 'wrong-wrong' }, staff.token)).status).toBe(200);
+      expect(await failedContexts()).toEqual(['closing_date_not_admin', 'closing_date_not_admin']);
+    });
+  }
+
+  it('without a password set, a non-admin still can not change the date', async () => {
+    const staff = await seedUser('accountant');
+    const r = await call('PUT', '/api/v1/company/settings', { lockDate: '2026-09-30' }, staff.token);
+    expect(r.status).toBe(403);
+    expect(r.json.error.code).toBe('CLOSING_DATE_ADMIN_ONLY');
+    expect((await company()).lockDate).toBe('2026-06-30');
+  });
+
+  it('a non-admin can not change or clear the password, even with the right one, and learns nothing about it', async () => {
+    await setPassword();
+    const staff = await seedUser('accountant');
+    const hashBefore = (await company()).closingPasswordHash;
+    for (const body of [
+      { currentPassword: PASSWORD, newPassword: 'another-pass' },
+      { currentPassword: PASSWORD, newPassword: null },
+      { currentPassword: 'wrong-guess', newPassword: null },
+    ]) {
+      const r = await call('PUT', '/api/v1/company/closing-password', body, staff.token);
+      expect(r.status).toBe(403);
+      expect(r.json.error.code).toBe('CLOSING_DATE_ADMIN_ONLY');
+    }
+    expect((await company()).closingPasswordHash).toBe(hashBefore);
+    expect(await failedContexts()).toEqual(['change_password_not_admin', 'change_password_not_admin', 'change_password_not_admin']);
+    expect(await auditText()).not.toContain('wrong-guess');
+  });
+
+  it('server mode: staff with company settings rights move the date and change the password with the current one', async () => {
+    await setPassword();
+    const staff = await seedUser('accountant');
+    await inServerMode(async () => {
+      // The password is still needed (423-free route: 403 without or with a wrong one).
+      const none = await call('PUT', '/api/v1/company/settings', { lockDate: '2026-09-30' }, staff.token);
+      expect(none.status).toBe(403);
+      expect(none.json.error.code).toBe('CLOSING_PASSWORD_REQUIRED');
+      const wrong = await call('PUT', '/api/v1/company/settings', { lockDate: '2026-09-30', closingPassword: 'wrong-wrong' }, staff.token);
+      expect(wrong.json.error.code).toBe('CLOSING_PASSWORD_INVALID');
+      const moved = await call('PUT', '/api/v1/company/settings', { lockDate: '2026-09-30', closingPassword: PASSWORD }, staff.token);
+      expect(moved.status, JSON.stringify(moved.json)).toBe(200);
+      expect(moved.json.settings.lockDate).toBe('2026-09-30');
+      const changed = await call('PUT', '/api/v1/company/closing-password', { currentPassword: PASSWORD, newPassword: 'another-pass' }, staff.token);
+      expect(changed.status, JSON.stringify(changed.json)).toBe(200);
+      expect(changed.json).toEqual({ closingPasswordSet: true });
+    });
+    expect(await failedContexts()).toEqual(['closing_date']);
+  });
+
+  it('server mode: the first password and an AI connection stay refused', async () => {
+    const staff = await seedUser('accountant');
+    await inServerMode(async () => {
+      const first = await call('PUT', '/api/v1/company/closing-password', { newPassword: 'a-first-password' }, staff.token);
+      expect(first.status).toBe(403);
+      expect(first.json.error.code).toBe('CLOSING_PASSWORD_OWNER_REQUIRED');
+      // With no password set, staff move the date (the rule before U-229).
+      const moved = await call('PUT', '/api/v1/company/settings', { lockDate: '2026-09-30' }, staff.token);
+      expect(moved.status, JSON.stringify(moved.json)).toBe(200);
+      expect(closingPasswordService.isClosingDateAdmin({ userRole: 'accountant', principalKind: 'agent' })).toBe(false);
+      expect(closingPasswordService.isClosingDateAdmin(undefined)).toBe(false);
+      // A read-only user has no company settings update: refused by the route's permission, not by this rule.
+      const ro = await seedUser('readonly');
+      const refused = await call('PUT', '/api/v1/company/settings', { lockDate: '2026-10-31' }, ro.token);
+      expect(refused.status).toBe(403);
+      expect((await call('PUT', '/api/v1/company/closing-password', { newPassword: 'another-first-pw' }, ro.token)).status).toBe(403);
+    });
+  });
+
+  it('the owner moves the date and changes the password (200); a super admin too', async () => {
+    await setPassword();
+    const moved = await call('PUT', '/api/v1/company/settings', { lockDate: '2026-09-30', closingPassword: PASSWORD });
+    expect(moved.status).toBe(200);
+    expect(moved.json.settings.lockDate).toBe('2026-09-30');
+    const changed = await call('PUT', '/api/v1/company/closing-password', { currentPassword: PASSWORD, newPassword: 'another-pass' });
+    expect(changed.json).toEqual({ closingPasswordSet: true });
+    await expect(closingPasswordService.setClosingPassword(tenantId, companyId,
+      { currentPassword: 'another-pass', newPassword: null }, { userRole: 'accountant', isSuperAdmin: true }))
+      .resolves.toEqual({ closingPasswordSet: false });
+    expect(await failedContexts()).toEqual([]);
+  });
+
+  it('the service refuses a date change without an actor', async () => {
+    await expect(db.transaction((tx) => closingPasswordService.authorizeLockDateChange(tx, tenantId, companyId, undefined, {})))
+      .rejects.toMatchObject({ statusCode: 403, code: 'CLOSING_DATE_ADMIN_ONLY' });
+  });
+
+  it('a non-admin still posts into the closed period with the password, and refusals are no rate-limit strike', async () => {
+    await setPassword();
+    const staff = await seedUser('accountant');
+    for (let i = 0; i < 11; i++) {
+      expect((await call('PUT', '/api/v1/company/closing-password', { currentPassword: PASSWORD, newPassword: null }, staff.token)).status).toBe(403);
+    }
+    const ok = await call('POST', '/api/v1/transactions', deposit('2026-05-01', '100.00', { closingPassword: PASSWORD }), staff.token);
+    expect(ok.status).toBe(201);
+    expect((await overrideRows())[0]!.userId).toBe(staff.id);
   });
 });

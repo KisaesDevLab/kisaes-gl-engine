@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // D17 / D18 (Kurt, 2026-10-12) as amended by Q54 (Kurt, 2026-10-13) — per-taxpayer staff
 // allow-list ("Who can see this taxpayer").
@@ -81,7 +81,8 @@ export async function listStaffCandidates(scope: FirmScope, tenantId: string): P
   for (const r of rows) {
     const superAdmin = r.isSuperAdmin === true;
     if (!superAdmin && !r.accessRole) continue;
-    const perms = await permissionService.getEffectivePermissions(tenantId, r.userId, r.accessRole ?? 'owner', 'staff', superAdmin);
+    // isAgent (agent-sensitive-accounts-v1): always false here, the query keeps only user_type 'staff'.
+    const perms = await permissionService.getEffectivePermissions(tenantId, r.userId, r.accessRole ?? 'owner', 'staff', superAdmin, false);
     if (!can(perms, 'tax_estimator', 'read')) continue;
     out.push({ userId: r.userId, email: r.email, displayName: r.displayName ?? null, firmRole: r.firmRole as TaxpayerStaffCandidateDTO['firmRole'] });
   }

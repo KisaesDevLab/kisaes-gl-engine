@@ -1,16 +1,27 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
+import crypto from 'crypto';
 import fs from 'fs';
+import path from 'path';
 import { Router } from 'express';
 import multer from 'multer';
 import { authenticate, requireSuperAdmin } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permission.js';
 import { validatePassphraseStrength } from '../services/portable-encryption.service.js';
 import * as backupService from '../services/backup.service.js';
+import { refuseAgentPrincipal } from '../services/principal-context.js';
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 500 * 1024 * 1024 } });
+// To disk: a backup can be larger than this process may hold.
+const CHECK_DIR = path.join(process.env['UPLOAD_DIR'] || '/data/uploads', '.restore-tmp');
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => fs.mkdir(CHECK_DIR, { recursive: true }, (err) => cb(err, CHECK_DIR)),
+    filename: (_req, _file, cb) => cb(null, `check-${crypto.randomUUID()}`),
+  }),
+  limits: { fileSize: 2 * 1024 * 1024 * 1024 },
+});
 
 // Vibe MyBooks backup files always start with the passphrase-format magic
 // "VMBP" OR they are legacy server-key-encrypted (no magic, raw bytes with
@@ -50,6 +61,8 @@ function encodeContentDisposition(fileName: string, inline = false): string {
 
 export const backupRouter = Router();
 backupRouter.use(authenticate);
+// U-297 / Q-332: backup, restore and export are never an AI connection's.
+backupRouter.use(refuseAgentPrincipal);
 // Whole-book export/backup/restore is a company-administration capability:
 // it hands over the entire ledger, contacts, attachments and audit trail
 // (or deletes/replaces backups). Gate on company_settings:update so
@@ -180,11 +193,19 @@ backupRouter.get('/history', async (req, res) => {
 
 // Download a backup
 backupRouter.get('/download/:fileName', async (req, res) => {
-  const data = await backupService.downloadBackup(req.tenantId, req.params['fileName']!, req.userId);
   const fileName = req.params['fileName']!;
+  const { filePath, size } = await backupService.openBackupDownload(req.tenantId, fileName, req.userId);
   res.setHeader('Content-Type', 'application/octet-stream');
   res.setHeader('Content-Disposition', encodeContentDisposition(fileName));
-  res.send(data);
+  res.setHeader('Content-Length', String(size));
+  const stream = fs.createReadStream(filePath);
+  stream.on('error', (err) => {
+    console.error('[Backup] download stream failed:', err.message);
+    if (!res.headersSent) res.status(500).json({ error: { message: 'Backup stream failed' } });
+    else res.destroy();
+  });
+  res.on('close', () => stream.destroy());
+  stream.pipe(res);
 });
 
 // Delete a backup
@@ -199,13 +220,20 @@ backupRouter.post('/restore', upload.single('file'), async (req, res) => {
     res.status(400).json({ error: { message: 'No file uploaded' } });
     return;
   }
-  if (!looksLikeBackup(req.file.buffer)) {
-    res.status(400).json({ error: { message: 'Uploaded file is not a Vibe MyBooks backup.' } });
-    return;
+  const filePath = req.file.path;
+  try {
+    const handle = await fs.promises.open(filePath, 'r');
+    const head = Buffer.alloc(Math.min(64, req.file.size));
+    try { await handle.read(head, 0, head.length, 0); } finally { await handle.close(); }
+    if (!looksLikeBackup(head)) {
+      res.status(400).json({ error: { message: 'Uploaded file is not a Vibe MyBooks backup.' } });
+      return;
+    }
+    const passphrase = req.body?.passphrase;
+    res.json(await backupService.restoreFromBackup(req.tenantId, filePath, passphrase, req.userId));
+  } finally {
+    await fs.promises.rm(filePath, { force: true });
   }
-  const passphrase = req.body?.passphrase;
-  const result = await backupService.restoreFromBackup(req.tenantId, req.file.buffer, passphrase, req.userId);
-  res.json(result);
 });
 
 // Check passphrase strength (no side effects)
@@ -280,8 +308,8 @@ backupRouter.delete('/remote/*', async (req, res) => {
 backupRouter.post('/remote/upload/:fileName', async (req, res) => {
   const fileName = req.params['fileName']!;
   try {
-    const data = await backupService.downloadBackup(req.tenantId, fileName);
-    const result = await backupService.uploadBackupToRemote(fileName, data, req.tenantId);
+    const { filePath } = await backupService.openBackupDownload(req.tenantId, fileName);
+    const result = await backupService.uploadBackupToRemote(fileName, { path: filePath }, req.tenantId);
     if (result.success) {
       res.json({ message: 'Backup uploaded to remote storage' });
     } else {
