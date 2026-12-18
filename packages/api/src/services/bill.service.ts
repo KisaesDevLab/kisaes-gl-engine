@@ -18,6 +18,7 @@ import { lineAmountFromQuantity, parseQuantity, parseUnitPrice, fitsMoneyColumn,
 import { assertLineContacts } from './line-contacts.service.js';
 import { relinkDraftAttachments } from './attachment.service.js';
 import { isDerivedRole } from './inventory-costing.service.js';
+import * as historicalEdit from './imports/historical-edit.js';
 
 // ─── Terms (U-86, bill-terms-v1) ────────────────────────────────
 
@@ -200,6 +201,9 @@ export interface ApLineInput {
   tagId?: string | null;
   contactId?: string | null;
   isBillable?: boolean;
+  customValues?: Record<string, string | boolean | null> | null;
+  /** projects-v1: as sent (undefined = not sent, null = none); the ledger applies the keep rule. */
+  projectId?: string | null;
 }
 
 export interface BuiltApLine {
@@ -213,6 +217,10 @@ export interface BuiltApLine {
   tagId?: string | null;
   contactId: string | null;
   isBillable: boolean;
+  /** Custom line values as sent (custom-fields-v1); the ledger checks them. */
+  customValues?: Record<string, string | boolean | null> | null;
+  /** projects-v1: as sent (undefined = not sent, null = none); the ledger applies the keep rule. */
+  projectId?: string | null;
 }
 
 // A line amount as bills have always taken it (balance-exact-v1): a plain
@@ -279,6 +287,8 @@ export function buildApLines(lines: readonly ApLineInput[], opts: { allowBillabl
       tagId: l.tagId,
       contactId: l.contactId || null,
       isBillable: l.isBillable === true,
+      customValues: l.customValues,
+      projectId: l.projectId, // projects-v1: undefined and null pass through
     };
   });
   // Summed at 40 digits (review L4), then bounded to the money column.
@@ -366,6 +376,8 @@ function lineExtras(l: BuiltApLine) {
     unitId: l.unitId ?? undefined,
     contactId: l.contactId,
     isBillable: l.isBillable,
+    customValues: l.customValues,
+    projectId: l.projectId,
   };
 }
 
@@ -506,6 +518,52 @@ export async function getBill(tenantId: string, billId: string, companyId?: stri
   return bill;
 }
 
+/** A bill or vendor credit line as historical-edit.ts compares it. */
+export function historicalApLine(l: CreateBillInput['lines'][number]): historicalEdit.SentLine {
+  return {
+    accountId: l.accountId, amount: l.amount, description: l.description, itemId: l.itemId, quantity: l.quantity,
+    unitPrice: l.unitPrice, tagId: l.tagId, contactId: l.contactId, unitId: l.unitId, customValues: l.customValues, projectId: l.projectId,
+    extras: { isBillable: l.isBillable },
+  };
+}
+
+/**
+ * The edit of a bill a history import posted (imports-historical-edit-v1):
+ * the request must send the bill back as GET /bills/:id reads it (vendor,
+ * date, terms and due date, and every line but Accounts Payable;
+ * historical-edit.ts). Then memo, vendor reference, internal notes and the
+ * received flag are written; its lines, total, payments and terms stay as
+ * imported. Else 409 IMPORT_HISTORICAL_LOCKED {changed}.
+ */
+async function historicalBillEdit(tx: Tx, tenantId: string, existing: typeof transactions.$inferSelect, input: CreateBillInput, userId?: string) {
+  const lineEdit = await historicalEdit.formLines(tx, tenantId, existing.id, 'bill', input.lines.map(historicalApLine));
+  const changes = [
+    ...historicalEdit.headerChanges([
+      ['txnDate', input.txnDate, existing.txnDate],
+      ['contactId', input.contactId, existing.contactId],
+      ['dueDate', input.dueDate, existing.dueDate],
+      ['paymentTerms', input.paymentTerms, existing.paymentTerms],
+      ['termsDays', input.termsDays, existing.termsDays, 'dec'],
+      ['discountPercent', input.discountPercent, existing.discountPercent, 'dec'],
+      ['discountDays', input.discountDays, existing.discountDays, 'dec'],
+      ['discountDate', input.discountDate, existing.discountDate],
+    ]),
+    ...lineEdit.changes,
+  ];
+  await historicalEdit.assertHeaderOnly(tx, tenantId, existing.id, changes);
+  const billReceived = input.billReceived ?? existing.billReceived;
+  if (billReceived === false && existing.billReceived !== false && (await countBillApplications(tx, tenantId, existing.id)) > 0) {
+    throw AppError.conflict('This bill has payments or credits applied, so it can’t be marked not received.', 'BILL_HAS_PAYMENTS');
+  }
+  await historicalEdit.applyHeaderEdit(tx, tenantId, existing, {
+    // As a full edit: memo and vendor reference left out clear them; notes left out keep theirs.
+    memo: input.memo || null,
+    vendorInvoiceNumber: input.vendorInvoiceNumber || null,
+    billReceived,
+    ...(input.internalNotes !== undefined ? { internalNotes: input.internalNotes || null } : {}),
+  }, userId, { lineTags: lineEdit.lineTags });
+}
+
 /**
  * Edits a bill in one database transaction (review B1, B3): the row is
  * locked FOR UPDATE, `expectedUpdatedAt` checked (409 STALE), and "locked"
@@ -530,6 +588,11 @@ export async function updateBill(tenantId: string, billId: string, input: Create
     if (existing.txnType !== 'bill') throw AppError.badRequest('Not a bill');
     if (existing.status === 'void') throw AppError.badRequest('Cannot edit a void bill');
     ledger.assertNotStale(existing, input.expectedUpdatedAt, 'This bill');
+    // A history import's bill (imports-historical-edit-v1): header only.
+    if (historicalEdit.isHistorical(existing)) {
+      await historicalBillEdit(tx, tenantId, existing, input, userId);
+      return;
+    }
 
     // Free-text terms from before the PAYMENT_TERMS table are accepted only
     // sent back unchanged (review L1); any other unknown code is 400.
@@ -638,6 +701,8 @@ export async function updateBill(tenantId: string, billId: string, input: Create
       vendorInvoiceNumber: input.vendorInvoiceNumber,
       total: total.toFixed(4),
       balanceDue: isLocked ? (existing.balanceDue || '0') : total.toFixed(4),
+      customValuesComplete: input.customValuesComplete,
+      projectsComplete: input.projectsComplete,
       lines: journalLines,
     }, userId, companyId, tx, { apDocumentEdit: true });
 
@@ -706,7 +771,7 @@ export async function listBills(tenantId: string, filters: BillFilters, companyI
     const tagId = (filters as BillFilters & { tagId?: string }).tagId!;
     conditions.push(sql`EXISTS (SELECT 1 FROM journal_lines jl WHERE jl.transaction_id = ${transactions.id} AND jl.tenant_id = ${tenantId} AND jl.tag_id = ${tagId})`);
   }
-  if (filters.dueOnOrBefore) conditions.push(sql`${transactions.dueDate} <= ${filters.dueOnOrBefore}`);
+  if (filters.dueOnOrBefore) conditions.push(sql`COALESCE(${transactions.dueDate}, ${transactions.txnDate}) <= ${filters.dueOnOrBefore}`);
   if (filters.overdueOnly) {
     conditions.push(sql`${transactions.dueDate} < CURRENT_DATE`);
     conditions.push(sql`${transactions.billStatus} IN ('unpaid', 'partial', 'overdue')`);
@@ -824,7 +889,7 @@ export async function getPayableBills(
     sql`COALESCE(${transactions.balanceDue}, 0) > 0`,
   ];
   if (opts.contactId) billConds.push(eq(transactions.contactId, opts.contactId));
-  if (opts.dueOnOrBefore) billConds.push(sql`${transactions.dueDate} <= ${opts.dueOnOrBefore}`);
+  if (opts.dueOnOrBefore) billConds.push(sql`COALESCE(${transactions.dueDate}, ${transactions.txnDate}) <= ${opts.dueOnOrBefore}`);
   // Company scope (portal callers). companyIncludesNull admits legacy
   // NULL-company bills — pass it only for single-company tenants, where
   // a NULL company is unambiguous.

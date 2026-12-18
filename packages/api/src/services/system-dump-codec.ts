@@ -20,6 +20,13 @@
 // JSON.stringify escapes newlines inside string values (`\n`), so a serialized
 // row never contains a literal 0x0A byte — splitting on 0x0A is unambiguous.
 
+//
+// createSystemBackup writes the same lines straight from the database with
+// SystemDumpWriter. Its metadata line comes LAST (the row counts are only known
+// then); the reader takes the lines in any order after the first.
+
+import { TextBlocks, type ByteSink } from './backup-stream.js';
+
 const DUMP_MAGIC = 'ndjson-v1';
 
 export interface SystemDumpContent {
@@ -61,6 +68,53 @@ export function encodeSystemDump(content: SystemDumpContent): Buffer {
     }
   }
   return Buffer.concat(chunks);
+}
+
+/** Writes a system dump line by line, for a dump too large to hold in memory. */
+export class SystemDumpWriter {
+  private readonly out: TextBlocks;
+
+  constructor(sink: ByteSink) {
+    this.out = new TextBlocks(sink);
+  }
+
+  private line(obj: unknown): Promise<void> {
+    return this.out.write(JSON.stringify(obj) + '\n');
+  }
+
+  async start(installationFiles: unknown): Promise<void> {
+    await this.line({ vmdump: DUMP_MAGIC });
+    if (installationFiles) await this.line({ k: 'inst', v: installationFiles });
+  }
+
+  /** A row already serialized with JSON.stringify. */
+  identityRow(section: 'tenants' | 'users' | 'uta', json: string): Promise<void> {
+    return this.out.write(`{"k":"${section}","row":${json}}\n`);
+  }
+
+  /** Keeps the key of an empty global table. */
+  globalTable(table: string): Promise<void> {
+    return this.line({ k: 'g', t: table });
+  }
+
+  globalRow(table: string, json: string): Promise<void> {
+    return this.out.write(`{"k":"g","t":${JSON.stringify(table)},"row":${json}}\n`);
+  }
+
+  /** Keeps the key of a tenant's table, empty or not. */
+  tenantTable(tenantId: string, table: string): Promise<void> {
+    return this.line({ k: 'td', id: tenantId, t: table });
+  }
+
+  tenantRow(tenantId: string, table: string, json: string): Promise<void> {
+    return this.out.write(`{"k":"td","id":${JSON.stringify(tenantId)},"t":${JSON.stringify(table)},"row":${json}}\n`);
+  }
+
+  /** The metadata, with `checksum` set to the hash of every line before it. */
+  async finish(metadata: Record<string, unknown>): Promise<void> {
+    await this.line({ k: 'meta', v: { ...metadata, checksum: await this.out.checksum() } });
+    await this.out.flush();
+  }
 }
 
 /** True if `buf` is an NDJSON system dump (peeks only the first line). */

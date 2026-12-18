@@ -28,7 +28,10 @@ async function create(backend: QueueBackendName): Promise<JobQueue> {
     }
     case 'pgboss': {
       const { PgBossQueue } = await import('./pgboss.adapter.js');
-      return new PgBossQueue(JOB_SPECS, { connectionString: env.DATABASE_URL });
+      return new PgBossQueue(JOB_SPECS, {
+        connectionString: env.DATABASE_URL,
+        pollingIntervalSeconds: env.QUEUE_POLL_SECONDS,
+      });
     }
     default: {
       const never: never = backend;

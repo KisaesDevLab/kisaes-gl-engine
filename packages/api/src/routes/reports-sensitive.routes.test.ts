@@ -87,6 +87,23 @@ describe('statements and ledger reports for a viewer without sensitive_accounts'
     }
   });
 
+  it('Project Profitability and Unbilled Costs leave hidden accounts out as the P&L does (project-reports-v1)', async () => {
+    await h.markWages();
+    for (const basis of ['accrual', 'cash']) {
+      const pp = await h.call('bk', 'GET', `/api/v1/reports/project-profitability?${R}&basis=${basis}`);
+      expect(pp.status).toBe(200);
+      expect(pp.json.hiddenNotice).toBe(true);
+      noCanary(pp.text);
+      const pl = await h.call('bk', 'GET', `/api/v1/reports/profit-loss?${R}&basis=${basis}&exact=1`);
+      expect(new Decimal(pp.json.totals.netExact).toFixed(4)).toBe(new Decimal(pl.json.netIncomeExact).toFixed(4));
+      const own = await h.call('owner', 'GET', `/api/v1/reports/project-profitability?${R}&basis=${basis}`);
+      expect(own.json.hiddenNotice).toBeUndefined();
+      expect(new Decimal(own.json.totals.netExact).toFixed(4)).toBe('-4570.6600');
+    }
+    const ub = await h.call('bk', 'GET', `/api/v1/reports/unbilled-costs?${ASOF}`);
+    expect([ub.status, ub.json.hiddenNotice]).toEqual([200, true]);
+  });
+
   it('legacy (non-exact) P&L, compare and CSV also leave hidden rows out', async () => {
     const pl = await h.call('bk', 'GET', `/api/v1/reports/profit-loss?${R}`);
     expect(pl.status).toBe(200);

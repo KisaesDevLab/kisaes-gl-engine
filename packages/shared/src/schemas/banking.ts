@@ -79,9 +79,21 @@ export const feedSplitLineSchema = z.object({
 });
 export const feedSplitsSchema = z.array(feedSplitLineSchema).min(2).max(50);
 
+// feed-fields-v1: what the owner may change on the posted entry only. The
+// bank line keeps the bank's own date and check number (matching, duplicates,
+// reconcile and re-import read those). `date` is a real calendar day; the
+// closing-date check runs on it. `checkNumber` is 1-9 digits (the column is an
+// integer), null posts the entry without one.
+export const feedPostDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD').refine((v) => {
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+}, 'Not a valid date');
+export const feedPostCheckNumberSchema = z.string().regex(/^\d{1,9}$/, 'Check number must be 1 to 9 digits');
+
 export const categorizeSchema = z.object({
   accountId: z.string().uuid(),
-  contactId: z.string().uuid().optional(),
+  // feed-fields-v1: null posts the entry with no payee (clears a suggested one).
+  contactId: z.string().uuid().nullable().optional(),
   memo: z.string().optional(),
   // ADR 0XY §6 — tag stamped on the categorized transaction's user-side
   // journal line. Zod strips unknown keys, so without this field a tag
@@ -90,7 +102,9 @@ export const categorizeSchema = z.object({
   tagId: z.string().uuid().nullable().optional(),
   // U-164: the owner's split. Omitted = one line on accountId; a split a
   // rule staged on the item is not used (the owner's choice wins).
-  splits: feedSplitsSchema.optional(),
+  splits: feedSplitsSchema.optional(),  // feed-fields-v1: the entry's date and check number (the bank line keeps its own).
+  date: feedPostDateSchema.optional(),
+  checkNumber: feedPostCheckNumberSchema.nullable().optional(),
 });
 
 export const matchSchema = z.object({
@@ -145,7 +159,34 @@ export const bulkAssignSchema = z.object({
 export const bulkSetContactSchema = z.object({
   feedItemIds: z.array(z.string().uuid()).min(1).max(500),
   contactId: z.string().uuid().nullable(),
+  // feed-fields-v1 (opt-in; absent = the pending-only behaviour above): set
+  // the payee on every waiting line, staged (assigned) lines included, keep
+  // any account already chosen, and give a line with no account one from the
+  // payee's history (GET /banking/feed/suggest-account).
+  allWaiting: z.boolean().optional(),
 });
+
+// feed-fields-v1: which waiting lines fill-payees and clean-names look at:
+// a selection, or every waiting line (optionally one bank connection's).
+const feedLineSelector = {
+  feedItemIds: z.array(z.string().uuid()).min(1).max(500).optional(),
+  allPending: z.boolean().optional(),
+  bankConnectionId: z.string().uuid().optional(),
+};
+const oneSelector = (b: { feedItemIds?: string[]; allPending?: boolean }) => (b.feedItemIds ? 1 : 0) + (b.allPending ? 1 : 0) === 1;
+
+// POST /banking/feed/fill-payees: payees from the bank text (history, then an
+// exact name), never a new contact, never an account or amount.
+export const fillPayeesSchema = z.object({
+  ...feedLineSelector,
+  dryRun: z.boolean().optional(),
+}).strict().refine(oneSelector, { message: 'Send exactly one of feedItemIds or allPending: true' });
+
+// POST /banking/feed/clean-names: AI rewrites line names on request only.
+export const cleanNamesSchema = z.object({
+  ...feedLineSelector,
+  afterId: z.string().uuid().optional(),
+}).strict().refine(oneSelector, { message: 'Send exactly one of feedItemIds or allPending: true' });
 
 // Reconciliation amounts (U-188/U-189): plain decimal strings. A statement
 // balance may be negative and may carry the 4 places the engine stores (a
@@ -310,9 +351,13 @@ export const bulkPostToSuspenseSchema = z.object({
   feedItemIds: z.array(z.string().uuid()).min(1).max(500),
 });
 
+// POST /banking/feed/bulk-set-tag. tagId null or omitted = untagged.
+// feed-fields-v1: waitingOnly (opt-in) tags waiting lines only, where accept
+// reads the tag, and never re-tags a posted line.
 export const bulkSetTagSchema = z.object({
   feedItemIds: z.array(z.string().uuid()).min(1).max(500),
-  tagId: z.string().uuid().nullable(),
+  tagId: z.string().uuid().nullable().optional(),
+  waitingOnly: z.boolean().optional(),
 });
 
 export const bulkExcludeSchema = z.object({

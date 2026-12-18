@@ -669,7 +669,7 @@ export async function voidEntry(tenantId: string, id: string, userId?: string, c
     await ledger.voidTransactionInTx(tx, tenantId, txnId, 'Daily sales entry voided', userId);
     await tx.update(dailySalesEntries).set({ status: 'void', updatedAt: new Date() })
       .where(and(eq(dailySalesEntries.tenantId, tenantId), eq(dailySalesEntries.id, id)));
-    await auditLog(tenantId, 'void', 'daily_sales_entry', id, entry, null, userId, tx);
+    await auditLog(tenantId, 'void', 'daily_sales_entry', id, entry, { status: 'void' }, userId, tx);
   });
   return getEntry(tenantId, id);
 }

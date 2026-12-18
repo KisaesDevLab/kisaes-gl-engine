@@ -11,6 +11,7 @@ import { isDesktop } from '../desktop/profile.js';
 import { errorSummaryForLog } from '../utils/log-safe.js';
 import { OfflineUnavailableError } from '../utils/offline.js';
 import { isRetryable, retryErrorUnscoped } from '../utils/deadlock.js';
+import { DB_BUSY_RETRY_AFTER_SECONDS, dbBusyError, isPoolTimeout } from '../db/pool-timeout.js';
 
 // Body-parser throws a custom error with `.type === 'entity.too.large'`
 // when a request exceeds express.json()'s `limit`. Without this case
@@ -104,6 +105,16 @@ export function errorHandler(
         details: err.errors,
       },
     });
+    return;
+  }
+
+  // No main-pool connection came free within DB_CONNECT_TIMEOUT_MS (U-345b):
+  // the engine is overloaded, not broken. 503 so a client backs off and
+  // resends; a stored Idempotency-Key replays.
+  if (isPoolTimeout(err)) {
+    const busy = dbBusyError();
+    res.status(busy.statusCode).set('Retry-After', String(DB_BUSY_RETRY_AFTER_SECONDS))
+      .json({ error: { message: busy.message, code: busy.code } });
     return;
   }
 

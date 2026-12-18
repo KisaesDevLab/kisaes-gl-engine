@@ -197,7 +197,7 @@ describe('rule 2: primary keys (R5)', () => {
     const omit = plan.tables.filter((t) => t.pk === 'omit-pk').map((t) => t.name);
     expect(omit).toEqual(['audit_log']);
     const noPk = plan.tables.filter((t) => t.pk === 'no-pk').map((t) => t.name).sort();
-    expect(noPk).toEqual(['check_signature_users', 'import_rows', 'portal_contact_companies', 'tb_aje_sequences', 'tenant_feature_flags', 'transaction_tags']);
+    expect(noPk).toEqual(['check_signature_users', 'import_rows', 'mcp_action_reversals', 'mcp_action_steps', 'portal_contact_companies', 'tb_aje_sequences', 'tenant_feature_flags', 'transaction_tags']);
   });
 
   it('refuses an integer pk referenced by an FK', async () => {
@@ -396,7 +396,8 @@ describe('rule 8: triggers', () => {
       { source: 'payment_applications', target: 'gl_version_stamps' },
       { source: 'vendor_credit_applications', target: 'gl_version_stamps' },
     ]);
-    expect(plan.sideEffectEdges.filter((e) => e.target === 'change_feed').length).toBe(23);
+    // projects-v1 (U-35): projects and project_types feed the change feed (24 before).
+    expect(plan.sideEffectEdges.filter((e) => e.target === 'change_feed').length).toBe(26);
   });
 });
 

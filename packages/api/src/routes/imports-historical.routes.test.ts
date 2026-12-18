@@ -20,8 +20,10 @@ import { Decimal } from 'decimal.js';
 import { db } from '../db/index.js';
 import {
   companies, importBatches, importRows, importSessions, transactions, journalLines, accounts, contacts, items, tags, salesTaxCodes,
+  projects,
 } from '../db/schema/index.js';
 import { importsRouter } from './imports.routes.js';
+import { importStageJson } from '../middleware/import-stage-body.js';
 import { transactionsRouter } from './transactions.routes.js';
 import { paymentsRouter } from './payments.routes.js';
 import * as billPaymentService from '../services/bill-payment.service.js';
@@ -38,7 +40,7 @@ import { contactsRouter } from './contacts.routes.js';
 import { getCreditMemoRecord, getSalesReceiptRecord } from '../services/sales-docs.service.js';
 import { getInvoice } from '../services/invoice.service.js';
 import { getInvoiceHtml } from '../services/pdf.service.js';
-import { buildSalesTaxLiability } from '../services/report.service.js';
+import { buildSalesByItem, buildSalesTaxLiability } from '../services/report.service.js';
 import { runAsImportJob } from '../services/imports/import-fence.js';
 import { Harness, type Co, key } from './receivables.test-support.js';
 import { cleanImports, batchRow, stamped } from './imports-batch.test-support.js';
@@ -59,7 +61,7 @@ async function cleanHistorical(tenantId: string): Promise<void> {
 beforeEach(async () => {
   h.extraCleanup = [cleanImports, cleanHistorical];
   await h.start([['/api/v1/imports', importsRouter], ['/api/v1/transactions', transactionsRouter], ['/api/v1/payments', paymentsRouter],
-    ['/api/v1/credit-memos', creditMemosRouter], ['/api/v1/contacts', contactsRouter]]);
+    ['/api/v1/credit-memos', creditMemosRouter], ['/api/v1/contacts', contactsRouter]], { before: [importStageJson] });
   c = await h.company();
 });
 afterEach(async () => { await h.stop(); });
@@ -319,6 +321,8 @@ function controlTb(p: Pkg, ids: Map<string, string>, asOf: string, group: Map<st
 /** A failed commit left no row of the batch, no transaction and no external id. */
 async function expectNothingLeft(batchId: string) {
   expect(await stamped(c, batchId)).toEqual({ accounts: 0, contacts: 0, transactions: 0, tags: 0 });
+  // projects-v1 (U-35, RS8): the batch's projects go with it.
+  expect(await db.select({ id: projects.id }).from(projects).where(eq(projects.tenantId, c.tenantId))).toEqual([]);
   const n = await db.select({ id: transactions.id }).from(transactions).where(eq(transactions.companyId, c.companyId));
   expect(n).toEqual([]);
   const ext = await db.execute(sql`SELECT count(*)::int AS n FROM import_external_ids WHERE tenant_id = ${c.tenantId}`);
@@ -378,6 +382,12 @@ describe('historical posting of a staged package (U-276)', () => {
     const c1 = id('C1');
     const c2 = id('C2');
     expect(id('J1')).toBe(c1);
+    // projects-v1 (U-35): the job is a project under its customer; its invoice and its journal line carry it.
+    const jobs = await db.select().from(projects).where(and(eq(projects.tenantId, c.tenantId), eq(projects.customerId, c1)));
+    expect(jobs.map((j) => j.name)).toEqual(['Kitchen']);
+    expect((await db.select().from(transactions).where(eq(transactions.id, id('INV2'))))[0]!.projectId).toBe(jobs[0]!.id);
+    expect((await db.select().from(journalLines).where(and(eq(journalLines.transactionId, id('JE2')), eq(journalLines.projectId, jobs[0]!.id))))
+      .map((l) => l.contactId)).toEqual([c1]);
     const ar23 = await arByCustomer('2023-12-31');
     expect([ar23.by.get(c1)?.toFixed(2), ar23.by.get(c2)?.toFixed(2) ?? '0.00']).toEqual(['15.00', '0.00']);
     const ar24 = await arByCustomer('2024-12-31');
@@ -408,9 +418,10 @@ describe('historical posting of a staged package (U-276)', () => {
     const apps = await db.execute(sql`SELECT payment_id::text AS p, invoice_id::text AS i, amount::text AS a, discount_amount::text AS d,
       applied_date::text AS dt, applied_in_txn_id::text AS inn FROM payment_applications WHERE tenant_id = ${c.tenantId} ORDER BY applied_date, amount`);
     expect(apps.rows).toEqual([
-      { p: id('PAY1'), i: id('INV1'), a: '100.0000', d: '6.0000', dt: '2023-05-01', inn: null },
-      { p: id('PAY1'), i: id('INV2'), a: '150.0000', d: '0.0000', dt: '2023-05-01', inn: null },
       { p: id('CM1'), i: id('INV2'), a: '50.0000', d: '0.0000', dt: '2023-05-15', inn: id('PAY0') },
+      // P35.1 review E-S5: an application in its own payment on its date is the payment's own (applied_date null, as native).
+      { p: id('PAY1'), i: id('INV1'), a: '100.0000', d: '6.0000', dt: null, inn: null },
+      { p: id('PAY1'), i: id('INV2'), a: '150.0000', d: '0.0000', dt: null, inn: null },
     ]);
     // The payment of 0.00 posted (not void) with no lines (finding 6).
     const pay0 = await doc('PAY0');
@@ -450,8 +461,9 @@ describe('historical posting of a staged package (U-276)', () => {
     expect(je2.map((l) => [l.contactId, l.debit])).toEqual([[c1, '10.0000'], [c2, '20.0000'], [c1, '5.0000'], [null, '0.0000']]);
     expect(je2[0]!.accountId).toBe(je2[1]!.accountId); // the second A/R account merged into the system one
     expect((await lines('JE3')).map((l) => l.contactId)).toEqual([null, null]);
-    // Inventory parts never sit on a line (costing off), and inventory asset history went to the history account.
-    expect((await lines('INV4')).every((l) => l.itemId === null)).toBe(true);
+    // Inventory parts stay on their lines and move no stock; inventory asset history went to the history account.
+    expect((await lines('INV4')).filter((l) => l.quantity !== null).map((l) => [l.itemId, l.quantity, l.unitPrice, l.inventoryMovementId]))
+      .toEqual([[id('I-PART'), '3.0000', '20.0000', null]]);
     expect((await lines('BILL2')).map((l) => l.accountId)).toContain(hist);
 
     // Inventory slice A (finding 4): per-item stock equals the valuation; the asset account equals its total.
@@ -808,10 +820,102 @@ describe('inventory freeze date and opening stock as given (U-311, imports-inven
     expect(await opening()).toEqual(before);
     await expectTie('after a re-walk');
   }, 120_000);
+
+  it('imported documents keep the inventory part, quantity and rate on their lines; stock, value and the asset account are unchanged by it', async () => {
+    const p = stockPackage();
+    // QuickBooks' derived pair on a sale names the item too and stays hidden.
+    const pair = (amount: string) => [ln('A-COGS', amount, { itemRef: 'I-PART', lineRole: 'cogs' }),
+      ln('A-INV', new Decimal(amount).negated().toFixed(2), { itemRef: 'I-PART', lineRole: 'inventory_relief' })];
+    const item = (qty: string) => ({ itemRef: 'I-PART', qty, rate: '20' });
+    p.txns.push(
+      txn('INVP', 'invoice', 'Invoice', '2024-02-01', { contactRef: 'C1', number: 'P-1', lines: [ln('A-AR', '60.00'), ln('A-SALES', '-60.00', item('3')), ...pair('30.00')] }),
+      txn('SRP', 'cash_sale', 'SalesReceipt', '2024-02-02', { contactRef: 'C1', number: 'P-2', lines: [ln('A-CHK', '40.00'), ln('A-SALES', '-40.00', item('2')), ...pair('20.00')] }),
+      txn('CMP', 'credit_memo', 'CreditMemo', '2024-02-03', { contactRef: 'C1', number: 'P-3', lines: [ln('A-AR', '-20.00'), ln('A-SALES', '20.00', item('1')), ...pair('-10.00')] }),
+      txn('BILLP', 'bill', 'Bill', '2024-02-04', { contactRef: 'V1', number: 'P-4', lines: [ln('A-INV', '100.00', { itemRef: 'I-PART', qty: '10', rate: '10' }), ln('A-AP', '-100.00')] }),
+    );
+    const { batchId, row } = await importPackage(p, { inventory: true });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    ids = await extIds(batchId);
+    const part = id('I-PART');
+
+    // Read back through the document readers.
+    const inv = await getInvoice(c.tenantId, id('INVP'), c.companyId);
+    expect(inv.lines.filter((l) => l.itemId).map((l) => [l.itemId, l.quantity, l.unitPrice, l.credit])).toEqual([[part, '3.0000', '20.0000', '60.0000']]);
+    const shown = (ls: ReadonlyArray<{ itemId: string | null; quantity: string | null; unitPrice: string | null; amount: string }>) =>
+      ls.map((l) => [l.itemId, l.quantity, l.unitPrice, l.amount]);
+    expect(shown((await getSalesReceiptRecord(db, c.tenantId, id('SRP'), c.companyId)).lines)).toEqual([[part, '2.0000', '20.0000', '40.00']]);
+    expect(shown((await getCreditMemoRecord(db, c.tenantId, id('CMP'), c.companyId)).lines)).toEqual([[part, '1.0000', '20.0000', '20.00']]);
+    const billLines = (await ledger.getTransaction(c.tenantId, id('BILLP'), c.companyId)).lines;
+    expect(billLines.filter((l) => l.itemId).map((l) => [l.itemId, l.quantity, l.unitPrice, l.debit])).toEqual([[part, '10.0000', '10.0000', '100.0000']]);
+    const html = await getInvoiceHtml(c.tenantId, id('INVP'));
+    expect(html).toContain('20.00');
+    const sales = (await buildSalesByItem(c.tenantId, '2024-01-01', L, c.companyId)).data as Array<{ item_id: string | null; total: string }>;
+    expect(new Decimal(sales.find((x) => x.item_id === part)!.total).toFixed(2)).toBe('80.00'); // 60 + 40 - 20
+
+    // Only the opening stock moved anything: one movement per item, on the adjustment.
+    const movements = async () => (await db.execute(sql`SELECT t.txn_type AS type, count(*)::int AS n FROM inventory_movements m
+      JOIN transactions t ON t.id = m.transaction_id WHERE m.tenant_id = ${c.tenantId} GROUP BY 1`)).rows;
+    const expectOpening = async (when: string) => {
+      expect(await movements(), when).toEqual([{ type: 'inventory_adjustment', n: 4 }]);
+      const s = (await stock()).get(part)!;
+      expect([s.q, s.v], when).toEqual(['10.0000', '100.0000']);
+      await expectTie(when);
+      expect(await balanceGaps(), when).toEqual([]);
+    };
+    await expectOpening('after the import');
+
+    // An edit can't cost a history document, at its own date, moved past the freeze date, or with the part taken off.
+    const editLines = (itemId: string | null) => [{ accountId: id('A-AR'), contactId: id('C1'), debit: '60.00', credit: '0' },
+      { accountId: id('A-SALES'), ...(itemId ? { itemId, quantity: '3' } : {}), debit: '0', credit: '60.00' }];
+    for (const [date, itemId] of [['2024-02-01', part], ['2024-07-15', part], ['2024-07-15', null]] as const) {
+      await expect(ledger.updateTransaction(c.tenantId, id('INVP'), {
+        txnType: 'invoice', txnDate: date, contactId: id('C1'), total: '60.00', balanceDue: '60.00', lines: editLines(itemId),
+      } as never, c.userId, c.companyId)).rejects.toMatchObject({ statusCode: 409, code: 'INVENTORY_FROZEN_BEFORE', details: { date: L } });
+    }
+    const { updateBill } = await import('../services/bill.service.js');
+    await expect(updateBill(c.tenantId, id('BILLP'), {
+      contactId: id('V1'), txnDate: '2024-07-15', lines: [{ accountId: id('A-INV'), amount: '100.00', itemId: part, quantity: '10', unitPrice: '10.00' }],
+    } as never, c.userId, c.companyId)).rejects.toMatchObject({ code: 'INVENTORY_FROZEN_BEFORE' });
+    // A header-only edit (imports-historical-edit-v1) keeps the document, its part line and derived pair as imported.
+    const linesOf = async (t: string) => (await ledger.getTransaction(c.tenantId, id(t), c.companyId)).lines
+      .map((l) => [l.id, l.accountId, l.debit, l.credit, l.itemId, l.lineRole]);
+    const invLines = await linesOf('INVP');
+    const billLinesBefore = await linesOf('BILLP');
+    const { updateInvoice } = await import('../services/invoice.service.js');
+    await updateInvoice(c.tenantId, id('INVP'), {
+      contactId: id('C1'), txnDate: '2024-02-01', txnNumber: 'P-1', memo: 'checked', lines: [{ itemId: part, quantity: '3', unitPrice: '20' }],
+    } as never, c.userId, c.companyId);
+    const billPart = (await ledger.getTransaction(c.tenantId, id('BILLP'), c.companyId)).lines.find((l) => l.itemId === part)!;
+    await updateBill(c.tenantId, id('BILLP'), {
+      contactId: id('V1'), txnDate: '2024-02-04', memo: 'checked', vendorInvoiceNumber: 'P-4',
+      lines: [{ accountId: billPart.accountId, amount: '100.00', itemId: part, quantity: '10', unitPrice: '10.00' }],
+    } as never, c.userId, c.companyId);
+    expect([await linesOf('INVP'), await linesOf('BILLP')]).toEqual([invLines, billLinesBefore]);
+    const memos = await db.select({ memo: transactions.memo }).from(transactions).where(sql`${transactions.id} IN (${id('INVP')}, ${id('BILLP')})`);
+    expect(memos.map((m) => m.memo)).toEqual(['checked', 'checked']);
+    // It can't be memorized either (as a native document with parts).
+    const { snapshotTransaction } = await import('../services/templates/snapshot.js');
+    const [billRow] = await db.select().from(transactions).where(eq(transactions.id, id('BILLP')));
+    await expect(snapshotTransaction(db, c.tenantId, billRow!)).rejects.toMatchObject({ code: 'INVENTORY_DOCUMENT' });
+    // A void mirrors the document's lines and moves no stock.
+    await ledger.voidTransaction(c.tenantId, id('SRP'), 'test', c.userId);
+    await expectOpening('after the refused edits and a void');
+
+    // Later postings cost from the opening stock alone, as without the history lines.
+    const before = await opening();
+    await bill('I-PART', '2024-07-05', '5', '60.00');
+    await sell('I-PART', '2024-07-10', '1', '20.00');
+    const later = (await stock()).get(part)!;
+    expect([later.q, later.v]).toEqual(['14.0000', '149.3300']);
+    const { rewalkCompany } = await import('../services/inventory-costing.service.js');
+    expect((await db.transaction((tx) => rewalkCompany(tx, c.tenantId, c.companyId, 'test'))).changedDocuments).toBe(0);
+    expect((await stock()).get(part)).toEqual(later);
+    expect(await opening()).toEqual(before);
+    await expectTie('after later postings and a re-walk');
+  }, 120_000);
 });
 
-describe('opening reconciliation from reconciled lines (U-277, imports-cleared-v1)', () => {
-  const recPackage = (controls: Row[]): Pkg => ({
+describe('opening reconciliation from reconciled lines (U-277, imports-cleared-v1)', () => {  const recPackage = (controls: Row[]): Pkg => ({
     lists: [...baseLists(),
       acc('A-BNK', 'Hist Recon Bank', 'asset', { qbType: 'Bank' }),
       acc('A-SAV', 'Hist Recon Savings', 'asset', { qbType: 'Bank' }),
@@ -910,6 +1014,86 @@ describe('opening reconciliation from reconciled lines (U-277, imports-cleared-v
     const cleared = await db.execute(sql`SELECT jl.line_order AS o, jl.account_id::text AS a, jl.debit::text AS dr FROM reconciliation_lines rl
       JOIN journal_lines jl ON jl.id = rl.journal_line_id WHERE jl.tenant_id = ${c.tenantId}`);
     expect(cleared.rows).toEqual([{ o: 0, a: ids.get('A-BNK'), dr: '50.0000' }]);
+  });
+
+  // ── U-316 (imports-cleared-v2): the source's last statement date ──
+  const withDate = (date: string | undefined, card?: string): Row[] => goodControls().map((x, i) =>
+    i === 1 && date !== undefined ? { ...x, statementDate: date } : i === 2 && card !== undefined ? { ...x, statementDate: card } : x);
+
+  it('imports-cleared-v2 is advertised', () => {
+    expect(DESKTOP_CAPABILITIES).toContain('imports-cleared-v2');
+  });
+
+  it('the opening reconciliation is dated the statement date; the next one begins from it after that date', async () => {
+    // Bank: the latest reconciled line is 2024-02-01, its statement 2024-02-14 (the last date is 2024-02-16).
+    const { batchId, row } = await importPackage(recPackage(withDate('2024-02-14')), { inventory: true });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    const ids = await extIds(batchId);
+    const id = (s: string) => ids.get(s)!;
+    // Amounts unchanged; the card without a statement date keeps its latest reconciled line.
+    expect(await recons()).toEqual([
+      { a: id('A-BNK'), co: c.companyId, d: '2024-02-14', e: '45.0000', b: '0.0000', cb: '45.0000', diff: '0.0000', status: 'complete', n: 3 },
+      { a: id('A-CC'), co: c.companyId, d: '2024-02-01', e: '-15.0000', b: '0.0000', cb: '-15.0000', diff: '0.0000', status: 'complete', n: 2 },
+    ]);
+    const sessionResult = Object.values((row.result as { sessions: Record<string, { historical: unknown }> }).sessions)[0]!;
+    expect(sessionResult.historical).toMatchObject({ reconciled: { accounts: 2, lines: 5, statementDates: 1 } });
+
+    const reconciliation = await import('../services/reconciliation.service.js');
+    const next = await reconciliation.start(c.tenantId, id('A-BNK'), '2024-03-31', '30.00', { companyId: c.companyId, userId: c.userId });
+    expect(next.beginningBalance).toBe('45.0000');
+    const prior = await db.execute(sql`SELECT statement_date::text AS d FROM reconciliations
+      WHERE tenant_id = ${c.tenantId} AND account_id = ${id('A-BNK')}::uuid AND status = 'complete' ORDER BY statement_date DESC LIMIT 1`);
+    expect(prior.rows).toEqual([{ d: '2024-02-14' }]);
+  });
+
+  it('a statement date equal to the latest reconciled line or the last date is taken', async () => {
+    const { row } = await importPackage(recPackage(withDate('2024-02-01', '2024-02-16')), { inventory: true });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    expect((await recons()).map((r) => r['d'])).toEqual(['2024-02-01', '2024-02-16']);
+  });
+
+  it('a statement date before the latest reconciled line fails the commit naming its row; nothing posts', async () => {
+    const { row } = await importPackage(recPackage(withDate('2024-01-31')), { inventory: true });
+    expect(row.status).toBe('failed');
+    expect(row.error).toMatchObject({ code: 'IMPORT_RECONCILED_DATE', rowNumber: 2,
+      details: expect.objectContaining({ part: 'controls', field: 'statementDate', statementDate: '2024-01-31', latestLineDate: '2024-02-01' }) });
+    expect(await recons()).toEqual([]);
+    expect(await db.select({ id: transactions.id }).from(transactions).where(eq(transactions.companyId, c.companyId))).toEqual([]);
+  });
+
+  it('a statement date after the last date fails the commit naming its row', async () => {
+    const { row } = await importPackage(recPackage(withDate(undefined, '2024-02-17')), { inventory: true });
+    expect(row.status).toBe('failed');
+    expect(row.error).toMatchObject({ code: 'IMPORT_RECONCILED_DATE', rowNumber: 3,
+      details: expect.objectContaining({ part: 'controls', field: 'statementDate', lastDate: '2024-02-16' }) });
+    expect(await recons()).toEqual([]);
+  });
+
+  it('a statement date on an account that is not a bank or card, or has no reconciled lines, is ignored', async () => {
+    const controls = [...goodControls(),
+      // Before the expense account's reconciled line, and before anything: never checked, nothing dated from them.
+      { kind: 'reconciled', asOf: '2024-02-15', key: 'A-EXP', amount: '5.00', statementDate: '2020-01-01' },
+      { kind: 'reconciled', asOf: '2024-02-16', key: 'A-SAV', amount: '0.00', statementDate: '2020-01-01' }];
+    const { row } = await importPackage(recPackage(controls), { inventory: true });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    expect((await recons()).map((r) => r['d'])).toEqual(['2024-02-01', '2024-02-01']);
+    const sessionResult = Object.values((row.result as { sessions: Record<string, { historical: unknown }> }).sessions)[0]!;
+    expect(sessionResult.historical).toMatchObject({ reconciled: { accounts: 2, statementDates: 0 } });
+  });
+
+  it('a later control without a statement date keeps the date an earlier one gave', async () => {
+    const controls = withDate('2024-02-14');
+    controls.push({ kind: 'reconciled', asOf: '2024-02-10', key: 'A-BNK', amount: '45.00' });
+    const { row } = await importPackage(recPackage(controls), { inventory: true });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    expect((await recons()).map((r) => r['d'])).toEqual(['2024-02-14', '2024-02-01']);
+  });
+
+  it('a statement date on another kind of control fails the commit', async () => {
+    const controls = [...goodControls(), { kind: 'txn_count', asOf: '2024-02-16', key: 'all', count: 7, statementDate: '2024-02-16' }];
+    const { row } = await importPackage(recPackage(controls), { inventory: true });
+    expect(row.status).toBe('failed');
+    expect(row.error).toMatchObject({ code: 'IMPORT_RECONCILED_DATE', rowNumber: 4, details: expect.objectContaining({ part: 'controls', field: 'statementDate' }) });
   });
 });
 
@@ -1369,6 +1553,173 @@ describe('U-276 review fixes', () => {
     const r2 = await h.request('DELETE', `/api/v1/imports/batches/${b}`, c.token);
     expect([r2.status, r2.json['error']?.code]).toEqual([409, 'IMPORT_BATCH_NOT_DRAFT']);
     await db.update(importBatches).set({ status: 'failed' }).where(eq(importBatches.id, b));
+  });
+});
+
+describe('list rows reuse the records an earlier import of the scope mapped (U-317, import-external-ids-v2)', () => {
+  // The source renamed a customer, an account, an item and a class between the two packages.
+  const renamed = (): Row[] => baseLists().map((r) => {
+    switch (r['sourceId']) {
+      case 'C1': return { ...r, displayName: 'Hist Acme Corp' };
+      case 'A-EXP': return { ...r, name: 'Hist Operating Expense', fullName: 'Hist Operating Expense' };
+      case 'I-NI': return { ...r, name: 'Hist Office Supplies' };
+      case 'T-EAST': return { ...r, name: 'Eastern' };
+      default: return r;
+    }
+  });
+  const secondTxns = (): Row[] => [
+    txn('X-INV1', 'invoice', 'Invoice', '2024-01-10', { contactRef: 'C1', number: '2001', lines: [ln('A-AR', '50.00'), ln('A-SALES', '-50.00')] }),
+    txn('X-JE1', 'journal_entry', 'GeneralJournal', '2024-01-11', { lines: [ln('A-EXP', '5.00', { tagRef: 'T-EAST' }), ln('A-CHK', '-5.00')] }),
+  ];
+  const listsOnly = (): Pkg => ({ lists: baseLists(), txns: [], links: [], controls: [] });
+  const count = async (table: string, where: ReturnType<typeof sql>) =>
+    Number((await db.execute(sql`SELECT count(*)::int AS n FROM ${sql.raw(table)} WHERE tenant_id = ${c.tenantId} AND ${where}`)).rows[0]!['n']);
+
+  it('is advertised', () => {
+    expect(DESKTOP_CAPABILITIES).toContain('import-external-ids-v2');
+  });
+
+  it('a lists-only first batch, then a second batch of the scope with renamed records: reused, no duplicates', async () => {
+    const scope = `qbw-${crypto.randomUUID()}`;
+    const first = await importPackage(listsOnly(), { inventory: true, scope });
+    expect([first.row.status, first.row.error], JSON.stringify(first.row.error)).toEqual(['committed', null]);
+    expect(summaryOf(first.row)['lists']?.['matchedByExternalId']).toBeUndefined();
+    const before = await extIds(first.batchId);
+
+    const second = await importPackage({ lists: renamed(), txns: secondTxns(), links: [], controls: [] }, { inventory: true, scope });
+    expect([second.row.status, second.row.error], JSON.stringify(second.row.error)).toEqual(['committed', null]);
+    const after = await extIds(second.batchId);
+    for (const k of ['C1', 'A-EXP', 'I-NI', 'T-EAST', 'Class', 'J1']) expect(after.get(k), k).toBe(before.get(k));
+    expect(await count('contacts', sql`display_name IN ('Hist Acme', 'Hist Acme Corp')`)).toBe(1);
+    expect(await count('accounts', sql`name IN ('Hist Expense', 'Hist Operating Expense')`)).toBe(1);
+    expect(await count('items', sql`name IN ('Hist Supplies', 'Hist Office Supplies')`)).toBe(1);
+    expect(await count('tags', sql`name IN ('East', 'Eastern')`)).toBe(1);
+    // The reused records keep their own names (an import never renames).
+    expect(await count('contacts', sql`id = ${before.get('C1')}::uuid AND display_name = 'Hist Acme'`)).toBe(1);
+    // The history posted against them.
+    const inv = await db.select({ contactId: transactions.contactId }).from(transactions)
+      .where(and(eq(transactions.tenantId, c.tenantId), eq(transactions.sourceId, 'X-INV1')));
+    expect(inv).toEqual([{ contactId: before.get('C1') }]);
+
+    const lists = summaryOf(second.row)['lists']!;
+    // Every account, contact (jobs fold), item, tag and tag group the first batch mapped (system-role accounts and
+    // items without an account excepted).
+    expect(lists).toMatchObject({ contactsMatchedByExternalId: 5, itemsMatchedByExternalId: 4, tagsMatchedByExternalId: 1, tagGroupsMatchedByExternalId: 1 });
+    expect(lists['accountsMatchedByExternalId']).toBe(12);
+    expect(lists['matchedByExternalId']).toBe(5 + 4 + 1 + 1 + 12);
+    expect(lists['contactsCreated'] ?? 0).toBe(0);
+    expect(lists['itemsCreated'] ?? 0).toBe(0);
+  });
+
+  it('a record deleted since falls back to name matching and the key is pointed at the new record', async () => {
+    const scope = `qbw-${crypto.randomUUID()}`;
+    const first = await importPackage(listsOnly(), { inventory: true, scope });
+    const before = await extIds(first.batchId);
+    await db.execute(sql`DELETE FROM contacts WHERE id = ${before.get('C2')}::uuid`);
+    const second = await importPackage({ lists: baseLists(), txns: secondTxns(), links: [], controls: [] }, { inventory: true, scope });
+    expect([second.row.status, second.row.error], JSON.stringify(second.row.error)).toEqual(['committed', null]);
+    const after = await extIds(second.batchId);
+    expect(after.get('C2')).not.toBe(before.get('C2'));
+    expect(after.get('C1')).toBe(before.get('C1'));
+    expect(await count('contacts', sql`display_name = 'Hist Birch'`)).toBe(1);
+    expect(summaryOf(second.row)['lists']).toMatchObject({ contactsMatchedByExternalId: 4, contactsCreated: 1 });
+    expect(summaryOf(second.row)['externalIds']).toMatchObject({ replaced: 1 });
+  });
+
+  it('another scope never reuses them: the renamed customer is a new contact', async () => {
+    await importPackage(listsOnly(), { inventory: true });
+    const second = await importPackage({ lists: renamed(), txns: secondTxns(), links: [], controls: [] }, { inventory: true });
+    expect([second.row.status, second.row.error], JSON.stringify(second.row.error)).toEqual(['committed', null]);
+    expect(await count('contacts', sql`display_name IN ('Hist Acme', 'Hist Acme Corp')`)).toBe(2);
+    expect(summaryOf(second.row)['lists']?.['matchedByExternalId']).toBeUndefined();
+  });
+
+  // A new source record with the old name of a renamed one never takes the mapped record, whichever row comes first.
+  for (const order of ['new record first', 'renamed record first'] as const) {
+    it(`a new source record named as a mapped one was is a record of its own (${order})`, async () => {
+      const scope = `qbw-${crypto.randomUUID()}`;
+      const first = await importPackage(listsOnly(), { inventory: true, scope });
+      const before = await extIds(first.batchId);
+      const fresh: Row[] = [
+        { kind: 'contact', sourceType: 'Customer', sourceId: 'C9', contactType: 'customer', displayName: 'Hist Acme', taxAgency: false, active: true },
+        acc('A-EXP9', 'Hist Expense', 'expense'),
+        { kind: 'tag', sourceType: 'Class', sourceId: 'T-EAST9', name: 'East', groupRef: 'Class', active: true },
+      ];
+      const lists = renamed();
+      // Contacts after the terms row, accounts before the tag group: keep each fresh row next to its renamed one.
+      const at = (sourceId: string) => lists.findIndex((r) => r['sourceId'] === sourceId);
+      for (const [row, mate] of [[fresh[0]!, 'C1'], [fresh[1]!, 'A-EXP'], [fresh[2]!, 'T-EAST']] as const) {
+        lists.splice(at(mate) + (order === 'new record first' ? 0 : 1), 0, row);
+      }
+      const second = await importPackage({ lists, txns: secondTxns(), links: [], controls: [] }, { inventory: true, scope });
+      expect([second.row.status, second.row.error], JSON.stringify(second.row.error)).toEqual(['committed', null]);
+      const after = await extIds(second.batchId);
+      for (const k of ['C1', 'A-EXP', 'T-EAST']) expect(after.get(k), k).toBe(before.get(k));
+      for (const [k, mate] of [['C9', 'C1'], ['A-EXP9', 'A-EXP'], ['T-EAST9', 'T-EAST']] as const) {
+        expect(after.get(k), k).toBeDefined();
+        expect(after.get(k), k).not.toBe(after.get(mate));
+      }
+      expect(await count('contacts', sql`display_name = 'Hist Acme'`)).toBe(2);
+    });
+  }
+
+  it('a new source item with a mapped item\'s name is refused (item names are unique), naming the row', async () => {
+    const scope = `qbw-${crypto.randomUUID()}`;
+    await importPackage(listsOnly(), { inventory: true, scope });
+    const lists = [...renamed(), { kind: 'item', sourceType: 'Item', sourceId: 'I-NI9', name: 'Hist Supplies', itemType: 'non_inventory',
+      qbType: 'ItemNonInventory', expenseAccountRef: 'A-EXP', active: true }];
+    const second = await importPackage({ lists, txns: secondTxns(), links: [], controls: [] }, { inventory: true, scope });
+    expect(second.row.status).toBe('failed');
+    expect(second.row.error).toMatchObject({ code: 'IMPORT_LIST_ROW_INVALID', details: expect.objectContaining({ part: 'lists', sourceId: 'I-NI9', field: 'name' }) });
+  });
+
+  it('a mapped account whose type changed in the source, or a class moved to another group, is refused naming the row', async () => {
+    const scope = `qbw-${crypto.randomUUID()}`;
+    await importPackage(listsOnly(), { inventory: true, scope });
+    const typed = renamed().map((r) => (r['sourceId'] === 'A-EXP' ? { ...r, accountType: 'cogs' } : r));
+    const a = await importPackage({ lists: typed, txns: [], links: [], controls: [] }, { inventory: true, scope });
+    expect(a.row.status).toBe('failed');
+    expect(a.row.error).toMatchObject({ code: 'IMPORT_LIST_ROW_INVALID', details: expect.objectContaining({ part: 'lists', sourceId: 'A-EXP', field: 'accountType' }) });
+    const moved = [...renamed(), { kind: 'tag_group', sourceType: 'ClassGroup', sourceId: 'Dept', name: 'Dept', active: true }]
+      .map((r) => (r['sourceId'] === 'T-EAST' ? { ...r, groupRef: 'Dept' } : r));
+    // The new group goes before the class that names it.
+    const at = moved.findIndex((r) => r['sourceId'] === 'T-EAST');
+    moved.splice(at, 0, moved.pop()!);
+    const b = await importPackage({ lists: moved, txns: [], links: [], controls: [] }, { inventory: true, scope });
+    expect(b.row.status).toBe('failed');
+    expect(b.row.error).toMatchObject({ code: 'IMPORT_LIST_ROW_INVALID', details: expect.objectContaining({ part: 'lists', sourceId: 'T-EAST', field: 'groupRef' }) });
+  });
+
+  it('an accountMap "create" for a mapped key still fails the commit with IMPORT_EXTERNAL_ID_CONFLICT (as before); nothing posts', async () => {
+    const scope = `qbw-${crypto.randomUUID()}`;
+    await importPackage(listsOnly(), { inventory: true, scope });
+    const second = await importPackage({ lists: renamed(), txns: secondTxns(), links: [], controls: [] },
+      { inventory: true, scope, options: { accountMap: { 'A-EXP': 'create' } } });
+    expect(second.row.status).toBe('failed');
+    expect(second.row.error).toMatchObject({ code: 'IMPORT_EXTERNAL_ID_CONFLICT' });
+    expect(await count('transactions', sql`source_id = 'X-INV1'`)).toBe(0);
+  });
+});
+
+describe('planner statistics during the commit (import-commit-perf)', () => {
+  /** Manual ANALYZE runs per table (autovacuum's are counted apart, in autoanalyze_count). */
+  async function analyzeCounts(): Promise<Record<string, number>> {
+    await db.execute(sql`SELECT pg_stat_clear_snapshot()`);
+    const r = await db.execute(sql`SELECT relname, analyze_count::int AS n FROM pg_stat_user_tables
+      WHERE relname IN ('transactions', 'journal_lines', 'payment_applications', 'bill_payment_applications')`);
+    return Object.fromEntries((r.rows as Array<{ relname: string; n: number }>).map((x) => [x.relname, x.n]));
+  }
+
+  it('the posting and link tables are analyzed inside the commit (its rows are invisible to autovacuum until it ends)', async () => {
+    const before = await analyzeCounts();
+    const { row } = await importPackage(fullPackage(), { inventory: true });
+    expect([row.status, row.error], JSON.stringify(row.error)).toEqual(['committed', null]);
+    let after = await analyzeCounts();
+    for (let i = 0; i < 20 && Object.keys(before).some((t) => !((after[t] ?? 0) > (before[t] ?? 0))); i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      after = await analyzeCounts();
+    }
+    for (const t of Object.keys(before)) expect([t, (after[t] ?? 0) > (before[t] ?? 0)]).toEqual([t, true]);
   });
 });
 
