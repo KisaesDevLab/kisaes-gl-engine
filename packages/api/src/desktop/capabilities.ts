@@ -2928,7 +2928,8 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * Chart-of-accounts template read (no migration). GET /api/v1/coa-templates/:slug for any signed-in user:
    * {slug, label, accounts: [{accountNumber, name, accountType, detailType, isSystem, systemTag}]}, the accounts the
    * business type would seed; 404 for an unknown or hidden template (the same slugs /coa-templates/options lists).
-   * Read only; the super-admin /admin/coa-templates routes are unchanged.
+   * Read only; the super-admin /admin/coa-templates routes are unchanged. Desktop: also from a workspace session (no
+   * company open yet); /coa-templates/ is on the workspace allowlist (desktop/workspace.ts).
    */
   'coa-template-read-v1',
   /**
