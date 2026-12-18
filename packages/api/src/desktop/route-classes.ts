@@ -118,8 +118,12 @@ export const LAN_HOST_RULES: readonly string[] = [
   'POST /api/v1/mcp-actions/*/interrupt',
   // Public API v2 writes (API-key callers; they send no record stamps).
   'WRITE /api/v2/**',
-  // Report packs: a firm tool the desktop app does not offer.
-  '* /api/v1/reports/packs/**',
+  // Report packs: the desktop makes packs itself (ClientLedger P44), so pack CRUD is a workstation route
+  // (report-packs-memorized-v1); the engine's runs, worker health and templates are firm tools.
+  '* /api/v1/reports/packs/runs/**',
+  '* /api/v1/reports/packs/*/runs',
+  '* /api/v1/reports/packs/*/save-as-template',
+  'GET /api/v1/reports/packs/worker-health',
   '* /api/v1/reports/pack-templates/**',
 ];
 
@@ -150,6 +154,8 @@ export const LAN_WORKSTATION_RULES: readonly string[] = [
   // Company settings and users.
   '* /api/v1/company/**',
   'GET /api/v1/coa-templates/options',
+  // One template's accounts (coa-template-read-v1); signed-in, no company data.
+  'GET /api/v1/coa-templates/*',
   'GET /api/v1/fs-fonts/*',
   'GET /api/v1/feature-flags/**',
   'GET /api/v1/knowledge/**',
@@ -159,7 +165,7 @@ export const LAN_WORKSTATION_RULES: readonly string[] = [
     'document-drafts', 'vendor-layout-templates', 'document-reading', 'vendor-credits', 'bill-payments',
     'payment-terms', 'estimates', 'tags', 'reports', 'report-builder', 'banking', 'dashboard', 'ledger-version',
     'attachments', 'recurring', 'templates', 'batch', 'daily-sales', 'je-templates', 'items', 'inventory',
-    'unit-sets', 'price-levels', 'billable-costs', 'payments', 'customer-refunds', 'credit-memos',
+    'unit-sets', 'price-levels', 'custom-fields', 'projects', 'project-types', 'billable-costs', 'payments', 'customer-refunds', 'credit-memos',
     'customer-statement-runs', 'customer-statements', 'finance-charges', 'sales-tax', 'sales-receipts', 'checks',
     'duplicates', 'budgets', 'document-numbers', 'forms', 'downloads', 'export', 'sensitive-doors',
   ].map((f) => `* /api/v1/${f}/**`),
@@ -301,6 +307,11 @@ export const STALE_RULES: ReadonlyArray<readonly [string, StaleClass]> = [
   ['POST /api/v1/items', C], ['POST /api/v1/items/import', C], ['WRITE /api/v1/items/*', U],
   ['POST /api/v1/unit-sets', C], ['WRITE /api/v1/unit-sets/*', U],
   ['POST /api/v1/price-levels', C], ['WRITE /api/v1/price-levels/*', U],
+  // Custom fields (custom-fields-v1): definitions are company setup (Company Settings right, Q-P47u).
+  ['POST /api/v1/custom-fields', C], ['WRITE /api/v1/custom-fields/*', U],
+  // Projects (projects-v1): lists with stale checks, like contacts (Q-P47u).
+  ['POST /api/v1/projects', C], ['WRITE /api/v1/projects/*', U],
+  ['POST /api/v1/project-types', C], ['WRITE /api/v1/project-types/*', U],
   ['POST /api/v1/je-templates', C], ['POST /api/v1/je-templates/*/duplicate', C],
   ['WRITE /api/v1/je-templates/*', U], ['PUT /api/v1/je-templates/*/lines', U],
   ['POST /api/v1/templates', C], ['POST /api/v1/templates/from-transaction', C], ['POST /api/v1/templates/groups', C],
@@ -329,6 +340,9 @@ export const STALE_RULES: ReadonlyArray<readonly [string, StaleClass]> = [
   ['POST /api/v1/report-builder/definition-groups', C], ['WRITE /api/v1/report-builder/definition-groups/*', V],
   ['POST /api/v1/report-builder/definitions', C], ['POST /api/v1/report-builder/definitions/export', N],
   ['WRITE /api/v1/report-builder/definitions/*', V],
+  // Report packs (report-packs-memorized-v1): PUT and DELETE carry expectedUpdatedAt (409 STALE).
+  ['POST /api/v1/reports/packs', C], ['POST /api/v1/reports/packs/*/duplicate', C],
+  ['PUT /api/v1/reports/packs/*', U], ['DELETE /api/v1/reports/packs/*', U],
   ['POST /api/v1/report-builder/**', N], ['POST /api/v1/reports/**', N],
   // Sales receipts and sales tax.
   ['POST /api/v1/sales-receipts', C], ['POST /api/v1/sales-receipts/preview', N], ['PUT /api/v1/sales-receipts/*', U],
@@ -350,6 +364,8 @@ export const STALE_RULES: ReadonlyArray<readonly [string, StaleClass]> = [
   ['POST /api/v1/transactions', C], ['POST /api/v1/transactions/bulk-update', B],
   ['WRITE /api/v1/transactions/*', U], ['POST /api/v1/transactions/*/duplicate', C],
   ['POST /api/v1/transactions/*/void', U], ['POST /api/v1/transactions/*/reinstate', U],
+  // U-342 (transaction-dimensions-v1): the dimension-only edit, stale-checked like the edit.
+  ['PATCH /api/v1/transactions/*/dimensions', U],
   // Vendor credits and learned vendor layouts.
   ['POST /api/v1/vendor-credits', C], ['PUT /api/v1/vendor-credits/*', U], ['POST /api/v1/vendor-credits/*/void', U],
   ['WRITE /api/v1/vendor-layout-templates/**', U],
@@ -589,6 +605,11 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   ['POST /api/v1/price-levels', CR, 'ledger'], ['PUT /api/v1/price-levels/{id}', ED, 'ledger'],
   ['GET /api/v1/unit-sets', RD, 'none'], ['GET /api/v1/unit-sets/{id}', RD, 'none'],
   ['POST /api/v1/unit-sets', CR, 'ledger'], ['PUT /api/v1/unit-sets/{id}', ED, 'ledger'],
+  // Custom field definitions: read only (adding or changing them is company setup); values ride on contacts, items and lines.
+  ['GET /api/v1/custom-fields', RD, 'none'], ['GET /api/v1/custom-fields/{id}', RD, 'none'],
+  // Projects (projects-v1, contacts right): read only.
+  ['GET /api/v1/projects', RD, 'none'], ['GET /api/v1/projects/{id}', RD, 'none'],
+  ['GET /api/v1/project-types', RD, 'none'], ['GET /api/v1/project-types/{id}', RD, 'none'],
   ['GET /api/v1/payment-terms', RD, 'none'],
   // Tags.
   ['GET /api/v1/tags', RD, 'none'], ['GET /api/v1/tags/{id}', RD, 'none'], ['GET /api/v1/tags/{id}/usage', RD, 'none'],
@@ -605,6 +626,8 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
   ['GET /api/v1/transactions/reinstate-support', RD, 'none'],
   ['POST /api/v1/transactions', CR, 'ledger'], ['PUT /api/v1/transactions/{id}', ED, 'ledger'],
   ['POST /api/v1/transactions/{id}/void', DV, 'ledger'], ['DELETE /api/v1/transactions/{id}', DV, 'ledger'],
+  // U-342: tags and custom line values only; a closed period is 423 for AI connections (U-298).
+  ['PATCH /api/v1/transactions/{id}/dimensions', ED, 'ledger'],
   // Checks.
   ['GET /api/v1/checks', RD, 'none'], ['GET /api/v1/checks/print-queue', RD, 'none'], ['GET /api/v1/checks/spoiled', RD, 'none'],
   ['POST /api/v1/checks', CR, 'ledger'], ['PUT /api/v1/checks/{id}', ED, 'ledger'], ['PATCH /api/v1/checks/{id}/memo', ED, 'ledger'],
@@ -711,9 +734,9 @@ export const MCP_AGENT_RULES: ReadonlyArray<readonly [string, McpActionClass, Mc
     'customer-balance-summary', 'customer-statement', 'customer-statements', 'deposit-detail', 'equity-by-account',
     'exemptions-expiring', 'expense-by-category', 'expense-by-vendor', 'general-ledger', 'inventory-stock-status',
     'inventory-valuation', 'inventory-valuation-detail', 'invoice-list', 'journal-entry-report', 'liabilities-by-account',
-    'profit-loss', 'reconciliation-detail', 'reconciliation-discrepancy', 'reorder', 'revenue-by-category',
+    'profit-loss', 'project-profitability', 'reconciliation-detail', 'reconciliation-discrepancy', 'reorder', 'revenue-by-category',
     'sales-by-customer', 'sales-by-item', 'sales-tax-liability', 'sales-tax-payments', 'taxable-sales-summary',
-    'transaction-list', 'transaction-list-by-vendor', 'trial-balance', 'unpaid-bills', 'vendor-1099-summary',
+    'transaction-list', 'transaction-list-by-vendor', 'trial-balance', 'unbilled-costs', 'unpaid-bills', 'vendor-1099-summary',
     'vendor-balance-detail', 'vendor-balance-summary', 'vendor-statement',
   ].map((r) => [`GET /api/v1/reports/${r}`, RD, 'none'] as const),
   ['POST /api/v1/reports/general-ledger', RD, 'none'], ['POST /api/v1/reports/transaction-list', RD, 'none'],
@@ -852,6 +875,7 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   '* /api/v1/practice/conditional-rules/sandbox/**': 'firm rule tester',
   '* /api/v1/practice/conditional-rules/suggestions/**': 'rule suggestions',
   'WRITE /api/v1/practice/conditional-rules/*/*': 'promote, demote, fork: firm rule library',
+  'POST /api/v1/practice/conditional-rules/*/global-match/preview': 'firm rule library: accounts and vendors at other clients',
   'GET /api/v1/practice/conditional-rules/*/audit': 'firm rule library',
   'GET /api/v1/practice/conditional-rules/*/tenant-overrides': 'firm rule library',
   // Bulk, import and export routes inside the book families (Q-A11f).
@@ -892,6 +916,7 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   'POST /api/v1/banking/feed/import': 'bank file import (Q-A11f)', 'POST /api/v1/banking/feed/import-batch': 'bank file import (Q-A11f)',
   '* /api/v1/banking/feed/import-batches': 'bank file import (Q-A11f)', '* /api/v1/banking/feed/import-batches/*': 'bank file import (Q-A11f)',
   'POST /api/v1/banking/feed/bulk-*': 'bulk change', 'POST /api/v1/banking/feed/undo': 'not an MCP tool',
+  'POST /api/v1/banking/feed/fill-payees': 'bulk change', 'POST /api/v1/banking/feed/clean-names': 'bulk change',
   'POST /api/v1/banking/feed/backfill-check-payees': 'maintenance', 'POST /api/v1/banking/check-payees/backfill': 'maintenance',
   'PUT /api/v1/banking/feed/*': 'use POST /banking/feed/accept', 'WRITE /api/v1/banking/feed/*/*': 'use POST /banking/feed/accept',
   'GET /api/v1/banking/feed/*/payroll-overlap': 'payroll import (Q-A11f)',
@@ -937,7 +962,11 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   'PUT /api/v1/document-numbers/*': 'numbering settings (company settings, Q-A11f)',
   'POST /api/v1/document-numbers/claim': 'a claim records no entity for the U-300 step ledger; revisit with U-300',
   'DELETE /api/v1/tags/*': 'deletes the tag (Lists: inactivate only)', 'DELETE /api/v1/price-levels/*': 'deletes the level (Lists: inactivate only)',
-  'DELETE /api/v1/unit-sets/*': 'deletes the set (Lists: inactivate only)', 'DELETE /api/v1/daily-sales/entries/*': 'daily sales: void only',
+  'DELETE /api/v1/unit-sets/*': 'deletes the set (Lists: inactivate only)',
+  // projects-v1: read only for agents in this release (like custom fields); the desktop forms set line projects.
+  'WRITE /api/v1/projects': 'projects are read only for agents', 'WRITE /api/v1/projects/*': 'projects are read only for agents',
+  'WRITE /api/v1/project-types': 'project types are read only for agents', 'WRITE /api/v1/project-types/*': 'project types are read only for agents',
+  'WRITE /api/v1/custom-fields': 'custom fields are company setup', 'WRITE /api/v1/custom-fields/*': 'custom fields are company setup', 'DELETE /api/v1/daily-sales/entries/*': 'daily sales: void only',
   'DELETE /api/v1/practice/conditional-rules/*': 'bank rules: no delete in the tool matrix',
   '* /api/v1/dashboard/**': 'not an MCP tool (reports are)', 'GET /api/v1/changes': 'the whole-file change feed (desktop host)',
   'GET /api/v1/ledger-version': 'desktop host cache probe', 'GET /api/v1/feature-flags': 'desktop host',

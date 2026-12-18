@@ -21,6 +21,10 @@ export interface BillLineInput {
   tagId?: string | null;
   contactId?: string | null;
   isBillable?: boolean;
+  /** Custom line fields (custom-fields-v1): the line's value map keyed by field id. */
+  customValues?: Record<string, string | boolean | null> | null;
+  /** projects-v1: the line's project (null = none; left out keeps stored projects on an edit). */
+  projectId?: string | null;
 }
 
 export interface CreateBillInput {
@@ -42,6 +46,10 @@ export interface CreateBillInput {
   /** ap-edit-v1: updatedAt as last read (PUT only). */
   expectedUpdatedAt?: string;
   lines: BillLineInput[];
+  /** PUT only (custom-fields-v1): the lines sent carry every custom value the document keeps. */
+  customValuesComplete?: boolean;
+  /** PUT only (projects-v1): the lines sent carry every project the document keeps. */
+  projectsComplete?: boolean;
 }
 
 export interface VendorCreditLineInput {
@@ -66,6 +74,10 @@ export interface CreateVendorCreditInput {
   draftAttachmentId?: string;
   expectedUpdatedAt?: string;
   lines: VendorCreditLineInput[];
+  /** PUT only (custom-fields-v1): the lines sent carry every custom value the document keeps. */
+  customValuesComplete?: boolean;
+  /** PUT only (projects-v1): the lines sent carry every project the document keeps. */
+  projectsComplete?: boolean;
 }
 
 export interface BillPaymentBillSelection {

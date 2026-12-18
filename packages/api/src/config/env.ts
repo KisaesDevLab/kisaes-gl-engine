@@ -27,6 +27,27 @@ export const envSchema = z.object({
   // Redis). `none` makes every enqueue fail fast so producers use their
   // in-process fallback (api-only installs). See docs/DESKTOP.md.
   QUEUE_BACKEND: z.enum(['bullmq', 'pgboss', 'none']).default('bullmq'),
+  // How often each pg-boss consumer looks for new jobs when idle, in seconds
+  // (pg-boss minimum 0.5). A job enqueued in this process wakes its local
+  // consumer at once, so a longer poll only delays jobs enqueued by another
+  // process. Default 2 (the server, where the API enqueues and the worker
+  // container consumes); the desktop app passes a longer value (U-345).
+  QUEUE_POLL_SECONDS: z.coerce.number().min(0.5).max(300).default(2),
+  // Most connections the main database pool opens. Default 20; the desktop
+  // app sets a smaller cap, because each PostgreSQL connection is its own
+  // process holding memory (U-345).
+  DB_POOL_MAX: z.coerce.number().int().min(2).max(200).default(20),
+  // '1' when a separate worker process runs the scheduled jobs it shares
+  // with the API (backups, recurring, backup verify, tunnel alerts, doc
+  // requests, AI retention): the API then leaves them to it, so a backup
+  // never runs beside user requests and PDF renders. Default '0': the API
+  // runs them too, for single-container installs with no worker. Server
+  // mode only.
+  SCHEDULERS_IN_WORKER: z.enum(['0', '1']).optional().default('0'),
+  // How long a request waits for a main-pool connection before it fails with
+  // 503 DB_BUSY, in ms (U-345b). 0 = wait without limit. Unset: 30000 in
+  // desktop mode, where the pool is small; no limit on a server (unchanged).
+  DB_CONNECT_TIMEOUT_MS: z.coerce.number().int().min(0).max(600_000).optional(),
   // Source commit of this build, reported on /health. Optional; set by the
   // image/bundle build. Unset = null on /health.
   ENGINE_COMMIT: z.string().trim().max(80).optional(),

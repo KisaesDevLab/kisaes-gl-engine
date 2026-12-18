@@ -41,6 +41,10 @@ export const importAccountRowSchema = z.object({
   name: z.string().trim().min(1, 'Name is required').max(255),
   accountType: z.enum(accountTypes),
   detailType: z.string().trim().max(100).nullish(),
+  // accounts-import-description-v1: same limits as createAccountSchema.
+  // Absent leaves an existing account's description alone on
+  // updateExisting; null (or blank) clears it.
+  description: z.string().nullish(),
 });
 
 export const importAccountsSchema = z.object({

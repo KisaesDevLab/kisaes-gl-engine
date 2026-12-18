@@ -86,6 +86,8 @@ export const templateTransactionLines = pgTable('template_transaction_lines', {
   tagId: uuid('tag_id'),
   isBillable: boolean('is_billable').notNull().default(false),
   dailySalesLineId: uuid('daily_sales_line_id'),
+  // Projects (projects-v1, migration 0308): the line's project. RESTRICT FK (in SQL).
+  projectId: uuid('project_id'),
 }, (table) => ({
   templateIdx: index('idx_template_transaction_lines_template').on(table.tenantId, table.templateId, table.lineOrder),
 }));

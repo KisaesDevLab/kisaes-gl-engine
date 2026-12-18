@@ -37,6 +37,7 @@ import * as featureFlagsService from '../services/feature-flags.service.js';
 import * as tenantFirmAssignmentService from '../services/tenant-firm-assignment.service.js';
 import * as firmUsersService from '../services/firm-users.service.js';
 import * as tiersService from '../services/conditional-rule-tiers.service.js';
+import * as globalMatchService from '../services/global-rule-match.service.js';
 import { idempotent } from '../middleware/idempotent.js';
 
 export const conditionalRulesRouter = Router();
@@ -293,6 +294,58 @@ conditionalRulesRouter.post('/:id/promote', async (req, res) => {
     req.userId,
   );
   res.json(after);
+});
+
+// Global-rule ranked matching: for each client the firm manages that the
+// caller can work, rank that client's accounts / vendors against text for
+// each of the rule's targets (preview), then save the confirmed choices as
+// per-client mappings. Behind RULES_TIERED_V1 like promote.
+const matchTargetSchema = z.object({
+  kind: z.enum(['account', 'vendor']),
+  sourceId: z.string().uuid(),
+  matchText: z.string().max(100).optional(),
+});
+const globalMatchPreviewSchema = z.object({
+  targets: z.array(matchTargetSchema).max(40).optional(),
+  limit: z.number().int().min(1).max(100).default(25),
+  offset: z.number().int().min(0).default(0),
+});
+const globalMatchSaveSchema = z.object({
+  choices: z.array(z.object({
+    tenantId: z.string().uuid(),
+    kind: z.enum(['account', 'vendor']),
+    sourceId: z.string().uuid(),
+    targetId: z.string().uuid(),
+  })).min(1).max(500),
+});
+
+conditionalRulesRouter.post('/:id/global-match/preview', async (req, res) => {
+  const ctx = await resolveFirmContext(req);
+  if (!ctx.tieredEnabled) throw AppError.notFound('Feature not available');
+  const body = globalMatchPreviewSchema.parse(req.body ?? {});
+  const rule = await crudService.getById(req.tenantId, req.params['id']!, { firmId: ctx.firmId });
+  const out = await globalMatchService.previewGlobalMatches(
+    { userId: req.userId, tenantId: req.tenantId, firmId: ctx.firmId, firmRole: ctx.firmRole },
+    rule,
+    body,
+  );
+  res.json(out);
+});
+
+conditionalRulesRouter.post('/:id/global-match', async (req, res) => {
+  const ctx = await resolveFirmContext(req);
+  if (!ctx.tieredEnabled) throw AppError.notFound('Feature not available');
+  const body = globalMatchSaveSchema.parse(req.body ?? {});
+  const rule = await crudService.getById(req.tenantId, req.params['id']!, { firmId: ctx.firmId });
+  const out = await globalMatchService.saveGlobalMatches(
+    { userId: req.userId, tenantId: req.tenantId, firmId: ctx.firmId, firmRole: ctx.firmRole },
+    rule,
+    body.choices,
+  );
+  // Each client's mapping is audited in that client; this records the batch on the rule's own client.
+  await auditLog(req.tenantId, 'update', 'conditional_rule_global_match', rule.id, null,
+    { saved: out.saved, clients: [...new Set(body.choices.map((c) => c.tenantId))].length }, req.userId);
+  res.json(out);
 });
 
 const demoteBodySchema = z.object({

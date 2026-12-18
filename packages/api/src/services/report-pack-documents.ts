@@ -30,6 +30,7 @@ import { renderProofHtml } from './reconciliation-proof-render.js';
 import { appendFramedPdf, appendPdf, stampCaption } from './pdf-merge.util.js';
 import { generateTransactionRangeReportPdf, planTransactionRangeReport } from './transaction-report.service.js';
 import { renderPackSection, resolvePackScopeForUser } from './tax-estimator/estimate-documents.service.js';
+import { renderMemorizedReportSection } from './report-pack-memorized.js';
 
 export interface DocumentSectionContext {
   tenantId: string;
@@ -459,7 +460,33 @@ const renderFinancialStatements: DocumentSectionRenderer = async (ctx) => {
   return pdf.bytes;
 };
 
+// ─── Memorized reports (report-packs-memorized-v1) ───────────────
+
+/**
+ * A memorized report with the pack's period (report-pack-memorized.ts). The
+ * generator calls renderMemorizedReportSection itself (it passes the pack's
+ * basis and tag and the landscape renderer, and labels the section with the
+ * report's name); this entry draws it with accrual basis, no tag, portrait.
+ */
+const renderMemorizedReport: DocumentSectionRenderer = async (ctx) => {
+  const { bytes } = await renderMemorizedReportSection({
+    tenantId: ctx.tenantId,
+    companyId: ctx.companyId,
+    companyName: ctx.companyName,
+    rangeStart: ctx.rangeStart,
+    rangeEnd: ctx.rangeEnd,
+    asOfDate: ctx.asOfDate || ctx.rangeEnd,
+    options: ctx.options,
+    defaultBasis: 'accrual',
+    defaultTagId: null,
+    requestedBy: ctx.requestedBy ?? null,
+    renderHtml: (html) => ctx.renderHtml(html),
+  });
+  return bytes;
+};
+
 export const REPORT_PACK_DOCUMENT_RENDERERS: Record<string, DocumentSectionRenderer> = {
+  'memorized-report': renderMemorizedReport,
   'financial-statements': renderFinancialStatements,
   'bank-reconciliations': renderBankReconciliations,
   'bank-statements': renderBankStatements,

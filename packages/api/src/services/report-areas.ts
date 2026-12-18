@@ -47,6 +47,8 @@ export const REPORT_AREAS: Readonly<Record<string, ResourceKey>> = {
   'account-report': FIN,
   'account-activity-summary': FIN,
   'expense-by-category': FIN,
+  // project-reports-v1 (U-341, Q-P47ae)
+  'project-profitability': FIN,
   'revenue-by-category': FIN,
   'tax-estimate': FIN,
   'assets-by-account': FIN,
@@ -81,6 +83,7 @@ export const REPORT_AREAS: Readonly<Record<string, ResourceKey>> = {
   'invoice-list': 'invoices',
   'sales-by-customer': 'invoices',
   'sales-by-item': 'invoices',
+  'unbilled-costs': 'invoices',
   'customer-statement': 'invoices',
   'customer-statements': 'invoices',
   // A/P

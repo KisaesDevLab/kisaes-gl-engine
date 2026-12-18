@@ -100,16 +100,40 @@ export function matchesConditions(rule: RuleCondition, desc: string, direction: 
   return true;
 }
 
-export async function evaluateRules(tenantId: string, feedItem: { description: string | null; amount: number; bankConnectionAccountId?: string }) {
+/** The active tenant and global rules, in priority order: load once per batch for evaluateRules. */
+export interface LoadedBankRules {
+  tenantRules: Array<typeof bankRules.$inferSelect>;
+  globalRules: Array<typeof bankRules.$inferSelect>;
+}
+
+export async function loadActiveRules(tenantId: string): Promise<LoadedBankRules> {
+  const [tenantRules, globalRules] = await Promise.all([
+    db.select().from(bankRules)
+      .where(and(eq(bankRules.tenantId, tenantId), eq(bankRules.isActive, true), eq(bankRules.isGlobal, false)))
+      .orderBy(sql`${bankRules.priority} DESC`),
+    db.select().from(bankRules)
+      .where(and(eq(bankRules.isGlobal, true), eq(bankRules.isActive, true)))
+      .orderBy(sql`${bankRules.priority} DESC`),
+  ]);
+  return { tenantRules, globalRules };
+}
+
+/**
+ * The first matching rule for a feed item. `loaded` (loadActiveRules) lets a
+ * batch read the rules once instead of twice per item (scaling review).
+ */
+export async function evaluateRules(
+  tenantId: string,
+  feedItem: { description: string | null; amount: number; bankConnectionAccountId?: string },
+  loaded?: LoadedBankRules,
+) {
   const isDeposit = feedItem.amount < 0;
   const direction = isDeposit ? 'deposits' : 'expenses';
   const absAmount = Math.abs(feedItem.amount);
   const desc = (feedItem.description || '').toLowerCase();
+  const { tenantRules, globalRules } = loaded ?? await loadActiveRules(tenantId);
 
   // 1. Check tenant rules first
-  const tenantRules = await db.select().from(bankRules)
-    .where(and(eq(bankRules.tenantId, tenantId), eq(bankRules.isActive, true), eq(bankRules.isGlobal, false)))
-    .orderBy(sql`${bankRules.priority} DESC`);
 
   for (const rule of tenantRules) {
     if (!matchesConditions(rule, desc, direction, absAmount, feedItem.bankConnectionAccountId)) continue;
@@ -136,9 +160,6 @@ export async function evaluateRules(tenantId: string, feedItem: { description: s
   }
 
   // 2. Check global rules as fallback
-  const globalRules = await db.select().from(bankRules)
-    .where(and(eq(bankRules.isGlobal, true), eq(bankRules.isActive, true)))
-    .orderBy(sql`${bankRules.priority} DESC`);
 
   for (const rule of globalRules) {
     if (!matchesConditions(rule, desc, direction, absAmount, feedItem.bankConnectionAccountId)) continue;

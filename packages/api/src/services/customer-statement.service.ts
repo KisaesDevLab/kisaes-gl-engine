@@ -32,6 +32,7 @@ import {
   contacts, customerStatementRuns, customerStatements, customerStatementSendEvents, customerStatementEmailQueue,
 } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
+import * as invoiceTemplates from './invoice-template.service.js';
 import { auditLog } from '../middleware/audit.js';
 import { arOpenItemsAsOf, ageOpenItems, daysBetween, type OpenItem } from './ar-open-items.js';
 import { addressLinesFromParts } from './check-address.js';
@@ -200,7 +201,7 @@ export const MAX_STATEMENT_CONTACTS = 500;
  */
 export async function createStatementRun(
   tenantId: string, companyId: string | undefined,
-  input: { asOf: string; format?: StatementFormat; start?: string; contactIds: string[] }, userId?: string,
+  input: { asOf: string; format?: StatementFormat; start?: string; contactIds: string[]; layoutId?: string | null }, userId?: string,
 ) {
   if (input.contactIds.length > MAX_STATEMENT_CONTACTS) {
     throw AppError.badRequest(`At most ${MAX_STATEMENT_CONTACTS} clients per run.`, 'TOO_MANY_CONTACTS', { max: MAX_STATEMENT_CONTACTS });
@@ -208,6 +209,8 @@ export async function createStatementRun(
   if (!companyId) throw AppError.badRequest('A company is required', 'VALIDATION_ERROR');
   const runId = await db.transaction(async (tx) => {
     await claimIdempotency(tx);
+    // U-340: a statement layout of the company (null or absent = its statement default).
+    await invoiceTemplates.assertInvoiceLayout(tx, tenantId, input.layoutId, companyId, undefined, 'statement');
     const format = input.format ?? 'open_item';
     const [run] = await tx.insert(customerStatementRuns).values({
       tenantId, companyId, asOf: input.asOf, format,
@@ -219,7 +222,7 @@ export async function createStatementRun(
       const { txnNumber } = await documentNumbers.claim(tenantId, 'statement', companyId, tx);
       await tx.insert(customerStatements).values({
         tenantId, runId: run!.id, companyId, contactId, number: txnNumber, asOf: input.asOf,
-        amountDue: new Decimal(st.amountDue).toFixed(4), snapshot: snapshotOf(st, txnNumber),
+        amountDue: new Decimal(st.amountDue).toFixed(4), snapshot: snapshotOf(st, txnNumber), layoutId: input.layoutId ?? null,
       });
     }
     await auditLog(tenantId, 'create', 'customer_statement_run', run!.id, null,
@@ -237,7 +240,9 @@ export async function getRunResult(tenantId: string, runId: string, companyId?: 
     .orderBy(asc(customerStatements.number), asc(customerStatements.id));
   return {
     runId,
-    statements: rows.map((r) => ({ statementId: r.id, contactId: r.contactId, number: r.number, amountDue: m2(r.amountDue) })),
+    statements: rows.map((r) => ({
+      statementId: r.id, contactId: r.contactId, number: r.number, amountDue: m2(r.amountDue), layoutId: r.layoutId ?? null,
+    })),
   };
 }
 
@@ -265,6 +270,7 @@ export async function getStatement(tenantId: string, id: string, companyId?: str
   const row = await loadStatement(db, tenantId, id, companyId);
   return {
     id: row.id, runId: row.runId, contactId: row.contactId, number: row.number, asOf: row.asOf, amountDue: m2(row.amountDue),
+    layoutId: row.layoutId ?? null,
     createdAt: row.createdAt.toISOString(), snapshot: row.snapshot, sendHistory: await sendHistory(db, tenantId, id),
   };
 }
@@ -284,6 +290,7 @@ export async function listStatements(tenantId: string, companyId: string | undef
   return {
     data: rows.map((r) => ({
       id: r.id, runId: r.runId, contactId: r.contactId, number: r.number, asOf: r.asOf, amountDue: m2(r.amountDue),
+      layoutId: r.layoutId ?? null,
       createdAt: r.createdAt.toISOString(), lastSentAt: lastSent.get(r.id)?.toISOString() ?? null,
     })),
   };

@@ -4,23 +4,32 @@
 
 import { describe, it, expect, afterEach } from 'vitest';
 import crypto from 'crypto';
+import os from 'node:os';
+import path from 'node:path';
 import { sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
   topoOrderTables,
-  mergeBundleSections,
-  restoreDatabaseSections,
+  restoreRows,
   buildRestoreChecklist,
   findUndecryptableTotpUsers,
   resyncOwnedSequences,
 } from './system-restore.service.js';
+import { RowSpool } from './dump-reader.js';
 import { encrypt } from '../utils/encryption.js';
 
-// Production always runs the restore inside db.transaction (setup.routes), which
-// is what makes restoreTableRows' per-row SAVEPOINTs valid. Mirror that here so
-// the tests exercise the real transaction/savepoint path.
-const restoreInTx = (sections: Record<string, Record<string, unknown>[]>) =>
-  db.transaction((tx) => restoreDatabaseSections(tx, sections));
+async function spoolOf(sections: Record<string, Record<string, unknown>[]>): Promise<RowSpool> {
+  const rows = await RowSpool.create(path.join(os.tmpdir(), `srt-${crypto.randomUUID()}`));
+  for (const [t, list] of Object.entries(sections)) for (const r of list) await rows.add(t, Buffer.from(JSON.stringify(r)));
+  await rows.flush();
+  return rows;
+}
+
+// Production always runs the restore inside db.transaction (setup.routes).
+async function restoreInTx(sections: Record<string, Record<string, unknown>[]>) {
+  const rows = await spoolOf(sections);
+  try { return await db.transaction((tx) => restoreRows(tx, rows, os.tmpdir())); } finally { await rows.dispose(); }
+}
 
 describe('topoOrderTables', () => {
   it('orders parents before children (chain)', () => {
@@ -68,32 +77,7 @@ describe('topoOrderTables', () => {
   });
 });
 
-describe('mergeBundleSections', () => {
-  it('merges tenant_data across tenants and prefers v2 global_tables', () => {
-    const sections = mergeBundleSections({
-      tenants: [{ id: 't1' }],
-      tenant_data: {
-        t1: { budgets: [{ id: 'b1' }] },
-        t2: { budgets: [{ id: 'b2' }] },
-      },
-      global_tables: { plaid_config: [{ id: 'p1' }] },
-      system_config: { system_settings: [{ key: 'ignored' }] },
-    });
-    expect(sections['tenants']).toHaveLength(1);
-    expect(sections['budgets']!.map((r) => r['id'])).toEqual(['b1', 'b2']);
-    expect(sections['plaid_config']).toHaveLength(1);
-    expect(sections['system_settings']).toBeUndefined(); // v2 wins
-  });
-
-  it('falls back to v1 system_config when global_tables is absent', () => {
-    const sections = mergeBundleSections({
-      system_config: { system_settings: [{ key: 'smtp_host', value: 'mail.example.com' }] },
-    });
-    expect(sections['system_settings']).toHaveLength(1);
-  });
-});
-
-describe('restoreDatabaseSections (integration)', () => {
+describe('restoreRows', () => {
   const tenantId = crypto.randomUUID();
   const userId = crypto.randomUUID();
 
@@ -171,23 +155,29 @@ describe('restoreDatabaseSections (integration)', () => {
     }
   });
 
-  it('applies a v1 bundle end-to-end: exported SMTP settings reach system_settings', async () => {
-    const v1Content = {
-      system_config: {
-        system_settings: [
-          { id: crypto.randomUUID(), key: 'smtp_host', value: 'mail.example.com' },
-          { id: crypto.randomUUID(), key: 'smtp_pass', value: 'hunter2' },
-        ],
-      },
-    };
-    const report = await restoreInTx(mergeBundleSections(v1Content));
-    expect(report.totals.failed).toBe(0);
+  it('a later row can be the parent of an earlier one, and a big table is split only around the bad row', async () => {
+    const t = `rr_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+    await db.execute(sql.raw(`CREATE TABLE ${t} (id int PRIMARY KEY, parent int REFERENCES ${t}(id), name text NOT NULL)`));
+    try {
+      const list = Array.from({ length: 2500 }, (_, i) => ({ id: i, parent: i < 2499 ? 2499 : null, name: i === 1700 ? null : `secret ${i}` }));
+      const report = await restoreInTx({ [t]: list });
+      expect(report.perTable[t]).toMatchObject({ attempted: 2500, inserted: 2499, failed: 1, conflicts: 0 });
+      // The reason, without the person's data in it.
+      expect(report.perTable[t]!.sampleErrors.join(' ')).not.toContain('secret');
+      const n = await db.execute(sql.raw(`SELECT count(*)::int AS n FROM ${t} WHERE parent = 2499`));
+      expect((n.rows[0] as { n: number }).n).toBe(2498);
+    } finally {
+      await db.execute(sql.raw(`DROP TABLE ${t}`));
+    }
+  });
 
-    const host = await db.execute(sql`SELECT value FROM system_settings WHERE key = 'smtp_host'`);
-    expect((host.rows as { value: string }[])[0]?.value).toBe('mail.example.com');
-
-    const checklist = await buildRestoreChecklist(db);
-    expect(checklist['smtp']!.status).toBe('ok');
+  it('names columns and tables of a newer version instead of dropping their values in silence', async () => {
+    const report = await restoreInTx({
+      tenants: [{ id: tenantId, name: 'Restore Test', slug: `restore-test-${tenantId.slice(0, 8)}`, from_the_future: 'x', also_new: null }],
+      table_of_the_future: [{ id: 1 }],
+    });
+    expect(report.unknownColumns).toEqual(['tenants.from_the_future']);
+    expect(report.perTable['table_of_the_future']!.failed).toBe(1);
   });
 
   it('checklist probes credential decryptability and flags a key mismatch', async () => {

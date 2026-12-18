@@ -13,6 +13,8 @@ import { db } from '../db/index.js';
 import { tenants, accounts, companies, auditLog, transactions, journalLines, reconciliations, reconciliationLines } from '../db/schema/index.js';
 import * as ledger from './ledger.service.js';
 import * as accountsService from './accounts.service.js';
+import { hashClosingPassword } from './closing-password.service.js';
+import { runWithLockContext } from './lock-context.js';
 
 let tenantId = '';
 let bankId = '';
@@ -43,11 +45,17 @@ function decode(v: unknown): any {
   return typeof v === 'string' ? JSON.parse(v) : v;
 }
 
-async function lastAudit(action: 'update' | 'void', txnId: string) {
+async function lastRow(action: 'update' | 'void', txnId: string) {
   const rows = await db.select().from(auditLog)
-    .where(and(eq(auditLog.tenantId, tenantId), eq(auditLog.entityId, txnId), eq(auditLog.action, action)))
-    .orderBy(asc(auditLog.createdAt));
-  return decode(rows[rows.length - 1]!.beforeData);
+    .where(and(eq(auditLog.tenantId, tenantId), eq(auditLog.entityId, txnId), eq(auditLog.action, action),
+      eq(auditLog.entityType, 'transaction')))
+    .orderBy(asc(auditLog.createdAt), asc(auditLog.id));
+  const row = rows[rows.length - 1]!;
+  return { before: decode(row.beforeData), after: decode(row.afterData) };
+}
+
+async function lastAudit(action: 'update' | 'void', txnId: string) {
+  return (await lastRow(action, txnId)).before;
 }
 
 const expense = (amount: string, account = expenseId, date = '2026-03-02') => ({
@@ -96,5 +104,104 @@ describe('audit before-image with lines', () => {
     expect(before.lines).toHaveLength(2);
     expect((before.lines as any[]).every((l) => l.isVoidReversal === false)).toBe(true);
     expect((before.lines as any[]).map((l) => l.debit).sort()).toEqual(['0.0000', '7.5000']);
+  });
+});
+
+// U-347 (ClientLedger P39 review S1): every edit row carries the new values
+// too, in the same stored shape as its before-image (header plus lines).
+describe('audit after-image of an edit', () => {
+  const lineTriples = (lines: any[]) => lines.map((l) => [l.accountId, l.debit, l.credit]).sort();
+
+  async function reconcileBankLine(txn: Awaited<ReturnType<typeof ledger.postTransaction>>, amount: string) {
+    const bankLine = txn.lines.find((l) => l.accountId === bankId)!;
+    const [rec] = await db.insert(reconciliations).values({
+      tenantId, accountId: bankId, statementDate: '2026-03-31',
+      statementEndingBalance: '-' + amount, beginningBalance: '0', status: 'complete',
+    }).returning();
+    await db.insert(reconciliationLines).values({ reconciliationId: rec!.id, journalLineId: bankLine.id, isCleared: true });
+  }
+
+  it('an ordinary memo-only edit records the new memo and the stored lines', async () => {
+    const txn = await ledger.postTransaction(tenantId, expense('40.12'));
+    await ledger.updateTransaction(tenantId, txn.id, { ...expense('40.12'), memo: 'toner' });
+
+    const { before, after } = await lastRow('update', txn.id);
+    expect(before.memo).toBe('paper');
+    expect(after.memo).toBe('toner');
+    expect(after.txnDate).toBe('2026-03-02');
+    // Stored shape, as the before-image: line ids and four-decimal amounts.
+    expect((after.lines as any[]).every((l) => typeof l.id === 'string')).toBe(true);
+    expect(lineTriples(after.lines)).toEqual(lineTriples(before.lines));
+  });
+
+  it('an ordinary category change records the new account', async () => {
+    const txn = await ledger.postTransaction(tenantId, expense('40.12'));
+    await ledger.updateTransaction(tenantId, txn.id, expense('40.12', otherExpenseId));
+
+    const { before, after } = await lastRow('update', txn.id);
+    expect((before.lines as any[]).map((l) => l.accountId).sort()).toEqual([bankId, expenseId].sort());
+    expect(lineTriples(after.lines)).toEqual([
+      [bankId, '0.0000', '40.1200'],
+      [otherExpenseId, '40.1200', '0.0000'],
+    ].sort());
+  });
+
+  it('a reconciled memo-only edit records the new memo', async () => {
+    const txn = await ledger.postTransaction(tenantId, expense('89.99'));
+    await reconcileBankLine(txn, '89.99');
+    await ledger.updateTransaction(tenantId, txn.id, { ...expense('89.99'), memo: 'toner' });
+
+    const { before, after } = await lastRow('update', txn.id);
+    expect(after.reconciledPartialEdit).toBe(true);
+    expect(before.memo).toBe('paper');
+    expect(after.memo).toBe('toner');
+    expect(lineTriples(after.lines)).toEqual(lineTriples(before.lines));
+  });
+
+  it('a reconciled category change records the new account and keeps the cleared line', async () => {
+    const txn = await ledger.postTransaction(tenantId, expense('89.99'));
+    const bankLineId = txn.lines.find((l) => l.accountId === bankId)!.id;
+    await reconcileBankLine(txn, '89.99');
+    await ledger.updateTransaction(tenantId, txn.id, expense('89.99', otherExpenseId));
+
+    const { before, after } = await lastRow('update', txn.id);
+    expect(after.reconciledPartialEdit).toBe(true);
+    expect((before.lines as any[]).map((l) => l.accountId).sort()).toEqual([bankId, expenseId].sort());
+    expect(lineTriples(after.lines)).toEqual([
+      [bankId, '0.0000', '89.9900'],
+      [otherExpenseId, '89.9900', '0.0000'],
+    ].sort());
+    expect((after.lines as any[]).some((l) => l.id === bankLineId)).toBe(true);
+  });
+
+  it('a closed-period edit with the closing-date password records the new values', async () => {
+    await db.insert(companies).values({
+      tenantId, businessName: 'Closed Co', lockDate: '2026-03-31',
+      closingPasswordHash: await hashClosingPassword('closing-pass-123'),
+    });
+    const txn = await runWithLockContext({ closingPassword: 'closing-pass-123' },
+      () => ledger.postTransaction(tenantId, expense('89.99')));
+    await reconcileBankLine(txn, '89.99');
+    await runWithLockContext({ closingPassword: 'closing-pass-123' },
+      () => ledger.updateTransaction(tenantId, txn.id, { ...expense('89.99', otherExpenseId), memo: 'toner' }));
+
+    // The edit really went through the closing-date password (one override row
+    // for the posting, one for the edit).
+    const overrides = await db.select().from(auditLog)
+      .where(and(eq(auditLog.tenantId, tenantId), eq(auditLog.entityId, txn.id), eq(auditLog.entityType, 'closing_date_override')));
+    expect(overrides.map((o) => decode(o.afterData)).filter((o) => o.method === 'password' && o.oldDate === '2026-03-02')).toHaveLength(1);
+
+    const { after } = await lastRow('update', txn.id);
+    expect(after.memo).toBe('toner');
+    expect((after.lines as any[]).map((l) => l.accountId)).toContain(otherExpenseId);
+    expect((after.lines as any[]).map((l) => l.accountId)).not.toContain(expenseId);
+  });
+
+  it('void records the new status', async () => {
+    const txn = await ledger.postTransaction(tenantId, expense('7.5000'));
+    await ledger.voidTransaction(tenantId, txn.id, 'duplicate');
+    const { after } = await lastRow('void', txn.id);
+    expect(after.status).toBe('void');
+    expect(after.reason).toBe('duplicate');
   });
 });

@@ -790,15 +790,61 @@ export async function resolveDocumentTax(
  * rate, members [{id, name, rate, tax}]} from its rows (members' tax signed
  * as stored: a credit memo's is negative); null without a sales tax.
  */
-export async function documentSalesTax(executor: DbOrTx, tenantId: string, txn: { id: string; salesTaxId?: string | null; companyId: string | null }) {
-  if (!txn.salesTaxId) return null;
+/** The one sales tax (item or group) a document's sale rows are filed under, or null (none, or several). */
+export async function rowsSalesTaxId(executor: DbOrTx, tenantId: string, txnId: string): Promise<string | null> {
+  const r = await executor.execute(sql`
+    SELECT DISTINCT sales_tax_id::text AS id FROM transaction_tax_lines
+    WHERE tenant_id = ${tenantId} AND transaction_id = ${txnId} AND kind = 'sale' AND sales_tax_id IS NOT NULL`);
+  const ids = (r.rows as Array<{ id: string }>).map((x) => x.id);
+  return ids.length === 1 ? ids[0]! : null;
+}
+
+/**
+ * A sales document's posted sale tax rows (GET salesTaxRows,
+ * imports-historical-edit-v1): per row the tax item, its agency (the
+ * vendor), the rate saved, base and tax (4 places, as stored; a credit
+ * memo's are negative). The figures the books hold, whatever the document's
+ * sales tax setup says: an imported document's tax as QuickBooks posted it.
+ */
+export async function documentSalesTaxRows(executor: DbOrTx, tenantId: string, txnId: string) {
+  const r = await executor.execute(sql`
+    SELECT tl.sales_tax_id::text AS sales_tax_id, tl.tax_item_id::text AS tax_item_id, i.name AS tax_item_name,
+      tl.agency_id::text AS agency_id, ag.vendor_id::text AS agency_contact_id, c.display_name AS agency_name,
+      tl.rate::text AS rate, tl.base::text AS base, tl.tax::text AS tax, tl.tax_code_id::text AS tax_code_id
+    FROM transaction_tax_lines tl
+    LEFT JOIN sales_tax_items i ON i.id = tl.tax_item_id AND i.tenant_id = tl.tenant_id
+    LEFT JOIN sales_tax_agencies ag ON ag.id = tl.agency_id AND ag.tenant_id = tl.tenant_id
+    LEFT JOIN contacts c ON c.id = ag.vendor_id AND c.tenant_id = tl.tenant_id
+    WHERE tl.tenant_id = ${tenantId} AND tl.transaction_id = ${txnId} AND tl.kind = 'sale'
+    ORDER BY tl.created_at, tl.id`);
+  return (r.rows as Array<Record<string, string | null>>).map((x) => ({
+    salesTaxId: x['sales_tax_id'] ?? null,
+    taxItemId: x['tax_item_id'] ?? null,
+    taxItemName: x['tax_item_name'] ?? null,
+    agencyId: x['agency_id'] ?? null,
+    agencyContactId: x['agency_contact_id'] ?? null,
+    agencyName: x['agency_name'] ?? null,
+    rate: x['rate'] == null ? null : new Decimal(x['rate']).toFixed(TAX_RATE_PLACES),
+    base: new Decimal(x['base'] ?? '0').toFixed(4),
+    tax: new Decimal(x['tax'] ?? '0').toFixed(4),
+    taxCodeId: x['tax_code_id'] ?? null,
+  }));
+}
+
+export async function documentSalesTax(executor: DbOrTx, tenantId: string, txn: { id: string; salesTaxId?: string | null; companyId: string | null; source?: string | null }) {
+  // An imported document with no sales tax of its own whose sale rows all
+  // name one (a history import files each row under its tax item when the
+  // source names no document tax, U-276; imports-historical-edit-v1)
+  // reports that one.
+  const salesTaxId = txn.salesTaxId ?? (txn.source === 'import_historical' ? await rowsSalesTaxId(executor, tenantId, txn.id) : null);
+  if (!salesTaxId) return null;
   const companyId = await rowCompanyId(executor, tenantId, txn.companyId);
   if (!companyId) return null;
-  const unit = await loadUnit(executor, tenantId, companyId, txn.salesTaxId);
+  const unit = await loadUnit(executor, tenantId, companyId, salesTaxId);
   if (!unit) return null;
   const rows = await executor.select().from(transactionTaxLines)
     .where(and(eq(transactionTaxLines.tenantId, tenantId), eq(transactionTaxLines.transactionId, txn.id), eq(transactionTaxLines.kind, 'sale'),
-      eq(transactionTaxLines.salesTaxId, txn.salesTaxId)));
+      eq(transactionTaxLines.salesTaxId, salesTaxId)));
   const members = unit.members.map((m) => {
     const mine = rows.filter((r) => r.taxItemId === m.itemId && !r.taxCodeId);
     const rate = mine[0]?.rate != null ? new Decimal(mine[0].rate).toFixed(TAX_RATE_PLACES) : m.rate;
