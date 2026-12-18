@@ -75,7 +75,8 @@ async function reconReportInCompany(req: Request, ids: { reconciliationId?: stri
   if (ids.accountId && UUID_ID.test(ids.accountId)) await assertReconAccountInCompany(req.tenantId, ids.accountId, req.companyId);
 }
 
-function resolveCompanyScope(req: Request): string | null {
+/** `?scope=consolidated` = every company of the tenant (null); otherwise the request's company. Shared with the sales tax report routes. */
+export function resolveCompanyScope(req: Request): string | null {
   const scope = req.query['scope'] as string | undefined;
   if (scope === 'consolidated') return null;
   return req.companyId;
@@ -909,7 +910,8 @@ function asciiFilename(title: unknown): string {
   return base || 'report';
 }
 
-async function respond(res: any, reportData: any, format: string | undefined) {
+/** JSON, or a CSV / PDF export of `reportData.data` by `_exportColumns`. Shared with the sales tax report routes. */
+export async function respond(res: any, reportData: any, format: string | undefined) {
   // Sensitive accounts (U-33): every report answered here is a converted
   // one (unconverted paths are refused in authenticate), so when the viewer
   // has hidden accounts the response says so: hiddenNotice in JSON, a note
@@ -1635,9 +1637,19 @@ reportsRouter.get('/vendor-balance-summary', async (req, res) => {
   ]}, req.query['format'] as string);
 });
 
+/** A required id query parameter: 400 VALIDATION_ERROR when missing or not a UUID. */
+function requiredUuid(value: unknown, field: string, message: string): string {
+  if (typeof value !== 'string' || !z.string().uuid().safeParse(value).success) {
+    throw AppError.badRequest(message, 'VALIDATION_ERROR', { field });
+  }
+  return value;
+}
+
 reportsRouter.get('/transaction-list-by-vendor', async (req, res) => {
   const { vendor_id, start_date, end_date, format } = req.query as Record<string, string>;
-  const data = await reportService.buildTransactionListByVendor(req.tenantId, vendor_id || '', { startDate: start_date, endDate: end_date }, resolveCompanyScope(req));
+  // An empty or malformed id reached the query as '' (Postgres: invalid uuid, a 500).
+  const vendorId = requiredUuid(vendor_id, 'vendor_id', 'Choose a vendor to run Transactions by Vendor.');
+  const data = await reportService.buildTransactionListByVendor(req.tenantId, vendorId, { startDate: start_date, endDate: end_date }, resolveCompanyScope(req));
   await respond(res, { ...data, _exportColumns: [
     { key: 'txn_date', label: 'Date' },
     { key: 'txn_type', label: 'Type' },
@@ -1815,7 +1827,8 @@ reportsRouter.get('/deposit-detail', async (req, res) => {
 
 reportsRouter.get('/check-register', async (req, res) => {
   const { account_id, start_date, end_date, format } = req.query as Record<string, string>;
-  const data = await reportService.buildCheckRegister(req.tenantId, account_id || '', { startDate: start_date, endDate: end_date }, resolveCompanyScope(req), readTagFilter(req));
+  const accountId = requiredUuid(account_id, 'account_id', 'Choose a bank account to run the Check Register.');
+  const data = await reportService.buildCheckRegister(req.tenantId, accountId, { startDate: start_date, endDate: end_date }, resolveCompanyScope(req), readTagFilter(req));
   await respond(res, { ...data, _exportColumns: [
     { key: 'txn_date', label: 'Date' },
     { key: 'txn_type', label: 'Type' },
@@ -1826,26 +1839,9 @@ reportsRouter.get('/check-register', async (req, res) => {
   ]}, format);
 });
 
-// Tax
-reportsRouter.get('/sales-tax-liability', async (req, res) => {
-  const { start_date, end_date, format } = req.query as Record<string, string>;
-  const today = new Date();
-  const data = await reportService.buildSalesTaxLiability(req.tenantId, start_date || `${today.getFullYear()}-01-01`, end_date || today.toISOString().split('T')[0]!, resolveCompanyScope(req));
-  // Reshape scalar values into a data array for CSV/PDF export
-  const exportData = {
-    ...data,
-    data: [
-      { item: 'Total Taxable Sales', amount: data.totalSales },
-      { item: 'Total Sales Tax Collected', amount: data.totalTax },
-    ],
-    _exportColumns: [
-      { key: 'item', label: 'Item' },
-      { key: 'amount', label: 'Amount', align: 'right' },
-    ],
-  };
-  await respond(res, exportData, format);
-});
-
+// Tax. /sales-tax-liability and /sales-tax-payments (JSON, CSV and PDF) are
+// served by salesTaxReportsRouter (sales-tax.routes.ts), mounted on the same
+// base before this router.
 reportsRouter.get('/taxable-sales-summary', async (req, res) => {
   const { start_date, end_date, format } = req.query as Record<string, string>;
   const today = new Date();
@@ -1862,16 +1858,6 @@ reportsRouter.get('/taxable-sales-summary', async (req, res) => {
     ],
   };
   await respond(res, exportData, format);
-});
-
-reportsRouter.get('/sales-tax-payments', async (req, res) => {
-  const { start_date, end_date, format } = req.query as Record<string, string>;
-  const today = new Date();
-  const data = await reportService.buildSalesTaxPayments(req.tenantId, start_date || `${today.getFullYear()}-01-01`, end_date || today.toISOString().split('T')[0]!, resolveCompanyScope(req));
-  await respond(res, { ...data, _exportColumns: [
-    { key: 'txn_date', label: 'Date' },
-    { key: 'total', label: 'Amount', align: 'right' },
-  ]}, format);
 });
 
 reportsRouter.get('/vendor-1099-summary', async (req, res) => {

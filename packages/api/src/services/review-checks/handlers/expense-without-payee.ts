@@ -7,7 +7,7 @@ import type { FindingDraft } from '@kis-books/shared';
 import { db } from '../../../db/index.js';
 import type { CheckHandler } from './index.js';
 import { periodDateClause } from './period.js';
-import { money, summaryLine } from './present.js';
+import { money, summaryLine, txnTypeLabel } from './present.js';
 
 // `expense_without_payee` — posted expenses/checks with no vendor on
 // them. The customer-side twin is `missing_required_customer`; this is
@@ -35,7 +35,7 @@ export const handler: CheckHandler = async (tenantId, companyId, params): Promis
     checkKey: 'expense_without_payee',
     transactionId: r.id,
     payload: {
-      summary: summaryLine(r.txn_date, r.memo ?? r.txn_type, money(r.total)),
+      summary: summaryLine(r.txn_date, r.memo ?? txnTypeLabel(r.txn_type), money(r.total)),
       txnType: r.txn_type,
       total: r.total,
       txnDate: r.txn_date,

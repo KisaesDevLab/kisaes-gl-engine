@@ -254,6 +254,17 @@ async function start() {
     console.error('Failed to seed default JE templates:', err);
   }
 
+  // Trial Balance: import each shipped tax-code year that has no version yet
+  // (a new install had none until a super-admin imported the file). A year
+  // with any version, shipped or the administrator's, is left alone.
+  try {
+    const { importShippedTaxCodesIfMissing } = await import('./services/tb/tax-code-bootstrap.service.js');
+    const r = await importShippedTaxCodesIfMissing();
+    for (const y of r.imported) console.log(`Imported shipped tax codes for ${y.taxYear} (v${y.version}, ${y.rowCount} rows)`);
+  } catch (err) {
+    console.error('Failed to import shipped tax codes:', err);
+  }
+
   // Tax Estimator: re-sync the shipped federal parameter seeds (idempotent;
   // never touches super-admin overrides). A bad seed row is logged, not fatal.
   try {

@@ -59,6 +59,7 @@ export * from './firm-invites.js';
 export * from './firm-tag-templates.js';
 export * from './firm-account-mappings.js';
 export * from './firm-contact-mappings.js';
+export * from './firm-rule-suggestions.js';
 export * from './imports.js';
 export * from './extraction.js';
 export * from './daily-sales.js';

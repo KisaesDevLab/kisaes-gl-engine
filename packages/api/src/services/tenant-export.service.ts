@@ -811,7 +811,7 @@ export async function importAsNewTenant(
       INSERT INTO accounts (
         id, tenant_id, company_id, account_number, name, account_type,
         detail_type, description, is_active, is_system, system_tag,
-        parent_id, balance, is_sensitive
+        parent_id, balance, is_sensitive, standard_tag
       ) VALUES (
         ${newId}, ${tenantId}, ${companyId},
         ${(acc['account_number'] as string) || null},
@@ -824,7 +824,8 @@ export async function importAsNewTenant(
         ${(acc['system_tag'] as string) || null},
         ${parentId},
         ${(acc['balance'] as string) || '0'},
-        ${acc['is_sensitive'] === true}
+        ${acc['is_sensitive'] === true},
+        ${(acc['standard_tag'] as string) || null}
       )
     `);
     counts.accounts++;

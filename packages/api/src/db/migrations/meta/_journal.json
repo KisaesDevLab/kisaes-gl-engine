@@ -2178,6 +2178,20 @@
       "when": 1796542600000,
       "tag": "0310_reconciliation_lines_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 311,
+      "version": "7",
+      "when": 1796542660000,
+      "tag": "0311_accounts_standard_tag",
+      "breakpoints": true
+    },
+    {
+      "idx": 312,
+      "version": "7",
+      "when": 1796542720000,
+      "tag": "0312_firm_rule_suggestions",
+      "breakpoints": true
     }
   ]
 }

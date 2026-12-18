@@ -23,6 +23,9 @@ export interface Account {
   isActive: boolean;
   isSystem: boolean;
   systemTag: string | null;
+  /** Standard account tag (STANDARD_ACCOUNT_TAGS) from the starter chart, or
+   *  null. Lets a Global rule find this account at another client. */
+  standardTag?: string | null;
   parentId: string | null;
   balance: string;
   /** Last four digits of a credit card account (U-92, document-drafts-v1). */
