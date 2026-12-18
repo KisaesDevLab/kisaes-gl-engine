@@ -201,6 +201,33 @@ describe('resolveEffectivePermissions — sensitive_accounts truth table (U-33)'
     expect(level({ role: undefined })).toBe('none');
   });
 
+  it('an agent principal (AI connection) holds it only through an explicit override (agent-sensitive-accounts-v1)', () => {
+    const agent = { isAgent: true } as const;
+    // Role defaults never grant it: a row-less bookkeeper, an accountant, an owner, readonly.
+    expect(level({ ...agent, role: 'bookkeeper' })).toBe('none');
+    expect(level({ ...agent, role: 'accountant' })).toBe('none');
+    expect(level({ ...agent, role: 'owner' })).toBe('none');
+    expect(level({ ...agent, role: 'readonly' })).toBe('none');
+    // Every other right of a row-less bookkeeper agent is unchanged.
+    const bkAgent = resolveEffectivePermissions({ ...agent, role: 'bookkeeper' });
+    const bkHuman = resolveEffectivePermissions({ role: 'bookkeeper' });
+    expect({ ...bkAgent, sensitive_accounts: 'view' }).toEqual(bkHuman);
+    // A template that lists it is not enough; an override is.
+    const bk = { ...agent, role: 'bookkeeper', hasPermissionRow: true } as const;
+    expect(level({ ...bk, templateMap: { accounts: 'full', sensitive_accounts: 'view' } })).toBe('none');
+    expect(level({ ...bk, templateMap: { accounts: 'full' }, overrides: { sensitive_accounts: 'view' } })).toBe('view');
+    expect(level({ ...bk, templateMap: { sensitive_accounts: 'view' }, overrides: { sensitive_accounts: 'none' } })).toBe('none');
+    expect(level({ ...bk, overrides: { sensitive_accounts: 'full' } })).toBe('view');
+    // An accountant agent with the override; a readonly agent never (its role does not hold the right).
+    expect(level({ ...agent, role: 'accountant', overrides: { sensitive_accounts: 'view' } })).toBe('view');
+    expect(level({ ...agent, role: 'accountant', overrides: { sensitive_accounts: 'none' } })).toBe('none');
+    expect(level({ ...agent, role: 'readonly', overrides: { sensitive_accounts: 'view' } })).toBe('none');
+    // isAgent false or absent: exactly the person's map.
+    for (const role of ['owner', 'accountant', 'bookkeeper', 'readonly']) {
+      expect(resolveEffectivePermissions({ role, isAgent: false })).toEqual(resolveEffectivePermissions({ role }));
+    }
+  });
+
   it('is a read-only Manage row in the catalog', () => {
     const row = PERMISSION_RESOURCES.find((r) => r.key === 'sensitive_accounts');
     expect(row).toMatchObject({ label: 'Sensitive accounts', group: 'Manage', writable: false, elevated: true });

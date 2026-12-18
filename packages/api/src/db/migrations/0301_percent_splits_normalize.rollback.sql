@@ -2,7 +2,7 @@
 -- Licensed under the PolyForm Internal Use License 1.0.0.
 -- See LICENSE and NOTICE.md for terms.
 --
--- Rollback for 0300 (percentage splits total exactly 100): a no-op for the
+-- Rollback for 0301 (percentage splits total exactly 100): a no-op for the
 -- data. The old totals (99.99, 100.01, ...) were refused at posting and on
 -- rule save before this migration ran, so putting them back would only
 -- restore a rule that cannot post; the audit_log rows the migration wrote

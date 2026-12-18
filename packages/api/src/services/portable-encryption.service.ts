@@ -3,6 +3,8 @@
 // See LICENSE and NOTICE.md for terms.
 
 import crypto from 'crypto';
+import fs from 'fs';
+import { GcmFileWriter, decryptGcmStream, type ByteSink } from './backup-stream.js';
 
 // File format magic bytes to distinguish encryption methods
 const PASSPHRASE_MAGIC = Buffer.from('VMBP', 'ascii'); // Vibe MyBooks Passphrase
@@ -31,6 +33,7 @@ const KEY_LENGTH = 32; // 256 bits
 const SALT_LENGTH = 32;
 const IV_LENGTH = 12; // AES-GCM standard
 const AUTH_TAG_LENGTH = 16;
+const CIPHER_BLOCK = 1024 * 1024;
 
 // Header layout:
 // [4 bytes magic][1 byte version][32 bytes salt][12 bytes IV][16 bytes authTag][...encrypted data]
@@ -70,8 +73,17 @@ export function derivePackageKey(passphrase: string, salt: Buffer): Buffer {
 export function encryptEntry(key: Buffer, plain: Buffer): Buffer {
   const iv = crypto.randomBytes(IV_LENGTH);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const ciphertext = Buffer.concat([cipher.update(plain), cipher.final()]);
-  return Buffer.concat([iv, cipher.getAuthTag(), ciphertext]);
+  // Into one buffer, a block at a time: an entry can be a whole backup part,
+  // and joining separate copies needed several times its size.
+  const out = Buffer.allocUnsafe(IV_LENGTH + AUTH_TAG_LENGTH + plain.length);
+  iv.copy(out, 0);
+  let at = IV_LENGTH + AUTH_TAG_LENGTH;
+  for (let i = 0; i < plain.length; i += CIPHER_BLOCK) {
+    at += cipher.update(plain.subarray(i, i + CIPHER_BLOCK)).copy(out, at);
+  }
+  cipher.final(); // GCM is a stream mode: nothing is left to write
+  cipher.getAuthTag().copy(out, IV_LENGTH);
+  return out;
 }
 
 /** Decrypt one package entry produced by encryptEntry. Throws on wrong key/tamper. */
@@ -110,6 +122,75 @@ export function encryptWithPassphrase(data: Buffer, passphrase: string): Buffer 
   header.writeUInt8(FORMAT_VERSION_LATEST, PASSPHRASE_MAGIC.length);
 
   return Buffer.concat([header, salt, iv, authTag, encrypted]);
+}
+
+/**
+ * encryptWithPassphrase for data that arrives in pieces: the same file layout,
+ * written to `filePath` as it goes. Call finish() for a complete file.
+ */
+export async function openPassphraseFile(filePath: string, passphrase: string): Promise<GcmFileWriter> {
+  const salt = crypto.randomBytes(SALT_LENGTH);
+  const key = deriveKey(passphrase, salt, FORMAT_VERSION_LATEST);
+  return GcmFileWriter.create(filePath, key, Buffer.concat([PASSPHRASE_MAGIC, Buffer.from([FORMAT_VERSION_LATEST]), salt]));
+}
+
+/**
+ * Prove a passphrase-encrypted file decrypts, without holding it in memory.
+ * Throws as decryptWithPassphrase does.
+ */
+export async function verifyPassphraseFile(filePath: string, passphrase: string): Promise<void> {
+  await decryptPassphraseFile(filePath, passphrase, async () => undefined);
+}
+
+/**
+ * Decrypt a backup file (either method) piece by piece into `sink`, without
+ * holding it in memory. Nothing received may be used until this returns: only
+ * then is the file proven complete and untampered.
+ */
+export async function decryptBackupFile(filePath: string, passphrase: string | undefined, sink: ByteSink): Promise<'passphrase' | 'server_key'> {
+  const handle = await fs.promises.open(filePath, 'r');
+  let method: 'passphrase' | 'server_key';
+  try {
+    const magic = Buffer.alloc(PASSPHRASE_MAGIC.length);
+    await handle.read(magic, 0, magic.length, 0);
+    method = detectEncryptionMethod(magic);
+  } finally {
+    await handle.close();
+  }
+  if (method === 'passphrase') {
+    if (!passphrase) throw new Error('This backup is passphrase-encrypted. Please provide the passphrase.');
+    await decryptPassphraseFile(filePath, passphrase, sink);
+    return method;
+  }
+  const serverKey = process.env['BACKUP_ENCRYPTION_KEY'];
+  if (!serverKey) {
+    throw new Error(
+      'This backup uses the old server-key encryption format. ' +
+      'BACKUP_ENCRYPTION_KEY must be configured in .env to decrypt it.',
+    );
+  }
+  const key = crypto.createHash('sha256').update(serverKey).digest();
+  await decryptGcmStream(fs.createReadStream(filePath, { highWaterMark: CIPHER_BLOCK }), key, sink, 'Invalid encryption key or corrupted file', 16);
+  return method;
+}
+
+async function decryptPassphraseFile(filePath: string, passphrase: string, sink: ByteSink): Promise<void> {
+  const handle = await fs.promises.open(filePath, 'r');
+  try {
+    const header = Buffer.alloc(HEADER_SIZE);
+    const { bytesRead } = await handle.read(header, 0, HEADER_SIZE, 0);
+    if (bytesRead < HEADER_SIZE) throw new Error('File is too small to be a valid encrypted backup');
+    if (!header.subarray(0, PASSPHRASE_MAGIC.length).equals(PASSPHRASE_MAGIC)) {
+      throw new Error('Not a passphrase-encrypted file (invalid magic bytes)');
+    }
+    let at = PASSPHRASE_MAGIC.length + 1;
+    const salt = header.subarray(at, at += SALT_LENGTH);
+    const key = deriveKey(passphrase, salt, header.readUInt8(PASSPHRASE_MAGIC.length));
+    const body = handle.createReadStream({ start: at, highWaterMark: CIPHER_BLOCK, autoClose: false }) as AsyncIterable<Buffer>;
+    await decryptGcmStream(body, key, sink, 'Incorrect passphrase or corrupted file');
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
 }
 
 /**

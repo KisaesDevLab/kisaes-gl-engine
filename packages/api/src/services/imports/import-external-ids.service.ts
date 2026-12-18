@@ -98,6 +98,25 @@ export async function resolveExternalIds(ex: DbOrTx, scope: ExternalIdScope, key
   return out;
 }
 
+/**
+ * U-317 (import-external-ids-v2): every live mapping of the scope to a list record (account, contact, item, tag,
+ * tag group), by `${sourceType}\0${sourceId}`. A later import of the same scope reuses these records before it
+ * matches by number or name; a mapping whose record is gone reads as absent (name matching then).
+ */
+export async function liveListExternalIds(ex: DbOrTx, scope: ExternalIdScope): Promise<Map<string, { entityKind: ExternalEntityKind; entityId: string }>> {
+  const r = await ex.execute(sql`
+    SELECT m.source_type, m.source_id, m.entity_kind, m.entity_id::text AS entity_id
+    FROM import_external_ids m
+    WHERE m.tenant_id = ${scope.tenantId} AND m.company_id = ${scope.companyId}
+      AND m.source_system = ${scope.sourceSystem} AND m.source_scope = ${scope.sourceScope}
+      AND m.entity_kind IN ('account', 'contact', 'item', 'tag', 'tag_group') AND ${LIVE}`);
+  const out = new Map<string, { entityKind: ExternalEntityKind; entityId: string }>();
+  for (const x of r.rows as Array<{ source_type: string; source_id: string; entity_kind: ExternalEntityKind; entity_id: string }>) {
+    out.set(keyOf({ sourceType: x.source_type, sourceId: x.source_id }), { entityKind: x.entity_kind, entityId: x.entity_id });
+  }
+  return out;
+}
+
 export interface RecordResult {
   /** New keys inserted with the batch. */
   added: number;

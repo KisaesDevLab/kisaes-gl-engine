@@ -102,10 +102,15 @@ export async function apiKeyAuth(req: Request, _res: Response, next: NextFunctio
 
   if (isAgent) await runAgentGate(req, agentCompanyId!);
 
-  // Update last used — log failures instead of silently swallowing
-  db.update(apiKeys).set({ lastUsedAt: new Date() })
-    .where(eq(apiKeys.id, record.id))
-    .catch((err) => console.error(`Failed to update lastUsedAt for API key ${record.id}:`, err));
+  // Update last used, at most once a minute per key (it was one write per
+  // API call; the admin page shows it to the minute). Log failures instead
+  // of silently swallowing them.
+  const lastUsed = record.lastUsedAt ? new Date(record.lastUsedAt).getTime() : 0;
+  if (Date.now() - lastUsed >= 60_000) {
+    db.update(apiKeys).set({ lastUsedAt: new Date() })
+      .where(eq(apiKeys.id, record.id))
+      .catch((err) => console.error(`Failed to update lastUsedAt for API key ${record.id}:`, err));
+  }
 
   next();
 }

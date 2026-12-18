@@ -14,7 +14,7 @@
 -- before the exact-name find-or-create, which stays the fallback.
 --
 -- Additive only: one new table. Rollback:
--- 0302_tenant_firm_contact_mappings.rollback.sql.
+-- 0303_tenant_firm_contact_mappings.rollback.sql.
 
 CREATE TABLE IF NOT EXISTS tenant_firm_contact_mappings (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

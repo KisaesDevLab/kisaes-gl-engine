@@ -2,7 +2,7 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 //
-// Migration 0300 (percentage splits total exactly 100): stored
+// Migration 0301 (percentage splits total exactly 100): stored
 // split_by_percentage actions (flat and inside an if / then / elif / else
 // tree, tenant and global rules) and staged bank_feed_items.splits_config
 // rows whose total the old ±0.01 tolerance accepted come out at exactly 100
@@ -25,7 +25,7 @@ import { computeSplitLines, type StagedSplitsConfig } from './bank-feed-splits.j
 import { percentsTotalExactly100 } from '@kis-books/shared';
 
 const MIGRATIONS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'db', 'migrations');
-const FILE = '0300_percent_splits_normalize.sql';
+const FILE = '0301_percent_splits_normalize.sql';
 
 async function run(file: string): Promise<void> {
   const text = readFileSync(path.join(MIGRATIONS, file), 'utf8');
@@ -63,7 +63,7 @@ afterAll(async () => {
   await db.delete(tenants).where(eq(tenants.id, tenantId));
 });
 
-describe('migration 0300 percent splits normalize', () => {
+describe('migration 0301 percent splits normalize', () => {
   it('is data only, with a rollback companion', () => {
     const fwd = readFileSync(path.join(MIGRATIONS, FILE), 'utf8');
     expect(fwd).not.toMatch(/\b(drop|alter|create)\s+(table|column|index)\b/i);

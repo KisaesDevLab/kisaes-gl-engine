@@ -7,7 +7,7 @@ import { firms } from './firms.js';
 import { tenants } from './auth.js';
 import { contacts } from './contacts.js';
 
-// Per-client vendor mappings for global_firm rules (migration 0302), the
+// Per-client vendor mappings for global_firm rules (migration 0303), the
 // vendor twin of tenant_firm_account_mappings. A global rule's set_vendor
 // target is a contact id from the client it was written on
 // (`source_contact_id`); this row says which of `tenant_id`'s own vendors

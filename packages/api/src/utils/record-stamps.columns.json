@@ -70,7 +70,8 @@
     "is_finance_charge",
     "sales_tax_id",
     "sales_tax_ssuta",
-    "import_batch_id"
+    "import_batch_id",
+    "project_id"
   ],
   "accounts": [
     "id",
@@ -139,7 +140,8 @@
     "default_invoice_layout_id",
     "default_sales_tax_id",
     "tax_code_id",
-    "import_batch_id"
+    "import_batch_id",
+    "custom_values"
   ],
   "items": [
     "id",
@@ -169,7 +171,9 @@
     "unit_set_id",
     "default_purchase_unit_id",
     "default_sale_unit_id",
-    "import_batch_id"
+    "import_batch_id",
+    "custom_values",
+    "print_members"
   ],
   "tags": [
     "id",
@@ -281,7 +285,8 @@
     "sales_tax_basis",
     "sales_tax_ssuta",
     "inventory_enabled",
-    "inventory_frozen_through"
+    "inventory_frozen_through",
+    "simple_mode"
   ],
   "recurring_schedules": [
     "id",
@@ -320,7 +325,9 @@
     "company_id",
     "footer_overrides",
     "line_columns",
-    "is_archived"
+    "is_archived",
+    "form_type",
+    "design"
   ],
   "permission_templates": [
     "id",
@@ -508,6 +515,46 @@
     "company_id",
     "name",
     "percent",
+    "is_active",
+    "created_at",
+    "updated_at"
+  ],
+  "custom_fields": [
+    "id",
+    "tenant_id",
+    "company_id",
+    "applies_to",
+    "name",
+    "kind",
+    "choices",
+    "line_forms",
+    "sort_order",
+    "is_archived",
+    "created_at",
+    "updated_at"
+  ],
+  "projects": [
+    "id",
+    "tenant_id",
+    "company_id",
+    "customer_id",
+    "name",
+    "status",
+    "project_type_id",
+    "start_date",
+    "end_date",
+    "description",
+    "is_active",
+    "import_batch_id",
+    "created_at",
+    "updated_at"
+  ],
+  "project_types": [
+    "id",
+    "tenant_id",
+    "company_id",
+    "name",
+    "sort_order",
     "is_active",
     "created_at",
     "updated_at"

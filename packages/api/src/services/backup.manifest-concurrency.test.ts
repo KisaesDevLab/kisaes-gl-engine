@@ -73,7 +73,7 @@ afterEach(async () => {
 describe('remote manifest concurrency (purge/delete never clobber a concurrent append)', () => {
   it('purgeExpiredRemoteBackups preserves an entry appended by an in-flight upload during the purge', async () => {
     // Old daily entry (past its 14-day daily window) → will be purged.
-    await writeManifest([entry('backups/_system/old.vmb', 40, ['daily'])]);
+    await writeManifest([entry('backups/_system/old.vmb', 40, ['daily']), entry('backups/_system/newer.vmb', 1, ['daily'])]); // the newest is never purged
 
     // The instant the provider deletes the old key, a concurrent fire-and-forget
     // upload lands its own entry into the manifest (as uploadBackupToRemote would,

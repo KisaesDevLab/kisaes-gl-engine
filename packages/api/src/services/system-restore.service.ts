@@ -2,133 +2,293 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
-// Dynamic, FK-ordered database restore for disaster-recovery bundles.
+// Database restore for disaster-recovery bundles.
 //
-// The old restore hardcoded a handful of INSERTs and swallowed every per-row
-// failure, so an FK arriving before its parent silently dropped rows and the
-// operator never learned. This engine instead:
-//   1. topologically orders the bundle's tables by the LIVE database's
-//      foreign-key graph (parents first),
-//   2. inserts with ON CONFLICT DO NOTHING, distinguishing genuine inserts
-//      from conflict-skips (expected against seeded rows like coa_templates),
-//   3. re-attempts failed rows in multiple passes until a pass makes no
-//      progress (handles FK cycles and intra-table self-references), and
-//   4. reports every remaining failure per table — nothing is swallowed.
+//   1. Tables go in foreign-key order (from the LIVE database's own graph),
+//      parents first, a batch of rows at a time.
+//   2. A batch that fails is split until the row that fails is alone; rows
+//      that fail are tried again after the other tables (cycles, rows that
+//      point at a later row), until a pass makes no progress.
+//   3. The backup wins over the factory rows a new server already has; factory
+//      rows the backup does not know stay.
+//   4. Every row is read back and compared with the backup before the caller
+//      commits.
+//   5. Whatever could not be restored is in the report. Nothing is swallowed.
+//
+// Rows are read from disk (dump-reader), so the size of the backup does not
+// matter for memory.
 
-import fs from 'fs';
+import crypto from 'crypto';
 import path from 'path';
-import { sql } from 'drizzle-orm';
-import type { db as DbType } from '../db/index.js';
-import { decodeFileEntryId } from './backup-file-registry.js';
+import { sql, type SQL } from 'drizzle-orm';
+import type { db as DbType, DbOrTx } from '../db/index.js';
+import { CredentialWalker, deriveStorageKey } from './credential-walker.js';
+import { RowSpool } from './dump-reader.js';
 
 type Db = Pick<typeof DbType, 'execute'>;
 
 const MAX_RESTORE_PASSES = 10;
 const IDENT_RE = /^[a-z_][a-z0-9_]*$/;
 
-// Global reference/config tables the appliance BOOT-SEEDS with factory rows at
-// container startup, BEFORE any restore runs. The seed rows get fresh ids, so a
-// plain ON CONFLICT DO NOTHING restore would either collide on a natural key and
-// drop the firm's authoritative row (coa_templates is unique on slug — an edited
-// built-in template silently reverts to factory) or, for tables without a unique
-// key, leave BOTH the seed and the bundle row (duplicates). When the bundle
-// carries one of these tables its rows are authoritative, so the restore clears
-// the boot-seeded rows first (see restoreDatabaseSections).
-const BOOT_SEEDED_TABLES = ['coa_templates', 'payroll_provider_templates', 'ai_prompt_templates'];
+/** Tables that describe one installation, not its books. Their rows are left out on purpose. */
+export const INSTALL_LOCAL_TABLES: Record<string, string> = {
+  change_feed: 'Change numbers of the old database server (transaction ids), kept 7 days; they mean nothing on another one.',
+  change_feed_state: 'Same. A new epoch is started instead, so every client reloads.',
+  desktop_maintenance: 'A maintenance hold of the old installation; restoring it would lock the new one.',
+};
+
+/**
+ * Tables a new server fills by itself (migrations and startup). Which factory
+ * rows make way for the backup's rows: `all`, or those that match a row of the
+ * backup by this condition (t = factory row, b = backup row). Equal plain unique
+ * keys always count, listed or not.
+ */
+const FACTORY_ROWS: Record<string, 'all' | string> = {
+  // No natural key; startup adds whatever is missing again.
+  payroll_provider_templates: 'all',
+  ai_prompt_templates: 'all',
+  // One row of settings: a second one could hide the real one.
+  ai_config: 'all',
+  // The firm's letters of a type are the whole set; a factory letter beside them would be a duplicate.
+  report_letters: 't.letter_type = b.letter_type',
+  tax_est_adjustment_types:
+    "t.code = b.code OR (lower(t.name) = lower(b.name) AND t.firm_id IS NOT DISTINCT FROM b.firm_id)",
+};
 
 export interface TableRestoreStats {
   attempted: number;
   inserted: number;
+  /** Rows not inserted because the database already had a row with the same key. A loss: reported as such. */
   conflicts: number;
   failed: number;
   sampleErrors: string[];
+  /** Read back after the insert and equal to the backup. */
+  verified: boolean;
 }
 
 export interface RestoreReport {
   perTable: Record<string, TableRestoreStats>;
   totals: { attempted: number; inserted: number; conflicts: number; failed: number };
-  /** Tables that were part of an FK cycle (ordering best-effort, fixpoint covers them). */
+  /** Tables that were part of an FK cycle (ordering best-effort, the passes cover them). */
   orderingCycles: string[];
   passes: number;
+  /** Tables left out on purpose that had rows, with the reason. */
+  leftOut: Record<string, string>;
+  /** Columns (table.column) with values in the backup that this version does not have. */
+  unknownColumns: string[];
+  /** Tables whose rows read back differently from the backup. */
+  mismatched: string[];
 }
 
-/**
- * Insert rows into one table. Column list comes from each row; conflicts
- * skip (restore never overwrites); failures are RETURNED, not swallowed.
- *
- * MUST run inside a transaction (restoreDatabaseSections guarantees this). Each
- * row is inserted inside its own SAVEPOINT: a failed INSERT — an FK parent not
- * yet restored *this pass* (normal and expected in the multi-pass fixpoint), a
- * constraint violation, a value the current schema rejects — is rolled back to
- * the savepoint so it poisons ONLY that row. Without the savepoint the first
- * failure aborts the whole restore transaction and every subsequent statement
- * dies with 25P02 "current transaction is aborted, commands ignored until end
- * of transaction block" — turning one bad row into a flood of misleading errors
- * and committing nothing. (This regressed when the DB restore was wrapped in a
- * single transaction for atomic rollback; savepoints reconcile the two.)
- */
-export async function restoreTableRows(
-  dbi: Db,
-  tableName: string,
-  rows: Record<string, unknown>[],
-): Promise<{ inserted: number; conflicts: number; failed: Array<{ row: Record<string, unknown>; error: string }> }> {
-  const out = { inserted: 0, conflicts: 0, failed: [] as Array<{ row: Record<string, unknown>; error: string }> };
-  if (!rows.length || !IDENT_RE.test(tableName)) return out;
+/** True when every row of the backup is in the database, proven by reading it back. */
+export function restoredInFull(r: RestoreReport): boolean {
+  return r.totals.failed === 0 && r.totals.conflicts === 0 && r.unknownColumns.length === 0 && r.mismatched.length === 0;
+}
 
-  // json/jsonb columns need the JSON *document* even when it is a bare string, number, boolean or
-  // null (tax_parameters.value / state_estimate_rules.value hold such scalars). Without the column
-  // type a string like 2026-02-02 reaches Postgres as invalid JSON text and a JSON null becomes SQL
-  // NULL against a NOT NULL column. Look the types up once per table.
-  const colInfo = await dbi.execute(sql`
-    SELECT column_name, data_type, is_nullable
-    FROM information_schema.columns
-    WHERE table_schema = 'public' AND table_name = ${tableName}
-  `);
-  const jsonCols = new Map<string, boolean>(); // column -> nullable
-  for (const c of colInfo.rows as Array<{ column_name: string; data_type: string; is_nullable: string }>) {
-    if (c.data_type === 'jsonb' || c.data_type === 'json') jsonCols.set(c.column_name, c.is_nullable === 'YES');
+/** What was and was not restored, in words. */
+export function rowsOutcome(rep: RestoreReport, bundle: { metadata: unknown; rows: RowSpool }, isSystem: boolean): { complete: boolean; warnings: string[]; view: Record<string, unknown> } {
+  const warnings: string[] = [];
+  if (rep.totals.failed > 0) warnings.push(`${rep.totals.failed} row(s) could not be restored — see tables report`);
+  if (rep.totals.conflicts > 0) warnings.push(`${rep.totals.conflicts} row(s) were left out because another row with the same key was already there — see tables report`);
+  if (rep.unknownColumns.length > 0) warnings.push(`This version has no place for some values of the backup: ${rep.unknownColumns.join(', ')}. Was the backup made by a newer version? Update this server and restore again.`);
+  const unread = rep.mismatched.filter((t) => rep.perTable[t]!.failed === 0 && rep.perTable[t]!.conflicts === 0);
+  if (unread.length > 0) warnings.push(`These tables read back differently from the backup: ${unread.join(', ')}`);
+  const m = bundle.metadata as { tenant_count?: number; user_count?: number; transaction_count?: number };
+  const said: Array<[string, unknown, number]> = isSystem
+    ? [['companies', m.tenant_count, bundle.rows.count('tenants')], ['users', m.user_count, bundle.rows.count('users')], ['transactions', m.transaction_count, bundle.rows.count('transactions')]]
+    : [['transactions', m.transaction_count, bundle.rows.count('transactions')]];
+  let countsAgree = true;
+  for (const [what, expected, held] of said) {
+    if (typeof expected === 'number' && expected !== held) { countsAgree = false; warnings.push(`The backup was made with ${expected} ${what} but holds ${held}`); }
   }
+  return {
+    complete: restoredInFull(rep) && countsAgree,
+    warnings,
+    view: {
+      totals: rep.totals,
+      passes: rep.passes,
+      verified: rep.mismatched.length === 0,
+      leftOut: rep.leftOut,
+      failures: Object.fromEntries(
+        Object.entries(rep.perTable)
+          .filter(([, t]) => t.failed > 0 || t.conflicts > 0)
+          .map(([t, r]) => [t, { failed: r.failed, conflicts: r.conflicts, sampleErrors: r.sampleErrors }]),
+      ),
+    },
+  };
+}
 
-  for (const row of rows) {
-    const cols = Object.keys(row).filter((k) => IDENT_RE.test(k));
-    if (cols.length === 0) continue;
+/** Postgres's own message. The wrapper's message holds the query with its values (people's data). */
+function reason(err: unknown): string {
+  const cause = (err as { cause?: unknown } | null)?.cause;
+  const e = cause instanceof Error ? cause : err;
+  return e instanceof Error ? e.message.slice(0, 300) : String(e).slice(0, 300);
+}
 
-    const colNames = cols.map((c) => sql.identifier(c));
-    const values = cols.map((c) => {
-      const v = row[c];
-      const jsonNullable = jsonCols.get(c);
-      if (v === null || v === undefined) {
-        // A NOT NULL jsonb column that exported null held the JSON value null.
-        return jsonNullable === false ? sql`'null'::jsonb` : sql`NULL`;
-      }
-      if (jsonNullable !== undefined) return sql`${JSON.stringify(v)}::jsonb`;
-      if (typeof v === 'object') return sql`${JSON.stringify(v)}::jsonb`;
-      return sql`${String(v)}`;
-    });
+async function inSavepoint<T>(dbi: Db, work: () => Promise<T>): Promise<T> {
+  await dbi.execute(sql.raw('SAVEPOINT restore_step'));
+  try {
+    const out = await work();
+    await dbi.execute(sql.raw('RELEASE SAVEPOINT restore_step'));
+    return out;
+  } catch (err) {
+    await dbi.execute(sql.raw('ROLLBACK TO SAVEPOINT restore_step'));
+    await dbi.execute(sql.raw('RELEASE SAVEPOINT restore_step'));
+    throw err;
+  }
+}
 
-    await dbi.execute(sql.raw('SAVEPOINT restore_row'));
-    try {
-      const colList = sql.join(colNames, sql`, `);
-      const valList = sql.join(values, sql`, `);
-      const res = await dbi.execute(
-        sql`INSERT INTO ${sql.identifier(tableName)} (${colList}) VALUES (${valList}) ON CONFLICT DO NOTHING`,
-      );
-      await dbi.execute(sql.raw('RELEASE SAVEPOINT restore_row'));
-      if (((res as { rowCount?: number | null }).rowCount ?? 0) > 0) out.inserted += 1;
-      else out.conflicts += 1;
-    } catch (err) {
-      // Undo the failed statement back to the savepoint so the transaction
-      // stays usable, then release the now-empty savepoint (reusing the fixed
-      // name each row — no savepoint accumulation).
-      try {
-        await dbi.execute(sql.raw('ROLLBACK TO SAVEPOINT restore_row'));
-        await dbi.execute(sql.raw('RELEASE SAVEPOINT restore_row'));
-      } catch { /* connection-level failure — the outer tx will surface it */ }
-      out.failed.push({ row, error: err instanceof Error ? err.message : String(err) });
-    }
+interface LiveColumn { name: string; jsonRequired: boolean }
+
+async function liveColumns(dbi: Db): Promise<Map<string, LiveColumn[]>> {
+  const res = await dbi.execute(sql`
+    SELECT c.table_name, c.column_name, c.data_type IN ('json', 'jsonb') AND c.is_nullable = 'NO' AS json_required
+    FROM information_schema.columns c
+    JOIN information_schema.tables t USING (table_schema, table_name)
+    WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE'
+    ORDER BY c.table_name, c.ordinal_position`);
+  const out = new Map<string, LiveColumn[]>();
+  for (const r of res.rows as Array<{ table_name: string; column_name: string; json_required: boolean }>) {
+    const list = out.get(r.table_name);
+    const col = { name: r.column_name, jsonRequired: r.json_required };
+    if (list) list.push(col); else out.set(r.table_name, [col]);
   }
   return out;
 }
+
+const cols = (names: string[], alias?: string): SQL =>
+  sql.join(names.map((c) => (alias ? sql`${sql.identifier(alias)}.${sql.identifier(c)}` : sql.identifier(c))), sql`, `);
+
+/** The rows of a batch as Postgres itself reads them: every column type, arrays and JSON values included. */
+function asRows(table: string, columns: LiveColumn[], batch: string[]): SQL {
+  // A NOT NULL json column that exported null held the JSON value null.
+  const list = sql.join(columns.map((c) => (c.jsonRequired
+    ? sql`COALESCE(j.${sql.identifier(c.name)}, 'null') AS ${sql.identifier(c.name)}`
+    : sql`j.${sql.identifier(c.name)}`)), sql`, `);
+  return sql`SELECT ${list} FROM json_populate_recordset(NULL::public.${sql.identifier(table)}, ${`[${batch.join(',')}]`}::json) j`;
+}
+
+/** An order-independent sum over whole rows: equal sums mean equal rows. */
+const rowSum = (names: string[], alias: string): SQL =>
+  sql`COALESCE(sum(hashtextextended(ROW(${cols(names, alias)})::text, 0)::numeric), 0)::text`;
+
+class TableLoader {
+  /** Sum over the backup's rows that went in, per set of columns. */
+  private readonly expected = new Map<string, { columns: string[]; sum: bigint }>();
+
+  constructor(
+    private readonly dbi: Db,
+    private readonly table: string,
+    private readonly live: LiveColumn[],
+    private readonly stats: TableRestoreStats,
+    private retry: RowSpool,
+    private readonly unknown: Set<string>,
+  ) {}
+
+  /** Rows of one batch, split where their column sets differ (older versions exported fewer columns). */
+  async load(batch: string[]): Promise<void> {
+    let run: string[] = [];
+    let runKeys = '';
+    for (const json of batch) {
+      const row = JSON.parse(json) as Record<string, unknown>;
+      const keys = Object.keys(row).join(',');
+      if (keys !== runKeys && run.length > 0) { await this.insert(run, runKeys); run = []; }
+      if (keys !== runKeys) runKeys = keys;
+      for (const k of Object.keys(row)) {
+        if (row[k] !== null && !this.live.some((c) => c.name === k)) this.unknown.add(`${this.table}.${k}`);
+      }
+      run.push(json);
+    }
+    if (run.length > 0) await this.insert(run, runKeys);
+  }
+
+  private group(keys: string): { columns: string[]; sum: bigint } {
+    let g = this.expected.get(keys);
+    if (!g) {
+      const have = new Set(keys.split(','));
+      g = { columns: this.live.filter((c) => have.has(c.name)).map((c) => c.name), sum: 0n };
+      this.expected.set(keys, g);
+    }
+    return g;
+  }
+
+  private async insert(rows: string[], keys: string): Promise<void> {
+    const g = this.group(keys);
+    if (g.columns.length === 0) { this.stats.failed += rows.length; this.stats.sampleErrors.push('no known columns'); return; }
+    const columns = this.live.filter((c) => g.columns.includes(c.name));
+    let problem: unknown;
+    try {
+      const done = await inSavepoint(this.dbi, async () => {
+        const res = await this.dbi.execute(sql`
+          WITH b AS MATERIALIZED (${asRows(this.table, columns, rows)}),
+          i AS (INSERT INTO public.${sql.identifier(this.table)} (${cols(g.columns)}) SELECT ${cols(g.columns, 'b')} FROM b
+                ON CONFLICT DO NOTHING RETURNING 1)
+          SELECT (SELECT count(*) FROM i)::int AS inserted, (SELECT ${rowSum(g.columns, 'b')} FROM b) AS sum`);
+        const r = res.rows[0] as { inserted: number; sum: string };
+        if (r.inserted !== rows.length) throw new ConflictError();
+        return r;
+      });
+      this.stats.inserted += done.inserted;
+      g.sum += BigInt(done.sum);
+      return;
+    } catch (err) {
+      problem = err;
+    }
+    if (rows.length > 1) {
+      const half = rows.length >> 1;
+      await this.insert(rows.slice(0, half), keys);
+      await this.insert(rows.slice(half), keys);
+      return;
+    }
+    if (problem instanceof ConflictError) {
+      this.stats.conflicts += 1;
+      this.note('a row with the same key is already there');
+      return;
+    }
+    this.note(reason(problem));
+    await this.retry.add(this.table, Buffer.from(rows[0]!));
+  }
+
+  private note(error: string): void {
+    if (this.stats.sampleErrors.length < 3 && !this.stats.sampleErrors.includes(error)) this.stats.sampleErrors.push(error);
+  }
+
+  /** Remember the factory rows that stay, so the read-back does not count them. */
+  async keepFactoryRows(): Promise<void> {
+    this.factory = (await this.dbi.execute(sql`SELECT count(*)::int AS n FROM public.${sql.identifier(this.table)}`)).rows[0] as { n: number };
+    if (this.factory.n === 0) return;
+    await this.dbi.execute(sql`CREATE TEMP TABLE ${this.keptName} ON COMMIT DROP AS SELECT * FROM public.${sql.identifier(this.table)}`);
+    this.kept = true;
+  }
+  private factory = { n: 0 };
+  private kept = false;
+  private get keptName(): SQL { return sql`pg_temp.${sql.identifier(`kept_${this.table}`.slice(0, 60))}`; }
+
+  /** The same table in a later pass: rows that fail again go to `retry`. */
+  into(retry: RowSpool): this { this.retry = retry; return this; }
+
+  /** Every row of the backup, read back from the table, equals what the backup says. */
+  async verify(): Promise<boolean> {
+    const groups = [...this.expected.values()].filter((g) => g.columns.length > 0);
+    let ok = true;
+    const count = (await this.dbi.execute(sql`SELECT count(*)::int AS n FROM public.${sql.identifier(this.table)}`)).rows[0] as { n: number };
+    if (count.n !== this.factory.n + this.stats.inserted) ok = false;
+    // Rows of one column set can be summed over the whole table. With several
+    // sets (a mix no version writes today) the sets cannot be told apart
+    // again, and the count has to do.
+    if (ok && groups.length === 1) {
+      const g = groups[0]!;
+      const sum = async (from: SQL) => BigInt(((await this.dbi.execute(sql`SELECT ${rowSum(g.columns, 't')} AS sum FROM ${from} t`)).rows[0] as { sum: string }).sum);
+      let have = await sum(sql`public.${sql.identifier(this.table)}`);
+      if (this.kept) have -= await sum(this.keptName);
+      ok = have === g.sum;
+    }
+    if (this.kept) await this.dbi.execute(sql`DROP TABLE ${this.keptName}`);
+    return ok;
+  }
+}
+
+class ConflictError extends Error {}
 
 /** FK edges (child → parent) between public-schema tables, from the live DB. */
 export async function getPublicFkEdges(dbi: Db): Promise<Array<{ child: string; parent: string }>> {
@@ -182,113 +342,127 @@ export function topoOrderTables(
   return { order: [...order, ...cyclic], cyclic };
 }
 
-/**
- * Merge every section of a system bundle into one `table → rows[]` map.
- * Handles both v2 bundles (`global_tables`) and v1 bundles, whose
- * `system_config` section (ai_config / system_settings — including the SMTP
- * settings) was exported but never applied by the old restore code.
- */
-export function mergeBundleSections(content: {
-  tenants?: unknown;
-  users?: unknown;
-  user_tenant_access?: unknown;
-  tenant_data?: Record<string, Record<string, unknown[]>>;
-  global_tables?: Record<string, unknown[]>;
-  system_config?: Record<string, unknown[]>;
-}): Record<string, Record<string, unknown>[]> {
-  const sections: Record<string, Record<string, unknown>[]> = {};
-  const appendRows = (table: string, rows: unknown) => {
-    if (!Array.isArray(rows) || rows.length === 0 || !IDENT_RE.test(table)) return;
-    (sections[table] ??= []).push(...(rows as Record<string, unknown>[]));
-  };
-  appendRows('tenants', content.tenants);
-  appendRows('users', content.users);
-  appendRows('user_tenant_access', content.user_tenant_access);
-  for (const tables of Object.values(content.tenant_data || {})) {
-    for (const [tableName, rows] of Object.entries(tables)) appendRows(tableName, rows);
+async function uniqueKeys(dbi: Db, table: string): Promise<string[][]> {
+  const res = await dbi.execute(sql`
+    SELECT (SELECT array_agg(a.attname::text ORDER BY k.i) FROM unnest(x.indkey::int2[]) WITH ORDINALITY k(n, i)
+              JOIN pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = k.n) AS cols
+    FROM pg_index x
+    WHERE x.indrelid = ${`public.${table}`}::regclass AND x.indisunique AND x.indexprs IS NULL AND x.indpred IS NULL`);
+  return (res.rows as Array<{ cols: string[] }>).map((r) => r.cols);
+}
+
+/** Factory rows make way for the backup's version of them. */
+async function clearFactoryRows(dbi: Db, rows: RowSpool, table: string, live: LiveColumn[]): Promise<void> {
+  const some = await dbi.execute(sql`SELECT 1 FROM public.${sql.identifier(table)} LIMIT 1`);
+  if (some.rows.length === 0) return;
+  const rule = FACTORY_ROWS[table];
+  if (rule === 'all') { await dbi.execute(sql`DELETE FROM public.${sql.identifier(table)}`); return; }
+  const ways = (await uniqueKeys(dbi, table)).map((k) => sql`(${sql.join(k.map((c) => sql`t.${sql.identifier(c)} = b.${sql.identifier(c)}`), sql` AND `)})`);
+  if (rule) ways.push(sql`(${sql.raw(rule)})`);
+  if (ways.length === 0) return;
+  const match = sql.join(ways, sql` OR `);
+  for await (const batch of rows.batches(table)) {
+    await dbi.execute(sql`DELETE FROM public.${sql.identifier(table)} t USING (${asRows(table, live, batch)}) b WHERE ${match}`);
   }
-  if (content.global_tables) {
-    for (const [tableName, rows] of Object.entries(content.global_tables)) appendRows(tableName, rows);
-  } else if (content.system_config) {
-    for (const [tableName, rows] of Object.entries(content.system_config)) appendRows(tableName, rows);
+}
+
+/** User triggers stamp, count and log edits. Restoring is not an edit: the stamps come from the backup. */
+async function setTriggers(dbi: Db, tables: string[], on: boolean): Promise<void> {
+  const res = await dbi.execute(sql`
+    SELECT DISTINCT c.relname AS t FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid
+    WHERE NOT g.tgisinternal AND c.relnamespace = 'public'::regnamespace`);
+  const have = new Set((res.rows as Array<{ t: string }>).map((r) => r.t));
+  for (const t of tables) {
+    if (have.has(t)) await dbi.execute(sql`ALTER TABLE public.${sql.identifier(t)} ${sql.raw(on ? 'ENABLE' : 'DISABLE')} TRIGGER USER`);
   }
-  return sections;
 }
 
 /**
- * Restore a merged `table → rows[]` map: topo-order by live FK metadata,
- * then multi-pass — each pass re-attempts only the rows that failed the
- * previous one, stopping at fixpoint or MAX_RESTORE_PASSES.
- *
- * MUST be called inside a transaction (both production call sites wrap it in
- * db.transaction for atomic rollback). restoreTableRows relies on per-row
- * SAVEPOINTs, which are only valid inside a transaction block.
+ * Restore the rows of an opened backup. MUST run inside a transaction: the
+ * caller commits only when this returns, so a crash or a lost connection
+ * leaves the database as empty as it was and the restore can simply be run
+ * again. `workDir` holds one temporary file for rows that have to be retried.
  */
-export async function restoreDatabaseSections(
-  dbi: Db,
-  sections: Record<string, Record<string, unknown>[]>,
-): Promise<RestoreReport> {
-  const tables = Object.keys(sections).filter((t) => IDENT_RE.test(t) && (sections[t]?.length ?? 0) > 0);
+export async function restoreRows(dbi: Db, rows: RowSpool, workDir: string): Promise<RestoreReport> {
+  const live = await liveColumns(dbi);
+  const unknown = new Set<string>();
+  const report: RestoreReport = {
+    perTable: {}, totals: { attempted: 0, inserted: 0, conflicts: 0, failed: 0 },
+    orderingCycles: [], passes: 0, leftOut: {}, unknownColumns: [], mismatched: [],
+  };
+  const tables: string[] = [];
+  for (const t of rows.names()) {
+    const n = rows.count(t);
+    if (n === 0) continue;
+    if (INSTALL_LOCAL_TABLES[t]) { report.leftOut[t] = INSTALL_LOCAL_TABLES[t]!; continue; }
+    report.perTable[t] = { attempted: n, inserted: 0, conflicts: 0, failed: 0, sampleErrors: [], verified: false };
+    if (live.has(t)) tables.push(t);
+    else { report.perTable[t]!.failed = n; report.perTable[t]!.sampleErrors.push('this version has no such table'); }
+  }
   const { order, cyclic } = topoOrderTables(tables, await getPublicFkEdges(dbi));
+  report.orderingCycles = cyclic;
 
-  // Boot-seeded reference tables the bundle re-supplies: clear the factory rows
-  // first so the firm's authoritative rows win instead of being dropped
-  // (coa_templates slug collision) or duplicated. Safe here — no restored child
-  // rows exist yet; each DELETE is savepoint-guarded so it can never poison the
-  // restore (an FK block just leaves the pre-existing ON CONFLICT behavior).
-  for (const t of BOOT_SEEDED_TABLES) {
-    if (!tables.includes(t)) continue;
-    await dbi.execute(sql.raw('SAVEPOINT clear_seed'));
-    try {
-      await dbi.execute(sql`DELETE FROM ${sql.identifier(t)}`);
-      await dbi.execute(sql.raw('RELEASE SAVEPOINT clear_seed'));
-    } catch {
-      try {
-        await dbi.execute(sql.raw('ROLLBACK TO SAVEPOINT clear_seed'));
-        await dbi.execute(sql.raw('RELEASE SAVEPOINT clear_seed'));
-      } catch { /* connection-level failure — the outer tx will surface it */ }
+  await setTriggers(dbi, order, false);
+  // Children first, so a factory row that other factory rows use can go too.
+  for (const t of [...order].reverse()) await clearFactoryRows(dbi, rows, t, live.get(t)!);
+
+  const loaders = new Map<string, TableLoader>();
+  const spool = () => RowSpool.create(path.join(workDir, `.kis-books-restore-${crypto.randomUUID()}.tmp`));
+  let source = rows;
+  let retry = await spool();
+  const verifyLater = new Set<string>();
+  try {
+    for (let pass = 1; pass <= MAX_RESTORE_PASSES; pass++) {
+      report.passes = pass;
+      const waiting = source === rows ? -1 : source.total();
+      for (const t of order) {
+        if (source.count(t) === 0) continue;
+        const stats = report.perTable[t]!;
+        const loader = new TableLoader(dbi, t, live.get(t)!, stats, retry, unknown);
+        if (pass === 1) { await loader.keepFactoryRows(); loaders.set(t, loader); }
+        const l = pass === 1 ? loader : loaders.get(t)!.into(retry);
+        for await (const batch of source.batches(t)) await l.load(batch);
+        if (retry.count(t) === 0 && pass === 1) stats.verified = await l.verify();
+        else { verifyLater.add(t); }
+      }
+      await retry.flush();
+      if (source !== rows) await source.dispose();
+      source = retry;
+      retry = await spool();
+      if (source.total() === 0 || source.total() === waiting) break;
     }
+    for (const t of source.names()) report.perTable[t]!.failed += source.count(t);
+    for (const t of verifyLater) report.perTable[t]!.verified = await loaders.get(t)!.verify();
+  } finally {
+    await retry.dispose();
+    if (source !== rows) await source.dispose();
   }
 
-  const perTable: Record<string, TableRestoreStats> = {};
-  for (const t of tables) {
-    perTable[t] = { attempted: sections[t]!.length, inserted: 0, conflicts: 0, failed: 0, sampleErrors: [] };
-  }
+  await finishDerivedRows(dbi, rows);
+  await setTriggers(dbi, order, true);
 
-  let pending: Record<string, Array<{ row: Record<string, unknown>; error: string }>> = {};
-  for (const t of order) pending[t] = (sections[t] ?? []).map((row) => ({ row, error: '' }));
-
-  let passes = 0;
-  for (let pass = 1; pass <= MAX_RESTORE_PASSES; pass++) {
-    passes = pass;
-    let progress = false;
-    const nextPending: typeof pending = {};
-    for (const t of order) {
-      const rows = pending[t];
-      if (!rows || rows.length === 0) continue;
-      const res = await restoreTableRows(dbi, t, rows.map((r) => r.row));
-      perTable[t]!.inserted += res.inserted;
-      perTable[t]!.conflicts += res.conflicts;
-      if (res.inserted > 0 || res.conflicts > 0) progress = true;
-      if (res.failed.length > 0) nextPending[t] = res.failed;
-    }
-    pending = nextPending;
-    if (!progress || Object.keys(pending).length === 0) break;
+  for (const [t, s] of Object.entries(report.perTable)) {
+    if (s.failed === 0 && s.conflicts === 0) s.sampleErrors = [];
+    if (live.has(t) && !s.verified) report.mismatched.push(t);
+    report.totals.attempted += s.attempted;
+    report.totals.inserted += s.inserted;
+    report.totals.conflicts += s.conflicts;
+    report.totals.failed += s.failed;
   }
+  report.unknownColumns = [...unknown].sort();
+  return report;
+}
 
-  for (const [t, failed] of Object.entries(pending)) {
-    perTable[t]!.failed = failed.length;
-    perTable[t]!.sampleErrors = [...new Set(failed.map((f) => f.error))].slice(0, 3);
+/** Rows the triggers would have kept up, for backups older than the tables that hold them. */
+async function finishDerivedRows(dbi: Db, rows: RowSpool): Promise<void> {
+  if (rows.count('gl_version_stamps') === 0) {
+    await dbi.execute(sql`
+      INSERT INTO gl_version_stamps (tenant_id, company_id, counter, updated_at)
+      SELECT DISTINCT tenant_id, COALESCE(company_id, '00000000-0000-0000-0000-000000000000'::uuid), 1, now() FROM transactions
+      ON CONFLICT (tenant_id, company_id) DO NOTHING`);
   }
-
-  const totals = { attempted: 0, inserted: 0, conflicts: 0, failed: 0 };
-  for (const s of Object.values(perTable)) {
-    totals.attempted += s.attempted;
-    totals.inserted += s.inserted;
-    totals.conflicts += s.conflicts;
-    totals.failed += s.failed;
-  }
-  return { perTable, totals, orderingCycles: cyclic, passes };
+  await dbi.execute(sql`DELETE FROM change_feed`);
+  await dbi.execute(sql`UPDATE change_feed_state SET epoch = gen_random_uuid() WHERE id = 1`);
 }
 
 /**
@@ -398,6 +572,20 @@ export async function findUndecryptableTotpUsers(dbi: Db): Promise<Undecryptable
   return locked;
 }
 
+/** Opens every stored credential with this server's key; names the columns that hold some it cannot open. */
+export async function checkStoredCredentials(dbi: Db): Promise<{ readable: number; unreadable: string[] }> {
+  const key = process.env['PLAID_ENCRYPTION_KEY'];
+  if (!key) return { readable: 0, unreadable: [] };
+  const current = deriveStorageKey(key);
+  // Same key on both sides and nothing applied: this only counts.
+  const walker = new CredentialWalker(current, current, false);
+  await walker.database(dbi as DbOrTx);
+  return {
+    readable: walker.report.totals.current,
+    unreadable: Object.entries(walker.report.perSite).filter(([, n]) => n.unreadable > 0).map(([site]) => site).sort(),
+  };
+}
+
 async function firstRow(dbi: Db, q: ReturnType<typeof sql>): Promise<Record<string, unknown> | undefined> {
   try {
     const res = await dbi.execute(q);
@@ -443,70 +631,26 @@ export async function buildRestoreChecklist(dbi: Db): Promise<Record<string, Che
     ? { status: 'ok', message: 'SMS provider settings restored' }
     : { status: 'warning', message: 'SMS not configured — text-message features unavailable' };
 
-  // Probe-decrypt one restored credential: verbatim *_encrypted columns are
-  // only usable when this server's PLAID_ENCRYPTION_KEY matches the source
-  // server's (a proper DR restore recovers it via /data/.env.recovery).
-  // Sample across several credential tables so the probe still fires when
-  // only some are configured.
-  const storage = await firstRow(dbi, sql`SELECT access_token_encrypted FROM storage_providers WHERE access_token_encrypted IS NOT NULL LIMIT 1`);
-  const firm = await firstRow(dbi, sql`SELECT api_key_encrypted FROM firm_integrations WHERE api_key_encrypted IS NOT NULL LIMIT 1`);
-  const probe =
-    (plaid?.['client_id_encrypted'] as string | undefined) ||
-    (ai && (Object.entries(ai).find(([k, v]) => k.endsWith('_encrypted') && v)?.[1] as string | undefined)) ||
-    (sms && (Object.values(sms).find((v) => v) as string | undefined)) ||
-    (storage?.['access_token_encrypted'] as string | undefined) ||
-    (firm?.['api_key_encrypted'] as string | undefined);
-  if (probe) {
-    try {
-      const { decrypt } = await import('../utils/encryption.js');
-      decrypt(probe);
-      checklist['encryption'] = { status: 'ok', message: 'Restored credentials decrypt with this server’s key' };
-    } catch {
-      checklist['encryption'] = {
-        status: 'warning',
-        message:
-          'Restored credentials were encrypted under a different PLAID_ENCRYPTION_KEY — restore the original key (see /data/.env.recovery) or re-enter provider credentials',
-      };
-    }
+  // Try every stored credential with this server's key. After a restore on
+  // another server nothing opens until the original recovery key is entered:
+  // bank feeds, the off-site backup and authenticator codes all fail.
+  const credentials = await checkStoredCredentials(dbi);
+  if (credentials.unreadable.length > 0) {
+    checklist['encryption'] = {
+      status: 'warning',
+      message:
+        'Some restored credentials were encrypted with the old server’s key and cannot be read here. Enter the original recovery key, or type those credentials in again',
+    };
+  } else if (credentials.readable > 0) {
+    checklist['encryption'] = { status: 'ok', message: 'Restored credentials decrypt with this server’s key' };
   }
-
-  // jsonb-embedded credentials the column probe above misses: the OFF-SITE
-  // BACKUP and system-storage secrets live inside JSON blobs
-  // (system_settings.backup_remote_config / storage_system_config and
-  // storage_providers.config), not top-level *_encrypted columns. On a
-  // cross-host restore these silently fail to decrypt, and the very next
-  // scheduled off-site backup dies on decrypt with no warning — leaving the
-  // firm with no protection against a SECOND disaster. Probe them explicitly.
-  const jsonbCipher: string[] = [];
-  const collectEncrypted = (obj: unknown, depth = 0) => {
-    if (!obj || typeof obj !== 'object' || depth > 6) return;
-    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
-      if (typeof v === 'string' && v && k.endsWith('_encrypted')) jsonbCipher.push(v);
-      else if (v && typeof v === 'object') collectEncrypted(v, depth + 1);
-    }
-  };
-  const parseMaybe = (v: unknown): unknown =>
-    typeof v === 'string' ? (() => { try { return JSON.parse(v); } catch { return null; } })() : v;
-  try {
-    const settings = await dbi.execute(
-      sql`SELECT value FROM system_settings WHERE key IN ('backup_remote_config', 'storage_system_config')`,
-    );
-    for (const r of settings.rows as { value: unknown }[]) collectEncrypted(parseMaybe(r.value));
-  } catch { /* table/rows absent */ }
-  try {
-    const providers = await dbi.execute(sql`SELECT config FROM storage_providers WHERE config IS NOT NULL`);
-    for (const r of providers.rows as { config: unknown }[]) collectEncrypted(parseMaybe(r.config));
-  } catch { /* table/column absent */ }
-  if (jsonbCipher.length > 0) {
-    const { decrypt } = await import('../utils/encryption.js');
-    const anyBroken = jsonbCipher.some((c) => { try { decrypt(c); return false; } catch { return true; } });
-    if (anyBroken) {
-      checklist['offsite_backup'] = {
-        status: 'warning',
-        message:
-          'Off-site backup / file-storage credentials were encrypted under a different key and cannot be read on this server — re-enter them in Admin → System (Remote Backup and File Storage). Until you do, scheduled off-site backups will fail.',
-      };
-    }
+  // The off-site backup would fail next, leaving no protection against a second loss.
+  if (credentials.unreadable.some((site) => site.startsWith('system_settings.') || site === 'storage_providers.config')) {
+    checklist['offsite_backup'] = {
+      status: 'error',
+      message:
+        'Scheduled backups cannot run yet: the backup passphrase or the off-site / file-storage keys cannot be read on this server. Enter the original recovery key, or enter them again in Admin → System.',
+    };
   }
 
   const users = await firstRow(dbi, sql`SELECT COUNT(*)::int AS cnt FROM users`);
@@ -534,157 +678,4 @@ export async function buildRestoreChecklist(dbi: Db): Promise<Record<string, Che
   }
 
   return checklist;
-}
-
-// ─── Bundle file write-back ─────────────────────────────────────────
-
-export interface FileRestoreReport {
-  perTable: Record<string, { restored: number; failed: number }>;
-  unknownEntries: number;
-  sampleErrors: string[];
-  /** Attachments whose bytes could not be read/decrypted/verified from the
-   *  bundle (corruption, tamper, missing segment). Counted, never fatal. */
-  readErrors: number;
-}
-
-interface FileTarget {
-  kind: 'provider' | 'localPath';
-  tenantId?: string;
-  key: string; // storage key or absolute local path
-}
-
-/**
- * Write every bundled file back where it belongs: storage-provider keys
- * upload through the owning tenant's provider; payroll localPath files land
- * under UPLOAD_DIR (never outside it). `sections` is the merged
- * table → rows[] map the DB restore ran from — it carries the rows that
- * resolve each bundle entry to its tenant + destination.
- */
-export async function writeBackBundleFiles(
-  sections: Record<string, Record<string, unknown>[]>,
-  packageAttachments: () => AsyncGenerator<{ id: string; buffer: Buffer }>,
-): Promise<FileRestoreReport> {
-  const uploadDir = process.env['UPLOAD_DIR'] || '/data/uploads';
-  const report: FileRestoreReport = { perTable: {}, unknownEntries: 0, sampleErrors: [], readErrors: 0 };
-  const bump = (table: string, ok: boolean, err?: string) => {
-    report.perTable[table] ??= { restored: 0, failed: 0 };
-    if (ok) report.perTable[table]!.restored += 1;
-    else {
-      report.perTable[table]!.failed += 1;
-      if (err && report.sampleErrors.length < 5) report.sampleErrors.push(`${table}: ${err}`);
-    }
-  };
-
-  // Legacy bare-id entries → attachments rows (provider key, file_path fallback).
-  const attachmentTargets = new Map<string, FileTarget>();
-  for (const att of sections['attachments'] ?? []) {
-    const key = (att['storage_key'] as string | null) || (att['file_path'] as string | null);
-    const tenantId = att['tenant_id'] as string | undefined;
-    if (key && tenantId) attachmentTargets.set(att['id'] as string, { kind: 'provider', tenantId, key });
-  }
-
-  // Parent-hop tenant lookup (portal_question_attachments → portal_questions).
-  const questionTenant = new Map<string, string>();
-  for (const q of sections['portal_questions'] ?? []) {
-    questionTenant.set(q['id'] as string, q['tenant_id'] as string);
-  }
-
-  // `f:`-prefixed entries → registry rows.
-  const registryTargets = new Map<string, FileTarget>();
-  const indexRows = (table: string, rows: Record<string, unknown>[], columns: string[], resolve: (row: Record<string, unknown>) => FileTarget | null) => {
-    for (const row of rows) {
-      for (const column of columns) {
-        const value = row[column] as string | null | undefined;
-        if (!value) continue;
-        const target = resolve(row);
-        if (target) registryTargets.set(`f:${table}:${column}:${row['id'] as string}`, { ...target, key: value });
-      }
-    }
-  };
-  indexRows('extraction_pages', sections['extraction_pages'] ?? [], ['image_ref'], (r) =>
-    r['tenant_id'] ? { kind: 'provider', tenantId: r['tenant_id'] as string, key: '' } : null);
-  indexRows('extraction_jobs', sections['extraction_jobs'] ?? [], ['storage_key'], (r) =>
-    r['tenant_id'] ? { kind: 'provider', tenantId: r['tenant_id'] as string, key: '' } : null);
-  indexRows('portal_receipts', sections['portal_receipts'] ?? [], ['storage_key'], (r) =>
-    r['tenant_id'] ? { kind: 'provider', tenantId: r['tenant_id'] as string, key: '' } : null);
-  indexRows('report_instances', sections['report_instances'] ?? [], ['pdf_url'], (r) =>
-    r['tenant_id'] ? { kind: 'provider', tenantId: r['tenant_id'] as string, key: '' } : null);
-  indexRows('portal_question_attachments', sections['portal_question_attachments'] ?? [], ['storage_key'], (r) => {
-    const tenantId = questionTenant.get(r['question_id'] as string);
-    return tenantId ? { kind: 'provider', tenantId, key: '' } : null;
-  });
-  indexRows('payroll_import_sessions', sections['payroll_import_sessions'] ?? [], ['file_path', 'companion_file_path'], () =>
-    ({ kind: 'localPath', key: '' }));
-
-  const { getProviderForTenant } = await import('./storage/storage-provider.factory.js');
-  const providerByTenant = new Map<string, Awaited<ReturnType<typeof getProviderForTenant>>>();
-  const providerFor = async (tenantId: string) => {
-    let p = providerByTenant.get(tenantId);
-    if (!p) {
-      p = await getProviderForTenant(tenantId);
-      providerByTenant.set(tenantId, p);
-    }
-    return p;
-  };
-
-  // Drive the generator MANUALLY so a decrypt/verify/segment failure while
-  // ADVANCING it (which happens outside a for-await body's try/catch) is caught
-  // here instead of throwing out of the whole file phase — the DB restore has
-  // already committed, so a thrown file error must not fail the run or wedge the
-  // retry. The single-file reader now yields per-entry error markers; the
-  // multi-part reader can still throw on a structural fault, in which case we
-  // record it and stop (a thrown async generator cannot be resumed).
-  const iterator = packageAttachments()[Symbol.asyncIterator]();
-  for (;;) {
-    let next: IteratorResult<{ id: string; buffer: Buffer; error?: string }>;
-    try {
-      next = await iterator.next();
-    } catch (err) {
-      report.readErrors += 1;
-      if (report.sampleErrors.length < 5) report.sampleErrors.push(err instanceof Error ? err.message : String(err));
-      break;
-    }
-    if (next.done) break;
-    const { id, buffer, error } = next.value;
-    // Per-entry read error marker (undecryptable/corrupt single attachment).
-    if (error) {
-      report.readErrors += 1;
-      if (report.sampleErrors.length < 5) report.sampleErrors.push(`${id}: ${error}`);
-      continue;
-    }
-    const decoded = decodeFileEntryId(id);
-    const table = decoded?.table ?? 'attachments';
-    const target = decoded ? registryTargets.get(id) : attachmentTargets.get(id);
-    if (!target) {
-      report.unknownEntries += 1;
-      continue;
-    }
-    try {
-      if (target.kind === 'localPath') {
-        // Payroll files recorded absolute paths under UPLOAD_DIR; check
-        // signatures record RELATIVE paths (signatures/<tenant>/<id>.enc)
-        // that resolve against UPLOAD_DIR. Never write outside it — remap
-        // foreign absolute prefixes to UPLOAD_DIR/payroll.
-        let dest = path.isAbsolute(target.key)
-          ? path.resolve(target.key)
-          : path.resolve(uploadDir, target.key);
-        if (!dest.startsWith(path.resolve(uploadDir) + path.sep)) {
-          dest = path.join(uploadDir, 'payroll', path.basename(target.key));
-        }
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.writeFileSync(dest, buffer);
-      } else {
-        const provider = await providerFor(target.tenantId!);
-        await provider.upload(target.key, buffer, {
-          fileName: path.basename(target.key) || id,
-          mimeType: 'application/octet-stream',
-          sizeBytes: buffer.length,
-        });
-      }
-      bump(table, true);
-    } catch (err) {
-      bump(table, false, err instanceof Error ? err.message : String(err));
-    }
-  }
-  return report;
 }

@@ -15,10 +15,15 @@ export default defineConfig({
     // vars and module-reset hooks.
     globalSetup: ['./src/test-global-setup.ts'],
     setupFiles: ['./src/test-setup.ts'],
+    // One file at a time: the DB-backed suites share one test database.
+    // Vitest 4 removed `poolOptions.forks.singleFork`; `maxWorkers: 1` keeps
+    // the files sequential. `isolate` stays on (the default) so every file
+    // still gets a fresh module graph and mock registry, as it did under
+    // singleFork; in Vitest 4 that means a fresh fork per file. Do not pass
+    // `--maxWorkers` > 1 on the command line, it overrides this.
     pool: 'forks',
-    poolOptions: {
-      forks: { singleFork: true },
-    },
+    maxWorkers: 1,
+    isolate: true,
     sequence: {
       concurrent: false,
     },
