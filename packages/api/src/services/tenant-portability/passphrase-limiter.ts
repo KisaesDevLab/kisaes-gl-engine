@@ -1,13 +1,15 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Per-user limiter on archive passphrase attempts (M3). Every import
  * attempt costs a PBKDF2 derivation (~1 s of CPU) and a wrong passphrase
  * is the only signal an offline guess gets, so after MAX_FAILURES wrong
  * passphrases inside WINDOW_MS the user waits: 429 PASSPHRASE_RATE_LIMITED
- * before any derivation runs. A correct passphrase clears the counter.
+ * before any derivation runs. A correct passphrase does not clear the count:
+ * failures leave the window on their own, so a guesser who also knows one
+ * passphrase (their own archive) can not reset it between guesses.
  * In-memory, per process (the desktop has one).
  */
 
@@ -36,10 +38,6 @@ export function assertPassphraseAttemptAllowed(userId: string, now = Date.now())
 
 export function recordPassphraseFailure(userId: string, now = Date.now()): void {
   failures.set(userId, [...recent(userId, now), now]);
-}
-
-export function clearPassphraseFailures(userId: string): void {
-  failures.delete(userId);
 }
 
 /** Test hooks. */

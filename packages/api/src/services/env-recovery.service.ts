@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import fs from 'fs';
 import path from 'path';
@@ -137,11 +137,14 @@ export function readSourceRecoveryFile(recoveryKey: string): RecoveryFileContent
 }
 
 function readRecoveryFileAt(filePath: string, recoveryKey: string): RecoveryFileContents | null {
-  if (!fs.existsSync(filePath)) return null;
+  return fs.existsSync(filePath) ? decodeRecoveryFile(fs.readFileSync(filePath), recoveryKey) : null;
+}
+
+/** Open the content of a recovery file, e.g. the one inside a backup. */
+export function decodeRecoveryFile(fileBuf: Buffer, recoveryKey: string): RecoveryFileContents {
   const parsed = parseRecoveryKey(recoveryKey);
   const passphrase = recoveryKeyToPassphrase(parsed);
 
-  const fileBuf = fs.readFileSync(filePath);
   let decrypted: Buffer;
   try {
     decrypted = decryptWithPassphrase(fileBuf, passphrase);
@@ -162,6 +165,21 @@ function readRecoveryFileAt(filePath: string, recoveryKey: string): RecoveryFile
     throw new Error('recovery file is missing one or more required fields');
   }
   return json;
+}
+
+/**
+ * Make sure the recovery file holds the values this server runs with. Setups
+ * of earlier versions wrote a credential key into it that the server never
+ * used, so the recovery key opened the file but not one stored credential.
+ * Returns whether the file had to be written anew; the recovery key stays the same.
+ */
+export function correctRecoveryFile(recoveryKey: string): boolean {
+  const held = readRecoveryFile(recoveryKey);
+  const [encryptionKey, jwtSecret, databaseUrl, plaidEncryptionKey] = ['ENCRYPTION_KEY', 'JWT_SECRET', 'DATABASE_URL', 'PLAID_ENCRYPTION_KEY'].map((n) => process.env[n]);
+  if (!held || !encryptionKey || !jwtSecret || !databaseUrl || !plaidEncryptionKey) return false;
+  if (held.encryptionKey === encryptionKey && held.jwtSecret === jwtSecret && held.databaseUrl === databaseUrl && held.plaidEncryptionKey === plaidEncryptionKey) return false;
+  writeRecoveryFile(recoveryKey, { encryptionKey, jwtSecret, databaseUrl, plaidEncryptionKey }, held.installationId);
+  return true;
 }
 
 /** Delete the recovery file. Used by factory-reset and regeneration flows. */

@@ -1,11 +1,11 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { Router } from 'express';
 import { z } from 'zod';
 import { authenticate } from '../middleware/auth.js';
-import { requireResource } from '../middleware/permission.js';
+import { requirePermission, requireResource } from '../middleware/permission.js';
 import { companyContext } from '../middleware/company.js';
 import { validate } from '../middleware/validate.js';
 import { describe } from '../middleware/describe.js';
@@ -34,7 +34,10 @@ const statementDoc = 'CustomerStatement: {contact: {id, name, address: string[],
 export const customerStatementReportsRouter = Router();
 customerStatementReportsRouter.use(authenticate);
 customerStatementReportsRouter.use(companyContext);
-customerStatementReportsRouter.use(requireResource('reports'));
+// GET-only on the shared /reports base. requireResource would map every POST
+// passing through (ask, email) to an 'update' check, which no one passes:
+// 'reports' is read-only (capped at view), so even the owner got 403.
+customerStatementReportsRouter.use(requirePermission('reports', 'read'));
 
 const statementQuery = z.object({
   contactId: z.string().uuid(), asOf: isoDate, format: format.optional(), start: isoDate.optional(),
@@ -78,13 +81,16 @@ customerStatementRunsRouter.use(requireResource('invoices'));
 const runSchema = z.object({
   asOf: isoDate, format: format.optional(), start: isoDate.optional(),
   contactIds: z.array(z.string().uuid()).min(1),
+  layoutId: z.string().uuid().nullable().optional()
+    .describe('a statement layout of the company (form-layouts-v2); null or absent = the statement default. 400 INVOICE_LAYOUT_NOT_FOUND, '
+      + 'INVOICE_LAYOUT_WRONG_FORM, INVOICE_LAYOUT_ARCHIVED'),
 });
 customerStatementRunsRouter.post('/', idempotent({
   successStatus: 201,
   replay: async (req, entity) => statements.getRunResult(req.tenantId, entity!.id, req.companyId),
 }), validate(runSchema), describe({
   summary: 'Issue numbered customer statements (customer-statement-send-v1)',
-  description: 'Response 201 {runId, statements: [{statementId, contactId, number, amountDue}]}. One snapshot per client (1 to 500 clients; more ' +
+  description: 'Response 201 {runId, statements: [{statementId, contactId, number, amountDue, layoutId}]}. One snapshot per client (1 to 500 clients; more ' +
     'is 400 TOO_MANY_CONTACTS), numbered from the company\'s statement counter, in one database transaction. The snapshot is display data ' +
     'only (no ids): GET /customer-statements/:id returns it for print, PDF, email and later Outbox sends. No GL effect, no closing-date ' +
     'check. Idempotency-Key: the run is the stored entity; a replay rebuilds the response from it.',
@@ -100,13 +106,14 @@ customerStatementsRouter.use(companyContext);
 customerStatementsRouter.use(requireResource('invoices'));
 
 const idParams = z.object({ id: z.string().uuid() });
-const snapshotDoc = 'CustomerStatementRecord: {id, runId, contactId, number, asOf, amountDue, createdAt, snapshot: {number, contact: {name, ' +
+const snapshotDoc = 'CustomerStatementRecord: {id, runId, contactId, number, asOf, amountDue, layoutId (the run’s statement layout; null = '
+  + 'the statement default), createdAt, snapshot: {number, contact: {name, ' +
   'address, email?}, asOf, format, start?, openingBalance?, lines: [{date, txnType, number, description, dueDate?, amount, open?, balance}], ' +
   'aging, amountDue, difference}, sendHistory: [{id, method, recipients, sentAt, userId}]}.';
 
 customerStatementsRouter.get('/', describe({
   summary: 'Issued customer statements (customer-statement-v1)',
-  description: 'Response {data: [{id, runId, contactId, number, asOf, amountDue, createdAt, lastSentAt}]}, newest first; contactId filters one client.',
+  description: 'Response {data: [{id, runId, contactId, number, asOf, amountDue, layoutId, createdAt, lastSentAt}]}, newest first; contactId filters one client.',
   query: z.object({ contactId: z.string().uuid().optional() }),
 }), async (req, res) => {
   const contactId = typeof req.query['contactId'] === 'string' && /^[0-9a-f-]{36}$/i.test(req.query['contactId']) ? req.query['contactId'] : undefined;

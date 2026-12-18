@@ -1,7 +1,8 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
+import { parentStamp } from '../utils/record-stamps.js';
 import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
@@ -20,6 +21,9 @@ import { AppError } from '../utils/errors.js';
 import { parseLimit, parseOffset } from '../utils/pagination.js';
 import { log } from '../utils/logger.js';
 import { describe } from '../middleware/describe.js';
+import { hiddenAccountIds, notOnHiddenTransaction, reenterViewer } from '../services/visibility.js';
+import { idempotent } from '../middleware/idempotent.js';
+import { assertAgentFileStep } from '../services/mcp-step-ledger.js';
 
 const ALLOWED_MIME_TYPES = [
   'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/tiff', 'image/bmp',
@@ -223,8 +227,10 @@ attachmentsRouter.post('/', describe({
     autoOcr: z.enum(['0', '1', 'false', 'true']).optional()
       .describe('0 / false: start no OCR or AI processing for this upload. It never turns OCR on: desktop mode and the attachments.autoOcr server setting decide that (bill-ocr-v2).'),
   }),
-}), upload.single('file'), async (req, res) => {
+}), upload.single('file'), reenterViewer, async (req, res) => {
   if (!req.file) { res.status(400).json({ error: { message: 'No file uploaded' } }); return; }
+  // U-300 (mcp-step-ledger-v1): an agent's upload must be the file it proposed.
+  assertAgentFileStep(req, req.file.buffer, req.file.originalname);
 
   const { attachableType, attachableId } = req.body;
   if (!attachableType || !attachableId) {
@@ -253,19 +259,10 @@ attachmentsRouter.post('/', describe({
   // use, the same check as POST /:id/link (404, nothing stored).
   await attachmentService.assertAttachTarget(req.tenantId, attachableType, attachableId, req.companyId);
 
+  // U-186: the audit row is written in the insert's transaction.
   const attachment = await attachmentService.upload(
     req.tenantId, req.file, attachableType, attachableId,
-    { skipAutoClassify: !autoOcr, companyId: req.companyId },
-  );
-
-  await auditLog(
-    req.tenantId,
-    'create',
-    'attachment',
-    attachment?.id ?? null,
-    null,
-    { attachableType, attachableId, fileName: attachment?.fileName, mimeType: attachment?.mimeType, fileSize: attachment?.fileSize },
-    req.userId,
+    { skipAutoClassify: !autoOcr, companyId: req.companyId, audit: { userId: req.userId } },
   );
 
   // Auto-trigger OCR for receipt images. Fire-and-forget by design (the
@@ -282,7 +279,8 @@ attachmentsRouter.post('/', describe({
     });
   }
 
-  res.status(201).json({ attachment });
+  // The record's new stamp (U-291): the open form saves on it.
+  res.status(201).json({ attachment, parentUpdatedAt: await parentStamp(db, req.tenantId, attachableType, attachableId) });
 });
 
 attachmentsRouter.get('/', async (req, res) => {
@@ -303,7 +301,7 @@ attachmentsRouter.get('/unlinked', async (req, res) => {
 
 // companyContext (review M2, now router-wide since U-90): an accountant
 // excluded from a company can't move its files.
-attachmentsRouter.post('/:id/link', async (req, res) => {
+attachmentsRouter.post('/:id/link', idempotent({ successStatus: 200 }), async (req, res) => {
   const { attachableType, attachableId } = req.body;
   if (!attachableType || !attachableId) {
     res.status(400).json({ error: { message: 'attachableType and attachableId required' } });
@@ -326,7 +324,21 @@ attachmentsRouter.post('/:id/link', async (req, res) => {
     { attachableType, attachableId },
     req.userId,
   );
-  res.json({ linked: true });
+  res.json({ linked: true, parentUpdatedAt: await parentStamp(db, req.tenantId, attachableType, attachableId) });
+});
+
+// U-302 (mcp-undo-v1): detach from the record; the file stays in the library.
+attachmentsRouter.post('/:id/unlink', idempotent({ successStatus: 200 }), describe({
+  summary: 'Detach an attachment from its record; the file stays in the library (mcp-undo-v1)',
+  description: 'Response {unlinked: true, parentUpdatedAt} (the stamp of the record it was on, null when none). Repeating it is harmless. '
+    + 'Audited in the same transaction. 404 for an attachment this company may not see.',
+  params: z.object({ id: z.string().uuid() }),
+}), async (req, res) => {
+  const was = await attachmentService.unlinkAttachment(req.tenantId, req.params['id']!, req.userId, req.companyId);
+  res.json({
+    unlinked: true,
+    parentUpdatedAt: was.attachableId && was.attachableType ? await parentStamp(db, req.tenantId, was.attachableType, was.attachableId) : null,
+  });
 });
 
 // Enriched library endpoint — joins attachments with transactions + contacts.
@@ -335,7 +347,12 @@ attachmentsRouter.get('/library', async (req, res) => {
   const limit = parseLimit(req.query['limit'], 100, 500);
   const offset = parseOffset(req.query['offset']);
 
-  const where = and(eq(attachments.tenantId, req.tenantId), attachmentService.companyScope(req.companyId));
+  // Sensitive accounts (U-33): files on a transaction touching a hidden account are left out (and out of total).
+  const where = and(
+    eq(attachments.tenantId, req.tenantId),
+    attachmentService.companyScope(req.companyId),
+    notOnHiddenTransaction(await hiddenAccountIds(), attachments.attachableId),
+  );
 
   const [rows, totalRows] = await Promise.all([
     db
@@ -387,18 +404,12 @@ attachmentsRouter.get('/:id', async (req, res) => {
 
 attachmentsRouter.delete('/:id', async (req, res) => {
   const attachmentId = req.params['id']!;
-  const before = await attachmentService.getById(req.tenantId, attachmentId, req.companyId).catch(() => null);
-  await attachmentService.remove(req.tenantId, attachmentId, req.companyId);
-  await auditLog(
-    req.tenantId,
-    'delete',
-    'attachment',
-    attachmentId,
-    before,
-    null,
-    req.userId,
-  );
-  res.json({ message: 'Attachment deleted' });
+  const before = await attachmentService.getById(req.tenantId, attachmentId, req.companyId).catch(() => null) as { attachableType?: string | null; attachableId?: string | null } | null;
+  // U-186: the audit row (before-image: the locked row) is written in the delete's transaction.
+  await attachmentService.remove(req.tenantId, attachmentId, req.companyId, { userId: req.userId });
+  const parentUpdatedAt = before?.attachableId && before.attachableType
+    ? await parentStamp(db, req.tenantId, before.attachableType, before.attachableId) : null;
+  res.json({ message: 'Attachment deleted', parentUpdatedAt });
 });
 
 const OCR_GATE_MESSAGES: Record<BillOcrUnavailableReason, string> = {

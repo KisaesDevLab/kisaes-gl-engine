@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import os from 'node:os';
@@ -43,7 +43,6 @@ describe('schedulers', () => {
     loadDesktop();
     expect(names.filter((n) => schedulerEnabled(n)).sort()).toEqual([
       'aiRetention',
-      'balanceValidation',
       'classificationStateBackfill',
       'fingerprint',
       'reportPackSweep',
@@ -91,6 +90,7 @@ describe('serverOnly', () => {
   it('table prefixes are unique and well-formed', () => {
     const prefixes = DESKTOP_UNMOUNTED.map((f) => f.prefix);
     expect(new Set(prefixes).size).toBe(prefixes.length);
-    for (const p of prefixes) expect(p).toMatch(/^\/[a-z0-9/-]+$/);
+    // Lower-case path segments; a leading dot only for /.well-known (RFC 8615).
+    for (const p of prefixes) expect(p).toMatch(/^\/\.?[a-z0-9/-]+$/);
   });
 });

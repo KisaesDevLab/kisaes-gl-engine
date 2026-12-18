@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { Router } from 'express';
 import { z } from 'zod';
@@ -45,7 +45,9 @@ clientRulesOverviewRouter.post('/post', validate(clientRulesPostSchema), async (
 
 clientRulesOverviewRouter.get('/tenants/:tenantId/mapping-options', async (req, res) => {
   const { tenantId } = tenantParamSchema.parse(req.params);
-  const result = await overviewService.getMappingOptions(req.userId, tenantId);
+  // Optional: rank the accounts by a fuzzy match on this text (each gets a percent).
+  const { matchText } = z.object({ matchText: z.string().max(100).optional() }).parse(req.query);
+  const result = await overviewService.getMappingOptions(req.userId, tenantId, matchText);
   res.json(result);
 });
 

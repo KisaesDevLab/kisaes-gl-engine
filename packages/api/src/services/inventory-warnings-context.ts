@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // Request-scoped NEGATIVE_STOCK warnings (U-158, inventory-costing-v1),
 // mirroring lock-context.ts and idempotency-context.ts. The costing walk
@@ -52,4 +52,19 @@ export function noteInventoryWarnings(warnings: readonly NegativeStockWarning[])
 /** Express middleware: the request's warning store (mount on every router that posts inventory documents). */
 export function inventoryWarningsContext(_req: Request, res: Response, next: NextFunction): void {
   storage.run({ res, warnings: [], wrapped: false }, next);
+}
+
+/** How many warnings the request has noted so far (a mark for rollbackInventoryWarnings). */
+export function inventoryWarningsMark(): number {
+  return storage.getStore()?.warnings.length ?? 0;
+}
+
+/**
+ * Drops the warnings noted after `mark`: a database transaction that noted
+ * them rolled back and is retried (transactionWithRetry, U-197), which
+ * notes them again from what it sees.
+ */
+export function rollbackInventoryWarnings(mark: number): void {
+  const ctx = storage.getStore();
+  if (ctx && ctx.warnings.length > mark) ctx.warnings.length = mark;
 }

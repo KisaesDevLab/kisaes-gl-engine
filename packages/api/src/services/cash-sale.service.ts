@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { eq, and } from 'drizzle-orm';
 import DecimalLib from 'decimal.js';
@@ -135,6 +135,9 @@ export async function updateCashSaleWithWarnings(
     }
     const transaction = await ledger.updateTransaction(tenantId, txnId, {
       ...payload, ...(newNumber ? { txnNumber: newNumber } : {}),
+      // item-groups-v1: this payload carries no groups, so a grouped sale is 409
+      // GROUP_LINES_MISSING unless the caller says the lines sent are all it keeps.
+      groupLinesComplete: input.groupLinesComplete,
     }, userId, companyId, tx);
     if (input.printLater !== undefined) await formsPrint.setPrintLater(tx, tenantId, txnId, input.printLater, companyId);
     return { transaction: { ...transaction, ...(input.printLater !== undefined ? { printLater: input.printLater } : {}) }, warnings };

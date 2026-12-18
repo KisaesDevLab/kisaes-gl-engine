@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // Memorized transactions that post nothing (ClientLedger U-62,
 // templates-v1) and the occurrence log of the recurring runner (U-63,
@@ -86,6 +86,8 @@ export const templateTransactionLines = pgTable('template_transaction_lines', {
   tagId: uuid('tag_id'),
   isBillable: boolean('is_billable').notNull().default(false),
   dailySalesLineId: uuid('daily_sales_line_id'),
+  // Projects (projects-v1, migration 0308): the line's project. RESTRICT FK (in SQL).
+  projectId: uuid('project_id'),
 }, (table) => ({
   templateIdx: index('idx_template_transaction_lines_template').on(table.tenantId, table.templateId, table.lineOrder),
 }));

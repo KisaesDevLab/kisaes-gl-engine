@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * E20 (U-18): the idempotency-v1 route set (plus idempotency-ap-v1, the A/P
@@ -120,6 +120,44 @@ export const IDEMPOTENCY_CUSTOMER_STATEMENTS_V1_ROUTES = [
   'post /api/v1/customer-statements/{id}/email-later',
 ].sort();
 
+/** U-300 B (mcp-step-ledger-v1): writes an AI connection may bind that lacked a key. */
+export const IDEMPOTENCY_MCP_STEP_LEDGER_V1_ROUTES = [
+  'patch /api/v1/checks/{id}/memo',
+  'post /api/v1/attachments/{id}/link',
+  // U-302 (mcp-undo-v1): detach.
+  'post /api/v1/attachments/{id}/unlink',
+  'post /api/v1/tags/{id}/deactivate', 'post /api/v1/tags/{id}/reactivate',
+  'post /api/v1/banking/reconciliations',
+  'post /api/v1/banking/reconciliations/{id}/complete',
+  'post /api/v1/bill-captures/{id}/enter',
+  'post /api/v1/practice/conditional-rules',
+  'post /api/v1/price-levels',
+  'post /api/v1/custom-fields',
+  'put /api/v1/accounts/{id}',
+  'put /api/v1/contacts/{id}',
+  'put /api/v1/daily-sales/entries/{id}',
+  'put /api/v1/document-drafts/{id}',
+  'put /api/v1/items/{id}',
+  'put /api/v1/practice/conditional-rules/{id}',
+  'put /api/v1/price-levels/{id}',
+  'put /api/v1/custom-fields/{id}',
+  // projects-v1 (U-35).
+  'post /api/v1/projects', 'put /api/v1/projects/{id}',
+  'post /api/v1/project-types', 'put /api/v1/project-types/{id}',
+  'put /api/v1/tags/transactions/{id}',
+  'put /api/v1/tags/{id}',
+  'put /api/v1/unit-sets/{id}',
+];
+
+/** U-301 (txn-reinstate-v1). */
+export const IDEMPOTENCY_TXN_REINSTATE_V1_ROUTES = ['post /api/v1/transactions/{id}/reinstate'];
+
+/** Keyed by transaction-dimensions-v1 (U-342): the dimension-only edit. */
+export const IDEMPOTENCY_TXN_DIMENSIONS_V1_ROUTES = ['patch /api/v1/transactions/{id}/dimensions'];
+
+/** Keyed by account-merge-v1 (U-31): the account merge. */
+export const IDEMPOTENCY_ACCOUNT_MERGE_V1_ROUTES = ['post /api/v1/accounts/merge'];
+
 /** Keyed by sales-doc-email-v1, with idempotency-v1's contract (U-144). */
 export const IDEMPOTENCY_SALES_DOC_EMAIL_V1_ROUTES = [
   'post /api/v1/credit-memos/{id}/email',
@@ -190,7 +228,44 @@ export const IDEMPOTENCY_FEED_ACCEPT_V1_ROUTES = [
   'post /api/v1/banking/feed/undo',
 ].sort();
 
+/** Keyed by report-defs-v1 (U-118): saved reports and their groups, create and change. */
+export const IDEMPOTENCY_REPORT_DEFS_V1_ROUTES = [
+  'post /api/v1/report-builder/definitions',
+  'put /api/v1/report-builder/definitions/{id}',
+  'post /api/v1/report-builder/definition-groups',
+  'put /api/v1/report-builder/definition-groups/{id}',
+].sort();
+
+/** Keyed by budgets-exact-v1 (U-203): budget create and every budget write. */
+export const IDEMPOTENCY_BUDGETS_EXACT_V1_ROUTES = [
+  'post /api/v1/budgets',
+  'put /api/v1/budgets/{id}',
+  'put /api/v1/budgets/{id}/lines',
+  'post /api/v1/budgets/{id}/fill-from-actuals',
+  'post /api/v1/budgets/{id}/copy-from/{sourceId}',
+  'post /api/v1/budgets/{id}/adjust-by-percent',
+].sort();
+
+/** Keyed by reports-email-v1 (U-207): a report file emailed once per key. */
+export const IDEMPOTENCY_REPORTS_EMAIL_V1_ROUTES = [
+  'post /api/v1/reports/email',
+].sort();
+
+/** Keyed by payroll-import-post-v1 (U-244): a payroll import posted or reversed once per key. */
+export const IDEMPOTENCY_PAYROLL_POST_V1_ROUTES = [
+  'post /api/v1/payroll-import/sessions/{id}/post',
+  'post /api/v1/payroll-import/sessions/{id}/reverse',
+].sort();
+
+/** Keyed by imports-batch-v1 (U-261): a batch commit runs once per key. */
+export const IDEMPOTENCY_IMPORTS_BATCH_V1_ROUTES = ['post /api/v1/imports/batches/{id}/commit', 'post /api/v1/imports/batches/{id}/undo'];
+
 const ALL_KEYED_ROUTES = [
+  ...IDEMPOTENCY_IMPORTS_BATCH_V1_ROUTES,
+  ...IDEMPOTENCY_PAYROLL_POST_V1_ROUTES,
+  ...IDEMPOTENCY_REPORTS_EMAIL_V1_ROUTES,
+  ...IDEMPOTENCY_BUDGETS_EXACT_V1_ROUTES,
+  ...IDEMPOTENCY_REPORT_DEFS_V1_ROUTES,
   ...IDEMPOTENCY_FEED_ACCEPT_V1_ROUTES,
   ...IDEMPOTENCY_FEED_REVIEW_V1_ROUTES,
   ...IDEMPOTENCY_FEED_MATCH_POST_V1_ROUTES,
@@ -201,7 +276,8 @@ const ALL_KEYED_ROUTES = [
   ...IDEMPOTENCY_V1_ROUTES, ...IDEMPOTENCY_AP_V1_ROUTES, ...IDEMPOTENCY_DOCS_V1_ROUTES, ...IDEMPOTENCY_DOCS_ATTACH_V1_ROUTES,
   ...IDEMPOTENCY_PAY_BILLS_V1_ROUTES, ...IDEMPOTENCY_CHECK_PRINT_V1_ROUTES, ...IDEMPOTENCY_INVOICE_V1_ROUTES,
   ...IDEMPOTENCY_INVOICE_EMAIL_V1_ROUTES, ...IDEMPOTENCY_RECEIVE_PAYMENT_V1_ROUTES, ...IDEMPOTENCY_CREDIT_MEMO_V1_ROUTES, ...IDEMPOTENCY_CUSTOMER_STATEMENTS_V1_ROUTES,
-  ...IDEMPOTENCY_FINANCE_CHARGES_V1_ROUTES, ...IDEMPOTENCY_SALES_DOC_EMAIL_V1_ROUTES,
+  ...IDEMPOTENCY_FINANCE_CHARGES_V1_ROUTES, ...IDEMPOTENCY_SALES_DOC_EMAIL_V1_ROUTES, ...IDEMPOTENCY_MCP_STEP_LEDGER_V1_ROUTES,
+  ...IDEMPOTENCY_TXN_REINSTATE_V1_ROUTES, ...IDEMPOTENCY_TXN_DIMENSIONS_V1_ROUTES, ...IDEMPOTENCY_ACCOUNT_MERGE_V1_ROUTES,
 ].sort();
 
 let paths: Paths;

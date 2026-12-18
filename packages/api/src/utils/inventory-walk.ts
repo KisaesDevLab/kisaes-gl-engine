@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Average-cost walk of one item's stock ledger (U-157, U-158;
@@ -75,6 +75,14 @@ export interface WalkRow {
    * running state are taken as they are, never recomputed.
    */
   fixed?: { fig: RowFigures; after: WalkState };
+  /**
+   * U-311: a given-value row taken exactly as given: no negative-stock
+   * correction and no zero-quantity residual (an import's opening stock,
+   * QuickBooks' own quantity and value, possibly value at quantity 0 or of
+   * the opposite sign). Never set on a row a later walk recomputes: those
+   * rows sit on or before the inventory freeze date.
+   */
+  asGiven?: boolean;
 }
 
 export interface RowFigures {
@@ -119,7 +127,9 @@ export function reliefAtCost(s: WalkState, q: Dec, fallbackCost: Dec | null): De
   if (s.q.greaterThan(0) && q.lessThanOrEqualTo(s.q)) return round2(s.v.times(q).dividedBy(s.q));
   const excess = q.minus(Decimal.max(s.q, ZERO));
   const c = s.l.greaterThan(0) ? s.l : (fallbackCost ?? ZERO);
-  return (s.q.greaterThan(0) ? s.v : ZERO).plus(round2(excess.times(c)));
+  // All on-hand value goes, to the cent (U-303): a fraction of a cent left by a
+  // stored sub-cent receipt stays in the inventory value, as rounding does above.
+  return (s.q.greaterThan(0) ? round2(s.v) : ZERO).plus(round2(excess.times(c)));
 }
 
 /** Value of r > 0 units coming back in at cost (customer return, adjust up without a value). */
@@ -132,6 +142,12 @@ export function inflowAtCost(s: WalkState, r: Dec, fallbackCost: Dec | null): De
 /** The figures of one row from state s, and the state after it. */
 export function stepRow(s: WalkState, row: WalkRow): { fig: RowFigures; after: WalkState } {
   const qty = row.quantity;
+  if (row.asGiven && row.valueMode === 'given') {
+    const value = row.given ?? ZERO;
+    const q = s.q.plus(qty);
+    const v = s.v.plus(value);
+    return { fig: { value, correction: ZERO, residual: ZERO }, after: { q, v, l: q.greaterThan(0) && v.greaterThan(0) ? round6(v.dividedBy(q)) : s.l } };
+  }
   let value: Dec;
   if (row.valueMode === 'given') {
     value = row.given ?? ZERO;
@@ -153,9 +169,11 @@ export function stepRow(s: WalkState, row: WalkRow): { fig: RowFigures; after: W
   let v = s.v.plus(value).plus(correction);
   // Residual: a row leaving Q = 0 with value left moves it to COGS.
   let residual = ZERO;
-  if (q.isZero() && !v.isZero()) {
-    residual = v.negated();
-    v = ZERO;
+  // To the cent (U-303): a fraction of a cent (only from a stored sub-cent
+  // receipt) stays in the inventory value rather than post.
+  if (q.isZero() && !round2(v).isZero()) {
+    residual = round2(v).negated();
+    v = v.minus(round2(v));
   }
   const l = q.greaterThan(0) && v.greaterThan(0) ? round6(v.dividedBy(q)) : s.l;
   return { fig: { value, correction, residual }, after: { q, v, l } };

@@ -1,7 +1,8 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
+import { expectStamp, takeExpectedStamp, staleCondition, staleConflictOf } from '../services/stale-context.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { writeCheckSchema, updateCheckSchema, printCheckSchema, renderChecksSchema, checkSettingsSchema, updateCheckMemoSchema, STEP_UP_REQUIRED, CHECK_LAYOUT_VALUES, CHECK_ACCOUNT_FORMAT_VALUES } from '@kis-books/shared';
@@ -26,6 +27,7 @@ import { db } from '../db/index.js';
 import { accounts, companies } from '../db/schema/index.js';
 import { inventoryWarningsContext } from '../services/inventory-warnings-context.js';
 import { INVENTORY_ROUTE_NOTE } from '../services/inventory-costing.service.js';
+import { HISTORICAL_EXPENSE_EDIT_NOTE } from '../services/imports/historical-lock.js';
 
 export const checksRouter = Router();
 checksRouter.use(authenticate);
@@ -138,7 +140,7 @@ const closedPeriodNote = 'A check dated on or before the closing date needs clos
 
 // Edit the memo that will print on a queued check — including the checks
 // created by paying bills, which POST /transactions/:id refuses to touch.
-checksRouter.patch('/:id/memo', closingPasswordLimiter, lockContextMiddleware, validate(updateCheckMemoSchema), describe({
+checksRouter.patch('/:id/memo', idempotent({ successStatus: 200 }), closingPasswordLimiter,lockContextMiddleware, expectStamp('transactions'), validate(updateCheckMemoSchema), describe({
   summary: 'Set the memo printed on a queued check',
   description: closedPeriodNote,
   body: updateCheckMemoSchema.extend({ closingPassword: closingPasswordDoc }),
@@ -333,7 +335,7 @@ checksRouter.get('/settings', describe({
 // back by a stale read. Sent nextCheckNumbers and layouts maps are merged
 // per bank account in the same UPDATE: the accounts they leave out keep
 // their counters and check styles; a layouts entry sent as null is removed.
-checksRouter.put('/settings', validate(checkSettingsSchema), describe({
+checksRouter.put('/settings', expectStamp('companies', (req) => req.companyId, { precheck: true }), validate(checkSettingsSchema), describe({
   summary: 'Update check settings (only the sent keys; nextCheckNumbers and layouts are merged per bank account)',
   description: 'layouts (U-109): {bankAccountId: {format (voucher | check_middle | z_fold | standard), printCompanyBlock (default false)} | null}; '
     + 'keys with an entry must be asset (bank) accounts of this company, else 400 VALIDATION_ERROR. '
@@ -358,12 +360,16 @@ checksRouter.put('/settings', validate(checkSettingsSchema), describe({
     merge = sql`(${merge}) || jsonb_build_object('layouts', jsonb_strip_nulls(
       COALESCE(check_settings->'layouts', '{}'::jsonb) || ${JSON.stringify(layouts)}::jsonb))`;
   }
+  // The route's stamp (U-291), compared in the UPDATE itself (race fix).
+  const expected = takeExpectedStamp('companies', req.companyId);
+  const stale = staleCondition(companies.updatedAt, expected);
   const updated = await db.execute(sql`
     UPDATE companies SET check_settings = ${merge}
-    WHERE tenant_id = ${req.tenantId} AND id = ${req.companyId}
+    WHERE tenant_id = ${req.tenantId} AND id = ${req.companyId}${stale ? sql` AND ${stale}` : sql``}
     RETURNING check_settings
   `);
   const row = updated.rows[0] as { check_settings: Record<string, unknown> | null } | undefined;
+  if (!row && expected !== undefined) throw await staleConflictOf('companies', req.companyId, 'The company settings', req.tenantId);
   res.json({ settings: row?.check_settings ?? { ...rest, ...(nextCheckNumbers ? { nextCheckNumbers } : {}) } });
 });
 
@@ -408,9 +414,10 @@ const updateCheckBodyDoc = updateCheckSchema.extend({
 checksRouter.put('/:id', idempotent({
   successStatus: 200,
   replay: async (req) => ({ check: await readCheck(req, req.params['id']!) }),
-}), closingPasswordLimiter, lockContextMiddleware, validate(updateCheckSchema), describe({
+}), closingPasswordLimiter, lockContextMiddleware, expectStamp('transactions'), validate(updateCheckSchema, { edit: true }), describe({
   summary: 'Edit a check: lines, amount, payee, date, number and print status (check-edit-v1)',
-  description: INVENTORY_ROUTE_NOTE + ' The reply\'s check has inventoryLines; its lines never carry derived costing lines.',
+  description: INVENTORY_ROUTE_NOTE + ' The reply\'s check has inventoryLines; its lines never carry derived costing lines. '
+    + HISTORICAL_EXPENSE_EDIT_NOTE,
   body: updateCheckBodyDoc,
   params: z.object({ id: z.string().uuid() }),
 }), async (req, res) => {

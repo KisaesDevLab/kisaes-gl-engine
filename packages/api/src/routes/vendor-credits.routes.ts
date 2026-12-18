@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { Router } from 'express';
 import { z } from 'zod';
@@ -17,6 +17,7 @@ import * as vendorCreditService from '../services/vendor-credit.service.js';
 import { pickEnum } from '../utils/list-query.js';
 import { INVENTORY_ROUTE_NOTE } from '../services/inventory-costing.service.js';
 import { inventoryWarningsContext } from '../services/inventory-warnings-context.js';
+import { HISTORICAL_EDIT_NOTE, SOURCE_NOTE, recordResponseDoc } from '../services/imports/historical-lock.js';
 
 export const vendorCreditsRouter = Router();
 vendorCreditsRouter.use(authenticate);
@@ -78,15 +79,15 @@ vendorCreditsRouter.post('/', closingPasswordLimiter, lockContextMiddleware, key
   res.status(201).json({ credit: await vendorCreditService.getVendorCredit(req.tenantId, credit.id, req.companyId) });
 });
 
-vendorCreditsRouter.get('/:id', describe({ summary: 'Get a vendor credit', params: idParams }), async (req, res) => {
+vendorCreditsRouter.get('/:id', describe({ summary: 'Get a vendor credit', description: SOURCE_NOTE, params: idParams, response: recordResponseDoc('credit') }), async (req, res) => {
   const credit = await vendorCreditService.getVendorCredit(req.tenantId, req.params['id']!, req.companyId);
   res.json({ credit });
 });
 
 // U-84 (ap-edit-v1): edit with the create body.
-vendorCreditsRouter.put('/:id', closingPasswordLimiter, lockContextMiddleware, keyedCreditById, validate(createVendorCreditSchema), describe({
+vendorCreditsRouter.put('/:id', closingPasswordLimiter, lockContextMiddleware, keyedCreditById, validate(createVendorCreditSchema, { edit: true }), describe({
   summary: 'Edit a vendor credit',
-  description: `Response 200 {credit} as committed. ${closedPeriodNote} ${lineRules} ` +
+  description: HISTORICAL_EDIT_NOTE + ' ' + `Response 200 {credit} as committed. ${closedPeriodNote} ${lineRules} ` +
     'Refused while a bill payment applies it or a deposit refunds it: 409 CREDIT_APPLIED (details.applications, details.refundDepositIds). ' +
     'expectedUpdatedAt: mismatch 409 STALE (details.updatedAt). The open balance is recomputed.',
   body: creditBodyDoc,

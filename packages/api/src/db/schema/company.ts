@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { pgTable, uuid, varchar, text, integer, decimal, boolean, timestamp, jsonb, date, bigint } from 'drizzle-orm/pg-core';
 import type { IntakeSettings } from '@kis-books/shared';
@@ -70,6 +70,14 @@ export const companies = pgTable('companies', {
   salesTaxSsuta: boolean('sales_tax_ssuta').notNull().default(false),
   // Inventory (U-25 inventory half, migration 0258): NULL = off.
   inventoryEnabled: boolean('inventory_enabled'),
+  // Inventory freeze date (U-311, migration 0299): stock movements dated on
+  // or before it are fixed (409 INVENTORY_FROZEN_BEFORE). Set by the commit
+  // of a QuickBooks Desktop SDK package to its last date; NULL = none.
+  inventoryFrozenThrough: date('inventory_frozen_through'),
+  // Simple Mode (U-343, simple-mode-v1; migration 0309): money in / money out
+  // only for the company's business users. Turning it on sets cash basis;
+  // whom it restricts is the host's policy (U-344).
+  simpleMode: boolean('simple_mode').notNull().default(false),
   // Prefix and next number per document type other than invoices (U-111,
   // migration 0240): {cash_sale|credit_memo|statement: {prefix, next}}.
   documentNumbers: jsonb('document_numbers').$type<Record<string, { prefix?: string; next?: number }>>().notNull().default({}),

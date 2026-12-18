@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // Schema-driven table plan for the system disaster-recovery backup.
 //
@@ -30,6 +30,8 @@ export const EXCLUDED_SYSTEM_BACKUP_TABLES: Record<string, string> = {
   sessions:
     'Refresh-token hashes; short-lived bearer state. Restoring would resurrect possibly-revoked sessions — users re-login after DR.',
   tfa_codes: 'One-time email/SMS OTP codes with minutes-long TTL; worthless and unsafe after DR.',
+  auth_revocations: 'Single sign-on sign-out list (0300); entries live minutes. Restoring would revoke tokens issued after DR.',
+  auth_sessions_oidc: 'Single sign-on session rows (0300), tied to the sessions table, which is not restored either.',
   magic_links: 'One-time passwordless login tokens, short TTL.',
   portal_magic_links: 'One-time portal login tokens, short TTL.',
   portal_contact_sessions: 'Portal session tokens — ephemeral auth state, same rationale as sessions.',

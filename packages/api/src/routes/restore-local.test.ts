@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 // Local-disk / mounted-drive restore discovery: bundle scanning + grouping
 // of multi-part series + the anti-traversal path guard. RESTORE_LOCAL_ROOTS
@@ -63,12 +63,12 @@ describe('scanLocalBundles', () => {
     ]);
   });
 
-  it('excludes an INCOMPLETE multi-part series (a missing part is unrestorable)', () => {
+  it('shows an INCOMPLETE multi-part series with the parts that are missing', () => {
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'restore-incomplete-'));
     put(d, '_system', 'kis-books-backup-y.part01of03.vmx');
     put(d, '_system', 'kis-books-backup-y.part03of03.vmx'); // part 2 missing
     const found = mod.scanLocalBundles('drive', d);
-    expect(found.find((b) => b.kind === 'multipart')).toBeUndefined();
+    expect(found.find((b) => b.kind === 'multipart')).toMatchObject({ missing: [2], partCount: 3, contains: 'full' });
     fs.rmSync(d, { recursive: true, force: true });
   });
 
@@ -111,6 +111,12 @@ describe('assertPathsWithinRoots (anti-traversal)', () => {
 });
 
 describe('assertSafeEndpoint (SSRF guard)', () => {
+  it('takes the endpoint as Backblaze shows it, without https://', async () => {
+    const { remoteCredsSchema } = await import('./setup.schemas.js');
+    const creds = { bucket: 'b', keyId: 'k', applicationKey: 'a' };
+    expect(remoteCredsSchema.parse({ ...creds, endpoint: ' s3.us-west-004.backblazeb2.com ' }).endpoint).toBe('https://s3.us-west-004.backblazeb2.com');
+    expect(remoteCredsSchema.parse({ ...creds, endpoint: 'http://x.com' }).endpoint).toBe('http://x.com'); // still refused by the guard
+  });
   it('accepts normal cloud + LAN https endpoints and DNS names', () => {
     expect(() => mod.assertSafeEndpoint('https://s3.us-west-004.backblazeb2.com')).not.toThrow();
     expect(() => mod.assertSafeEndpoint('https://192.168.1.50:9000')).not.toThrow();       // LAN MinIO — allowed

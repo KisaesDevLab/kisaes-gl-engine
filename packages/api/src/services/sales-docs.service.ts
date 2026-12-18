@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Credit memos (U-138, credit-memo-edit-v1) and sales receipts (U-143,
@@ -38,6 +38,7 @@ import { getBalances } from './contacts.service.js';
 import { liveDepositsForSource } from './deposit-links.service.js';
 import { listSendHistory } from './document-send.service.js';
 import * as costing from './inventory-costing.service.js';
+import * as historicalEdit from './imports/historical-edit.js';
 
 /** A form's send history (U-126), as GET /invoices/:id returns it; on both records since U-144 (sales-doc-email-v1). */
 export type SendHistory = Awaited<ReturnType<typeof listSendHistory>>;
@@ -106,12 +107,17 @@ async function keepReturnLinks(executor: DbOrTx, tenantId: string, id: string, l
 
 /** Header fields stored after the post (as an invoice stores them). */
 async function writeHeader(tx: Tx, tenantId: string, row: TxnRow, input: CreditMemoInput | SalesReceiptInput, customer: { id: string } | null) {
-  await invoiceTemplates.assertInvoiceLayout(tx, tenantId, input.layoutId, row.companyId, row.layoutId);
+  const formType = invoiceTemplates.formTypeOfTxn(row.txnType) ?? 'sales_receipt';
+  await invoiceTemplates.assertInvoiceLayout(tx, tenantId, input.layoutId, row.companyId, row.layoutId, formType);
+  // U-340: the client's default invoice layout applies only while the company
+  // has no layout of this form; after that the form's own default prints.
+  const clientLayout = async () => (customer && !(await invoiceTemplates.hasLayoutsOf(tx, tenantId, row.companyId, formType))
+    ? invoiceTemplates.clientDefaultLayoutId(tx, tenantId, customer as never, row.companyId) : null);
   const header = {
     customerMessage: input.customerMessage ?? row.customerMessage ?? null,
     hideZeroLines: input.hideZeroLines ?? row.hideZeroLines ?? false,
     layoutId: input.layoutId !== undefined ? input.layoutId
-      : row.layoutId ?? (customer ? await invoiceTemplates.clientDefaultLayoutId(tx, tenantId, customer as never, row.companyId) : null),
+      : row.layoutId ?? (await clientLayout()),
   };
   await tx.update(transactions).set(header).where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, row.id)));
   await writeSalesDocumentTags(tx, tenantId, row.id, row.companyId, input.tagIds);
@@ -129,6 +135,17 @@ export interface SalesDocumentLineRecord {
   /** U-161: the unit quantity and unitPrice are in (null = base) and the quantity in base units (null without a unit). */
   unitId: string | null;
   baseQuantity: string | null;
+  /**
+   * Group items (item-groups-v1): the line's group ({key, role}) or null; a
+   * header adds groupQuantity, printMembers, groupAmount (its members' amounts,
+   * 2 places) and groupRate (null when groupAmount / groupQuantity doesn't end
+   * within 4 places).
+   */
+  group: { key: number; role: 'header' | 'member' } | null;
+  groupQuantity?: string;
+  printMembers?: boolean;
+  groupAmount?: string;
+  groupRate?: string | null;
 }
 
 /** Derived costing lines of a document (U-157 B3): never in `lines`. */
@@ -151,7 +168,8 @@ async function documentLines(executor: DbOrTx, tenantId: string, row: TxnRow, si
     SELECT jl.account_id, jl.item_id, jl.description, jl.quantity::text AS quantity, jl.unit_price::text AS unit_price,
       (jl.credit - jl.debit)::text AS net, jl.is_taxable, jl.tax_rate::text AS tax_rate, jl.tax_amount::text AS tax_amount, jl.tax_code_id,
       jl.tag_id, to_char(jl.service_date, 'YYYY-MM-DD') AS service_date, jl.line_order, a.system_tag, m.source_transaction_id AS return_of,
-      jl.unit_id, jl.base_quantity::text AS base_quantity
+      jl.unit_id, jl.base_quantity::text AS base_quantity,
+      jl.group_key, jl.group_role, jl.group_quantity::text AS group_quantity, jl.group_print_members
     FROM journal_lines jl JOIN accounts a ON a.id = jl.account_id AND a.tenant_id = jl.tenant_id
     LEFT JOIN inventory_movements m ON m.id = jl.inventory_movement_id AND m.tenant_id = jl.tenant_id
     WHERE jl.tenant_id = ${tenantId} AND jl.transaction_id = ${row.id} AND jl.is_void_reversal = false
@@ -161,7 +179,8 @@ async function documentLines(executor: DbOrTx, tenantId: string, row: TxnRow, si
   const rows = res.rows as Array<Record<string, unknown>>;
   const codes = await salesTaxSvc.codesById(executor, tenantId, rows.map((r) => r['tax_code_id'] as string | null));
   // The head line (A/R or the deposit account) is the first; the Sales Tax line is tagged.
-  return rows.slice(1).filter((r) => r['system_tag'] !== 'sales_tax_payable').map((r) => ({
+  const formRows = rows.slice(1).filter((r) => r['system_tag'] !== 'sales_tax_payable');
+  const out: SalesDocumentLineRecord[] = formRows.map((r) => ({
     accountId: String(r['account_id']),
     itemId: (r['item_id'] as string | null) ?? null,
     description: (r['description'] as string | null) ?? null,
@@ -177,11 +196,27 @@ async function documentLines(executor: DbOrTx, tenantId: string, row: TxnRow, si
     returnOf: r['return_of'] ? { transactionId: String(r['return_of']) } : null,
     unitId: (r['unit_id'] as string | null) ?? null,
     baseQuantity: r['base_quantity'] == null ? null : new Decimal(String(r['base_quantity'])).toFixed(4),
+    group: r['group_role'] ? { key: Number(r['group_key']), role: r['group_role'] as 'header' | 'member' } : null,
   }));
+  // Group items (item-groups-v1): each header's figures from its members, in the form's sense.
+  out.forEach((l, i) => {
+    if (l.group?.role !== 'header') return;
+    const key = l.group.key;
+    const amount = out.reduce((s, m) => (m.group?.role === 'member' && m.group.key === key ? s.plus(m.amount) : s), new Decimal(0));
+    const qty = String(formRows[i]!['group_quantity'] ?? '1');
+    const rate = amount.dividedBy(qty);
+    l.groupQuantity = new Decimal(qty).toFixed(4);
+    l.printMembers = formRows[i]!['group_print_members'] !== false;
+    l.groupAmount = m2(amount);
+    l.groupRate = rate.decimalPlaces() <= 4 ? rate.toFixed(4) : null;
+  });
+  return out;
 }
 
 export interface CreditMemoRecord {
   id: string; number: string | null; date: string; customerId: string | null;
+  /** Where it came from (import_historical: a history import, imports-historical-edit-v1); null when entered. */
+  source: string | null;
   lines: SalesDocumentLineRecord[];
   totals: { subtotal: string; taxTotal: string; total: string };
   memo: string | null; customerMessage: string | null; hideZeroLines: boolean; layoutId: string | null; printLater: boolean;
@@ -193,6 +228,8 @@ export interface CreditMemoRecord {
   sendHistory: SendHistory;
   /** U-147: the memo's sales tax with its members' (negative) tax; null without one. */
   salesTax: Awaited<ReturnType<typeof salesTaxSvc.documentSalesTax>>;
+  /** imports-historical-edit-v1: the posted sale tax rows (negative on a memo). */
+  salesTaxRows: Awaited<ReturnType<typeof salesTaxSvc.documentSalesTaxRows>>;
   /** U-157 B3: the costing walk's lines (returned units back into stock), never in `lines`. */
   inventoryLines: InventoryLineRecord[];
 }
@@ -225,7 +262,7 @@ export async function getCreditMemoRecord(executor: DbOrTx, tenantId: string, id
   const total = new Decimal(row.total ?? '0');
   const lines = await documentLines(executor, tenantId, row, -1);
   return {
-    id: row.id, number: row.txnNumber, date: row.txnDate, customerId: row.contactId,
+    id: row.id, number: row.txnNumber, date: row.txnDate, customerId: row.contactId, source: row.source ?? null,
     lines,
     totals: {
       subtotal: m2(row.subtotal ?? lines.reduce((s, l) => s.plus(l.amount), new Decimal(0))),
@@ -239,13 +276,18 @@ export async function getCreditMemoRecord(executor: DbOrTx, tenantId: string, id
     remaining: row.status === 'posted' ? m2(Decimal.max(total.minus(used), 0)) : '0.00',
     sendHistory: await listSendHistory(executor, tenantId, id),
     salesTax: await salesTaxSvc.documentSalesTax(executor, tenantId, row),
+    salesTaxRows: await salesTaxSvc.documentSalesTaxRows(executor, tenantId, id),
     inventoryLines: await inventoryLinesOf(executor, tenantId, id),
   };
 }
 
 export interface SalesReceiptRecord {
   salesTax: Awaited<ReturnType<typeof salesTaxSvc.documentSalesTax>>;
+  /** imports-historical-edit-v1: the posted sale tax rows. */
+  salesTaxRows: Awaited<ReturnType<typeof salesTaxSvc.documentSalesTaxRows>>;
   id: string; number: string | null; date: string; customerId: string | null; depositToAccountId: string | null;
+  /** Where it came from (import_historical: a history import, imports-historical-edit-v1); null when entered. */
+  source: string | null;
   paymentMethod: string | null; refNo: string | null;
   lines: SalesDocumentLineRecord[];
   totals: { subtotal: string; taxTotal: string; total: string };
@@ -268,7 +310,7 @@ export async function getSalesReceiptRecord(executor: DbOrTx, tenantId: string, 
   const row = await loadDoc(executor, tenantId, id, 'cash_sale', companyId);
   const lines = await documentLines(executor, tenantId, row, 1);
   return {
-    id: row.id, number: row.txnNumber, date: row.txnDate, customerId: row.contactId,
+    id: row.id, number: row.txnNumber, date: row.txnDate, customerId: row.contactId, source: row.source ?? null,
     depositToAccountId: await headAccount(executor, tenantId, id),
     paymentMethod: row.paymentMethod ?? null, refNo: row.referenceNumber ?? null,
     lines,
@@ -282,8 +324,76 @@ export async function getSalesReceiptRecord(executor: DbOrTx, tenantId: string, 
     deposited: (await liveDepositsForSource(executor, tenantId, id)).length > 0,
     sendHistory: await listSendHistory(executor, tenantId, id),
     salesTax: await salesTaxSvc.documentSalesTax(executor, tenantId, row),
+    salesTaxRows: await salesTaxSvc.documentSalesTaxRows(executor, tenantId, id),
     inventoryLines: await inventoryLinesOf(executor, tenantId, id),
   };
+}
+
+/**
+ * The edit of a credit memo or sales receipt a history import posted
+ * (imports-historical-edit-v1): the request must send the document back as
+ * its GET reads it (date, client, sales tax, header tags, deposit account,
+ * form lines; historical-edit.ts). Then memo, number, message,
+ * hide-zero-lines, layout, print-later and, on a receipt, payment method and
+ * reference are written; its lines, tax rows, totals and applications stay
+ * as imported. Else 409 IMPORT_HISTORICAL_LOCKED {changed}.
+ */
+async function historicalSalesDocEdit(
+  tx: Tx, tenantId: string, row: TxnRow, kind: 'credit_memo' | 'cash_sale', input: CreditMemoInput | SalesReceiptInput,
+  userId: string | undefined, companyId: string | undefined,
+): Promise<documentNumbers.DocumentNumberWarning[]> {
+  const receipt = kind === 'cash_sale' ? input as SalesReceiptInput : null;
+  const lineEdit = await historicalEdit.formLines(tx, tenantId, row.id, kind, input.lines.map((l) => ({
+    accountId: l.accountId, itemId: l.itemId, quantity: l.quantity, unitPrice: l.unitPrice, description: l.description,
+    tagId: l.tagId, taxCodeId: l.taxCodeId, isTaxable: l.isTaxable, serviceDate: l.serviceDate, unitId: l.unitId, taxRate: l.taxRate,
+    customValues: l.customValues, projectId: l.projectId,
+    extras: {
+      discountPercent: l.discountPercent, billableSourceLineId: l.billableSourceLineId, markupPercent: l.markupPercent,
+      returnOf: 'returnOf' in l ? (l as { returnOf?: unknown }).returnOf : undefined,
+    },
+  })));
+  const changes = [
+    ...historicalEdit.headerChanges([
+      ['txnDate', input.txnDate, row.txnDate],
+      // A receipt's client left out is none, as a full edit reads it.
+      ['contactId', receipt ? receipt.contactId ?? null : input.contactId, row.contactId],
+      // projects-v1: an imported document's project is locked like its amounts (Q-P47p); left out is unchanged.
+      ['projectId', input.projectId, row.projectId ?? null, 'exact'],
+      ['salesTaxId', input.salesTaxId, await historicalEdit.effectiveSalesTaxId(tx, tenantId, row)],
+      ['useCurrentRates', input.useCurrentRates === true ? true : undefined, false, 'exact'],
+      ['depositToAccountId', receipt?.depositToAccountId, receipt ? await headAccount(tx, tenantId, row.id) : null],
+    ]),
+    ...lineEdit.changes,
+  ];
+  await historicalEdit.assertHeaderOnly(tx, tenantId, row.id, changes);
+  const newNumber = input.txnNumber?.trim();
+  let warnings: documentNumbers.DocumentNumberWarning[] = [];
+  if (newNumber && newNumber !== row.txnNumber) {
+    warnings = await documentNumbers.checkDuplicate(tenantId, kind, newNumber, {
+      companyId, excludeId: row.id, warnOnly: input.warnOnly === true, executor: tx,
+    });
+  }
+  if (input.layoutId !== undefined) {
+    await invoiceTemplates.assertInvoiceLayout(tx, tenantId, input.layoutId, row.companyId, row.layoutId,
+      invoiceTemplates.formTypeOfTxn(row.txnType) ?? 'sales_receipt');
+  }
+  await historicalEdit.applyHeaderEdit(tx, tenantId, row, {
+    // As a full edit: a memo left out clears it; the other fields left out keep theirs.
+    memo: input.memo || null,
+    ...(newNumber ? { txnNumber: newNumber } : {}),
+    ...(input.customerMessage !== undefined ? { customerMessage: input.customerMessage || null } : {}),
+    ...(input.hideZeroLines !== undefined ? { hideZeroLines: input.hideZeroLines } : {}),
+    ...(input.layoutId !== undefined ? { layoutId: input.layoutId } : {}),
+    ...(receipt?.paymentMethod !== undefined ? { paymentMethod: receipt.paymentMethod } : {}),
+    ...(receipt?.refNo !== undefined ? { referenceNumber: receipt.refNo || null } : {}),
+  }, userId, { lineTags: lineEdit.lineTags });
+  // Tags are reporting only: header tags sent are written (left out: kept), as a full edit.
+  if (input.tagIds !== undefined) {
+    await historicalEdit.assertTagsHere(tx, tenantId, input.tagIds);
+    await writeSalesDocumentTags(tx, tenantId, row.id, row.companyId, input.tagIds);
+  }
+  if (input.printLater !== undefined) await formsPrint.setPrintLater(tx, tenantId, row.id, input.printLater, companyId);
+  return warnings;
 }
 
 // ─── Credit memos ───────────────────────────────────────────────────
@@ -378,6 +488,7 @@ export async function createCreditMemoDocument(tenantId: string, input: CreditMe
       contactId: input.contactId, memo: input.memo,
       subtotal: m4(doc.computed.subtotal), taxAmount: m4(doc.computed.taxTotal), total: m4(doc.computed.total),
       salesTaxId: doc.tax.salesTaxId, salesTaxRates: doc.tax.unit?.members ?? null,
+      projectId: input.projectId ?? null, // projects-v1: stamped on every line by the ledger
       lines: withReturnLinks(await salesDocumentJournal(tx, tenantId, doc, { reverse: true }), input.lines),
     } as ledger.PostTransactionInput, userId, companyId, tx);
     const [row] = await tx.select().from(transactions)
@@ -417,6 +528,11 @@ export async function updateCreditMemoDocument(tenantId: string, id: string, inp
     }
     if (row.status !== 'posted') throw AppError.badRequest('Cannot update a void transaction');
     ledger.assertNotStale(row, input.expectedUpdatedAt, 'This credit memo');
+    // A history import's credit memo (imports-historical-edit-v1): header only.
+    if (historicalEdit.isHistorical(row)) {
+      const warnings = await historicalSalesDocEdit(tx, tenantId, row, 'credit_memo', input, userId, companyId);
+      return { creditMemo: await getCreditMemoRecord(tx, tenantId, id, companyId), warnings };
+    }
     const doc = await computeSalesDocument(tx, tenantId, input, companyId, { existingId: id });
     const total = new Decimal(doc.computed.total);
     if (!total.greaterThan(0)) throw notPositive(doc.computed.total);
@@ -452,6 +568,9 @@ export async function updateCreditMemoDocument(tenantId: string, id: string, inp
       });
     }
     await ledger.updateTransaction(tenantId, id, {
+      customValuesComplete: input.customValuesComplete, // custom-fields-v1
+      projectsComplete: input.projectsComplete, projectId: input.projectId, // projects-v1: undefined keeps (ledger keep rule)
+      groupLinesComplete: input.groupLinesComplete, // item-groups-v1
       txnType: 'credit_memo', txnDate: input.txnDate, contactId: input.contactId, memo: input.memo,
       ...(newNumber ? { txnNumber: newNumber } : {}),
       subtotal: m4(doc.computed.subtotal), taxAmount: m4(doc.computed.taxTotal), total: m4(doc.computed.total),
@@ -543,6 +662,7 @@ export async function createSalesReceipt(tenantId: string, input: SalesReceiptIn
       contactId: input.contactId ?? undefined, memo: input.memo, paymentMethod: input.paymentMethod, referenceNumber: input.refNo,
       subtotal: m4(doc.computed.subtotal), taxAmount: m4(doc.computed.taxTotal), total: m4(doc.computed.total),
       salesTaxId: doc.tax.salesTaxId, salesTaxRates: doc.tax.unit?.members ?? null,
+      projectId: input.projectId ?? null, // projects-v1: stamped on every line by the ledger
       lines: await salesDocumentJournal(tx, tenantId, doc, { headAccountId: dep.accountId }),
     } as ledger.PostTransactionInput, userId, companyId, tx);
     const [row] = await tx.select().from(transactions).where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, posted.id))).limit(1);
@@ -562,6 +682,11 @@ export async function updateSalesReceipt(tenantId: string, id: string, input: Sa
     }
     if (row.status !== 'posted') throw AppError.badRequest('Cannot update a void transaction');
     ledger.assertNotStale(row, input.expectedUpdatedAt, 'This sales receipt');
+    // A history import's sales receipt (imports-historical-edit-v1): header only.
+    if (historicalEdit.isHistorical(row)) {
+      const warnings = await historicalSalesDocEdit(tx, tenantId, row, 'cash_sale', input, userId, companyId);
+      return { salesReceipt: await getSalesReceiptRecord(tx, tenantId, id, companyId), warnings };
+    }
     const doc = await computeSalesDocument(tx, tenantId, input, companyId, { existingId: id });
     const dep = await receiptDepositTo(tx, tenantId, companyId, input.depositToAccountId ?? (await headAccount(tx, tenantId, id)) ?? undefined,
       new Decimal(doc.computed.total));
@@ -579,6 +704,9 @@ export async function updateSalesReceipt(tenantId: string, id: string, input: Sa
       });
     }
     await ledger.updateTransaction(tenantId, id, {
+      customValuesComplete: input.customValuesComplete, // custom-fields-v1
+      projectsComplete: input.projectsComplete, projectId: input.projectId, // projects-v1: undefined keeps (ledger keep rule)
+      groupLinesComplete: input.groupLinesComplete, // item-groups-v1
       txnType: 'cash_sale', txnDate: input.txnDate, contactId: input.contactId ?? undefined, memo: input.memo,
       paymentMethod: input.paymentMethod, referenceNumber: input.refNo,
       ...(newNumber ? { txnNumber: newNumber } : {}),

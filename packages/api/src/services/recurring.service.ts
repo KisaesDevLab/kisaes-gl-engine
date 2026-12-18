@@ -1,19 +1,23 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
-import { eq, and, sql, getTableColumns } from 'drizzle-orm';
+import { eq, and, sql, getTableColumns, type SQL } from 'drizzle-orm';
 import { nextRecurrenceDate } from '@kis-books/shared';
 import DecimalLib from 'decimal.js';
 const Decimal = DecimalLib.default || DecimalLib;
 import { db } from '../db/index.js';
-import { recurringSchedules, accounts, templateTransactions } from '../db/schema/index.js';
+import { recurringSchedules, accounts, templateTransactions, transactions } from '../db/schema/index.js';
 import { templateForSchedule } from './templates/templates.service.js';
+import { templateTouchesHidden } from './templates/visibility.js';
+import { hiddenAccountIds, isHiddenSql, sensitiveAccountError } from './visibility.js';
 import { AppError } from '../utils/errors.js';
+import { takeExpectedStamp, staleCondition, staleConflictOf } from './stale-context.js';
 import { auditLog } from '../middleware/audit.js';
 import * as ledger from './ledger.service.js';
 import * as billService from './bill.service.js';
 import * as invoiceService from './invoice.service.js';
+import * as checkService from './check.service.js';
 import * as salesTaxSvc from './sales-tax.service.js';
 import { incCounter, recordSchedulerTick } from '../utils/metrics.js';
 import { log } from '../utils/logger.js';
@@ -61,6 +65,33 @@ export async function create(tenantId: string, templateTransactionId: string, sc
   return sched;
 }
 
+/**
+ * Sensitive accounts (U-33): condition leaving out schedules whose template
+ * touches a hidden account or whose source transaction has a hidden line;
+ * undefined when nothing is hidden.
+ */
+function visibleSchedule(hidden: readonly string[]): SQL | undefined {
+  if (hidden.length === 0) return undefined;
+  return sql`NOT EXISTS (SELECT 1 FROM template_transactions tt
+      WHERE tt.tenant_id = ${recurringSchedules.tenantId} AND tt.id = ${recurringSchedules.templateId}
+        AND ${templateTouchesHidden(hidden, 'tt')})
+    AND NOT EXISTS (SELECT 1 FROM journal_lines jl
+      WHERE jl.tenant_id = ${recurringSchedules.tenantId} AND jl.transaction_id = ${recurringSchedules.templateTransactionId}
+        AND ${isHiddenSql(hidden, sql.raw('jl.account_id'))})`;
+}
+
+/** 403 SENSITIVE_ACCOUNT when schedule `id` is one `visibleSchedule` leaves out for the current viewer. */
+export async function assertScheduleVisible(tenantId: string, id: string): Promise<void> {
+  const hidden = await hiddenAccountIds();
+  if (hidden.length === 0) return;
+  const [row] = await db.select({ id: recurringSchedules.id }).from(recurringSchedules)
+    .where(and(eq(recurringSchedules.tenantId, tenantId), eq(recurringSchedules.id, id))).limit(1);
+  if (!row) return;
+  const [ok] = await db.select({ id: recurringSchedules.id }).from(recurringSchedules)
+    .where(and(eq(recurringSchedules.tenantId, tenantId), eq(recurringSchedules.id, id), visibleSchedule(hidden))).limit(1);
+  if (!ok) throw sensitiveAccountError();
+}
+
 export const RECURRING_SORT_KEYS = ['name', 'frequency', 'mode', 'nextOccurrence', 'lastPostedAt', 'status'] as const;
 export type RecurringSortKey = (typeof RECURRING_SORT_KEYS)[number];
 
@@ -90,7 +121,8 @@ export async function list(tenantId: string, opts: {
   // Return ALL statuses (active, paused, archived) so the UI can filter/sort
   // them — paused plans were previously invisible. The scheduler uses its own
   // isActive query (processAllDue), so this only affects the management list.
-  const where = eq(recurringSchedules.tenantId, tenantId);
+  // Sensitive accounts (U-33): a schedule whose template or source touches a hidden account is left out.
+  const where = and(eq(recurringSchedules.tenantId, tenantId), visibleSchedule(await hiddenAccountIds()));
   const limit = Math.min(Math.max(opts.limit ?? 200, 1), 500);
   const offset = Math.max(opts.offset ?? 0, 0);
 
@@ -187,9 +219,13 @@ export async function deactivate(tenantId: string, id: string, userId?: string) 
   const before = await db.query.recurringSchedules.findFirst({
     where: and(eq(recurringSchedules.tenantId, tenantId), eq(recurringSchedules.id, id)),
   });
-  await db.update(recurringSchedules)
+  // The route's stamp (DELETE /recurring/:id, U-291), compared in the UPDATE itself (race fix).
+  const expected = takeExpectedStamp('recurring_schedules', id);
+  const done = await db.update(recurringSchedules)
     .set({ isActive: false, updatedAt: new Date() })
-    .where(and(eq(recurringSchedules.tenantId, tenantId), eq(recurringSchedules.id, id)));
+    .where(and(eq(recurringSchedules.tenantId, tenantId), eq(recurringSchedules.id, id), staleCondition(recurringSchedules.updatedAt, expected)))
+    .returning({ id: recurringSchedules.id });
+  if (before && done.length === 0 && expected !== undefined) throw await staleConflictOf('recurring_schedules', id, 'This schedule', tenantId);
   if (before) {
     await auditLog(tenantId, 'update', 'recurring_schedule', id, before, { ...before, isActive: false }, userId);
   }
@@ -252,7 +288,11 @@ export function recurringInvoiceLines(lines: readonly StoredInvoiceLine[], arAcc
         isTaxable: l.isTaxable ?? false,
         ...(salesTax ? { taxCodeId: l.taxCodeId ?? null } : { taxRate: l.taxRate ?? '0' }),
         tagId: l.tagId ?? null,
+        // Group items (item-groups-v1, review B3): members keep their key.
+        ...(l.group ? { group: l.group } : {}),
       };
+      // A group header (read by its role, re-review RS1): its key, quantity and print snapshot; $0.
+      if (l.group?.role === 'header') return [{ ...base, ...invoiceService.groupFieldsOf(l) }];
       if (l.itemId && l.discountPercent) return [{ ...base, discountPercent: l.discountPercent }];
       if (l.itemId && l.unitPriceSource === 'none') return [base]; // a subtotal: shown only
       if (signed.isZero() && !l.itemId) return [];
@@ -309,6 +349,9 @@ export async function postLegacyClone(
         ...(l.itemId && l.quantity ? { quantity: l.quantity } : {}),
         ...(l.itemId && l.unitPrice ? { unitPrice: l.unitPrice } : {}),
         ...(l.itemId && l.unitId ? { unitId: l.unitId } : {}),
+        // projects-v1 (RS3): the line's project and customer come along.
+        projectId: l.projectId ?? null,
+        contactId: l.contactId ?? null,
       }));
 
     if (expenseLines.length === 0) {
@@ -362,6 +405,8 @@ export async function postLegacyClone(
       paymentTerms: template.paymentTerms || undefined,
       memo: template.memo || undefined,
       ...(salesTaxId ? { salesTaxId } : {}),
+      // projects-v1 (RS3): the template's project; an inactive one posts with a warning (Q-P47af).
+      projectId: template.projectId ?? null,
       lines: revenueLines,
     } as Parameters<typeof invoiceService.createInvoice>[1], undefined, template.companyId || undefined);
   } else {
@@ -391,9 +436,16 @@ export async function postLegacyClone(
       ...(l.itemId && l.quantity ? { quantity: l.quantity } : {}),
       ...(l.itemId && l.unitPrice ? { unitPrice: l.unitPrice } : {}),
         ...(l.itemId && l.unitId ? { unitId: l.unitId } : {}),
+      // As the invoice duplicate (re-review RS1): the price source and discount
+      // percent, and the group key, role, quantity and print snapshot (U-339).
+      unitPriceSource: l.unitPriceSource ?? null,
+      discountPercent: l.discountPercent ?? null,
+      ...invoiceService.groupFieldsOf(l),
+      // projects-v1 (RS3): the line's project (a sales document's lines take the header's).
+      projectId: l.projectId ?? null,
     }));
 
-    txn = await ledger.postTransaction(tenantId, {
+    const input = {
       txnType: template.txnType as any,
       txnDate: sched.nextOccurrence,
       contactId: template.contactId || undefined,
@@ -407,8 +459,44 @@ export async function postLegacyClone(
       source: 'recurring',
       sourceId: sched.id,
       salesTaxId: template.salesTaxId ?? null,
+      // projects-v1 (RS3): a sales document's project; recurringScheduleId copies keep it even when inactive.
+      projectId: template.projectId ?? null,
       lines,
-    }, undefined, template.companyId || undefined);
+    };
+    const companyId = template.companyId || undefined;
+    // U-210 (ClientLedger P28 QA): a check copies as a check, as the check
+    // routes write one (check.service createCheck): the check fields, and
+    // the bank account's next number (hand-written) unless the template
+    // waits in the print queue (queued, no number). Posted and numbered in
+    // one transaction. Before, the copy was a plain expense, not a check.
+    // The bank account the source check is drawn on, as the check routes read
+    // it (its credit line on an asset / bank account), for the number counter.
+    const isCheck = template.txnType === 'expense' && (template.isCheck || !!template.printStatus);
+    const bankAccountId = isCheck
+      ? (await checkService.checkBankAccountId(db, tenantId, template.id))
+        ?? template.lines.find((l) => new Decimal(l.credit || '0').greaterThan(0))?.accountId
+      : undefined;
+    if (bankAccountId) {
+      const queued = template.printStatus === 'queue';
+      txn = await db.transaction(async (tx) => {
+        let checkNumber: number | null = null;
+        if (!queued) {
+          await checkService.lockCheckCounter(tx, tenantId, companyId);
+          checkNumber = await checkService.allocateNextCheckNumber(tx, tenantId, bankAccountId, companyId);
+        }
+        const t = await ledger.postTransaction(tenantId, { ...input, paymentMethod: 'check' }, undefined, companyId, tx);
+        const printStatus = queued ? 'queue' : 'hand_written';
+        await tx.update(transactions).set({
+          checkNumber, printStatus, isCheck: true,
+          payeeNameOnCheck: template.payeeNameOnCheck ?? null,
+          payeeAddress: template.payeeAddress ?? null,
+          printedMemo: template.printedMemo ?? null,
+        }).where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, t.id)));
+        return { ...t, checkNumber, printStatus, isCheck: true, paymentMethod: 'check' };
+      });
+    } else {
+      txn = await ledger.postTransaction(tenantId, input, undefined, companyId);
+    }
   }
 
   return txn;

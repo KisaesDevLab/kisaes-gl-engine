@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { describe, it, expect } from 'vitest';
 import { B2Provider, buildB2S3Config, deriveB2Region } from './b2.provider.js';
@@ -45,6 +45,11 @@ describe('buildB2S3Config', () => {
       region: 'custom-region',
     });
     expect(cfg.region).toBe('custom-region');
+  });
+
+  it('does not let the us-east-1 a form filled in outweigh the host name', () => {
+    const cfg = buildB2S3Config({ bucket: 'b', endpoint: 's3.us-west-004.backblazeb2.com', keyId: 'k', applicationKey: 'a', region: 'us-east-1' });
+    expect(cfg.region).toBe('us-west-004');
   });
 
   it('falls back to a placeholder region for unparseable endpoints', () => {

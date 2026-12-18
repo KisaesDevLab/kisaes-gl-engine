@@ -1,15 +1,17 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import type { Request, Response, NextFunction } from 'express';
 import { ZodError } from 'zod';
 import multer from 'multer';
+import { AMOUNT_SUBCENT } from '@kis-books/shared';
 import { AppError } from '../utils/errors.js';
 import { isDesktop } from '../desktop/profile.js';
 import { errorSummaryForLog } from '../utils/log-safe.js';
 import { OfflineUnavailableError } from '../utils/offline.js';
 import { isRetryable, retryErrorUnscoped } from '../utils/deadlock.js';
+import { DB_BUSY_RETRY_AFTER_SECONDS, dbBusyError, isPoolTimeout } from '../db/pool-timeout.js';
 
 // Body-parser throws a custom error with `.type === 'entity.too.large'`
 // when a request exceeds express.json()'s `limit`. Without this case
@@ -52,6 +54,12 @@ export function errorHandler(
     return;
   }
   if (bpErr.type === 'entity.parse.failed') {
+    // The MCP endpoint speaks JSON-RPC: its clients read a parse error in
+    // that shape (-32700), not the REST one.
+    if (_req.path === '/mcp') {
+      res.status(400).json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error: the request body is not valid JSON' } });
+      return;
+    }
     res.status(400).json({
       error: { message: 'Request body could not be parsed as JSON.', code: 'INVALID_JSON' },
     });
@@ -79,6 +87,17 @@ export function errorHandler(
     const message = first
       ? (fieldPath ? `${fieldPath}: ${first.message}` : first.message)
       : 'Validation error';
+    // Whole cents (U-303): a posted amount with a non-zero third or fourth
+    // decimal is 400 AMOUNT_SUBCENT naming the field, the same code and shape
+    // as the posting choke point (ledger.service assertWholeCents).
+    const subCent = err.errors.find((i) => i.code === 'custom' && (i as { params?: { code?: string } }).params?.code === AMOUNT_SUBCENT);
+    if (subCent) {
+      const field = subCent.path.join('.');
+      res.status(400).json({
+        error: { message: field ? `${field}: ${subCent.message}` : subCent.message, code: AMOUNT_SUBCENT, details: { field, issues: err.errors } },
+      });
+      return;
+    }
     res.status(400).json({
       error: {
         message,
@@ -86,6 +105,16 @@ export function errorHandler(
         details: err.errors,
       },
     });
+    return;
+  }
+
+  // No main-pool connection came free within DB_CONNECT_TIMEOUT_MS (U-345b):
+  // the engine is overloaded, not broken. 503 so a client backs off and
+  // resends; a stored Idempotency-Key replays.
+  if (isPoolTimeout(err)) {
+    const busy = dbBusyError();
+    res.status(busy.statusCode).set('Retry-After', String(DB_BUSY_RETRY_AFTER_SECONDS))
+      .json({ error: { message: busy.message, code: busy.code } });
     return;
   }
 

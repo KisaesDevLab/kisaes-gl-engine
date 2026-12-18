@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import type { UserType } from '../constants/user-types.js';
 
@@ -61,6 +61,9 @@ export interface JwtPayload {
    *  privileged surfaces can bound the absolute session age — `iat` alone
    *  resets on every 15-minute refresh. */
   auth_time?: number;
+  /** Session chain id (U-290, lan-sessions-v1): in desktop LAN mode every
+   *  request checks that a live session of this chain exists. */
+  sid?: string;
 }
 
 export interface ForgotPasswordInput {

@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 import { seedEquityRolesBestEffort } from './equity-roles.service.js';
 import { seedUnappliedReceiptsBestEffort } from './system-accounts.service.js';
@@ -414,6 +414,12 @@ export function generateSecrets() {
         ? envPlaidEncryption
         : crypto.randomBytes(32).toString('hex'),
   };
+}
+
+/** The credential key of this installation: the one the server runs with, whatever a client sent. */
+export function credentialKeyForSetup(submitted?: string): string {
+  for (const key of [process.env['PLAID_ENCRYPTION_KEY'], submitted]) if (key && key.length >= 32) return key;
+  return crypto.randomBytes(32).toString('hex');
 }
 
 export interface DbConfig {

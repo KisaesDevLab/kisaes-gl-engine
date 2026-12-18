@@ -1,6 +1,6 @@
 // Copyright 2026 Kisaes LLC
-// Licensed under the PolyForm Small Business License 1.0.0.
-// Free for small businesses; see LICENSE for terms.
+// Licensed under the PolyForm Internal Use License 1.0.0.
+// See LICENSE and NOTICE.md for terms.
 
 /**
  * Units of measure (U-161, units-of-measure-v1, Q-P24i).
@@ -32,6 +32,7 @@ import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
 import { Decimal, type Dec } from '../utils/inventory-walk.js';
 import { assertNotStale } from './ledger.service.js';
+import { checkExpectedStamp } from './stale-context.js';
 import { claimIdempotency, recordIdempotentEntity } from './idempotency.service.js';
 
 /** round4 half away from zero (Q-P24v). */
@@ -196,6 +197,7 @@ export async function updateUnitSet(tenantId: string, id: string, input: UpdateU
       ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
       updatedAt: new Date(),
     }).where(and(eq(unitSets.tenantId, tenantId), eq(unitSets.id, id))).returning();
+    await recordIdempotentEntity(tx, 'unit_set', id);
     const rec = await setRecord(tx, tenantId, updated!);
     await auditLog(tenantId, 'update', 'unit_set', id,
       { name: before.name, units: before.units.map((u) => ({ id: u.id, factor: u.factor })) },
@@ -209,6 +211,8 @@ export async function deleteUnitSet(tenantId: string, id: string, userId?: strin
   return db.transaction(async (tx) => {
     const co = await companyOf(tx, tenantId, companyId);
     const set = await loadSet(tx, tenantId, id, co, true);
+    // The route's stamp (U-291), compared under this row lock (race fix).
+    checkExpectedStamp('unit_sets', id, set, 'This unit set');
     const units = await tx.select({ id: unitSetUnits.id }).from(unitSetUnits)
       .where(and(eq(unitSetUnits.tenantId, tenantId), eq(unitSetUnits.unitSetId, id))).orderBy(asc(unitSetUnits.id)).for('update');
     const named = await tx.select({ id: items.id }).from(items).where(and(eq(items.tenantId, tenantId), eq(items.unitSetId, id))).limit(1);
