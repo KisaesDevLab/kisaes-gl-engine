@@ -20,7 +20,7 @@ import 'express-async-errors';
 import crypto from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { Decimal } from 'decimal.js';
-import { importDigestCanonical, importDigestCanonicalV2, type ImportDigestLine } from '@kis-books/shared';
+import { importDigestCanonical, importDigestCanonicalV2, importDigestCanonicalV3, type ImportDigestLine } from '@kis-books/shared';
 import { db } from '../db/index.js';
 import { companies, importRows, importSessions } from '../db/schema/index.js';
 import { importsRouter } from './imports.routes.js';
@@ -29,6 +29,7 @@ import * as batchService from '../services/imports/import-batch.service.js';
 import * as ledger from '../services/ledger.service.js';
 import { __tieoutV2Timings } from '../services/imports/import-tieout-v2.service.js';
 import { buildSalesTaxLiabilityV2 } from '../services/sales-tax-report.service.js';
+import { cashBasisLinesWith, executeCashBasis } from '../services/report.service.js';
 import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
 import { Harness, type Co, key } from './receivables.test-support.js';
 import { cleanImports, batchRow } from './imports-batch.test-support.js';
@@ -213,7 +214,7 @@ const STOCK_DOC_TYPES = new Set(['bill', 'expense', 'vendor_credit', 'invoice', 
  * The per-transaction digests from the source books (packages/shared import-digest; key sets as the desktop derives
  * them). Version 2 (U-315) adds each line's item and quantity where the engine keeps the item.
  */
-function digestControls(p: Pkg, version: 1 | 2 = 1): Row[] {
+function digestControls(p: Pkg, version: 1 | 2 | 3 = 1): Row[] {
   const acct = accountsOf(p);
   const sets = new Map<string, string[]>();
   const byRole = new Map<string, string[]>();
@@ -238,17 +239,21 @@ function digestControls(p: Pkg, version: 1 | 2 = 1): Row[] {
       const a = l['accountRef'] as string;
       const role = acct.get(a)!['systemRole'];
       // An A/R or A/P line with no name takes the transaction's (typed documents).
-      const name = (l['contactRef'] as string | undefined)
-        ?? ((role === 'accounts_receivable' || role === 'accounts_payable') && t['type'] !== 'journal_entry' ? t['contactRef'] as string : undefined);
+      const arAp = role === 'accounts_receivable' || role === 'accounts_payable';
+      // U-331 (version 3): a purchase line naming the transaction's own vendor or payee (same source id) posts with no name.
+      const own = version === 3 && !arAp && l['contactRef'] !== undefined && l['contactRef'] === t['contactRef']
+        && ['bill', 'vendor_credit', 'expense'].includes(t['type'] as string);
+      const name = own ? undefined : (l['contactRef'] as string | undefined)
+        ?? (arAp && t['type'] !== 'journal_entry' ? t['contactRef'] as string : undefined);
       const item = l['itemRef'] ? p.lists.find((r) => r['kind'] === 'item' && r['sourceId'] === l['itemRef']) : undefined;
       const kept = !!item && (item['itemType'] !== 'inventory_part' || (STOCK_DOC_TYPES.has(t['type'] as string) && !l['lineRole']));
       return {
         account: sets.get(`a:${a}`)!, name: name ? sets.get(`c:${name}`)! : [], tag: l['tagRef'] ? sets.get(`t:${l['tagRef']}`)! : [],
         amount: l['amount'] as string, reconciled: l['reconciled'] === true && bank(a),
-        ...(version === 2 ? { item: kept ? [item['sourceId'] as string] : [], qty: kept ? (l['qty'] as string | undefined) ?? null : null } : {}),
+        ...(version !== 1 ? { item: kept ? [item['sourceId'] as string] : [], qty: kept ? (l['qty'] as string | undefined) ?? null : null } : {}),
       };
     });
-    const canonical = (version === 2 ? importDigestCanonicalV2 : importDigestCanonical)({
+    const canonical = (version === 3 ? importDigestCanonicalV3 : version === 2 ? importDigestCanonicalV2 : importDigestCanonical)({
       sourceId: t['sourceId'] as string, sourceType: t['origType'] as string, date: t['date'] as string,
       number: (t['number'] as string | undefined) ?? null, voided: t['voided'] === true, lines,
     });
@@ -603,6 +608,66 @@ describe('import tie-out v2 at every control date (U-309)', () => {
     await editControls(batchId, (x) => (x['kind'] === 'digest' && x['key'] === 'BILL1' ? { ...x, sha256: '0'.repeat(64) } : x));
     const r = await tieout(batchId);
     expect(r.check('digest').differences.map((d) => d['booksCanonical'])).toEqual(['v1|BILL1|Bill|2022-05-01|V-1|P|A-AP,V1,,-50.00,0;A-INV,,,50.00,0']);
+  }, 120_000);
+
+  /** U-331: the clean package plus a bill naming its own vendor on its expense line, a check naming a job, and a check to a customer naming it. */
+  function v3Package(version: 2 | 3): Pkg {
+    const p = cleanPackage();
+    p.txns.push(
+      txn('BILL3', 'bill', 'Bill', '2024-04-01', { contactRef: 'V1', number: 'B-200', lines: [ln('A-EXP', '25.00', { contactRef: 'V1' }), ln('A-AP', '-25.00')] }),
+      txn('CHK3', 'expense', 'Check', '2024-04-02', { contactRef: 'V1', number: '3001', header: { isCheck: true, checkNumber: 3001 },
+        lines: [ln('A-EXP', '45.00', { contactRef: 'J1' }), ln('A-CHK', '-45.00')] }),
+      txn('CHK4', 'expense', 'Check', '2024-04-03', { contactRef: 'C1', number: '3002', header: { isCheck: true, checkNumber: 3002 },
+        lines: [ln('A-EXP', '30.00', { contactRef: 'C1' }), ln('A-CHK', '-30.00')] }),
+    );
+    p.controls = [...controlsOf(p).filter((x) => x['kind'] !== 'digest'), { kind: 'open_doc', asOf: L, key: 'BILL3', amount: '25.00' },
+      ...digestControls(p, version)];
+    return p;
+  }
+  const lineContacts = async (txnId: string) => (await db.execute(sql`SELECT contact_id::text AS c FROM journal_lines
+    WHERE tenant_id = ${c.tenantId} AND transaction_id = ${txnId}::uuid ORDER BY line_order`)).rows.map((x) => (x as { c: string | null }).c);
+
+  it('imports-digest-v3: purchase lines naming their own vendor or payee post with no name, a job is kept, and it ties', async () => {
+    expect(DESKTOP_CAPABILITIES).toContain('imports-digest-v3');
+    const batchId = await importPackage(v3Package(3), { digestVersion: 3 });
+    const { t, statuses } = await tieout(batchId);
+    expect(statuses).toEqual(ALL_MATCH);
+    expect(t['digestVersion']).toBe(3);
+    const ids = await extIds();
+    // The bill's expense line drops the vendor; its A/P line keeps it.
+    expect(await lineContacts(ids.get('BILL3')!)).toEqual([null, ids.get('V1')]);
+    // A job of a customer is another source id: kept (folded into its customer).
+    expect(await lineContacts(ids.get('CHK3')!)).toEqual([ids.get('C1'), null]);
+    // A check paid to a customer: its own line loses the customer.
+    expect(await lineContacts(ids.get('CHK4')!)).toEqual([null, null]);
+    // Journal entries keep their names (CHK1 is staged as one).
+    expect(await lineContacts(ids.get('CHK1')!)).toContain(ids.get('V1'));
+    expect((await verify(batchId)).status).toBe(200);
+  }, 120_000);
+
+  it('imports-digest-v3: a version 2 batch of the same package keeps the vendor on the line and ties as before', async () => {
+    const batchId = await importPackage(v3Package(2), { digestVersion: 2 });
+    const { t, statuses } = await tieout(batchId);
+    expect(statuses).toEqual(ALL_MATCH);
+    expect(t['digestVersion']).toBe(2);
+    const ids = await extIds();
+    expect(await lineContacts(ids.get('BILL3')!)).toEqual([ids.get('V1'), ids.get('V1')]);
+    expect((await verify(batchId)).status).toBe(200);
+  }, 120_000);
+
+  it('imports-digest-v3: a line name that differs from QuickBooks is named on verify (409)', async () => {
+    const truth = v3Package(3);
+    const p: Pkg = JSON.parse(JSON.stringify(truth)) as Pkg;
+    // The mapper sent the vendor where QuickBooks had the job: it posts with no name, QuickBooks' digest has the job.
+    ((p.txns.find((x) => x['sourceId'] === 'CHK3')!['lines'] as Row[])[0]!)['contactRef'] = 'V1';
+    const batchId = await importPackage(p, { digestVersion: 3 });
+    const { check, statuses } = await tieout(batchId);
+    expect(statuses).toEqual({ ...ALL_MATCH, digest: 'differs' });
+    const diffs = check('digest').differences;
+    expect(diffs.map((d) => d['sourceKeys'])).toEqual([['CHK3']]);
+    expect((diffs[0]!['booksCanonical'] as string).startsWith('v3|CHK3|Check|2024-04-02|3001|P|')).toBe(true);
+    const v = await verify(batchId);
+    expect([v.status, v.json['error']?.code]).toEqual([409, 'TIEOUT_NOT_ZERO']);
   }, 120_000);
 
   it('a wrong per-agency sales tax control names the agency; a wrong reconciled control names the account', async () => {
@@ -1034,4 +1099,97 @@ describe('staged contact details leave the package (U-318, imports-staged-pii-v1
   it('is advertised', () => {
     expect(DESKTOP_CAPABILITIES).toContain('imports-staged-pii-v1');
   });
+});
+
+describe('cash-basis check gates verify (U-333, imports-cash-check-v1)', () => {
+  /** The books' cash-basis P&L per account (fiscal year to asOf), as source rows keyed by the account's sourceId. */
+  async function cashRows(asOf: string): Promise<Row[]> {
+    const ids = await extIds();
+    const src = new Map([...ids].map(([k, v]) => [v, k]));
+    const r = await executeCashBasis(sql`
+      WITH ${cashBasisLinesWith(c.tenantId, `${asOf.slice(0, 4)}-01-01`, asOf, c.companyId)}
+      SELECT a.id::text AS id,
+        COALESCE(SUM(CASE WHEN a.account_type IN ('revenue', 'other_revenue') THEN cb.credit - cb.debit ELSE cb.debit - cb.credit END), 0)::numeric(19,2)::text AS amt
+      FROM cb_lines cb JOIN accounts a ON a.id = cb.account_id AND a.tenant_id = ${c.tenantId}
+      WHERE a.account_type NOT IN ('asset', 'liability', 'equity') GROUP BY a.id`);
+    return (r.rows as Array<{ id: string; amt: string }>).filter((x) => x.amt !== '0.00')
+      .map((x) => ({ kind: 'cash_pl', asOf, key: src.get(x.id)!, amount: x.amt }));
+  }
+  async function withCashRows(batchId: string, change?: (r: Row) => Row): Promise<void> {
+    const rows: Row[] = [];
+    for (const d of DATES) rows.push(...await cashRows(d));
+    await editControls(batchId, (r) => (r['kind'] === 'cash_pl' ? null : r));
+    // Append the rows to the first controls chunk.
+    const [s] = await db.select({ id: importSessions.id }).from(importSessions).where(eq(importSessions.batchId, batchId));
+    const chunks = await db.select({ rowNo: importRows.rowNo, data: importRows.data }).from(importRows).where(eq(importRows.sessionId, s!.id));
+    const ch = chunks.find((x) => (x.data as { type: string }).type === 'controls')!;
+    const d = ch.data as { type: string; rows: Row[] };
+    const extra = change ? rows.map(change) : rows;
+    await db.execute(sql`UPDATE import_rows SET data = ${JSON.stringify({ ...d, rows: [...d.rows, ...extra] })}::jsonb WHERE session_id = ${s!.id}::uuid AND row_no = ${ch.rowNo}`);
+  }
+
+  it('is advertised', () => {
+    expect(DESKTOP_CAPABILITIES).toContain('imports-cash-check-v1');
+  });
+
+  it('with cashBasisCheck: required; missing rows are TIEOUT_CONTROL_MISSING; QuickBooks\' figures verify; one changed figure is 409', async () => {
+    const batchId = await importPackage(cleanPackage(), { cashBasisCheck: true });
+    let { t, check } = await tieout(batchId);
+    expect(check('cash_pl')).toMatchObject({ required: true, status: 'not_supplied', code: 'TIEOUT_CONTROL_MISSING' });
+    // Every date where the books have cash-basis income or expense is missing (a date with none on either side matches).
+    const withFigures: string[] = [];
+    for (const d of DATES) if ((await cashRows(d)).length > 0) withFigures.push(d);
+    expect(withFigures.length).toBeGreaterThan(0);
+    expect([t.allZero, t.missingCount]).toEqual([false, withFigures.length]);
+    let v = await verify(batchId);
+    expect([v.status, v.json['error']?.code]).toEqual([409, 'TIEOUT_CONTROL_MISSING']);
+    expect(v.json['error']?.details?.missing).toEqual(withFigures.map((asOf) => ({ check: 'cash_pl', asOf })));
+
+    // One figure 0.01 off at the middle year-end: differs there only, named; verify refuses.
+    let changed = false;
+    await withCashRows(batchId, (r) => {
+      if (changed || r['asOf'] !== '2023-12-31') return r;
+      changed = true;
+      return { ...r, amount: new Decimal(r['amount'] as string).plus('0.01').toFixed(2) };
+    });
+    expect(changed).toBe(true);
+    ({ t, check } = await tieout(batchId));
+    expect(check('cash_pl').dates.map((d) => d.status)).toEqual(DATES.map((d) => (d === '2023-12-31' ? 'differs' : 'match')));
+    expect(check('cash_pl').differences).toHaveLength(1);
+    v = await verify(batchId);
+    expect([v.status, v.json['error']?.code]).toEqual([409, 'TIEOUT_NOT_ZERO']);
+    expect(v.json['error']?.details?.firstDifferences?.[0]).toMatchObject({ check: 'cash_pl', asOf: '2023-12-31', diffExact: '-0.01' });
+
+    // QuickBooks' figures: match at every date and verify.
+    await withCashRows(batchId);
+    ({ t, check } = await tieout(batchId));
+    expect(check('cash_pl')).toMatchObject({ required: true, status: 'match' });
+    expect(t.allZero).toBe(true);
+    expect((await verify(batchId)).status).toBe(200);
+  }, 120_000);
+
+  it('without the option a changed figure is information only and verify accepts', async () => {
+    const batchId = await importPackage(cleanPackage());
+    await withCashRows(batchId, (r) => ({ ...r, amount: new Decimal(r['amount'] as string).plus('1.00').toFixed(2) }));
+    const { t, check } = await tieout(batchId);
+    expect(check('cash_pl').required).toBe(false);
+    expect(check('cash_pl').differenceCount).toBeGreaterThan(0);
+    expect(t.allZero).toBe(true);
+    expect((await verify(batchId)).status).toBe(200);
+  }, 120_000);
+
+  it('with a cutoff it stays not comparable and information only; only for kind qbd_sdk', async () => {
+    const r = await createCutoffBatch({ cutoffDate: CUT, cashBasisCheck: true });
+    expect(r.status, JSON.stringify(r.json)).toBe(201);
+    const batchId = r.json['batch']['id'] as string;
+    await stage(batchId, cutoffPackage());
+    expect((await post(`/batches/${batchId}/commit`, { backupRef: 'before-history.clb' })).status).toBe(202);
+    await batchService.__batchJobs.last;
+    expect((await batchRow(batchId)).status).toBe('committed');
+    const { t, check } = await tieout(batchId);
+    expect(check('cash_pl')).toMatchObject({ required: false, status: 'not_comparable' });
+    expect(t.allZero).toBe(true);
+    const bad = await post('/batches', { sourceSystem: 'quickbooks_desktop', kind: 'single', sessionIds: [crypto.randomUUID()], options: { cashBasisCheck: true } }, null);
+    expect(bad.status).toBe(400);
+  }, 120_000);
 });

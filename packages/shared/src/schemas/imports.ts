@@ -135,9 +135,32 @@ export const importBatchOptionsSchema = z.object({
   /**
    * U-315 (imports-digest-v2): kind qbd_sdk only. The digest version of the package's digest controls: 1 (the
    * default; absent is 1, as on every batch staged before it) or 2 (each line also carries its item and quantity,
-   * importDigestCanonicalV2). Stored on the batch; the tie-out compares that version.
+   * importDigestCanonicalV2). Stored on the batch; the tie-out compares that version. U-331 (imports-digest-v3): 3, the
+   * version 2 form with the prefix "v3|", and the commit posts the purchase-line name rule (importDigestCanonicalV3):
+   * a non-A/R, non-A/P line of a bill, vendor credit, expense or card-credit deposit naming the row's own contactRef
+   * posts with no contact.
    */
-  digestVersion: z.union([z.literal(1), z.literal(2)]).optional(),
+  digestVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
+  /**
+   * U-332 (imports-inventory-history-v1): kind qbd_sdk only, never with cutoffDate. The package's inventory_movement
+   * controls become stock-ledger rows on their posted transactions (the source's own inventory history), checked against
+   * its inventory_valuation controls at every date they are given; the opening stock at the last date is then one
+   * GL-only journal entry (no stock movement).
+   */
+  inventoryHistory: z.boolean().optional(),
+  /**
+   * U-333 (imports-cash-check-v1): kind qbd_sdk only. The tie-out's cash_pl check (cash-basis profit and loss per
+   * account, fiscal year to each control date) becomes required: a difference or a date without cash_pl rows blocks
+   * verify. With cutoffDate it stays not_comparable and informational.
+   */
+  cashBasisCheck: z.boolean().optional(),
+  /**
+   * U-351 (imports-transactions-cash-v1): cash rows (check, deposit, transfer) of a transactions file that match a live
+   * entry already in the books (preview.duplicates; matched again in the commit, under the import lock) are not posted;
+   * the session result has skipped and skippedRows. Off: they post, except a numbered check whose number is used
+   * (422 IMPORT_CHECK_NUMBER_USED).
+   */
+  skipDuplicates: z.boolean().optional(),
 }).strict();
 
 export const importBatchCreateSchema = z.object({
@@ -157,6 +180,9 @@ export const importBatchCreateSchema = z.object({
     if (!v.options?.sourceScope) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options', 'sourceScope'], message: 'Required for kind qbd_sdk.' });
     }
+    if (v.options?.inventoryHistory === true && v.options.cutoffDate !== undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options', 'inventoryHistory'], message: 'Inventory history needs the full history (no cutoffDate).' });
+    }
   } else {
     if (v.sessionIds.length < 1) {
       ctx.addIssue({ code: z.ZodIssueCode.too_small, minimum: 1, inclusive: true, type: 'array', path: ['sessionIds'], message: 'Array must contain at least 1 element(s)' });
@@ -172,6 +198,12 @@ export const importBatchCreateSchema = z.object({
     }
     if (v.options?.digestVersion !== undefined) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options', 'digestVersion'], message: 'Only for kind qbd_sdk.' });
+    }
+    if (v.options?.inventoryHistory !== undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options', 'inventoryHistory'], message: 'Only for kind qbd_sdk.' });
+    }
+    if (v.options?.cashBasisCheck !== undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options', 'cashBasisCheck'], message: 'Only for kind qbd_sdk.' });
     }
   }
 });
@@ -340,10 +372,12 @@ export const importStagedListRowSchema = z.discriminatedUnion('kind', [
 /**
  * The transaction types the commit posts as typed documents; everything else is a `journal_entry` labelled with origType.
  * expense (imports-historical-expense-v1): a check (header.isCheck) or a card charge, paid from its one bank or credit
- * card line.
+ * card line. transfer and inventory_adjustment (imports-historical-typed-v2): a transfer between two accounts and an
+ * inventory adjustment (its part lines keep their item and quantity change).
  */
 export const importStagedTxnTypeSchema = z.enum([
   'invoice', 'credit_memo', 'cash_sale', 'customer_payment', 'deposit', 'bill', 'vendor_credit', 'bill_payment', 'expense', 'journal_entry',
+  'transfer', 'inventory_adjustment',
 ]);
 
 /**
@@ -382,6 +416,18 @@ export const importStagedTxnRowSchema = z.object({
      * expense posts as a journal entry labelled with origType, its lines as given.
      */
     payFromRef: stagedId.optional(),
+    /**
+     * bill only (imports-historical-typed-v2): false = an item receipt (QuickBooks ItemReceipt, goods received and not
+     * yet billed). It posts as a bill not received: in A/P and its open items, refused by Pay Bills until marked
+     * received (a header-only edit). Absent or true: a bill.
+     */
+    billReceived: z.boolean().optional(),
+    /**
+     * deposit only (imports-historical-typed-v2): the account it went into (QuickBooks AccountRef). A credit card
+     * account makes it a card credit (QuickBooks CreditCardCredit, as Record Card Credit posts it): its one debit line
+     * on that account is the head. Another account picks the head among the lines that could be it.
+     */
+    depositToRef: stagedId.optional(),
   }).strict().optional(),
   lines: z.array(z.object({
     accountRef: stagedId,
@@ -444,10 +490,14 @@ export const importStagedLinkRowSchema = z.object({
  * opening reconciliation is dated it (else the latest reconciled line, as before). It must be on or after the latest
  * reconciled line of the account and on or before the package's last date (422 IMPORT_RECONCILED_DATE); only a
  * reconciled row takes it.
+ * U-332 (imports-inventory-history-v1): an inventory_movement row is one source movement of one part: asOf = its date,
+ * key = the item's sourceId, parentKey = the transaction's sourceId (required), quantity = the signed quantity change,
+ * amount = the signed change of the inventory value, whole cents. Used only by a batch with options.inventoryHistory
+ * (else ignored); several rows for one (transaction, item) are summed.
  */
 export const importStagedControlRowSchema = z.object({
   kind: z.enum(['trial_balance', 'ar_aging', 'ap_aging', 'inventory_valuation', 'txn_count', 'sales_tax_liability', 'open_doc',
-    'cash_pl', 'reconciled', 'digest']),
+    'cash_pl', 'reconciled', 'digest', 'inventory_movement']),
   asOf: stagedDate,
   key: z.string().min(1).max(200),
   keyName: z.string().max(1000).optional(),
@@ -507,10 +557,16 @@ export const importBatchCommitSchema = z.object({
   confirmClosedPeriod: z.boolean().optional(),
   /** qbd_sdk only (else ignored): the package manifest checked against the staged chunks (E-S1). */
   package: importPackageManifestSchema.optional(),
+  /**
+   * U-351 (imports-transactions-cash-v1): create the payees of cash rows the company doesn't have (preview.newPayees):
+   * vendor for a check, customer for a deposit, in the commit transaction. Absent or false: such a row fails the commit
+   * (422 IMPORT_UNKNOWN_REF, field name). Undo deletes each payee it created that nothing else uses.
+   */
+  createPayees: z.boolean().optional(),
 });
 
-/** U-261: undo takes the same body (backupRef of the backup taken before the undo), without the package manifest. */
-export const importBatchUndoSchema = importBatchCommitSchema.omit({ package: true });
+/** U-261: undo takes the same body (backupRef of the backup taken before the undo), without the package manifest or createPayees. */
+export const importBatchUndoSchema = importBatchCommitSchema.omit({ package: true, createPayees: true });
 
 export const importBatchListQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),

@@ -105,7 +105,7 @@ export async function snapshotTransaction(
       const bank = credits[0]!;
       const items = debits.map((l) => ({
         amount: s4(l.debit), ...optStr(l.description), tagId: l.tagId ?? null,
-        ...(l.contactId ? { contactId: l.contactId } : {}), isBillable: l.isBillable === true,
+        ...(l.contactId ? { contactId: l.contactId } : {}), ...(l.projectId ? { projectId: l.projectId } : {}), isBillable: l.isBillable === true,
       }));
       if (txn.printStatus) {
         const payee = txn.payeeNameOnCheck?.trim();
@@ -159,7 +159,7 @@ export async function snapshotTransaction(
             amount: pos(l.debit) ? new Decimal(l.debit).negated().toFixed(4) : s4(l.credit),
             ...optStr(l.description),
             tagId: l.tagId ?? null,
-            ...(l.contactId ? { contactId: l.contactId } : {}),
+            ...(l.contactId ? { contactId: l.contactId } : {}), ...(l.projectId ? { projectId: l.projectId } : {}),
           })),
           ...(cashBack[0]
             ? { cashBack: { accountId: cashBack[0].accountId, amount: s4(cashBack[0].debit), ...(cashBack[0].description ? { memo: cashBack[0].description } : {}) } }
@@ -190,7 +190,7 @@ export async function snapshotTransaction(
           ...(txn.isAdjusting ? { isAdjusting: true } : {}),
           lines: lines.map((l) => ({
             accountId: l.accountId, debit: s4(l.debit), credit: s4(l.credit), ...optStr(l.description),
-            tagId: l.tagId ?? null, ...(l.contactId ? { contactId: l.contactId } : {}),
+            tagId: l.tagId ?? null, ...(l.contactId ? { contactId: l.contactId } : {}), ...(l.projectId ? { projectId: l.projectId } : {}),
           })),
         },
       };

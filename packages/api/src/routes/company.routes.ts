@@ -3,6 +3,8 @@
 // See LICENSE and NOTICE.md for terms.
 
 import { expectStamp } from '../services/stale-context.js';
+import { isSimpleModeRestricted, callerOfRequest } from '../services/simple-mode/guard.js';
+import { simpleModeImpact } from '../services/simple-mode/impact.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import multer from 'multer';
@@ -23,6 +25,8 @@ import {
   EQUITY_ROLE_REPORT_TAGS,
   intakeFolderSchema,
   putIntakeSettingsSchema,
+  formDesignSchema,
+  FORM_LAYOUT_TYPES,
 } from '@kis-books/shared';
 import { authenticate } from '../middleware/auth.js';
 import { requireTenantCapability } from '../middleware/firm-capabilities.js';
@@ -131,9 +135,24 @@ companyRouter.post('/create', requireCompanySettingsWrite, validate(createCompan
   res.status(201).json({ company });
 });
 
-companyRouter.get('/', async (req, res) => {
+companyRouter.get('/', describe({
+  summary: 'The active company',
+  description: 'Response {company}. company.simpleModeRestricted (simple-mode-policy-v1): whether the host\'s Simple Mode policy '
+    + 'limits the caller in this company now (the company has simpleMode on and the caller is not exempt); clients hide what '
+    + 'the policy refuses when it is true.',
+}), async (req, res) => {
   const company = await companyService.getCompany(req.tenantId, req.companyId);
-  res.json({ company });
+  const simpleModeRestricted = company.simpleMode === true
+    && await isSimpleModeRestricted(callerOfRequest(req, req.companyId));
+  res.json({ company: { ...company, simpleModeRestricted } });
+});
+
+companyRouter.get('/simple-mode/impact', describe({
+  summary: 'What Simple Mode would hide in the active company',
+  description: 'U-346 (simple-mode-impact-v1). Response {impact: {openInvoices, unpaidBills, activeItems, inventoryItemsOnHand}}: '
+    + 'counts for the confirmation shown before turning Simple Mode on. Nothing is changed.',
+}), async (req, res) => {
+  res.json({ impact: await simpleModeImpact(req.tenantId, req.companyId) });
 });
 
 companyRouter.put('/', requireCompanySettingsWrite, expectStamp('companies', (req) => req.companyId, { precheck: true }), validate(updateCompanySchema), async (req, res) => {
@@ -221,10 +240,12 @@ function captureClosingPassword(req: import('express').Request, res: import('exp
 companyRouter.put('/settings', requireCompanySettingsWrite, expectStamp('companies', (req) => req.companyId, { precheck: true }), closingPasswordLimiter, captureClosingPassword, validate(updateCompanySettingsSchema), describe({
   summary: 'Update company settings',
   description: 'Response {settings}. inventoryEnabled (company-inventory-flag-v1, NULL stored = off): true adopts the active other-current-asset '
-    + 'account named "Inventory Asset" or creates it, tags it inventory_asset (inventory-account-v1) and makes sure a cost of goods sold account '
+    + 'account named "Inventory Asset", else the one such account named "Inventory" or ending in " Inventory" (not when two or more match), '
+    + 'or creates "Inventory Asset", tags it inventory_asset (inventory-account-v1) and makes sure a cost of goods sold account '
     + 'exists; false while any item still has stock or value is 409 INVENTORY_IN_USE. '
     + 'lockDate (closing-date-admin-v1, U-229): in desktop mode a change is for the company owner or a super admin only (in server mode: anyone with company settings update, with the closing date password when one is set; never an AI connection), 403 CLOSING_DATE_ADMIN_ONLY '
-    + 'for anyone else (nothing saved); an unchanged lockDate and the other settings still save with company_settings update.',
+    + 'for anyone else (nothing saved); an unchanged lockDate and the other settings still save with company_settings update. '
+    + 'simpleMode (simple-mode-v1): true also sets accountingMethod to cash in the same update; false leaves the method.',
   body: updateCompanySettingsBodyDoc,
 }), async (req, res) => {
   const company = await markClosingDateAdminRefusal(res, () => companyService.updateCompany(req.tenantId, req.companyId, req.body, req.userId, {
@@ -245,6 +266,7 @@ companyRouter.put('/settings', requireCompanySettingsWrite, expectStamp('compani
       defaultLineEntryMode: company.defaultLineEntryMode,
       lockDate: company.lockDate,
       chatSupportEnabled: company.chatSupportEnabled,
+      simpleMode: company.simpleMode === true,
       billDiscountAccountId: company.billDiscountAccountId ?? null,
       billableMarkupAccountId: company.billableMarkupAccountId ?? null,
       nsfBankFeeAccountId: company.nsfBankFeeAccountId ?? null,
@@ -487,23 +509,38 @@ const layoutFieldsSchema = invoiceTemplateUpdateSchema.omit({ name: true }).exte
     .describe('line columns the form prints (amount always prints); sent keys are laid over the stored ones'),
 });
 const layoutNameSchema = z.string().trim().min(1).max(100);
-const createLayoutSchema = layoutFieldsSchema.extend({ name: layoutNameSchema }).strict();
+// U-340 (form-layouts-v2): a design, checked for the layout's form type (400 FORM_DESIGN_INVALID {problems}).
+const layoutDesignSchema = formDesignSchema.nullable().optional()
+  .describe('the form design (version 1); null = the standard form. Sent, it replaces the stored design and sets the columns and '
+    + 'show* options it decides; 400 FORM_DESIGN_INVALID {problems: [{path, code, message}]} when it can’t print on this form');
+const formTypeSchema = z.enum(FORM_LAYOUT_TYPES);
+const createLayoutSchema = layoutFieldsSchema.extend({
+  name: layoutNameSchema,
+  formType: formTypeSchema.optional().describe('the kind of form it prints (default invoice); never changes'),
+  design: layoutDesignSchema,
+}).strict();
 const updateLayoutSchema = layoutFieldsSchema.extend({
   name: layoutNameSchema.optional(),
+  design: layoutDesignSchema,
   isArchived: z.boolean().optional()
     .describe('archive (true) or unarchive (false); the default can’t be archived (409 INVOICE_LAYOUT_IS_DEFAULT)'),
   expectedUpdatedAt: z.string().datetime({ offset: true }).optional()
     .describe('the layout updatedAt as last read; a mismatch is 409 STALE (details.updatedAt) and nothing changes'),
 }).strict();
 const layoutIdParams = z.object({ id: z.string().uuid() });
-const listLayoutsQuery = z.object({ includeArchived: z.enum(['true', 'false']).optional() });
+const listLayoutsQuery = z.object({
+  includeArchived: z.enum(['true', 'false']).optional(),
+  formType: formTypeSchema.optional().describe('which form’s layouts (default invoice; form-layouts-v2)'),
+});
 const layoutDoc = z.object({
   id: z.string().uuid(), name: z.string(), isDefault: z.boolean(), isArchived: z.boolean(), accentColor: z.string(), logoUrl: z.string().nullable(),
   showShipTo: z.boolean(), showPoNumber: z.boolean(), showTerms: z.boolean(), footerText: z.string().nullable(),
   footerOverrides: z.record(z.string(), z.string().nullable()),
   columns: z.object({ item: z.boolean(), description: z.boolean(), serviceDate: z.boolean(), quantity: z.boolean(), rate: z.boolean() }),
+  formType: formTypeSchema.describe('the kind of form it prints (form-layouts-v2)'),
+  design: formDesignSchema.nullable().describe('the form design; null = the standard form (form-layouts-v2)'),
   resolvedFooters: z.object({ invoice: z.string(), cash_sale: z.string(), credit_memo: z.string(), statement: z.string() }),
-  invoiceCount: z.number().int().describe('invoices (void ones too) that print with this layout'),
+  invoiceCount: z.number().int().describe('documents (void ones too) that print with this layout'),
   createdAt: z.string(), updatedAt: z.string(),
 });
 const layoutErrors = '404 INVOICE_LAYOUT_NOT_FOUND (not a layout of this company).';
@@ -516,18 +553,23 @@ function validLayoutId(id: string | undefined): string {
 companyRouter.get('/invoice-layouts', describe({
   summary: "The company's invoice layouts, default first (invoice-layouts-v1)",
   description: 'Response {data: [layout]}: the layouts the picker offers; archived ones only with ?includeArchived=true. '
-    + 'A company without layouts gets its default one ("Standard", a copy of the template it printed with) on first read.',
+    + 'A company without layouts gets its default one ("Standard", a copy of the template it printed with) on first read. '
+    + 'form-layouts-v2: ?formType= lists one form’s layouts (default invoice); a form without layouts gets its "Standard" default, '
+    + 'a copy of the invoice default with no design.',
   query: listLayoutsQuery,
   response: z.object({ data: z.array(layoutDoc) }),
 }), async (req, res) => {
   const q = listLayoutsQuery.safeParse(req.query);
-  if (!q.success) throw AppError.badRequest('includeArchived must be true or false', 'VALIDATION_ERROR');
-  res.json({ data: await invoiceTemplateService.listLayouts(req.tenantId, req.companyId, req.userId, { includeArchived: q.data.includeArchived === 'true' }) });
+  if (!q.success) throw AppError.badRequest('includeArchived must be true or false; formType invoice, sales_receipt, credit_memo or statement', 'VALIDATION_ERROR');
+  res.json({ data: await invoiceTemplateService.listLayouts(req.tenantId, req.companyId, req.userId, {
+    includeArchived: q.data.includeArchived === 'true', formType: q.data.formType,
+  }) });
 });
 
 companyRouter.post('/invoice-layouts', requireCompanySettingsWrite, validate(createLayoutSchema), describe({
   summary: 'Create an invoice layout (invoice-layouts-v1)',
-  description: 'Response 201 {layout}; never the default. Omitted options copy the default layout. 409 INVOICE_LAYOUT_NAME_IN_USE (names are unique in the company, any case).',
+  description: 'Response 201 {layout}; never the default. Omitted options copy the default layout of its form type. '
+    + '409 INVOICE_LAYOUT_NAME_IN_USE (names are unique per company and form type, any case). 400 FORM_DESIGN_INVALID.',
   body: createLayoutSchema,
   response: z.object({ layout: layoutDoc }),
 }), async (req, res) => {
@@ -559,7 +601,7 @@ companyRouter.put('/invoice-layouts/:id', requireCompanySettingsWrite, validate(
 
 companyRouter.post('/invoice-layouts/:id/default', requireCompanySettingsWrite, describe({
   summary: 'Make an invoice layout the company default (invoice-layouts-v1)',
-  description: `Response {layout}. Invoices without their own layout print with it; GET/PUT /company/invoice-template read and write it. 409 INVOICE_LAYOUT_ARCHIVED (unarchive it first). ${layoutErrors}`,
+  description: `Response {layout}. The default of its form type (form-layouts-v2): documents of that form without their own layout print with it; GET/PUT /company/invoice-template read and write it. 409 INVOICE_LAYOUT_ARCHIVED (unarchive it first). ${layoutErrors}`,
   params: layoutIdParams,
   response: z.object({ layout: layoutDoc }),
 }), async (req, res) => {

@@ -26,6 +26,7 @@ const itemDoc = z.object({
   sourceNumber: z.string().nullable(),
   sourceDate: z.string(),
   contactId: z.string().uuid().nullable(),
+  projectId: z.string().uuid().nullable(),
   vendorName: z.string().nullable(),
   description: z.string().nullable(),
   expenseAccountId: z.string().uuid(),
@@ -44,7 +45,7 @@ billableCostsRouter.get('/', describe({
     + 'posted sources of the request\'s company (or of none), contactId = the line customer, sorted by source date, then source, then line order. Needs only the invoices permission (Q-P20ai: whoever bills a customer sees the vendor names, descriptions and amounts of the costs to bill). '
     + 'totalCount and totalAmount (the sum of costAmount, 2 places) are over every page. defaultMarkupPercent: the client\'s (contactId) suggested markup '
     + 'percent, or null. suggestedIncomeAccountId: the cost item\'s income account (source "item"), else null; a suggestion the client sends back as the '
-    + 'invoice line\'s accountId. projectId is accepted and ignored until projects-v1. Bill a cost with an invoice line {billableSourceLineId, accountId, '
+    + 'invoice line\'s accountId. projectId (projects-v1): a project\'s costs plus its customer\'s costs with no project; projectId=none only costs with no project; each item has its projectId. A cost with a project bills only on an invoice of that project (400 PROJECT_MISMATCH). Bill a cost with an invoice line {billableSourceLineId, accountId, '
     + 'markupPercent?} on POST / PUT /invoices.',
   query: billableCostFiltersSchema,
   response: z.object({

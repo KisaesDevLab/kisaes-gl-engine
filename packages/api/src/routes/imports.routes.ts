@@ -245,7 +245,9 @@ importsRouter.post('/batches', validate(importBatchCreateSchema), describe({
     + '(imports-transactions-v1): a "transactions" file (kind transactions, Generic) posts its invoices, bills and journal '
     + 'entries through their services in the batch transaction (no sales tax); a reference the company lacks fails the '
     + 'commit with 422 IMPORT_UNKNOWN_REF {rowNumber, field, refs [{rowNumber, field, reason}], refCount}; such files are '
-    + 'never overlap-checked. U-274 (imports-sdk-v1): kind qbd_sdk (sourceSystem quickbooks_desktop, else 400 '
+    + 'never overlap-checked. U-351 (imports-transactions-cash-v1): its checks, deposits and transfers post through the '
+    + 'check, expense, deposit and transfer services; options.skipDuplicates leaves out cash rows matching a live entry '
+    + '(preview.duplicates; result skippedRows). U-274 (imports-sdk-v1): kind qbd_sdk (sourceSystem quickbooks_desktop, else 400 '
     + 'IMPORT_SOURCE_MISMATCH) takes no sessionIds and requires options.packageSha256 (the package\'s SHA-256; other kinds '
     + 'may not send it, and need at least one session); its package is staged with POST /imports/batches/:id/stage. 409 '
     + 'IMPORT_ALREADY_COMMITTED {batchId, sessionId, committedAt} when a committed batch holds the same package. U-310 '
@@ -514,6 +516,9 @@ importsRouter.post('/batches/:id/commit', requireMaintenanceInLan(),
       + 'import fence wait (30 s) roll the job back and leave the error 409 IMPORT_RETRY {details: {retryable: true}} '
       + '(a commit ends failed, an undo stays committed): run it again. The fence is a lock: postings take the company\'s '
       + 'import fence key shared, the job exclusive. '
+      + 'U-351 (imports-transactions-cash-v1): createPayees true creates the payees cash rows name that the company lacks '
+      + '(preview.newPayees) in the commit transaction; without it they fail 422 IMPORT_UNKNOWN_REF {field name}. A numbered '
+      + 'check whose number is taken fails 422 IMPORT_CHECK_NUMBER_USED {rowNumber, field number}. '
       + CLOSED_PERIOD_DOC,
     tags: ['Imports'],
     body: importBatchCommitSchema.extend({ closingPassword: z.string().optional() }),
@@ -527,6 +532,7 @@ importsRouter.post('/batches/:id/commit', requireMaintenanceInLan(),
       batchId,
       backupRef: req.body.backupRef ?? null,
       ...(req.body.package ? { manifest: req.body.package } : {}),
+      ...(req.body.createPayees === true ? { createPayees: true } : {}),
       lockContext: batchLockContext(req),
     });
     res.status(202).json(out);
@@ -638,8 +644,8 @@ const tieoutV2Schema = z.object({
   version: z.literal(2), batchId: z.string().uuid(), asOf: z.string(),
   firstDate: z.string().nullable().describe('the date control dates count from: cutoff - 1 with a cutoff (imports-cutoff-v1), else the first date of the package'),
   cutoffDate: z.string().nullable().optional().describe('imports-cutoff-v1: the history cutoff of the batch (options.cutoffDate), null without one'),
-  digestVersion: z.union([z.literal(1), z.literal(2)]).optional()
-    .describe('imports-digest-v2: the digest version the digest check compared (options.digestVersion of the batch, else 1); absent on a tie-out stored before it'),
+  digestVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional()
+    .describe('imports-digest-v2 (3: imports-digest-v3): the digest version the digest check compared (options.digestVersion of the batch, else 1); absent on a tie-out stored before it'),
   computedAt: z.string(),
   books: z.enum(['company', 'batch']), fiscalYearStartMonth: z.number().int(),
   controlDates: z.array(z.object({ asOf: z.string(), fiscalYearEnd: z.boolean() })),

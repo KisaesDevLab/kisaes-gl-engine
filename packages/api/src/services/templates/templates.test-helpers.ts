@@ -16,7 +16,7 @@ import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import {
   tenants, users, userTenantAccess, sessions, companies, accounts, auditLog, transactions, journalLines,
-  contacts, depositLines, transactionTags, userPermissions, tags, recurringSchedules,
+  contacts, depositLines, projects, transactionTags, userPermissions, tags, recurringSchedules,
   templateOccurrences, templateTransactionLines, templateTransactionTags, templateTransactions, templateGroups,
 } from '../../db/schema/index.js';
 import { templatesRouter } from '../../routes/templates.routes.js';
@@ -142,6 +142,7 @@ export async function cleanTenant(tid: string) {
   await db.delete(auditLog).where(eq(auditLog.tenantId, tid));
   await db.delete(journalLines).where(eq(journalLines.tenantId, tid));
   await db.delete(transactions).where(eq(transactions.tenantId, tid));
+  await db.delete(projects).where(eq(projects.tenantId, tid));
   await db.delete(tags).where(eq(tags.tenantId, tid));
   await db.delete(contacts).where(eq(contacts.tenantId, tid));
   await db.delete(accounts).where(eq(accounts.tenantId, tid));

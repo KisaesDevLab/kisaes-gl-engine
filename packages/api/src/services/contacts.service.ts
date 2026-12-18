@@ -6,9 +6,10 @@ import { takeExpectedStamp, staleCondition, staleConflict, assertCurrentStamp, l
 import { eq, and, sql, count, or, inArray, getTableColumns, asc, desc, type SQL } from 'drizzle-orm';
 import type { CreateContactInput, UpdateContactInput, ContactFilters } from '@kis-books/shared';
 import { db } from '../db/index.js';
-import { contacts, accounts } from '../db/schema/index.js';
+import { contacts, accounts, projects } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import * as invoiceTemplates from './invoice-template.service.js';
+import * as customFieldsSvc from './custom-fields.service.js';
 import * as priceLevels from './price-levels.service.js';
 import * as salesTaxSvc from './sales-tax.service.js';
 import { auditLog } from '../middleware/audit.js';
@@ -178,9 +179,13 @@ export async function create(tenantId: string, input: CreateContactInput, userId
     await invoiceTemplates.assertInvoiceLayout(tx, tenantId, input.defaultInvoiceLayoutId, companyId);
     // Sales tax defaults (U-147): an active item/group and code of the company.
     await salesTaxSvc.assertTaxRefs(tx, tenantId, companyId ?? null, { defaultSalesTaxId: input.defaultSalesTaxId, taxCodeId: input.taxCodeId });
+    // Custom fields (custom-fields-v1): customer fields on customers, vendor fields on vendors.
+    const customValues = await customFieldsSvc.recordValues(tx, tenantId, companyId,
+      { kind: 'contact', contactType: input.contactType }, input.customValues, null);
     const [contact] = await tx.insert(contacts).values({
       tenantId,
       ...normalized,
+      customValues: customValues ?? null,
     }).returning();
 
     if (!contact) {
@@ -220,8 +225,12 @@ export async function update(tenantId: string, id: string, input: UpdateContactI
     defaultSalesTaxId: input.defaultSalesTaxId && input.defaultSalesTaxId !== existing.defaultSalesTaxId ? input.defaultSalesTaxId : null,
     taxCodeId: input.taxCodeId && input.taxCodeId !== existing.taxCodeId ? input.taxCodeId : null,
   });
+  // Custom fields (custom-fields-v1): keys sent set or clear, the rest are kept.
+  const customValues = await customFieldsSvc.recordValues(db, tenantId, companyId ?? existing.companyId,
+    { kind: 'contact', contactType: input.contactType ?? existing.contactType }, input.customValues, existing.customValues);
   const normalized = {
     ...input,
+    customValues,
     email: input.email === '' ? null : input.email,
     updatedAt: new Date(),
   };
@@ -382,6 +391,35 @@ export async function merge(tenantId: string, sourceId: string, targetId: string
       const r = await tx.execute(statement);
       moved[label] = r.rowCount ?? 0;
     };
+    // Projects (projects-v1, review B8, re-review RS7): right after the
+    // transactions are locked and before the repoints, the source's projects
+    // are locked FOR UPDATE. A posting that share-locked one has committed, so
+    // the repoint below sees its lines; a later posting waits and reads the
+    // project under the kept customer. Each moves to the kept customer (ids
+    // don't change, so saved reports stay valid), renamed "Name (2)", "Name
+    // (3)" ... when the kept customer has the name (Q-P47ai); the update bumps
+    // its stamp and writes its change-feed row.
+    const sourceProjects = await tx.select({ id: projects.id, name: projects.name }).from(projects)
+      .where(and(eq(projects.tenantId, tenantId), eq(projects.customerId, sourceId)))
+      .orderBy(projects.id).for('update');
+    if (sourceProjects.length > 0) {
+      const taken = new Set((await tx.select({ name: projects.name }).from(projects)
+        .where(and(eq(projects.tenantId, tenantId), eq(projects.customerId, targetId)))).map((r) => r.name.toLowerCase()));
+      const renamed: Array<{ id: string; from: string; to: string }> = [];
+      for (const p of [...sourceProjects].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))) {
+        let name = p.name;
+        for (let n = 2; taken.has(name.toLowerCase()); n++) {
+          const suffix = ` (${n})`;
+          name = `${p.name.slice(0, 100 - suffix.length)}${suffix}`;
+        }
+        taken.add(name.toLowerCase());
+        if (name !== p.name) renamed.push({ id: p.id, from: p.name, to: name });
+        await tx.update(projects).set({ customerId: targetId, name, updatedAt: new Date() })
+          .where(and(eq(projects.tenantId, tenantId), eq(projects.id, p.id)));
+      }
+      moved['projects'] = sourceProjects.length;
+      if (renamed.length > 0) moved['projectsRenamed'] = renamed.length;
+    }
     await repoint('transactions', sql`UPDATE transactions SET contact_id = ${targetId} WHERE tenant_id = ${tenantId} AND contact_id = ${sourceId}`);
     await repoint('journalLines', sql`UPDATE journal_lines SET contact_id = ${targetId} WHERE tenant_id = ${tenantId} AND contact_id = ${sourceId}`);
     await repoint('feedSuggested', sql`UPDATE bank_feed_items SET suggested_contact_id = ${targetId} WHERE tenant_id = ${tenantId} AND suggested_contact_id = ${sourceId}`);
@@ -413,7 +451,14 @@ export async function merge(tenantId: string, sourceId: string, targetId: string
       closedPeriodOverride: affected.closedPeriodOverride,
     }, userId, tx);
   });
+  lastMergeMoved.set(target, moved);
   return target;
+}
+
+/** What a merge moved (projects-v1: moved.projects), for the route's response; keyed by the returned contact. */
+const lastMergeMoved = new WeakMap<object, Record<string, number>>();
+export function mergeMoved(result: object): Record<string, number> {
+  return lastMergeMoved.get(result) ?? {};
 }
 
 export async function getTransactionHistory(tenantId: string, contactId: string, pagination: { limit?: number; offset?: number }, companyId?: string) {

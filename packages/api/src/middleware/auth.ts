@@ -17,6 +17,7 @@ import { workspaceFence } from '../desktop/workspace.js';
 import { tenantFenceGate } from '../services/tenant-portability/tenant-fence.js';
 import { hiddenAccountIdsFor, refuseHiddenIds, refuseUnconvertedReport, runAsViewer } from '../services/visibility.js';
 import { refuseReportOutsideArea } from '../services/report-areas.js';
+import { refuseSimpleModeReport, refuseSimpleModeWrite } from '../services/simple-mode/guard.js';
 import { assertUserUsable } from './principal-check.js';
 import { runAsPrincipal } from '../services/principal-context.js';
 import { sessionRevokedByExtension } from '../services/auth-extension.js';
@@ -47,6 +48,8 @@ declare global {
       authKind?: 'session' | 'api_key' | 'download_token';
       /** JWT `sid` claim: the session chain (U-290). */
       sessionChainId?: string;
+      /** Set when authenticate() has run all its checks for this request. */
+      authenticated?: true;
     }
   }
 }
@@ -71,10 +74,22 @@ function parseExpiryToSeconds(expiry: string): number {
  * for sensitive accounts (U-33, services/visibility.ts), and an unconverted
  * reporting route is refused (403 SENSITIVE_HIDDEN) when the viewer has
  * hidden accounts. A report route outside the viewer's report areas is
- * refused with 403 PERMISSION_DENIED (U-227, services/report-areas.ts).
+ * refused with 403 PERMISSION_DENIED (U-227, services/report-areas.ts). On a
+ * Simple Mode company a restricted caller's blocked write or report is 403
+ * SIMPLE_MODE_RESTRICTED (U-344, services/simple-mode/guard.ts).
  * Mounting it twice is harmless.
  */
 export async function authenticate(req: Request, res: Response, next: NextFunction) {
+  // Once per request. Several routers share a mount (five on
+  // /api/v1/reports) and each runs authenticate, which repeated every
+  // lookup below for one request. Every check here reads the request's full
+  // URL (originalUrl), never the mount-relative path, so a second run would
+  // decide the same way; the async-local viewer and principal set by the
+  // first run stay in effect for the rest of the request.
+  if (req.authenticated === true) {
+    next();
+    return;
+  }
   return authenticatePrincipal(req, res, (err?: unknown) => {
     if (err) {
       next(err);
@@ -85,6 +100,9 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
       .then(() => tenantFenceGate(req, res))
       .then(() => refuseUnconvertedReport(req))
       .then(() => refuseReportOutsideArea(req))
+      // U-344 (simple-mode-policy-v1): the host's Simple Mode policy for a restricted caller.
+      .then(() => refuseSimpleModeReport(req))
+      .then(() => refuseSimpleModeWrite(req))
       .then(() => refuseHiddenIds(req))
       // Resolve the hidden set now, on the pool, so no service ever needs a
       // second pool connection for it while holding a transaction open.
@@ -97,7 +115,10 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
       .then(() => (req.headers['x-cl-action'] !== undefined && req.principalKind !== 'agent'
         ? import('../services/mcp-undo.js').then((m) => m.bindHumanReversal(req)) : undefined))
       // An agent principal (U-297) also runs in its own store (audit origin).
-      .then(() => runAsViewer(req, () => runAsPrincipal(req, () => next())), next);
+      .then(() => {
+        req.authenticated = true;
+        return runAsViewer(req, () => runAsPrincipal(req, () => next()));
+      }, next);
   });
 }
 

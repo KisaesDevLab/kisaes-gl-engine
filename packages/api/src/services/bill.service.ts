@@ -201,6 +201,9 @@ export interface ApLineInput {
   tagId?: string | null;
   contactId?: string | null;
   isBillable?: boolean;
+  customValues?: Record<string, string | boolean | null> | null;
+  /** projects-v1: as sent (undefined = not sent, null = none); the ledger applies the keep rule. */
+  projectId?: string | null;
 }
 
 export interface BuiltApLine {
@@ -214,6 +217,10 @@ export interface BuiltApLine {
   tagId?: string | null;
   contactId: string | null;
   isBillable: boolean;
+  /** Custom line values as sent (custom-fields-v1); the ledger checks them. */
+  customValues?: Record<string, string | boolean | null> | null;
+  /** projects-v1: as sent (undefined = not sent, null = none); the ledger applies the keep rule. */
+  projectId?: string | null;
 }
 
 // A line amount as bills have always taken it (balance-exact-v1): a plain
@@ -280,6 +287,8 @@ export function buildApLines(lines: readonly ApLineInput[], opts: { allowBillabl
       tagId: l.tagId,
       contactId: l.contactId || null,
       isBillable: l.isBillable === true,
+      customValues: l.customValues,
+      projectId: l.projectId, // projects-v1: undefined and null pass through
     };
   });
   // Summed at 40 digits (review L4), then bounded to the money column.
@@ -367,6 +376,8 @@ function lineExtras(l: BuiltApLine) {
     unitId: l.unitId ?? undefined,
     contactId: l.contactId,
     isBillable: l.isBillable,
+    customValues: l.customValues,
+    projectId: l.projectId,
   };
 }
 
@@ -511,7 +522,8 @@ export async function getBill(tenantId: string, billId: string, companyId?: stri
 export function historicalApLine(l: CreateBillInput['lines'][number]): historicalEdit.SentLine {
   return {
     accountId: l.accountId, amount: l.amount, description: l.description, itemId: l.itemId, quantity: l.quantity,
-    unitPrice: l.unitPrice, tagId: l.tagId, contactId: l.contactId, unitId: l.unitId, extras: { isBillable: l.isBillable },
+    unitPrice: l.unitPrice, tagId: l.tagId, contactId: l.contactId, unitId: l.unitId, customValues: l.customValues, projectId: l.projectId,
+    extras: { isBillable: l.isBillable },
   };
 }
 
@@ -689,6 +701,8 @@ export async function updateBill(tenantId: string, billId: string, input: Create
       vendorInvoiceNumber: input.vendorInvoiceNumber,
       total: total.toFixed(4),
       balanceDue: isLocked ? (existing.balanceDue || '0') : total.toFixed(4),
+      customValuesComplete: input.customValuesComplete,
+      projectsComplete: input.projectsComplete,
       lines: journalLines,
     }, userId, companyId, tx, { apDocumentEdit: true });
 
@@ -757,7 +771,7 @@ export async function listBills(tenantId: string, filters: BillFilters, companyI
     const tagId = (filters as BillFilters & { tagId?: string }).tagId!;
     conditions.push(sql`EXISTS (SELECT 1 FROM journal_lines jl WHERE jl.transaction_id = ${transactions.id} AND jl.tenant_id = ${tenantId} AND jl.tag_id = ${tagId})`);
   }
-  if (filters.dueOnOrBefore) conditions.push(sql`${transactions.dueDate} <= ${filters.dueOnOrBefore}`);
+  if (filters.dueOnOrBefore) conditions.push(sql`COALESCE(${transactions.dueDate}, ${transactions.txnDate}) <= ${filters.dueOnOrBefore}`);
   if (filters.overdueOnly) {
     conditions.push(sql`${transactions.dueDate} < CURRENT_DATE`);
     conditions.push(sql`${transactions.billStatus} IN ('unpaid', 'partial', 'overdue')`);
@@ -875,7 +889,7 @@ export async function getPayableBills(
     sql`COALESCE(${transactions.balanceDue}, 0) > 0`,
   ];
   if (opts.contactId) billConds.push(eq(transactions.contactId, opts.contactId));
-  if (opts.dueOnOrBefore) billConds.push(sql`${transactions.dueDate} <= ${opts.dueOnOrBefore}`);
+  if (opts.dueOnOrBefore) billConds.push(sql`COALESCE(${transactions.dueDate}, ${transactions.txnDate}) <= ${opts.dueOnOrBefore}`);
   // Company scope (portal callers). companyIncludesNull admits legacy
   // NULL-company bills — pass it only for single-company tenants, where
   // a NULL company is unambiguous.

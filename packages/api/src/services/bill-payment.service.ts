@@ -918,6 +918,6 @@ export async function voidBillPaymentInTx(
     // so the audit trail still shows what the payment settled (U-117 S5).
     await auditLog(tenantId, 'void', 'transaction', paymentId, {
       ...payment, billApplications: billApps, creditApplications: creditApps,
-    }, { reason }, userId, tx);
+    }, { status: 'void', reason }, userId, tx);
   }
 }

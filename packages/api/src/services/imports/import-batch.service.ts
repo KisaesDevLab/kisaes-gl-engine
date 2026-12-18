@@ -84,8 +84,14 @@ export interface BatchOptions {
   sourceScope?: string;
   /** imports-cutoff-v1: kind qbd_sdk only: history from this fiscal year start; the tie-out starts at cutoff - 1. */
   cutoffDate?: string;
-  /** U-315: kind qbd_sdk only: the digest version of its digest controls (absent = 1). */
-  digestVersion?: 1 | 2;
+  /** U-315: kind qbd_sdk only: the digest version of its digest controls (absent = 1). U-331: 3 also posts the purchase-line name rule. */
+  digestVersion?: 1 | 2 | 3;
+  /** U-332: kind qbd_sdk only, no cutoffDate: the package's inventory_movement controls become the stock history. */
+  inventoryHistory?: boolean;
+  /** U-333: kind qbd_sdk only: the tie-out's cash_pl check gates verify (not with cutoffDate). */
+  cashBasisCheck?: boolean;
+  /** U-351: cash rows of a transactions file that match an entry already in the books are not posted (result skippedRows). */
+  skipDuplicates?: boolean;
 }
 
 /** YYYY-MM-DD plus n days. */
@@ -616,7 +622,7 @@ export async function createBatch(tenantId: string, companyId: string, userId: s
       throw AppError.badRequest('A QuickBooks Desktop SDK import comes from QuickBooks Desktop.', 'IMPORT_SOURCE_MISMATCH');
     }
   } else if (ids.length === 0 || options.packageSha256 !== undefined || options.sourceScope !== undefined || options.cutoffDate !== undefined
-    || options.digestVersion !== undefined) {
+    || options.digestVersion !== undefined || options.inventoryHistory !== undefined || options.cashBasisCheck !== undefined) {
     throw AppError.badRequest('An import groups one or more uploaded files.', 'IMPORT_BATCH_KIND_MISMATCH');
   }
   return await db.transaction(async (tx) => {
@@ -1106,6 +1112,8 @@ export interface CommitRequest {
    * from POST /imports/batches is strict.
    */
   legacy?: boolean;
+  /** U-351: create the payees of cash rows the company doesn't have (commit body createPayees). */
+  createPayees?: boolean;
 }
 
 // ── Closed periods (U-262) ────────────────────────────────────────
@@ -1444,6 +1452,7 @@ export async function runCommitJob(req: CommitRequest): Promise<Record<string, I
     // U-264: open-item files in the batch send A/R and A/P history to the before-conversion accounts.
     const shared = newBatchShared(posting.map((s) => s.kind), {
       strict: !req.legacy, accountMap: options.accountMap, classMap: options.classMap, historyFrom: options.historyFrom,
+      skipDuplicates: options.skipDuplicates, createPayees: req.createPayees,
     });
     // U-276: a package's inventory asset history goes to "Inventory before conversion" (its opening stock clears it).
     if (b.kind === 'qbd_sdk') shared.inventory = true;
@@ -1463,6 +1472,8 @@ export async function runCommitJob(req: CommitRequest): Promise<Record<string, I
         ? await runAsImportJob({ tenantId, companyId, batchId, kind: b.kind }, () => commitHistoricalPackage(sessionCtx, {
           sessionId: s.id, sourceSystem: b.sourceSystem, sourceScope: options.sourceScope ?? '', lastDate: s.dateTo,
           ...(options.accountMap ? { accountMap: options.accountMap } : {}),
+          ...(options.digestVersion === 3 ? { purchaseLineNames: true } : {}),
+          ...(options.inventoryHistory === true ? { inventoryHistory: true } : {}),
         }))
         : await commitSessionInBatch(sessionCtx, s);
       results[s.id] = r;
@@ -1602,6 +1613,24 @@ function undoBlocked(blockers: UndoBlocker[]): AppError {
     'IMPORT_UNDO_BLOCKED', { blockers: blockers.slice(0, 100), blockerCount: blockers.length });
 }
 
+/**
+ * U-351: the payees a transactions commit created (priorValues.createdPayees) never block an undo. One that a
+ * record outside the batch points at, or that was edited since, is kept (returned in `kept`); its blockers go.
+ * Every other blocker stays: other batch kinds, and other records of this one, fail closed as before.
+ */
+function keepUsedPayees<T extends { blockers: UndoBlocker[] }>(found: T, createdPayees: string[] | undefined): T & { kept: string[] } {
+  const soft = new Set(createdPayees ?? []);
+  if (soft.size === 0) return { ...found, kept: [] };
+  const hits = (b: UndoBlocker) => (b.target && soft.has(b.target) ? b.target : b.kind === 'contacts' && soft.has(b.id) ? b.id : null);
+  const kept = new Set<string>();
+  const blockers = found.blockers.filter((b) => {
+    const id = hits(b);
+    if (id) kept.add(id);
+    return !id;
+  });
+  return { ...found, blockers, kept: [...kept] };
+}
+
 /** The earliest date of a transaction the batch posted (the undo changes balances from then on). */
 async function earliestBatchTxnDate(ex: DbOrTx, tenantId: string, batchId: string): Promise<string | null> {
   const r = await ex.execute(sql`SELECT MIN(txn_date)::text AS d FROM transactions WHERE tenant_id = ${tenantId} AND import_batch_id = ${batchId}`);
@@ -1631,10 +1660,11 @@ export async function startUndo(req: CommitRequest): Promise<{ batchId: string }
   }
   await assertNoOtherBatchRunning(req.tenantId, req.companyId, req.batchId);
   req.override = await closedPeriodCheck(req, await earliestBatchTxnDate(db, req.tenantId, req.batchId));
-  const stamps = ((b.priorValues as BatchPriorValues | null) ?? {}).stamps ?? {};
+  const prior0 = (b.priorValues as BatchPriorValues | null) ?? {};
+  const stamps = prior0.stamps ?? {};
   await db.transaction(async (tx) => {
     const created = await loadCreatedSets(tx, req.tenantId, req.batchId);
-    const { blockers } = await findUndoBlockers(tx, req.tenantId, req.batchId, created, stamps);
+    const { blockers } = keepUsedPayees(await findUndoBlockers(tx, req.tenantId, req.batchId, created, stamps), prior0.createdPayees);
     if (blockers.length > 0) throw undoBlocked(blockers);
   });
   const mine = !progressByBatch.has(req.batchId);
@@ -1675,8 +1705,14 @@ export async function runUndoJob(req: CommitRequest): Promise<void> {
     setProgress(batchId, 'checking', 0, 3);
     // Lock the batch's transactions first, then look for blockers (review B2).
     const created = await loadCreatedSets(tx, tenantId, batchId, true);
-    const { blockers, dead } = await findUndoBlockers(tx, tenantId, batchId, created, prior.stamps ?? {});
+    const { blockers, dead, kept } = keepUsedPayees(await findUndoBlockers(tx, tenantId, batchId, created, prior.stamps ?? {}), prior.createdPayees);
     if (blockers.length > 0) throw undoBlocked(blockers);
+    // U-351: a payee the commit created that something else uses (or that was edited) stays, as the company's own.
+    if (kept.length > 0) {
+      created.contacts = created.contacts.filter((id) => !kept.includes(id));
+      await tx.execute(sql`UPDATE contacts SET import_batch_id = NULL WHERE tenant_id = ${tenantId} AND import_batch_id = ${batchId}
+        AND id = ANY(${`{${kept.join(',')}}`}::uuid[])`);
+    }
     // The closed-period rule for every date the undo changes (the request's context; one audit row below).
     const dates = (await tx.execute(sql`SELECT DISTINCT txn_date::text AS d FROM transactions WHERE tenant_id = ${tenantId} AND import_batch_id = ${batchId}`)).rows as Array<{ d: string }>;
     for (const { d } of dates) await checkLockDate(tx, tenantId, d, companyId, undefined, { deferAudit: true });
@@ -1713,6 +1749,16 @@ export async function runUndoJob(req: CommitRequest): Promise<void> {
     if (inv && inv.after !== null) {
       await tx.execute(sql`UPDATE companies SET invoice_next_number = ${inv.before}, updated_at = now()
         WHERE tenant_id = ${tenantId} AND id = ${companyId} AND invoice_next_number = ${inv.after}`);
+    }
+    // U-351: each bank account's check counter numbered imported checks moved, while it still reads `after`.
+    for (const [acct, c] of Object.entries(prior.counters?.checks ?? {})) {
+      if (c.after === null) continue;
+      await tx.execute(c.before === null
+        ? sql`UPDATE companies SET check_settings = check_settings #- ARRAY['nextCheckNumbers', ${acct}]::text[], updated_at = now()
+            WHERE tenant_id = ${tenantId} AND id = ${companyId} AND (check_settings->'nextCheckNumbers'->>${acct}) = ${String(c.after)}`
+        : sql`UPDATE companies SET check_settings = jsonb_set(check_settings, ARRAY['nextCheckNumbers', ${acct}]::text[], to_jsonb(${c.before}::int)),
+              updated_at = now()
+            WHERE tenant_id = ${tenantId} AND id = ${companyId} AND (check_settings->'nextCheckNumbers'->>${acct}) = ${String(c.after)}`);
     }
     const cm = prior.counters?.creditMemo;
     if (cm && cm.after !== null) {

@@ -55,7 +55,7 @@ import {
 } from '@kis-books/shared';
 import type { DbOrTx, Tx } from '../../db/index.js';
 import {
-  accounts, companies, contacts, items, tags, tagGroups, transactions, importRows, paymentApplications, billPaymentApplications,
+  accounts, companies, contacts, items, tags, tagGroups, transactions, importRows, projects, paymentApplications, billPaymentApplications,
   vendorCreditApplications, depositLines, salesTaxAgencies, salesTaxItems, salesTaxGroupMembers, salesTaxCodes,
   salesTaxPaymentLines, inventoryMovements, reconciliations, reconciliationLines,
 } from '../../db/schema/index.js';
@@ -67,6 +67,7 @@ import { auditLog } from '../../middleware/audit.js';
 import { postTransaction, assertWholeCentAmount, applyAccountDeltas } from '../ledger.service.js';
 import { findSystemAccountId } from '../system-accounts.service.js';
 import { INVENTORY_DOCUMENT_TYPES } from '../inventory-costing.service.js';
+import type { MovementKind } from '../../utils/inventory-walk.js';
 import { liveListExternalIds, recordExternalIds, type ExternalEntityKind, type ExternalIdEntry, type RecordResult } from './import-external-ids.service.js';
 import { historyAccount, inventoryAssetAccountIds, type CommitSessionContext } from './imports.service.js';
 import { HISTORICAL_SOURCE } from './historical-lock.js';
@@ -90,7 +91,15 @@ const AP_TYPES = new Set(['bill', 'vendor_credit', 'bill_payment']);
  */
 const HEAD_TYPES = new Set(['invoice', 'credit_memo', 'cash_sale', 'deposit', 'expense']);
 /** Typed documents whose posted total the staged header.total is checked against at posting (payments: after their links). */
-const TOTAL_AT_POST = new Set(['invoice', 'credit_memo', 'cash_sale', 'deposit', 'bill', 'vendor_credit', 'expense']);
+const TOTAL_AT_POST = new Set(['invoice', 'credit_memo', 'cash_sale', 'deposit', 'bill', 'vendor_credit', 'expense', 'transfer']);
+/** imports-historical-typed-v2: types that can carry no Accounts Receivable or Payable line. */
+/** U-331: the purchase types whose lines drop the row's own name (a deposit only when it is a card credit). */
+const PURCHASE_NAME_TYPES = new Set(['bill', 'vendor_credit', 'expense', 'deposit']);
+const NO_AR_AP_TYPES: ReadonlyMap<string, string> = new Map([
+  ['expense', 'A check or card charge can not carry an Accounts Receivable or Payable line.'],
+  ['transfer', 'A transfer can not carry an Accounts Receivable or Payable line.'],
+  ['inventory_adjustment', 'An inventory adjustment can not carry an Accounts Receivable or Payable line.'],
+]);
 const FETCH_CHUNKS = 8;
 const STAMP_EVERY = 1000;
 const LINK_INSERT = 500;
@@ -403,6 +412,18 @@ export interface HistoricalInput {
   lastDate: string | null;
   /** The batch's options.accountMap, keyed by an account row's sourceId: an account id of the company, or "create". */
   accountMap?: Record<string, string>;
+  /**
+   * U-331 (imports-digest-v3; a batch with options.digestVersion 3): a non-A/R, non-A/P line of a bill, vendor credit,
+   * expense or card-credit deposit whose staged contactRef is the row's own contactRef (the same source id) posts with
+   * no contact, so the vendor (or a check's payee) is not repeated as the line's customer.
+   */
+  purchaseLineNames?: boolean;
+  /**
+   * U-332 (imports-inventory-history-v1; a batch with options.inventoryHistory): the inventory_movement controls become
+   * stock-ledger rows on their posted transactions, checked against the inventory_valuation controls at every date they
+   * are given; the opening stock at the last date is then one GL-only journal entry per chunk of items (no movement).
+   */
+  inventoryHistory?: boolean;
 }
 
 /**
@@ -427,6 +448,8 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   const tagIds = new Map<string, string>();
   const terms = new Map<string, TermsRef>();
   const contactIds = new Map<string, string>();
+  // projects-v1 (U-35, review S10): a staged job's project (job source id -> project id).
+  const projectIds = new Map<string, string>();
   const names = new Set<string>();
   const taxItems = new Map<string, TaxItemRef>();
   const taxCodes = new Map<string, string>();
@@ -721,6 +744,23 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
           contactIds.set(r.sourceId, id);
           externalIds.push({ sourceType: r.sourceType, sourceId: r.sourceId, entityKind: 'contact', entityId: id });
           bump('jobsFolded');
+          // projects-v1 (U-35, review S10): the job is also a project under its customer, named with its path
+          // below the customer ("Job", a sub-job "Job:Sub"). One already there by name (a re-import, or the
+          // owner's) is reused; a new one is stamped with the batch, so the undo removes it (RS8).
+          const full = r.name.trim();
+          const projectName = (full.includes(':') ? full.slice(full.indexOf(':') + 1) : full).trim().slice(0, 100) || full.slice(0, 100);
+          const [hit] = await tx.select({ id: projects.id }).from(projects)
+            .where(and(eq(projects.tenantId, tenantId), eq(projects.customerId, id), sql`lower(${projects.name}) = ${projectName.toLowerCase()}`)).limit(1);
+          if (hit) {
+            projectIds.set(r.sourceId, hit.id);
+            bump('projectsMatched');
+          } else {
+            const [ins] = await tx.insert(projects).values({
+              tenantId, companyId, customerId: id, name: projectName, isActive: r.active !== false, importBatchId: batchId,
+            }).returning({ id: projects.id });
+            projectIds.set(r.sourceId, ins!.id);
+            bump('projectsCreated');
+          }
           break;
         }
         case 'name':
@@ -928,9 +968,24 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     const asset = (b: BuiltLine) => !b.amt.lessThan(0) && b.accountType === 'asset' && b.role !== 'ar' && !b.inventory
       && !(r.type === 'deposit' && b.role === 'pc');
     const pick = (f: (b: BuiltLine) => boolean) => built.map((b, i) => (f(b) ? i : -1)).filter((i) => i >= 0);
+    const total = r.header?.total;
+    if (r.type === 'deposit' && r.header?.depositToRef !== undefined) {
+      // imports-historical-typed-v2: the account it went into. A credit card account: a card credit (as Record Card
+      // Credit posts it), its one debit (or 0.00) line on the card is the head. Another account: the lines on it that
+      // could be the head, else none.
+      const to = need(acct, r.header.depositToRef, at, 'header.depositToRef');
+      const card = payFromOf.get(to) === 'card';
+      let d = pick((b) => b.value['accountId'] === to && (card ? !b.amt.lessThan(0) : asset(b)));
+      if (!card && d.length > 1 && total !== undefined) d = d.filter((i) => built[i]!.amt.equals(total));
+      if (d.length !== 1) {
+        throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', card
+          ? 'A card credit needs exactly one debit line on its credit card account.'
+          : 'The deposit has no single line on the account it went into that can be its head.', at, { field: 'header.depositToRef' });
+      }
+      return d[0]!;
+    }
     let c = pick((b) => asset(b) && (b.role === 'pc' || b.bank));
     if (c.length === 0) c = pick(asset);
-    const total = r.header?.total;
     if (c.length > 1 && total !== undefined) c = c.filter((i) => built[i]!.amt.equals(total));
     if (c.length !== 1) {
       throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'The account this was deposited to can not be told from its lines (stage header.total).',
@@ -960,6 +1015,13 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   async function postOne(r: ImportStagedTxnRow, at: RowAt, note?: string): Promise<PostedTxn> {
     if (r.header?.payFromRef !== undefined && r.type !== 'expense') {
       throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'Only a check or card charge (expense) takes payFromRef.', at, { field: 'header.payFromRef' });
+    }
+    // imports-historical-typed-v2: an item receipt is a bill; the account a deposit went into, a deposit's.
+    if (r.header?.billReceived !== undefined && r.type !== 'bill') {
+      throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'Only a bill takes billReceived.', at, { field: 'header.billReceived' });
+    }
+    if (r.header?.depositToRef !== undefined && r.type !== 'deposit') {
+      throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'Only a deposit takes depositToRef.', at, { field: 'header.depositToRef' });
     }
     // A check or card charge whose pay-from line can not be told (no bank or credit card credit line, or more than one
     // and no header.payFromRef naming one) posts as a journal entry with its lines as given, labelled, so it still ties out.
@@ -996,9 +1058,15 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     let stpLines = 0;
     let debits = D(0);
     const ownReconciled: Array<{ line: BuiltLine; accountId: string; sourceAccount: string; amount: Decimal }> = [];
+    // U-331: lines naming the row's own vendor or payee post with no name (a deposit only when it is a card credit).
+    const dropOwnName = input.purchaseLineNames === true && r.contactRef !== undefined && PURCHASE_NAME_TYPES.has(r.type)
+      && (r.type !== 'deposit' || (header.depositToRef !== undefined && payFromOf.get(need(acct, header.depositToRef, at, 'header.depositToRef')) === 'card'));
     for (const [k, l] of r.lines.entries()) {
       const amt = D(l.amount);
-      if (amt.isZero() && !keepZero) continue;
+      // imports-historical-typed-v2: a part line of an inventory adjustment that changes only the quantity has no
+      // amount; it is kept, with its item and quantity change.
+      const qtyOnly = r.type === 'inventory_adjustment' && !r.voided && l.itemRef !== undefined && l.qty !== undefined && !D(l.qty).isZero();
+      if (amt.isZero() && !keepZero && !qtyOnly) continue;
       if (r.voided) throw rowError(422, 'IMPORT_VOID_HAS_AMOUNTS', 'A void transaction has a line with an amount.', at, { field: `lines.${k}.amount` });
       let accountId = need(acct, l.accountRef, at, `lines.${k}.accountRef`);
       let inventory = false;
@@ -1010,16 +1078,16 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
       }
       const role = roleOf.get(accountId);
       let contactId = resolveContact(l.contactRef, at, `lines.${k}.contactRef`);
+      if (dropOwnName && l.contactRef === r.contactRef && role !== 'ar' && role !== 'ap') contactId = null;
+      if ((role === 'ar' || role === 'ap') && NO_AR_AP_TYPES.has(r.type)) {
+        throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', NO_AR_AP_TYPES.get(r.type)!, at, { field: `lines.${k}` });
+      }
       if ((role === 'ar' || role === 'ap') && !contactId) {
         if (!typed || !headerContact) {
           throw rowError(422, 'IMPORT_AR_AP_NAME_REQUIRED', 'A line on Accounts Receivable or Accounts Payable needs its customer or vendor.',
             at, { field: `lines.${k}.contactRef` });
         }
         contactId = headerContact;
-      }
-      if ((role === 'ar' || role === 'ap') && r.type === 'expense') {
-        throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'A check or card charge can not carry an Accounts Receivable or Payable line.', at,
-          { field: `lines.${k}` });
       }
       if (role === 'ar') {
         if (AP_TYPES.has(r.type) || (AR_TYPES.has(r.type) && contactId !== headerContact)) {
@@ -1047,6 +1115,8 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
         value: {
           accountId, debit: amt.isPositive() ? amt.toFixed() : '0', credit: amt.isNegative() ? amt.negated().toFixed() : '0',
           description: l.description ?? null, contactId, tagId: l.tagRef ? need(tagIds, l.tagRef, at, `lines.${k}.tagRef`) : null,
+          // projects-v1: a line naming a job carries its project (sales documents take the header's).
+          ...(!SALES_TYPES.has(r.type) && contactId && l.contactRef && projectIds.has(l.contactRef) ? { projectId: projectIds.get(l.contactRef)! } : {}),
           ...(itemId ? { itemId, ...(l.qty !== undefined ? { quantity: l.qty } : {}), ...(l.rate !== undefined ? { unitPrice: l.rate } : {}) } : {}),
           taxCodeId: l.taxCodeRef ? need(taxCodes, l.taxCodeRef, at, `lines.${k}.taxCodeRef`) : null,
           isTaxable: l.taxable === true,
@@ -1072,6 +1142,16 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
         });
         head = 0;
       }
+    }
+    if (r.type === 'transfer' && !r.voided) {
+      // imports-historical-typed-v2: two lines, the to-account's debit and the from-account's credit of the same
+      // amount, posted as Transfer writes it (the debit first); total = the debit.
+      const to = built.findIndex((b) => b.amt.isPositive());
+      if (built.length !== 2 || to < 0 || !built[1 - to]!.amt.isNegative() || !built[to]!.amt.equals(built[1 - to]!.amt.negated())) {
+        throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'A transfer has exactly two lines: a debit and a credit of the same amount.', at,
+          { field: 'lines' });
+      }
+      head = to;
     }
     if (isCheck && head >= 0 && built[head]!.payFrom !== 'bank') {
       throw rowError(422, 'IMPORT_TYPED_DOC_MISMATCH', 'A check is paid from a bank account, not a credit card.', at, { field: 'header.isCheck' });
@@ -1161,6 +1241,8 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     const txn = await postTransaction(tenantId, {
       txnType: r.type, txnDate: r.date, txnNumber: r.number ?? null, dueDate: header.dueDate ?? null,
       status: r.voided ? 'void' : 'posted', contactId: headerContact, memo: r.memo ?? null,
+      // projects-v1: a sales document whose customer is a job is in that job's project (stamped on every line, cogs pair included).
+      ...(SALES_TYPES.has(r.type) && r.contactRef && projectIds.has(r.contactRef) ? { projectId: projectIds.get(r.contactRef)! } : {}),
       internalNotes: typed ? null : `Imported ${r.origType} (${note ?? 'posted as a journal entry'}).`,
       paymentTerms: t?.name ?? null, termsDays: t?.dueDays ?? null,
       vendorInvoiceNumber: header.vendorInvoiceNumber ?? null, salesTaxId: taxIdAfter ? null : salesTaxId,
@@ -1168,6 +1250,7 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
       ...(sales ? { subtotal: total.minus(taxAmount).toFixed(4), taxAmount: taxAmount.toFixed(4) } : {}),
       ...(r.type === 'invoice' ? { invoiceStatus: 'sent' } : {}),
       ...(r.type === 'bill' || r.type === 'vendor_credit' ? { billStatus: 'unpaid' } : {}),
+      ...(r.type === 'bill' && header.billReceived === false ? { billReceived: false } : {}),
       ...(isCheck ? { paymentMethod: 'check' } : {}),
       source: HISTORICAL_SOURCE, sourceId: r.sourceId,
       lines, ...(taxRows.length > 0 ? { taxRows } : {}),
@@ -1466,6 +1549,9 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   const valuation: Array<{ itemId: string; quantity: string; value: string; at: RowAt }> = [];
   const reconciledControls = new Map<string, { asOf: string; amount: Decimal; statementDate?: string; dateAt?: RowAt | undefined; at: RowAt }>();
   let valuationRows = 0;
+  // U-332: the source's movements, and its valuation per date (item id -> quantity and value).
+  const movementControls: Array<{ c: ImportStagedControlRow; at: RowAt }> = [];
+  const valuationByDate = new Map<string, Map<string, { q: Decimal; v: Decimal; at: RowAt }>>();
   for await (const { row: c, at } of stagedRows<ImportStagedControlRow>(tx, input.sessionId, 'controls')) {
     bump('controls');
     if (c.statementDate !== undefined && c.kind !== 'reconciled') {
@@ -1487,6 +1573,23 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
       }
       continue;
     }
+    if (input.inventoryHistory === true && c.kind === 'inventory_movement') {
+      at.sourceId = c.parentKey ?? c.key;
+      movementControls.push({ c, at: { ...at } });
+      continue;
+    }
+    if (input.inventoryHistory === true && c.kind === 'inventory_valuation' && input.lastDate && c.asOf <= input.lastDate) {
+      at.sourceId = c.key;
+      const item = itemRefs.get(c.key);
+      if (!item || !item.id || item.itemType !== 'inventory_part') {
+        throw rowError(422, 'IMPORT_ITEM_NOT_INVENTORY', 'A valuation row names an item that is not an inventory part of the package.', at, { field: 'key' });
+      }
+      try { assertWholeCentAmount(c.amount, 'amount'); } catch (e) { atRow(e, at); }
+      const day = valuationByDate.get(c.asOf) ?? new Map<string, { q: Decimal; v: Decimal; at: RowAt }>();
+      const prior = day.get(item.id);
+      day.set(item.id, { q: (prior?.q ?? D(0)).plus(D(c.quantity)), v: (prior?.v ?? D(0)).plus(D(c.amount)), at: prior?.at ?? { ...at } });
+      valuationByDate.set(c.asOf, day);
+    }
     if (c.kind !== 'inventory_valuation' || !input.lastDate || c.asOf !== input.lastDate) continue;
     at.sourceId = c.key;
     valuationRows++;
@@ -1504,7 +1607,14 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
   }
   if (sawInventory && valuationRows === 0) valuationRequired(input.lastDate);
   let stockValue = D(0);
-  if (valuation.length > 0) {
+  let historyMovements = 0;
+  if (input.inventoryHistory === true) {
+    historyMovements = await postInventoryHistory();
+    const opening = await postOpeningEntries();
+    stockValue = opening.value;
+    toStamp.push(...opening.ids);
+    await stamp();
+  } else if (valuation.length > 0) {
     const offset = historyInventory ?? await historyAccount(ctx, 'inventory');
     const { postAdjustment } = await import('../inventory-adjustment.service.js');
     // The costing lock sets lock_timeout 5 s for the rest of its transaction (SET LOCAL); the job's transaction goes
@@ -1537,6 +1647,122 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     toStamp.push(...stocked);
     await stamp();
   }
+  /**
+   * U-332: the source's movements as stock-ledger rows on their posted transactions: value given, no correction, no
+   * residual, running figures in the engine's position order (date, the transaction's created_at, its id); one row per
+   * (transaction, item), several source rows summed. Then the running state per item must equal the valuation at every
+   * date the package gives one (an item it leaves out: 0 and 0.00). Returns the rows written.
+   */
+  async function postInventoryHistory(): Promise<number> {
+    const unresolved = (at: RowAt, field: string, message: string) => rowError(422, 'IMPORT_MOVEMENT_UNRESOLVED', message, at, { field });
+    const byKey = new Map<string, { txnId: string; type: string; itemId: string; date: string; q: Decimal; v: Decimal }>();
+    for (const { c, at } of movementControls) {
+      if (!c.parentKey) throw unresolved(at, 'parentKey', 'A movement row needs the transaction it belongs to (parentKey).');
+      const txn = posted.get(c.parentKey);
+      if (!txn || txn.voided) throw unresolved(at, 'parentKey', 'A movement row names a transaction the package did not post.');
+      const item = itemRefs.get(c.key);
+      if (!item || !item.id || item.itemType !== 'inventory_part') throw unresolved(at, 'key', 'A movement row names an item that is not an inventory part of the package.');
+      if (!input.lastDate || c.asOf > input.lastDate) throw unresolved(at, 'asOf', 'A movement row is dated after the last date of the package.');
+      try { assertWholeCentAmount(c.amount, 'amount'); } catch (e) { atRow(e, at); }
+      const k = `${txn.id}|${item.id}`;
+      const prior = byKey.get(k);
+      if (prior && prior.date !== c.asOf) throw unresolved(at, 'asOf', 'Two movement rows of one transaction and item have different dates.');
+      byKey.set(k, { txnId: txn.id, type: txn.type, itemId: item.id, date: c.asOf, q: (prior?.q ?? D(0)).plus(D(c.quantity)), v: (prior?.v ?? D(0)).plus(D(c.amount)) });
+    }
+    const list = [...byKey.values()];
+    const created = new Map<string, Date>();
+    const txnIds = [...new Set(list.map((m) => m.txnId))];
+    for (let i = 0; i < txnIds.length; i += LINK_INSERT) {
+      for (const r of await tx.select({ id: transactions.id, createdAt: transactions.createdAt }).from(transactions)
+        .where(and(eq(transactions.tenantId, tenantId), inArray(transactions.id, txnIds.slice(i, i + LINK_INSERT))))) created.set(r.id, r.createdAt ?? new Date(0));
+    }
+    const kindOf = (type: string, q: Decimal): MovementKind => {
+      if (type === 'invoice' || type === 'cash_sale') return q.greaterThan(0) ? 'customer_return' : 'sale';
+      if (type === 'credit_memo') return q.lessThan(0) ? 'sale' : 'customer_return';
+      if (type === 'bill' || type === 'expense' || type === 'deposit') return q.lessThan(0) ? 'vendor_return' : 'receipt';
+      if (type === 'vendor_credit') return q.greaterThan(0) ? 'receipt' : 'vendor_return';
+      return q.isZero() ? 'adjust_value' : 'adjust_qty';
+    };
+    // Position order (idx_inventory_movements_position): date, created_at, transaction id (uuid order = its hex text).
+    list.sort((a, b) => (a.itemId < b.itemId ? -1 : a.itemId > b.itemId ? 1 : 0) || (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)
+      || created.get(a.txnId)!.getTime() - created.get(b.txnId)!.getTime() || (a.txnId < b.txnId ? -1 : a.txnId > b.txnId ? 1 : 0));
+    const runs = new Map<string, Array<{ date: string; q: Decimal; v: Decimal }>>();
+    const values: Array<typeof inventoryMovements.$inferInsert> = [];
+    let state = { item: '', q: D(0), v: D(0), l: D(0) };
+    for (const m of list) {
+      if (state.item !== m.itemId) state = { item: m.itemId, q: D(0), v: D(0), l: D(0) };
+      // As every walk takes a given row exactly (inventory-walk stepRow asGiven, rewalkCompany's fixed rows).
+      const q = state.q.plus(m.q);
+      const v = state.v.plus(m.v);
+      const l = q.greaterThan(0) && v.greaterThan(0) ? v.dividedBy(q).toDecimalPlaces(6, Decimal.ROUND_HALF_UP) : state.l;
+      state = { item: m.itemId, q, v, l };
+      const run = runs.get(m.itemId) ?? [];
+      run.push({ date: m.date, q, v });
+      runs.set(m.itemId, run);
+      values.push({
+        tenantId, companyId, itemId: m.itemId, transactionId: m.txnId, movementDate: m.date, txnCreatedAt: created.get(m.txnId)!,
+        kind: kindOf(m.type, m.q), quantity: m.q.toFixed(4), valueMode: 'given', value: m.v.toFixed(4), correction: '0', residual: '0',
+        runningQty: q.toFixed(4), runningValue: v.toFixed(4), lastCost: l.toFixed(6),
+      });
+    }
+    for (let i = 0; i < values.length; i += LINK_INSERT) await tx.insert(inventoryMovements).values(values.slice(i, i + LINK_INSERT));
+    if (values.length >= ANALYZE_FIRST_AT) await refreshPlannerStats(tx, ['inventory_movements']);
+    // The running state per item at every valuation date equals the source's valuation.
+    for (const asOf of [...valuationByDate.keys()].sort()) {
+      const want = valuationByDate.get(asOf)!;
+      for (const itemId of [...new Set([...want.keys(), ...runs.keys()])].sort()) {
+        const last = (runs.get(itemId) ?? []).filter((r) => r.date <= asOf).pop();
+        const w = want.get(itemId);
+        if (!(last?.q ?? D(0)).equals(w?.q ?? D(0)) || !(last?.v ?? D(0)).equals(w?.v ?? D(0))) {
+          const msg = 'The inventory movements do not add up to the source\'s inventory valuation on this date.';
+          if (w) throw rowError(422, 'IMPORT_VALUATION_MISMATCH', msg, w.at, { field: 'amount', asOf });
+          throw new AppError(422, msg, 'IMPORT_VALUATION_MISMATCH', { part: 'controls', asOf, field: 'key' });
+        }
+      }
+    }
+    return values.length;
+  }
+
+  /**
+   * U-332: the opening stock at the last date of a history batch, GL only: per chunk of items, one journal entry with
+   * a line per item on its inventory asset account (the item named, no quantity, no movement: the stock is in the
+   * history rows) and the offset on "Inventory before conversion". The ledger is the same as the per-item opening
+   * adjustment's; its part lines keep it inside the freeze (edits, void and delete are 409 INVENTORY_FROZEN_BEFORE).
+   */
+  async function postOpeningEntries(): Promise<{ ids: string[]; value: Decimal }> {
+    const ids: string[] = [];
+    let value = D(0);
+    const withValue = valuation.filter((v) => !D(v.value).isZero());
+    if (withValue.length === 0) return { ids, value };
+    const offset = historyInventory ?? await historyAccount(ctx, 'inventory');
+    const assetOf = new Map((await tx.select({ id: items.id, asset: items.assetAccountId }).from(items)
+      .where(and(eq(items.tenantId, tenantId), inArray(items.id, withValue.map((v) => v.itemId))))).map((x) => [x.id, x.asset]));
+    for (let i = 0; i < withValue.length; i += LINK_INSERT) {
+      const chunk = withValue.slice(i, i + LINK_INSERT);
+      let net = D(0);
+      const lines: Array<Record<string, unknown>> = [];
+      for (const v of chunk) {
+        const amt = D(v.value);
+        const asset = assetOf.get(v.itemId);
+        if (!asset) throw rowError(422, 'IMPORT_ITEM_NOT_INVENTORY', 'A valuation row names an inventory part with no asset account.', v.at, { field: 'key' });
+        net = net.plus(amt);
+        lines.push({ accountId: asset, itemId: v.itemId, debit: amt.isPositive() ? amt.toFixed(2) : '0', credit: amt.isNegative() ? amt.negated().toFixed(2) : '0' });
+      }
+      if (!net.isZero()) lines.push({ accountId: offset, debit: net.isNegative() ? net.negated().toFixed(2) : '0', credit: net.isPositive() ? net.toFixed(2) : '0' });
+      const debits = lines.reduce((sum, l) => sum.plus(D(l['debit'] as string)), D(0));
+      let txn: { id: string };
+      try {
+        txn = await postTransaction(tenantId, {
+          txnType: 'journal_entry', txnDate: input.lastDate!, total: debits.toFixed(4),
+          memo: `Opening inventory from the imported books (valuation as of ${input.lastDate})`, lines,
+        } as never, userId, companyId, tx, { historical: true });
+      } catch (e) { atRow(e, chunk[0]!.at); }
+      ids.push(txn.id);
+      value = value.plus(net);
+    }
+    return { ids, value };
+  }
+
   // ── 5. Opening reconciliations (U-277, imports-cleared-v1; U-316, imports-cleared-v2) ───────
   // Per bank or credit card account with reconciled lines: ONE completed reconciliation dated the source's last
   // statement date (the latest statementDate of its controls, each on or after its own source account's latest reconciled
@@ -1668,6 +1894,8 @@ export async function commitHistoricalPackage(ctx: CommitSessionContext, input: 
     // The package accounts that took their number from an unused starter account, and those left without one (first 100 each).
     accountNumbers: numberNotes,
     openingStock: { items: valuation.length, value: stockValue.toFixed(2), date: valuation.length > 0 ? input.lastDate : null },
+    // U-332: the stock-ledger rows the source's inventory history became (null: a batch without inventoryHistory).
+    inventoryHistory: input.inventoryHistory === true ? { movements: historyMovements, valuationDates: valuationByDate.size } : null,
     inventoryFrozenThrough: frozenThrough,
     reconciled: { ...recon, clearedNotReconciled: counts['clearedNotReconciled'] ?? 0 },
     externalIds: recorded,

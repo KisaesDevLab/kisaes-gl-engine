@@ -24,7 +24,7 @@ import { ownerOnlyGates } from './owner-only-gates.js';
 /** bcrypt reads at most 72 bytes; a longer password would silently truncate. */
 export const CLOSING_PASSWORD_MAX_BYTES = 72;
 /** Applies to new passwords only; one set earlier keeps working until changed. */
-export const CLOSING_PASSWORD_MIN_LENGTH = 8;
+export const CLOSING_PASSWORD_MIN_LENGTH = 12;
 
 /** Where a wrong closing-date password was tried (closing_password_failed audit rows). */
 export type ClosingPasswordFailure =

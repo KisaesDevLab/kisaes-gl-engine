@@ -16,10 +16,12 @@
 // base64-inflates into a single JSON string (the old design's crash).
 
 import fs from 'fs';
+import path from 'path';
 import crypto from 'crypto';
 import archiver from 'archiver';
 import * as unzipper from 'unzipper';
 import { isNdjsonDump, decodeSystemDump } from './system-dump-codec.js';
+import { GcmFileWriter, backupTempPath, decryptGcmStream, type ByteSink, type EncryptedSpool } from './backup-stream.js';
 import {
   PACKAGE_SALT_LENGTH,
   derivePackageKey,
@@ -88,6 +90,31 @@ async function bufferEntryBounded(
   });
 }
 
+/** An entry's bytes as they are read, up to `maxBytes` (the same guard as bufferEntryBounded). */
+async function* entryStream(file: UnzipperEntry, maxBytes: number): AsyncGenerator<Buffer> {
+  if (typeof file.stream !== 'function') { yield await bufferEntryBounded(file, maxBytes); return; }
+  let total = 0;
+  for await (const chunk of file.stream() as AsyncIterable<Buffer>) {
+    total += chunk.length;
+    if (total > maxBytes) throw new PackageEntryTooLargeError(file.path);
+    yield chunk;
+  }
+}
+
+/** How a reader hands over the data payload. */
+export interface ReadPackageOptions {
+  /**
+   * Receives the payload's plaintext piece by piece; `data` is then undefined.
+   * Without it the payload is parsed into one object, which a large backup
+   * does not fit in memory for. Nothing received may be used until the read
+   * call returns.
+   */
+  dataSink?: ByteSink;
+}
+
+/** A streamed payload is not held in memory, so only a runaway entry is refused. */
+const MAX_STREAMED_DATA_BYTES = 64 * 1024 * 1024 * 1024;
+
 export interface PackageAttachment {
   id: string;
   buffer: Buffer;
@@ -97,6 +124,79 @@ export interface PackageAttachment {
   error?: string;
 }
 
+/** Writes the data payload's JSON text piece by piece, for data too large to hold in memory. */
+export type PackageDataWriter = (write: ByteSink) => Promise<void>;
+
+/** The reader parses a JSON data entry from one string; V8 allows no longer one. */
+const MAX_JSON_DATA_BYTES = 0x1fffffe8;
+
+// archiver takes an appended entry at once and queues it, so without a wait
+// every attachment would sit in memory whenever the disk is slower than the
+// source. At most this much is left unwritten before the next entry is read.
+const MAX_UNWRITTEN_BYTES = 1024 * 1024;
+
+interface PackageOutput {
+  output: fs.WriteStream;
+  archive: ReturnType<typeof archiver>;
+  done: Promise<void>;
+  /** Append an entry and wait until (nearly) all appended so far is on disk. */
+  append(entry: Buffer, name: string): Promise<void>;
+  /** Append a file's contents and wait until they are in the archive. */
+  appendFile(filePath: string, size: number, name: string): Promise<void>;
+}
+
+/** A zip being written to `filePath`. Any stream error rejects `done` and every later append. */
+function openPackageOutput(filePath: string): PackageOutput {
+  const output = fs.createWriteStream(filePath);
+  const archive = archiver('zip', { store: true }); // already-encrypted bytes don't compress
+  let failure: Error | null = null;
+  const done = new Promise<void>((resolve, reject) => {
+    const fail = (err: Error) => { failure ??= err; reject(err); };
+    output.on('close', () => resolve());
+    output.on('error', fail);
+    archive.on('error', fail);
+    archive.on('warning', (w) => { if (w.code !== 'ENOENT') fail(w); });
+  });
+  // Handled by whoever awaits it; this only stops an early failure (a full
+  // disk) from being reported as unhandled before they do.
+  done.catch(() => undefined);
+  archive.pipe(output);
+
+  let appended = 0;
+  const written = async (size: number) => {
+    appended += size;
+    while (output.bytesWritten < appended - MAX_UNWRITTEN_BYTES) {
+      if (failure) throw failure;
+      // eslint-disable-next-line no-await-in-loop -- waiting for the disk
+      await new Promise((r) => setTimeout(r, 2));
+    }
+    if (failure) throw failure;
+  };
+  return {
+    output,
+    archive,
+    done,
+    append: async (entry, name) => {
+      archive.append(entry, { name });
+      await written(entry.length);
+    },
+    appendFile: async (source, size, name) => {
+      archive.append(fs.createReadStream(source), { name });
+      await written(size);
+    },
+  };
+}
+
+/** Stop writing a package that failed and delete its file. */
+async function discardPackageOutput(pkg: Pick<PackageOutput, 'output' | 'archive'>, filePath: string): Promise<void> {
+  pkg.archive.unpipe(pkg.output);
+  pkg.archive.on('error', () => undefined);
+  if (!pkg.output.closed) {
+    await new Promise<void>((resolve) => { pkg.output.once('close', () => resolve()); pkg.output.destroy(); });
+  }
+  await fs.promises.rm(filePath, { force: true }).catch(() => undefined);
+}
+
 export interface WritePackageResult {
   size: number;
   attachmentCount: number;
@@ -104,58 +204,76 @@ export interface WritePackageResult {
 
 /**
  * Write a v2 package to `filePath`. `data` is JSON-serialized and encrypted as
- * a single entry; `attachments` is consumed lazily (one file at a time) so the
+ * a single entry, or, as a function, writes its JSON text piece by piece;
+ * `attachments` is consumed lazily (one file at a time, after the data) so the
  * caller can read/download each source only when it's about to be written.
+ * `filePath` only appears once the package is complete.
  */
 export async function writeTenantPackage(
   filePath: string,
   passphrase: string,
-  data: unknown,
+  data: unknown | PackageDataWriter,
   attachments: AsyncIterable<PackageAttachment>,
   manifestMeta: Record<string, unknown> = {},
 ): Promise<WritePackageResult> {
   const salt = crypto.randomBytes(PACKAGE_SALT_LENGTH);
   const key = derivePackageKey(passphrase, salt);
+  const tempPath = backupTempPath(path.dirname(filePath), path.basename(filePath));
+  const dataPath = backupTempPath(path.dirname(filePath), `${path.basename(filePath)}.data`);
+  const pkg = openPackageOutput(tempPath);
 
-  const output = fs.createWriteStream(filePath);
-  const archive = archiver('zip', { store: true }); // already-encrypted bytes don't compress
-
-  const done = new Promise<void>((resolve, reject) => {
-    output.on('close', () => resolve());
-    output.on('error', reject);
-    archive.on('error', reject);
-    archive.on('warning', (w) => { if (w.code !== 'ENOENT') reject(w); });
-  });
-  archive.pipe(output);
-
-  const manifest = {
-    format: 'vmx',
-    version: PACKAGE_FORMAT_VERSION,
-    kdf: { algo: 'pbkdf2-sha512-aes256gcm', salt: salt.toString('hex') },
-    ...manifestMeta,
-  };
-  archive.append(Buffer.from(JSON.stringify(manifest)), { name: 'manifest.json' });
-  archive.append(encryptEntry(key, Buffer.from(JSON.stringify(data))), { name: 'data.json.enc' });
-
-  let attachmentCount = 0;
-  for await (const att of attachments) {
-    // Fail LOUDLY at write time if an attachment exceeds what the reader can
-    // load back (MAX_PACKAGE_ENTRY_BYTES) — otherwise this single-file
-    // package would be silently unrestorable. Callers that can segment
-    // (the multi-part writer) or pre-filter (createBackup's perEntryMaxBytes)
-    // never hit this; it's a backstop for any other caller.
-    if (att.buffer.length > MAX_PACKAGE_ENTRY_BYTES - ENTRY_CRYPTO_OVERHEAD) {
-      output.destroy();
-      throw new PackageEntryTooLargeError(`attachments/${att.id}.enc`);
+  try {
+    const manifest = {
+      format: 'vmx',
+      version: PACKAGE_FORMAT_VERSION,
+      kdf: { algo: 'pbkdf2-sha512-aes256gcm', salt: salt.toString('hex') },
+      ...manifestMeta,
+    };
+    await pkg.append(Buffer.from(JSON.stringify(manifest)), 'manifest.json');
+    if (typeof data === 'function') {
+      // The entry's auth tag precedes its ciphertext, so the encrypted entry
+      // is completed in its own file first, then copied into the package.
+      const entry = await GcmFileWriter.create(dataPath, key);
+      let size: number;
+      try {
+        await (data as PackageDataWriter)(async (chunk) => {
+          if (entry.plainBytes + chunk.length > MAX_JSON_DATA_BYTES) throw new PackageEntryTooLargeError('data.json.enc');
+          await entry.write(chunk);
+        });
+        size = await entry.finish();
+      } catch (err) {
+        await entry.abort();
+        throw err;
+      }
+      await pkg.appendFile(dataPath, size, 'data.json.enc');
+    } else {
+      await pkg.append(encryptEntry(key, Buffer.from(JSON.stringify(data))), 'data.json.enc');
     }
-    archive.append(encryptEntry(key, att.buffer), { name: `attachments/${att.id}.enc` });
-    attachmentCount += 1;
-  }
 
-  await archive.finalize();
-  await done;
-  const size = fs.statSync(filePath).size;
-  return { size, attachmentCount };
+    let attachmentCount = 0;
+    for await (const att of attachments) {
+      // Fail LOUDLY at write time if an attachment exceeds what the reader can
+      // load back (MAX_PACKAGE_ENTRY_BYTES) — otherwise this single-file
+      // package would be silently unrestorable. Callers that can segment
+      // (the multi-part writer) or pre-filter (createBackup's perEntryMaxBytes)
+      // never hit this; it's a backstop for any other caller.
+      if (att.buffer.length > MAX_PACKAGE_ENTRY_BYTES - ENTRY_CRYPTO_OVERHEAD) {
+        throw new PackageEntryTooLargeError(`attachments/${att.id}.enc`);
+      }
+      await pkg.append(encryptEntry(key, att.buffer), `attachments/${att.id}.enc`);
+      attachmentCount += 1;
+    }
+
+    await Promise.race([pkg.archive.finalize(), pkg.done]);
+    await pkg.done;
+    await fs.promises.rename(tempPath, filePath);
+    return { size: fs.statSync(filePath).size, attachmentCount };
+  } catch (err) {
+    await discardPackageOutput(pkg, tempPath);
+    throw err;
+  } finally {
+    await fs.promises.rm(dataPath, { force: true }).catch(() => undefined);
+  }
 }
 
 export interface OpenedPackage {
@@ -176,7 +294,7 @@ export function isPackageFormat(buf: Buffer): boolean {
  * eagerly (data has no binaries, so it's small); attachments are decrypted
  * lazily via the returned generator.
  */
-export async function readTenantPackage(source: string | Buffer, passphrase: string): Promise<OpenedPackage> {
+export async function readTenantPackage(source: string | Buffer, passphrase: string, opts: ReadPackageOptions = {}): Promise<OpenedPackage> {
   const directory = typeof source === 'string'
     ? await unzipper.Open.file(source)
     : await unzipper.Open.buffer(source);
@@ -213,16 +331,21 @@ export async function readTenantPackage(source: string | Buffer, passphrase: str
 
   const dataFile = find('data.ndjson.enc') ?? find('data.json.enc');
   if (!dataFile) throw new Error('Package is missing its data payload');
-  let dataBuf: Buffer;
-  try {
-    dataBuf = decryptEntry(key, await bufferEntryBounded(dataFile));
-  } catch (err) {
-    if (err instanceof PackageEntryTooLargeError) throw err;
-    throw new Error('Incorrect passphrase or corrupted package');
+  let data: unknown;
+  if (opts.dataSink) {
+    await decryptGcmStream(entryStream(dataFile, MAX_STREAMED_DATA_BYTES), key, opts.dataSink, 'Incorrect passphrase or corrupted package');
+  } else {
+    let dataBuf: Buffer;
+    try {
+      dataBuf = decryptEntry(key, await bufferEntryBounded(dataFile));
+    } catch (err) {
+      if (err instanceof PackageEntryTooLargeError) throw err;
+      throw new Error('Incorrect passphrase or corrupted package');
+    }
+    // NDJSON dumps parse line-by-line from the buffer (large-DB safe); a plain
+    // .toString() on a >512 MiB buffer throws the same string-length error.
+    data = isNdjsonDump(dataBuf) ? decodeSystemDump(dataBuf) : JSON.parse(dataBuf.toString('utf8'));
   }
-  // NDJSON dumps parse line-by-line from the buffer (large-DB safe); a plain
-  // .toString() on a >512 MiB buffer throws the same string-length error.
-  const data = isNdjsonDump(dataBuf) ? decodeSystemDump(dataBuf) : JSON.parse(dataBuf.toString('utf8'));
 
   const attachmentEntries = directory.files.filter(
     (f) => f.path.startsWith('attachments/') && f.path.endsWith('.enc'),
@@ -287,6 +410,8 @@ export const MULTIPART_VERSION = 1;
 const ZIP_ENTRY_OVERHEAD = 512;
 /** Fixed per-part reserve for manifest.json + part.json.enc + ZIP EOCD. */
 const PART_FIXED_RESERVE = 16 * 1024;
+/** Segment size for a dump read back from disk. */
+const SPOOL_SEGMENT_BYTES = 16 * 1024 * 1024;
 /** encryptEntry framing: IV(12) + GCM tag(16). */
 const ENTRY_CRYPTO_OVERHEAD = 28;
 
@@ -310,8 +435,7 @@ interface InventoryEntry { name: string; sha256: string; bytes: number }
 interface PartState {
   index: number;
   tmpPath: string;
-  archive: ReturnType<typeof archiver>;
-  done: Promise<void>;
+  out: PackageOutput;
   key: Buffer;
   inventory: InventoryEntry[];
   /** Estimated bytes committed to this part so far (entries + overheads). */
@@ -336,17 +460,7 @@ function parseSegName(name: string): { base: string; k: number; n: number } | nu
   return { base: m[1]!, k: parseInt(m[2]!, 10), n: parseInt(m[3]!, 10) };
 }
 
-/**
- * Write a backup as one or more self-contained .vmx part files.
- *
- * `partMaxBytes` bounds each part file's size (choose it below the smallest
- * upload ceiling between operators and appliances — 90 MB clears Cloudflare's
- * 100 MB with form-encoding headroom). Entries larger than the budget are
- * split into `.segKofN.enc` segments so ANY input fits. Produces a single
- * plain `<base>.vmx` when everything fits in one part — that file remains
- * readable by the classic single-file reader.
- */
-export async function writeTenantPackageMulti(opts: {
+export interface WriteMultiOptions {
   outDir: string;
   baseName: string;
   passphrase: string;
@@ -357,17 +471,42 @@ export async function writeTenantPackageMulti(opts: {
    *  is then ignored for the payload. Signalled to the reader via
    *  `manifest.dataFormat = 'ndjson'`. */
   dataBuffer?: Buffer;
+  /** Like `dataBuffer`, for a dump kept in a temporary file instead of memory. */
+  dataSpool?: EncryptedSpool;
   attachments: AsyncIterable<PackageAttachment>;
   partMaxBytes: number;
   manifestMeta?: Record<string, unknown>;
   /** Series identity; defaults to a fresh UUID. Pass the caller's backup id
    *  so audit logs and the on-disk series agree. */
   backupId?: string;
-}): Promise<WriteMultiResult> {
+}
+
+/**
+ * Write a backup as one or more self-contained .vmx part files.
+ *
+ * `partMaxBytes` bounds each part file's size (choose it below the smallest
+ * upload ceiling between operators and appliances — 90 MB clears Cloudflare's
+ * 100 MB with form-encoding headroom). Entries larger than the budget are
+ * split into `.segKofN.enc` segments so ANY input fits. Produces a single
+ * plain `<base>.vmx` when everything fits in one part — that file remains
+ * readable by the classic single-file reader.
+ */
+export async function writeTenantPackageMulti(opts: WriteMultiOptions): Promise<WriteMultiResult> {
+  const parts: PartState[] = [];
+  try {
+    return await writeParts(opts, parts);
+  } catch (err) {
+    // Leave nothing half-written behind.
+    for (const p of parts) await discardPackageOutput(p.out, p.tmpPath);
+    throw err;
+  }
+}
+
+async function writeParts(opts: WriteMultiOptions, parts: PartState[]): Promise<WriteMultiResult> {
   const { outDir, baseName, passphrase, data, attachments } = opts;
   // Stamp the data format into every part's manifest so the reader knows to
   // NDJSON-decode line-by-line instead of JSON.parse(buf.toString()).
-  const manifestMeta = opts.dataBuffer
+  const manifestMeta = opts.dataBuffer || opts.dataSpool
     ? { ...(opts.manifestMeta ?? {}), dataFormat: 'ndjson' }
     : (opts.manifestMeta ?? {});
   const partMaxBytes = Math.floor(opts.partMaxBytes);
@@ -386,7 +525,6 @@ export async function writeTenantPackageMulti(opts: {
   );
 
   const backupId = opts.backupId ?? crypto.randomUUID();
-  const parts: PartState[] = [];
   const closedParts: Array<{ index: number; tmpPath: string; entryCount: number }> = [];
   let attachmentCount = 0;
 
@@ -394,15 +532,7 @@ export async function writeTenantPackageMulti(opts: {
     const salt = crypto.randomBytes(PACKAGE_SALT_LENGTH);
     const key = derivePackageKey(passphrase, salt);
     const tmpPath = `${outDir}/.${baseName}.tmp-part${index}`;
-    const output = fs.createWriteStream(tmpPath);
-    const archive = archiver('zip', { store: true });
-    const done = new Promise<void>((resolve, reject) => {
-      output.on('close', () => resolve());
-      output.on('error', reject);
-      archive.on('error', reject);
-      archive.on('warning', (w) => { if (w.code !== 'ENOENT') reject(w); });
-    });
-    archive.pipe(output);
+    const out = openPackageOutput(tmpPath);
     const manifest = {
       format: 'vmx',
       version: PACKAGE_FORMAT_VERSION,
@@ -411,12 +541,11 @@ export async function writeTenantPackageMulti(opts: {
       ...manifestMeta,
     };
     const manifestBuf = Buffer.from(JSON.stringify(manifest));
-    archive.append(manifestBuf, { name: 'manifest.json' });
+    out.archive.append(manifestBuf, { name: 'manifest.json' });
     const part: PartState = {
       index,
       tmpPath,
-      archive,
-      done,
+      out,
       key,
       inventory: [],
       bytes: manifestBuf.length + ZIP_ENTRY_OVERHEAD + PART_FIXED_RESERVE,
@@ -429,11 +558,9 @@ export async function writeTenantPackageMulti(opts: {
   /** Close out a part: append its encrypted inventory last, finalize, await. */
   async function closePart(part: PartState): Promise<void> {
     const inventory = { backupId, partIndex: part.index, entries: part.inventory };
-    part.archive.append(encryptEntry(part.key, Buffer.from(JSON.stringify(inventory))), {
-      name: 'part.json.enc',
-    });
-    await part.archive.finalize();
-    await part.done;
+    await part.out.append(encryptEntry(part.key, Buffer.from(JSON.stringify(inventory))), 'part.json.enc');
+    await Promise.race([part.out.archive.finalize(), part.out.done]);
+    await part.out.done;
     closedParts.push({ index: part.index, tmpPath: part.tmpPath, entryCount: part.inventory.length });
   }
 
@@ -441,20 +568,18 @@ export async function writeTenantPackageMulti(opts: {
 
   /** Append one encrypted entry, rotating to a new part when it won't fit. */
   async function appendEntry(name: string, plain: Buffer): Promise<void> {
-    const enc = encryptEntry(cur.key, plain);
-    const cost = enc.length + ZIP_ENTRY_OVERHEAD + name.length;
+    const cost = plain.length + ENTRY_CRYPTO_OVERHEAD + ZIP_ENTRY_OVERHEAD + name.length;
     const inventoryGrowth = name.length + 96; // {"name":..,"sha256":<64>,"bytes":n}
+    // Decided before encrypting: each part has its own key.
     if (cur.inventory.length > 0 && cur.bytes + cur.inventoryBytes + cost + inventoryGrowth > partMaxBytes) {
       await closePart(cur);
       cur = newPart(cur.index + 1);
-      // Re-encrypt under the new part's key — each part has its own salt.
-      await appendEntry(name, plain);
-      return;
     }
+    const enc = encryptEntry(cur.key, plain);
     cur.inventory.push({ name, sha256: sha256Hex(enc), bytes: enc.length });
     cur.bytes += cost;
     cur.inventoryBytes += inventoryGrowth;
-    cur.archive.append(enc, { name });
+    await cur.out.append(enc, name);
   }
 
   /** Append a logical payload, segmenting when it exceeds the part budget. */
@@ -469,11 +594,24 @@ export async function writeTenantPackageMulti(opts: {
     }
   }
 
-  await appendPayload(
-    'data',
-    opts.dataBuffer ? 'data.ndjson.enc' : 'data.json.enc',
-    opts.dataBuffer ?? Buffer.from(JSON.stringify(data)),
-  );
+  if (opts.dataSpool) {
+    // As a dataBuffer, but a dump that needs segments anyway gets smaller ones:
+    // each is in memory twice (plain and encrypted) while it is written.
+    const whole = opts.dataSpool.length <= segMaxPlain;
+    const size = whole ? segMaxPlain : Math.min(segMaxPlain, SPOOL_SEGMENT_BYTES);
+    const n = Math.max(1, Math.ceil(opts.dataSpool.length / size));
+    let k = 0;
+    for await (const chunk of opts.dataSpool.chunks(size)) {
+      k += 1;
+      await appendEntry(n === 1 ? 'data.ndjson.enc' : segEntryName('data', k, n), chunk);
+    }
+  } else {
+    await appendPayload(
+      'data',
+      opts.dataBuffer ? 'data.ndjson.enc' : 'data.json.enc',
+      opts.dataBuffer ?? Buffer.from(JSON.stringify(data)),
+    );
+  }
 
   for await (const att of attachments) {
     await appendPayload(`attachments/${att.id}`, `attachments/${att.id}.enc`, att.buffer);
@@ -497,7 +635,7 @@ export async function writeTenantPackageMulti(opts: {
   };
   const seriesEnc = encryptEntry(cur.key, Buffer.from(JSON.stringify(series)));
   cur.inventory.push({ name: 'series.json.enc', sha256: sha256Hex(seriesEnc), bytes: seriesEnc.length });
-  cur.archive.append(seriesEnc, { name: 'series.json.enc' });
+  await cur.out.append(seriesEnc, 'series.json.enc');
   await closePart(cur);
 
   // Rename temp files to their final names, which encode index + count.
@@ -562,7 +700,7 @@ export async function openAndVerifyPart(filePath: string, passphrase: string): P
   const part = await openPart(filePath, passphrase);
   if (part === null) {
     // Classic single-file package — prove the passphrase the classic way.
-    await readTenantPackage(filePath, passphrase);
+    await readTenantPackage(filePath, passphrase, { dataSink: async () => undefined });
     const manifest = await peekPackageManifest(filePath);
     return { multipart: null, hasSeries: false, series: null, manifest };
   }
@@ -659,7 +797,7 @@ export async function verifyPartIntegrity(
 }> {
   const part = await openPart(filePath, passphrase);
   if (part === null) {
-    await readTenantPackage(filePath, passphrase);
+    await readTenantPackage(filePath, passphrase, { dataSink: async () => undefined });
     return { multipart: null, hasSeries: false, entriesTotal: 1, entriesChecked: 1, bytesChecked: 0 };
   }
   let bytesChecked = 0;
@@ -690,7 +828,7 @@ export async function verifyPartIntegrity(
  * validate it: passphrase, per-part inventories, series completeness
  * (every part present exactly once), and per-entry hashes on consumption.
  */
-export async function readTenantPackageMulti(paths: string[], passphrase: string): Promise<OpenedMultiPackage> {
+export async function readTenantPackageMulti(paths: string[], passphrase: string, opts: ReadPackageOptions = {}): Promise<OpenedMultiPackage> {
   if (paths.length === 0) throw new Error('No backup files provided');
 
   const first = await openPart(paths[0]!, passphrase);
@@ -698,7 +836,7 @@ export async function readTenantPackageMulti(paths: string[], passphrase: string
     if (paths.length > 1) {
       throw new Error('Multiple files provided but the first is not a multi-part backup');
     }
-    const classic = await readTenantPackage(paths[0]!, passphrase);
+    const classic = await readTenantPackage(paths[0]!, passphrase, opts);
     return {
       manifest: classic.manifest,
       series: null,
@@ -784,24 +922,28 @@ export async function readTenantPackageMulti(paths: string[], passphrase: string
       if (seg && seg.base === 'data') dataChunks.push({ k: seg.k, n: seg.n, part: p, name: e.name });
     }
   }
-  let dataBuf: Buffer;
+  // Each piece is verified before it is handed over.
+  const pieces: Buffer[] = [];
+  const take: ByteSink = opts.dataSink ?? (async (piece) => { pieces.push(piece); });
   if (wholeData) {
-    dataBuf = await readVerified(wholeData.part, wholeData.name);
+    await take(await readVerified(wholeData.part, wholeData.name));
   } else if (dataChunks.length > 0) {
     const n = dataChunks[0]!.n;
     if (dataChunks.length !== n || new Set(dataChunks.map((c) => c.k)).size !== n) {
       throw new Error('Data payload segments are incomplete');
     }
     dataChunks.sort((a, b) => a.k - b.k);
-    const bufs: Buffer[] = [];
-    for (const c of dataChunks) bufs.push(await readVerified(c.part, c.name));
-    dataBuf = Buffer.concat(bufs);
+    for (const c of dataChunks) await take(await readVerified(c.part, c.name));
   } else {
     throw new Error('Backup is missing its data payload');
   }
   // NDJSON dumps (large-DB safe) are parsed line-by-line from the buffer;
   // toString() on a >512 MiB buffer would itself throw the string-length error.
-  const data = isNdjsonDump(dataBuf) ? decodeSystemDump(dataBuf) : JSON.parse(dataBuf.toString('utf8'));
+  let data: unknown;
+  if (!opts.dataSink) {
+    const dataBuf = pieces.length === 1 ? pieces[0]! : Buffer.concat(pieces);
+    data = isNdjsonDump(dataBuf) ? decodeSystemDump(dataBuf) : JSON.parse(dataBuf.toString('utf8'));
+  }
 
   // Attachment iteration plan: whole entries yield directly; segmented ones
   // reassemble (segments are written contiguously, so at most one attachment
@@ -818,21 +960,33 @@ export async function readTenantPackageMulti(paths: string[], passphrase: string
 
   async function* attachments(): AsyncGenerator<PackageAttachment> {
     const pending = new Map<string, { of: number; got: Map<number, Buffer> }>();
+    const damaged = new Set<string>();
     for (const p of orderedParts) {
       for (const e of p.inventory) {
         if (!e.name.startsWith('attachments/')) continue;
         const seg = parseSegName(e.name);
         if (!seg) {
           const id = e.name.slice('attachments/'.length, -'.enc'.length);
-          yield { id, buffer: await readVerified(p, e.name) };
+          // One damaged file must not cost the ones after it.
+          let whole: PackageAttachment;
+          try { whole = { id, buffer: await readVerified(p, e.name) }; } catch (err) { whole = { id, buffer: Buffer.alloc(0), error: err instanceof Error ? err.message : String(err) }; }
+          yield whole;
           continue;
         }
         const id = seg.base.slice('attachments/'.length);
+        if (damaged.has(id)) continue;
         let st = pending.get(id);
         if (!st) { st = { of: seg.n, got: new Map() }; pending.set(id, st); }
         if (st.of !== seg.n) throw new Error(`Attachment ${id}: inconsistent segment counts`);
         if (st.got.has(seg.k)) throw new Error(`Attachment ${id}: duplicate segment ${seg.k}`);
-        st.got.set(seg.k, await readVerified(p, e.name));
+        let piece: Buffer;
+        try { piece = await readVerified(p, e.name); } catch (err) {
+          damaged.add(id);
+          pending.delete(id);
+          yield { id, buffer: Buffer.alloc(0), error: err instanceof Error ? err.message : String(err) };
+          continue;
+        }
+        st.got.set(seg.k, piece);
         if (st.got.size === st.of) {
           const bufs: Buffer[] = [];
           for (let k = 1; k <= st.of; k++) {

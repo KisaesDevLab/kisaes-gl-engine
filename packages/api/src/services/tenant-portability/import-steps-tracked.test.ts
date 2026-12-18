@@ -27,6 +27,7 @@ const UNTRACKED_ALLOWED: Record<string, string> = {
   'write:UPDATE companies SET intake_settings = D': 'intake folders reset (U-93): no money, counts taken before',
   'write:DELETE FROM document_drafts WHERE tenant': 'unconverted drafts removed (U-92): no ledger rows, counts taken before',
   'write:DELETE FROM vendor_layout_templates WHER': 'learned vendor layouts removed (U-92): no money',
+  'call:afterArchiveImport': 'AI connections confirm again, in-flight changes interrupted, open proposals hashed again (mcp-backup-v1): mcp_* rows and audit rows only, no money',
 };
 
 /** The post-verification steps in source order: writes, each money-moving one followed by its trackBackfill. */
@@ -34,6 +35,7 @@ const EXPECTED_STEPS = [
   'write:UPDATE companies SET intake_settings = D',
   'write:DELETE FROM document_drafts WHERE tenant',
   'write:DELETE FROM vendor_layout_templates WHER',
+  'call:afterArchiveImport',
   'write:INSERT INTO audit_log (tenant_id, compan',
   'track:sales_tax_backfill',
   'write:INSERT INTO audit_log (tenant_id, action',

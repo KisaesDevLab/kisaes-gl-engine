@@ -53,7 +53,8 @@
  *   information (never gating): txn_count (per source type and date), cash_pl
  *   (cash-basis profit and loss per account for the fiscal year to each date,
  *   income credit − debit, expenses debit − credit; not_comparable on a
- *   batch with a cutoff), and `info`.
+ *   batch with a cutoff; required on a batch with options.cashBasisCheck and
+ *   no cutoff, U-333), and `info`.
  *
  * Status per check and date: match | differs | not_supplied. not_supplied:
  * the package has no row of the check's control kind on that date while the
@@ -215,7 +216,7 @@ export interface TieoutV2 {
   /** imports-cutoff-v1: the batch's history cutoff, null without one. */
   cutoffDate: string | null;
   /** U-315: the digest version the digest check compared (the batch's digestVersion; 1 when it has none). */
-  digestVersion: 1 | 2;
+  digestVersion: 1 | 2 | 3;
   computedAt: string;
   books: 'company' | 'batch';
   fiscalYearStartMonth: number;
@@ -264,9 +265,10 @@ const fmtQ = (d: Dec): string => d.toFixed(Math.max(0, d.decimalPlaces()));
 const byUtf8 = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 const SQL_ESC = (x: SQL) => sql`replace(replace(replace(replace(replace(${x}, '%', '%25'), '|', '%7C'), ';', '%3B'), ',', '%2C'), '+', '%2B')`;
 
-/** U-315: the digest version a batch compares (options.digestVersion; absent, as on every batch before it: 1). */
-export function batchDigestVersion(b: { options: unknown }): 1 | 2 {
-  return ((b.options as { digestVersion?: number } | null) ?? {}).digestVersion === 2 ? 2 : 1;
+/** U-315: the digest version a batch compares (options.digestVersion; absent, as on every batch before it: 1). U-331: 3. */
+export function batchDigestVersion(b: { options: unknown }): 1 | 2 | 3 {
+  const v = ((b.options as { digestVersion?: number } | null) ?? {}).digestVersion;
+  return v === 2 || v === 3 ? v : 1;
 }
 
 // ── Dates ─────────────────────────────────────────────────────────
@@ -379,7 +381,8 @@ interface Group { entityKind: TieoutV2EntityKind | null; entityId: string | null
 class CheckBuilder {
   readonly dates: TieoutV2Date[] = [];
   readonly diffs: TieoutV2Difference[] = [];
-  constructor(readonly check: TieoutV2CheckName) {}
+  /** required: overrides the check's default (U-333: cash_pl on a batch with options.cashBasisCheck). */
+  constructor(readonly check: TieoutV2CheckName, private readonly requiredOverride?: boolean) {}
 
   /**
    * Compares the source and books sides of one date, keyed by group. supplied: the package has rows of the kind on
@@ -432,7 +435,7 @@ class CheckBuilder {
   }
 
   build(): TieoutV2Check {
-    const required = !INFORMATIONAL.has(this.check);
+    const required = this.requiredOverride ?? !INFORMATIONAL.has(this.check);
     const status: TieoutV2Status = this.dates.some((d) => d.status === 'not_supplied') ? 'not_supplied'
       : this.dates.some((d) => d.status === 'differs') ? 'differs'
         : this.dates.length > 0 && this.dates.every((d) => d.status === 'not_comparable') ? 'not_comparable' : 'match';
@@ -489,10 +492,10 @@ interface DigestRow { id: string | null; sourceId: string; date: string | null; 
  */
 export async function digestComparison(
   s: Scope, batchId: string, sessionId: string, historyInventoryId: string | null, inventoryAccountIds: string[], limit: number | null,
-  withIds = false, version: 1 | 2 = 1,
+  withIds = false, version: 1 | 2 | 3 = 1,
 ): Promise<{ books: number; staged: number; mismatches: number; rows: DigestRow[]; ids: string[] }> {
   const esc = (x: SQL) => SQL_ESC(x);
-  const r = await X().execute(version === 2 ? digestV2Sql(s, batchId, sessionId, historyInventoryId, inventoryAccountIds, limit, withIds) : sql`
+  const r = await X().execute(version !== 1 ? digestV2Sql(s, batchId, sessionId, historyInventoryId, inventoryAccountIds, limit, withIds, version) : sql`
     WITH ext AS (
       SELECT entity_kind, entity_id, source_id, source_type FROM import_external_ids
       WHERE tenant_id = ${s.tenantId} AND company_id = ${s.companyId} AND source_system = ${s.sourceSystem} AND source_scope = ${s.sourceScope}
@@ -575,11 +578,15 @@ export async function digestComparison(
  * each line's item key set and posted quantity (trim_scale, "" when none) between its class and its amount, and the
  * "v2|" prefix. Every key set (account, contact, tag, item, the inventory group) comes from this batch's external id
  * rows only, so a later batch that maps more source ids to the same record never changes this batch's digests.
+ *
+ * U-331 (imports-digest-v3): version 3 is the same statement with the prefix "v3|". The purchase-line name rule is the
+ * commit's (what posted), so the books side needs no name logic.
  */
 function digestV2Sql(
   s: Scope, batchId: string, sessionId: string, historyInventoryId: string | null, inventoryAccountIds: string[], limit: number | null,
-  withIds: boolean,
+  withIds: boolean, version: 2 | 3 = 2,
 ): SQL {
+  const prefix = sql.raw(version === 3 ? `'v3|'` : `'v2|'`);
   const esc = (x: SQL) => SQL_ESC(x);
   return sql`
     WITH ext AS (
@@ -636,7 +643,7 @@ function digestV2Sql(
     agg AS (SELECT transaction_id, string_agg(line, ';' ORDER BY line COLLATE "C") AS lines FROM ln GROUP BY transaction_id),
     books AS (
       SELECT tx.id, tx.source_id, tx.txn_date,
-        'v2|' || ${esc(sql`tx.source_id`)} || '|' || ${esc(sql`tx.source_type`)} || '|' || to_char(tx.txn_date, 'YYYY-MM-DD') || '|'
+        ${prefix} || ${esc(sql`tx.source_id`)} || '|' || ${esc(sql`tx.source_type`)} || '|' || to_char(tx.txn_date, 'YYYY-MM-DD') || '|'
           || ${esc(sql`COALESCE(tx.txn_number, '')`)} || '|' || (CASE WHEN tx.status = 'void' THEN 'V' ELSE 'P' END) || '|'
           || (CASE WHEN tx.status = 'void' THEN '' ELSE COALESCE(agg.lines, '') END) AS canonical
       FROM tx LEFT JOIN agg ON agg.transaction_id = tx.id
@@ -866,30 +873,33 @@ async function computeIn(b: BatchRow, sessions: SessionRow[]): Promise<TieoutV2>
   }
 
   lap('aging');
-  // ── Inventory per item at L ──
+  // ── Inventory per item at L (U-332: at every control date for a batch with inventoryHistory) ──
   {
     const cb = new CheckBuilder('inventory');
-    const groups = new Map<string, Group>();
-    const source = new Map<string, Side>();
-    const books = new Map<string, Side>();
     const [co] = (await X().execute(sql`SELECT inventory_enabled FROM companies WHERE tenant_id = ${tenantId} AND id = ${companyId}`)).rows as Array<{ inventory_enabled: boolean | null }>;
-    if (co?.inventory_enabled) {
-      const { valuationSummary } = await import('../inventory-report.service.js');
-      for (const r of (await valuationSummary(tenantId, lastDate, companyId, X())).rows) {
-        if (D(r.onHand).isZero() && D(r.value).isZero()) continue;
-        groups.set(r.itemId, { entityKind: 'item', entityId: r.itemId, group: null, sourceKeys: new Set(ext.sources('item', r.itemId)) });
-        add(books, r.itemId, D(r.value), D(r.onHand));
+    const withHistory = ((b.options as { inventoryHistory?: boolean } | null) ?? {}).inventoryHistory === true;
+    for (const asOf of withHistory ? dates.map((d) => d.asOf) : [lastDate]) {
+      const groups = new Map<string, Group>();
+      const source = new Map<string, Side>();
+      const books = new Map<string, Side>();
+      if (co?.inventory_enabled) {
+        const { valuationSummary } = await import('../inventory-report.service.js');
+        for (const r of (await valuationSummary(tenantId, asOf, companyId, X())).rows) {
+          if (D(r.onHand).isZero() && D(r.value).isZero()) continue;
+          groups.set(r.itemId, { entityKind: 'item', entityId: r.itemId, group: null, sourceKeys: new Set(ext.sources('item', r.itemId)) });
+          add(books, r.itemId, D(r.value), D(r.onHand));
+        }
       }
+      const rows = at('inventory_valuation', asOf);
+      for (const c of rows) {
+        const id = ext.entity('item', c.key);
+        const gk = id ?? `?${c.key}`;
+        if (!groups.has(gk)) groups.set(gk, id ? { entityKind: 'item', entityId: id, group: null, sourceKeys: new Set(ext.sources('item', id)) }
+          : { entityKind: 'item', entityId: null, group: null, sourceKeys: new Set([c.key]), reason: 'unresolved_key' });
+        add(source, gk, D(c.amount), D(c.quantity));
+      }
+      cb.compare(asOf, rows.length, groups, source, books, true);
     }
-    const rows = at('inventory_valuation', lastDate);
-    for (const c of rows) {
-      const id = ext.entity('item', c.key);
-      const gk = id ?? `?${c.key}`;
-      if (!groups.has(gk)) groups.set(gk, id ? { entityKind: 'item', entityId: id, group: null, sourceKeys: new Set(ext.sources('item', id)) }
-        : { entityKind: 'item', entityId: null, group: null, sourceKeys: new Set([c.key]), reason: 'unresolved_key' });
-      add(source, gk, D(c.amount), D(c.quantity));
-    }
-    cb.compare(lastDate, rows.length, groups, source, books, true);
     checks.push(cb.build());
   }
 
@@ -1112,7 +1122,9 @@ async function computeIn(b: BatchRow, sessions: SessionRow[]): Promise<TieoutV2>
     checks.push(cb.build());
   }
   {
-    const cb = new CheckBuilder('cash_pl');
+    // U-333 (imports-cash-check-v1): options.cashBasisCheck makes it required (never with a cutoff: not comparable).
+    const cashRequired = ((b.options as { cashBasisCheck?: boolean } | null) ?? {}).cashBasisCheck === true && !cutoff;
+    const cb = new CheckBuilder('cash_pl', cashRequired ? true : undefined);
     for (const d of dates) {
       const rows = at('cash_pl', d.asOf);
       // imports-cutoff-v1: the carried documents post at their own (earlier) dates against Opening Balance Equity, so
@@ -1121,7 +1133,9 @@ async function computeIn(b: BatchRow, sessions: SessionRow[]): Promise<TieoutV2>
         cb.push({ asOf: d.asOf, status: 'not_comparable', sourceRows: rows.length, sourceTotalExact: null, booksTotalExact: null, differenceCount: 0 });
         continue;
       }
-      if (rows.length === 0) {
+      // Information: a date without rows is not supplied. Required (U-333): as the other required checks, a date where
+      // the books have no cash-basis income or expense either is a match.
+      if (rows.length === 0 && !cashRequired) {
         cb.push({ asOf: d.asOf, status: 'not_supplied', sourceRows: 0, sourceTotalExact: null, booksTotalExact: null, differenceCount: 0 });
         continue;
       }

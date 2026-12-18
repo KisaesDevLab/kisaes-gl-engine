@@ -5,6 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   REPORT_CATALOG,
+  MEMORIZED_REPORT_ID,
   getReportDef,
   resolvePreset,
   resolveReportDates,
@@ -98,6 +99,13 @@ describe('REPORT_CATALOG', () => {
     expect(TAX_ESTIMATOR_REPORT_IDS).toEqual(['tax-estimate']);
     for (const id of TAX_ESTIMATOR_REPORT_IDS) expect(getReportDef(id)).toBeDefined();
     expect(resolveReportDates(def!, { start: '2026-07-01', end: '2026-09-30' })).toEqual({ as_of_date: '2026-09-30' });
+  });
+
+  it('memorized-report: a document section with the memorized option (report-packs-memorized-v1)', () => {
+    expect(getReportDef(MEMORIZED_REPORT_ID)).toMatchObject({ kind: 'document', temporal: 'date-range', options: { memorized: true } });
+    const id = '7d1c3a52-1f4e-4c8a-9d1b-6a2f0e9b4c11';
+    expect(reportPackItemOptionsSchema.parse({ definitionId: id, ownPeriod: true })).toEqual({ definitionId: id, ownPeriod: true });
+    expect(() => reportPackItemOptionsSchema.parse({ definitionId: 'nope' })).toThrow();
   });
 
   it('exposes sane pack count bounds', () => {

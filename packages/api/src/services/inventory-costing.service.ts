@@ -350,8 +350,11 @@ async function assertReturns(tx: Tx, tenantId: string, held: CostingLock, txnId:
       eq(inventoryMovements.voided, false))).limit(1) : [];
     // P35.1 review E-S9: a sale from imported books (U-276) sold the item on its lines but moved no stock (its stock
     // is in the opening valuation), so there is no sale cost to return at: a specific 409, not a malformed request.
-    if (sale && !mv && SALE_TYPES.has(sale.txnType) && sale.status === 'posted' && (!sale.companyId || sale.companyId === held.companyId)
-      && sale.importBatchId && await soldOnLines(tx, tenantId, w.saleId, w.itemId)) {
+    // U-332 (imports-inventory-history-v1): a sale whose row came from the source's inventory history (value given,
+    // never costed here) is refused the same way: costing a return from a given history row is not made.
+    const historyRow = !!mv && mv.valueMode === 'given' && mv.kind === 'sale';
+    if (sale && (!mv || historyRow) && SALE_TYPES.has(sale.txnType) && sale.status === 'posted' && (!sale.companyId || sale.companyId === held.companyId)
+      && sale.importBatchId && (historyRow || await soldOnLines(tx, tenantId, w.saleId, w.itemId))) {
       throw AppError.conflict(`Line ${w.lineIndex + 1}: this sale came from the imported books and has no stock cost to return to. `
         + 'Enter the return without linking it to the sale; it comes back at the current average cost.',
       'INVENTORY_RETURN_IMPORTED', { lineIndex: w.lineIndex, transactionId: w.saleId });
@@ -505,10 +508,32 @@ export async function prepareEdit(tx: Tx, tenantId: string, companyId: string | 
   return held;
 }
 
+/**
+ * U-332 (imports-inventory-history-v1): the opening stock of an import with inventory history is a GL-only journal
+ * entry whose lines name the parts (no movement: the stock is in the history rows). Inside the inventory freeze date
+ * it is kept as the opening stock adjustment was: void and delete are 409 INVENTORY_FROZEN_BEFORE.
+ */
+async function assertOpeningEntryKept(tx: Tx, tenantId: string, txnId: string): Promise<void> {
+  const r = await tx.execute(sql`
+    SELECT c.inventory_frozen_through::text AS frozen
+    FROM transactions t JOIN companies c ON c.id = t.company_id AND c.tenant_id = t.tenant_id
+    WHERE t.tenant_id = ${tenantId} AND t.id = ${txnId} AND t.txn_type = 'journal_entry' AND t.txn_date <= c.inventory_frozen_through
+      AND EXISTS (SELECT 1 FROM journal_lines jl JOIN items i ON i.id = jl.item_id AND i.tenant_id = jl.tenant_id
+        WHERE jl.tenant_id = t.tenant_id AND jl.transaction_id = t.id AND jl.is_void_reversal = false AND i.item_type = 'inventory_part')`);
+  const frozen = (r.rows[0] as { frozen: string } | undefined)?.frozen;
+  if (frozen) {
+    throw AppError.conflict(`Stock history up to ${frozen} came from the imported books and can't change, so this entry can't be removed.`,
+      'INVENTORY_FROZEN_BEFORE', { date: frozen });
+  }
+}
+
 /** Before a void or delete writes anything: the lock over the document's parts; a sale with linked returns is 409 SALE_HAS_RETURNS. */
 export async function prepareExisting(tx: Tx, tenantId: string, companyId: string | null | undefined, txnId: string, txnDate: string): Promise<CostingLock | null> {
   const old = await movementItemIds(tx, tenantId, txnId);
-  if (old.length === 0) return null;
+  if (old.length === 0) {
+    await assertOpeningEntryKept(tx, tenantId, txnId);
+    return null;
+  }
   // PR-4 N3: a document whose movements are all voided already (deleting a void document) moves nothing: no costing
   // lock and no INVENTORY_PERIOD_CLOSED; the ledger's own closing-date check applies.
   const live = await tx.select({ id: inventoryMovements.id }).from(inventoryMovements)
@@ -1050,6 +1075,11 @@ function chunks<T>(xs: readonly T[], n = BATCH): T[][] {
   return out;
 }
 
+/** The line with the lowest line_order (then id), or undefined. */
+function firstByOrder<T extends { lineOrder: number | null; id: string }>(lines: readonly T[]): T | undefined {
+  return [...lines].sort((a, b) => ((a.lineOrder ?? 0) - (b.lineOrder ?? 0)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
+}
+
 /**
  * Rewrites the derived lines of `movements` (S13: set-based, a constant
  * number of statements per 1,000 movements): the documents and their lines
@@ -1094,8 +1124,10 @@ async function reconcileLines(tx: Tx, tenantId: string, movements: readonly Move
     if (!part) throw AppError.internal('Costing: movement of an item that is not an inventory part');
     const all = linesOf.get(m.transactionId) ?? [];
     const existing = all.filter((l) => isDerivedRole(l.lineRole) && l.inventoryMovementId === m.id);
-    const itemLine = all.find((l) => l.inventoryMovementId === m.id && !isDerivedRole(l.lineRole))
-      ?? all.find((l) => l.itemId === m.itemId && !isDerivedRole(l.lineRole));
+    // One movement covers every line of the same part (specsFor): its item line is the one with the lowest
+    // line_order, so a re-walk never flips a derived line's tag (U-342, P47 RS5; dimension-edit.service uses the same rule).
+    const itemLine = firstByOrder(all.filter((l) => l.inventoryMovementId === m.id && !isDerivedRole(l.lineRole)))
+      ?? firstByOrder(all.filter((l) => l.itemId === m.itemId && !isDerivedRole(l.lineRole)));
     // An adjustment's quantity-only line names the adjustment account; everything else counters on the item's COGS account.
     const counter = ADJUST_TYPES.has(doc.txnType) && itemLine && itemLine.accountId !== part.assetAccountId ? itemLine.accountId : part.cogsAccountId!;
     const existingCounter = new Map<string, string>();
@@ -1121,7 +1153,9 @@ async function reconcileLines(tx: Tx, tenantId: string, movements: readonly Move
       const maxOrder = nextOrder.get(m.transactionId) ?? all.reduce((mx, l) => Math.max(mx, l.lineOrder ?? 0), 0);
       want.forEach((l, i) => toInsert.push({
         tenantId, companyId: doc.companyId, transactionId: m.transactionId, accountId: l.accountId, debit: l.debit, credit: l.credit,
-        lineRole: l.role, inventoryMovementId: m.id, tagId: itemLine?.tagId ?? null, lineOrder: maxOrder + 1 + i,
+        lineRole: l.role, inventoryMovementId: m.id, tagId: itemLine?.tagId ?? null,
+        // projects-v1: the item line's project, by the same lowest-line_order rule as the tag.
+        projectId: itemLine?.projectId ?? null, lineOrder: maxOrder + 1 + i,
       }));
       nextOrder.set(m.transactionId, maxOrder + want.length);
       for (const l of want) add(l.accountId, d(l.debit).minus(d(l.credit)));

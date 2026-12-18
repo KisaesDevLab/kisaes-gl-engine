@@ -8,6 +8,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import jwt from 'jsonwebtoken';
+import crypto from 'node:crypto';
 import { startLanEngine, DEVICE_A, DEVICE_B, type LanEngine } from './lan.test-support.js';
 
 let e: LanEngine;
@@ -146,5 +147,35 @@ describe('LAN sessions (U-290)', () => {
     const r = await e.call(A, '/api/v1/auth/me', { headers: { 'x-api-key': 'kb_whatever' } });
     expect(r.status).toBe(401);
     expect(r.json.error.code).toBe('API_KEY_NOT_ON_LAN');
+  });
+
+  it('a workstation session from before JWT_SECRET moved on no longer refreshes (session-secret-generation-v1)', async () => {
+    // In process (the login limiter allows 10 tries per account in 15 minutes); the rows are
+    // bound to workstation A as a sign-in from it would be.
+    const auth = await import('../services/auth.service.js');
+    const { env } = await import('../config/env.js');
+    const [u] = await e.query<{ id: string; tenant_id: string }>('SELECT id, tenant_id FROM users LIMIT 1');
+    const onA = async () => {
+      const t = await auth.issueSession({ userId: u!.id, tenantId: u!.tenant_id, role: 'owner' });
+      const h = crypto.createHash('sha256').update(t.refreshToken).digest('hex');
+      await e.query('UPDATE sessions SET device_id = $1 WHERE refresh_token_hash = $2', [DEVICE_A, h]);
+      return t;
+    };
+    const t = await onA();
+    const original = env.JWT_SECRET;
+    try {
+      // What the desktop does after a full restore: the engine comes back with a new secret.
+      env.JWT_SECRET = 'rotated-after-restore-' + 'x'.repeat(40);
+      expect((await e.call(A, '/api/v1/auth/me', { jwt: t.accessToken })).status).toBe(401);
+      const r = await e.call(A, '/api/v1/auth/refresh', { method: 'POST', body: { refreshToken: t.refreshToken } });
+      expect(r.status).toBe(401);
+      expect(r.json.error.code).toBe('SESSION_SECRET_CHANGED');
+      // A session issued under the new secret refreshes from the workstation as usual.
+      const again = await onA();
+      const r2 = await e.call(A, '/api/v1/auth/refresh', { method: 'POST', body: { refreshToken: again.refreshToken } });
+      expect(r2.status, JSON.stringify(r2.json)).toBe(200);
+    } finally {
+      env.JWT_SECRET = original;
+    }
   });
 });

@@ -2129,6 +2129,55 @@
       "when": 1796542180000,
       "tag": "0303_tenant_firm_contact_mappings",
       "breakpoints": true
+    },
+    {
+      "idx": 304,
+      "version": "7",
+      "when": 1796542240000,
+      "tag": "0304_session_secret_generation",
+      "breakpoints": true
+    },
+    {
+      "idx": 305,
+      "version": "7",
+      "when": 1796542300000,
+      "tag": "0305_custom_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 306,
+      "version": "7",
+      "when": 1796542360000,
+      "tag": "0306_form_layouts",
+      "breakpoints": true
+    },
+    {
+      "idx": 307,
+      "version": "7",
+      "when": 1796542420000,
+      "tag": "0307_item_groups",
+      "breakpoints": true
+    },
+    {
+      "idx": 308,
+      "version": "7",
+      "when": 1796542480000,
+      "tag": "0308_projects",
+      "breakpoints": true
+    },
+    {
+      "idx": 309,
+      "version": "7",
+      "when": 1796542540000,
+      "tag": "0309_simple_mode",
+      "breakpoints": true
+    },
+    {
+      "idx": 310,
+      "version": "7",
+      "when": 1796542600000,
+      "tag": "0310_reconciliation_lines_indexes",
+      "breakpoints": true
     }
   ]
 }

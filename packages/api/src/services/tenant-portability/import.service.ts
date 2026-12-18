@@ -25,6 +25,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import type { Tx } from '../../db/index.js';
 import * as dbSchema from '../../db/schema/index.js';
 import { rewalkCompany } from '../inventory-costing.service.js';
+import { afterArchiveImport } from '../mcp-store.service.js';
 import { getWorkspaceTenantId } from '../../desktop/workspace.js';
 import { isDesktop } from '../../desktop/profile.js';
 import { readSchemaInfo } from '../../startup/schema-info.js';
@@ -328,7 +329,8 @@ const TRANSFER_CHECK_SETTINGS_KEYS = ['routingNumber', 'accountNumber', 'fractio
  * U-284 E6 (S2): a transfer file is held to what this engine's transfer
  * leaves out, never to the file's own `omitted` list. Every table with
  * option `transfer` in OMITTABLE_TABLES must be empty, every column with
- * option `transfer` and replacement NULL in OMITTABLE_COLUMNS must be null,
+ * option `transfer` and replacement NULL in OMITTABLE_COLUMNS must be null
+ * (replacement false: false),
  * and the check-settings bank numbers must be empty. Anything else is a
  * damaged (or crafted) file: 422 ARCHIVE_CORRUPT naming the table or column.
  * The audit images (also `transfer` columns) are scrubbed by value at the
@@ -352,6 +354,9 @@ export async function assertTransferOmissionsHold(client: ArchiveClient, plan: P
     let bad: string | null = null;
     if (rule.replacement === 'NULL') {
       bad = `a."${column}" IS NOT NULL`;
+    } else if (rule.replacement === 'false') {
+      // A boolean a transfer turns off (companies.simple_mode, U-343).
+      bad = `a."${column}" IS DISTINCT FROM false`;
     } else if (key === 'companies.check_settings') {
       bad = `jsonb_typeof(a."check_settings"::jsonb) = 'object' AND (${TRANSFER_CHECK_SETTINGS_KEYS
         .map((k) => `COALESCE(a."check_settings"::jsonb ->> '${k}', '') <> ''`).join(' OR ')})`;
@@ -618,6 +623,12 @@ async function importArchive(options: ImportOptions, progress?: JobProgress): Pr
         await client.query("DELETE FROM document_drafts WHERE tenant_id = $1 AND status <> 'converted'", [newTenantId]);
         await client.query('DELETE FROM vendor_layout_templates WHERE tenant_id = $1', [newTenantId]);
       }
+
+      // AI connections (mcp-backup-v1, Q-SECe), likewise after verification:
+      // every connection needs Confirm again, in-flight changes are
+      // interrupted, and open proposals are hashed over their new ids.
+      // No money moves.
+      await afterArchiveImport(drizzle(client, { schema: dbSchema }) as unknown as Tx, newTenantId, options.callerUserId);
 
       // An archive made before 0252 (U-147) has no sales tax rows: the
       // migration's backfill runs for each of its companies, after

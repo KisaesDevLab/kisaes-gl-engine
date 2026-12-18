@@ -49,6 +49,8 @@ import { inventoryRouter } from './routes/inventory.routes.js';
 import { inventoryReportsRouter } from './routes/inventory-reports.routes.js';
 import { unitSetsRouter } from './routes/unit-sets.routes.js';
 import { priceLevelsRouter } from './routes/price-levels.routes.js';
+import { customFieldsRouter } from './routes/custom-fields.routes.js';
+import { projectsRouter, projectTypesRouter } from './routes/projects.routes.js';
 import { billableCostsRouter } from './routes/billable-costs.routes.js';
 import { paymentsRouter } from './routes/payments.routes.js';
 import { customerRefundsRouter } from './routes/customer-refunds.routes.js';
@@ -77,6 +79,7 @@ import { mcpRawBodyVerify } from './services/mcp-step-ledger.js';
 import { tenantSettingsRouter } from './routes/tenant-settings.routes.js';
 import { tailscaleRouter } from './routes/tailscale.routes.js';
 import { authenticate, requireSuperAdmin } from './middleware/auth.js';
+import { coaTemplatesRouter } from './routes/coa-templates.routes.js';
 import { apiV2Router } from './routes/api-v2.routes.js';
 import { tfaRouter } from './routes/tfa.routes.js';
 import { passkeyRouter } from './routes/passkey.routes.js';
@@ -135,6 +138,10 @@ import swaggerUi from 'swagger-ui-express';
 import { swaggerSpec } from './swagger.js';
 
 export const app = express();
+// No ETags: every /api/v1 response is `Cache-Control: no-store`, so no
+// client ever sends If-None-Match, and hashing each body (a large report is
+// megabytes) only cost CPU.
+app.set('etag', false);
 
 // Desktop mode (CL_MODE=desktop): the launch-token gate is the FIRST
 // middleware so it covers every route below, including the raw-body
@@ -354,7 +361,15 @@ morgan.token('url', (req) => {
   const raw = (req as unknown as { originalUrl?: string }).originalUrl ?? req.url ?? '';
   return accessLogUrl(raw, isDesktop());
 });
-app.use(morgan('short'));
+// Health probes (Docker every 30 s, uptime monitors, the appliance) are
+// left out: they drowned the log and rotated real requests away. /ping is
+// still logged (desktop's log scrubbing is checked against it).
+app.use(morgan('short', {
+  skip: (req) => {
+    const p = ((req as unknown as { originalUrl?: string }).originalUrl ?? req.url ?? '').split('?')[0]!;
+    return p === '/health' || p.endsWith('/health');
+  },
+}));
 
 // Optional staff-route IP allowlist (CLOUDFLARE_TUNNEL_PLAN Phase 6).
 // No-op unless STAFF_IP_ALLOWLIST_ENFORCED=1 is set. Mounted after the
@@ -656,6 +671,9 @@ app.use('/api/v1/inventory', inventoryRouter);
 // Units of measure (U-161, units-of-measure-v1).
 app.use('/api/v1/unit-sets', unitSetsRouter);
 app.use('/api/v1/price-levels', priceLevelsRouter);
+app.use('/api/v1/custom-fields', customFieldsRouter);
+app.use('/api/v1/projects', projectsRouter);
+app.use('/api/v1/project-types', projectTypesRouter);
 app.use('/api/v1/billable-costs', billableCostsRouter);
 app.use('/api/v1/payments', paymentsRouter);
 app.use('/api/v1/customer-refunds', customerRefundsRouter);
@@ -835,6 +853,11 @@ app.get('/api/v1/coa-templates/options', async (_req, res) => {
   const options = await listOptions();
   res.json({ options });
 });
+
+// One template's accounts for any signed-in user (coa-template-read-v1).
+// Mounted after /options; the router authenticates per route, so the
+// public options list never needs a token.
+app.use('/api/v1/coa-templates', coaTemplatesRouter);
 
 // Public API v2
 app.use('/api/v2', apiV2Router);

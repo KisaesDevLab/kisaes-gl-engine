@@ -2,6 +2,7 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
+import * as projectsSvc from './projects.service.js';
 import { exemptionWarnings } from './tax-exemptions.service.js';
 import { eq, and, inArray } from 'drizzle-orm';
 import DecimalLib from 'decimal.js';
@@ -132,6 +133,14 @@ interface ResolvedInvoiceLine {
   taxCode?: salesTaxSvc.DocTaxCode | null;
   tagId?: string | null;
   serviceDate: string | null;
+  /** Custom line values as sent (custom-fields-v1); the ledger checks them. */
+  customValues?: Record<string, string | boolean | null> | null;
+  /** projects-v1: the line's project as sent; the ledger stamps the header project (400 PROJECT_MISMATCH when it differs). */
+  projectId?: string | null;
+  /** Group items (item-groups-v1): the line's group as sent; the header's quantity and print choice. */
+  group?: { key: number; role: 'header' | 'member' } | null;
+  groupQuantity?: string;
+  printMembers?: boolean;
   item: { id: string; type: SalesItemType; unitPrice: string | null; discountPercent: string | null } | null;
   /** A billable cost line (U-128): the cost it bills, filled in by resolveBillableLines. */
   bill: {
@@ -185,7 +194,7 @@ async function resolveInvoiceLines(
       return {
         accountId: l.accountId, itemId: null, itemType: null, description: l.description,
         isTaxable: l.isTaxable ?? true, taxRate: l.taxRate, taxCodeId: l.taxCodeId ?? null, tagId: l.tagId, serviceDate: l.serviceDate ?? null,
-        item: null, bill: { sourceLineId: l.billableSourceLineId, markupPercent: l.markupPercent },
+        customValues: l.customValues, projectId: l.projectId, item: null, bill: { sourceLineId: l.billableSourceLineId, markupPercent: l.markupPercent },
       };
     }
     const item = l.itemId ? byId.get(l.itemId) : undefined;
@@ -205,13 +214,18 @@ async function resolveInvoiceLines(
       quantity: l.quantity,
       unitPrice: l.unitPrice,
       discountPercent: l.discountPercent,
-      // A subtotal line is never taxed (U-129).
-      isTaxable: itemType === 'subtotal' ? false : l.isTaxable ?? (item ? item.isTaxable !== false : false),
+      // A subtotal line is never taxed (U-129), nor a group header (U-339).
+      isTaxable: itemType === 'subtotal' || itemType === 'group' ? false : l.isTaxable ?? (item ? item.isTaxable !== false : false),
       taxRate: l.taxRate,
       taxCodeId: l.taxCodeId ?? null,
       itemTaxCodeId: item?.taxCodeId ?? null,
       tagId: l.tagId,
       serviceDate: l.serviceDate ?? null,
+      customValues: l.customValues,
+      projectId: l.projectId,
+      group: l.group ?? null,
+      groupQuantity: l.groupQuantity,
+      printMembers: l.printMembers,
       item: item ? { id: item.id, type: itemType!, unitPrice: item.unitPrice, discountPercent: item.discountPercent } : null,
       bill: null,
     };
@@ -227,6 +241,12 @@ interface BillingContext {
   alsoLockTxnIds?: string[];
   /** Preview: report costs another invoice holds per line instead of refusing. */
   preview?: boolean;
+  /**
+   * projects-v1 (Q-P47ab): the invoice's project as it will be saved (an edit's
+   * kept project included). A cost with a project other than this one is 400
+   * PROJECT_MISMATCH; a cost with no project bills on any invoice of the customer.
+   */
+  projectId?: string | null;
 }
 
 /**
@@ -254,6 +274,10 @@ async function resolveBillableLines(
   for (const [i, l] of lines.entries()) {
     if (!l.bill) continue;
     const s = sources.get(l.bill.sourceLineId)!;
+    const costProject = (s.line as { projectId?: string | null }).projectId ?? null;
+    if (costProject && costProject !== (ctx.projectId ?? null)) {
+      throw projectsSvc.projectMismatch({ line: i, sourceLineId: l.bill.sourceLineId, projectId: costProject, invoiceProjectId: ctx.projectId ?? null, reason: 'billed_cost' });
+    }
     const cost = new Decimal(s.line.debit || '0').minus(s.line.credit || '0');
     const figures = billableFigures(cost.toFixed(4), s.line.quantity, l.bill.markupPercent, `lines[${i}]`);
     const ours = s.link && ctx.invoiceId !== null && s.link.invoiceId === ctx.invoiceId ? s.link : null;
@@ -312,6 +336,8 @@ async function buildInvoiceJournal(
         const common = {
           description: l.description, isTaxable: c.isTaxable, taxRate: c.taxRate, taxCodeId: l.taxCode?.id ?? null, tagId: l.tagId,
           serviceDate: l.serviceDate, unitPriceSource: 'billable_cost', billableSourceLineId: l.bill.sourceLineId,
+          customValues: l.customValues,
+          projectId: l.projectId,
         };
         const costLine = {
           accountId: l.accountId, ...side(f.costAmount, 'credit'), ...common,
@@ -326,8 +352,8 @@ async function buildInvoiceJournal(
       }
       return [{
         accountId: l.accountId,
-        // A subtotal line's amount is shown only; it posts $0 (U-129).
-        ...side(c.itemType === 'subtotal' ? '0' : c.amount, 'credit'),
+        // A subtotal line's amount is shown only; it posts $0 (U-129), as a group header (U-339).
+        ...side(c.itemType === 'subtotal' || c.unitPriceSource === 'group' ? '0' : c.amount, 'credit'),
         description: l.description,
         itemId: l.itemId,
         ...(l.unitId ? { unitId: l.unitId } : {}),
@@ -345,6 +371,11 @@ async function buildInvoiceJournal(
         // AR and sales-tax lines remain untagged (internal postings).
         tagId: l.tagId,
         serviceDate: l.serviceDate,
+        customValues: l.customValues,
+        projectId: l.projectId,
+        // Group items (U-339): the group on every line of it; the header's quantity and print snapshot.
+        ...(l.group ? { group: l.group } : {}),
+        ...(l.group?.role === 'header' ? { groupQuantity: c.groupQuantity ?? '1', ...(l.printMembers !== undefined ? { printMembers: l.printMembers } : {}) } : {}),
       }];
     }),
   ];
@@ -478,6 +509,18 @@ async function prepareInvoice(
   return { company, customer, computed, journal, claims, tax };
 }
 
+/**
+ * projects-v1: the project an invoice edit keeps: the one sent, else the
+ * stored one, dropped when the customer changes. PUT and its preview.
+ */
+function editProjectId(
+  input: { projectId?: string | null; contactId?: string | null },
+  existing: { projectId?: string | null; contactId?: string | null },
+): string | null {
+  if (input.projectId !== undefined) return input.projectId;
+  return (input.contactId || null) !== (existing.contactId || null) ? null : existing.projectId ?? null;
+}
+
 /** A billable line's preview fields (U-128): its figures, and an error when another invoice holds the cost. */
 function billablePreview(
   bill: NonNullable<ResolvedInvoiceLine['bill']>,
@@ -523,6 +566,8 @@ export async function previewInvoice(
   // another invoice holds is reported on its line (error), not refused.
   const { company, customer, lines, priceLevel, computed, alreadyBilled, tax } = await computeInvoiceFigures(db, tenantId, input, scope, {
     invoiceId: existing?.id ?? null, preview: true,
+    // projects-v1: the project POST / PUT would save, so a cost of it previews as it saves (U-35a).
+    projectId: existing ? editProjectId(input, existing) : input.projectId ?? null,
   });
   const paymentTerms = input.paymentTerms ?? existing?.paymentTerms ?? undefined;
   const termsDays = input.termsDays ?? (input.paymentTerms === undefined ? existing?.termsDays ?? undefined : undefined);
@@ -549,6 +594,7 @@ export async function previewInvoice(
       taxAmount: c.taxAmount,
       // U-147: present on the sales tax path only (legacy-path previews are unchanged).
       ...(lines[i]!.taxCode ? { taxCode: lines[i]!.taxCode } : {}),
+      ...groupPreview(lines[i]!, c),
       ...(lines[i]!.bill?.figures ? billablePreview(lines[i]!.bill!, alreadyBilled) : {}),
     })),
     subtotal: computed.subtotal,
@@ -603,7 +649,7 @@ export async function createInvoiceWithWarnings(
     // Billable costs (U-128): their sources are locked (id order) and
     // checked before anything posts; claimed in this transaction below.
     const { company, customer, computed, journal, claims, tax } = await prepareInvoice(tx, tenantId, input, companyId, {
-      invoiceId: null, lockTx: tx,
+      invoiceId: null, lockTx: tx, projectId: input.projectId ?? null,
     });
     const terms = resolveInvoiceTerms(input, customer, company);
     await invoiceTemplates.assertInvoiceLayout(tx, tenantId, input.layoutId, companyId);
@@ -636,6 +682,7 @@ export async function createInvoiceWithWarnings(
       status: 'posted',
       invoiceStatus: 'draft',
       salesTaxId: tax.salesTaxId, salesTaxRates: tax.unit?.members ?? null,
+      projectId: input.projectId ?? null, // projects-v1: stamped on every line by the ledger
       lines: journal,
     }, userId, companyId, tx);
     const header = {
@@ -702,12 +749,15 @@ async function historicalInvoiceEdit(
   const lineEdit = await historicalEdit.formLines(tx, tenantId, existing.id, 'invoice', input.lines.map((l) => ({
     accountId: l.accountId, itemId: l.itemId, quantity: l.quantity, unitPrice: l.unitPrice, description: l.description,
     tagId: l.tagId, taxCodeId: l.taxCodeId, isTaxable: l.isTaxable, serviceDate: l.serviceDate, unitId: l.unitId, taxRate: l.taxRate,
+    customValues: l.customValues, projectId: l.projectId,
     extras: { discountPercent: l.discountPercent, billableSourceLineId: l.billableSourceLineId, markupPercent: l.markupPercent },
   })));
   const changes = [
     ...historicalEdit.headerChanges([
       ['txnDate', input.txnDate, existing.txnDate],
       ['contactId', input.contactId, existing.contactId],
+      // projects-v1: an imported invoice's project is locked like its amounts (Q-P47p); left out is unchanged.
+      ['projectId', input.projectId, existing.projectId ?? null, 'exact'],
       ['dueDate', input.dueDate, existing.dueDate],
       ['paymentTerms', input.paymentTerms, existing.paymentTerms],
       ['termsDays', input.termsDays, existing.termsDays, 'dec'],
@@ -810,6 +860,7 @@ export async function updateInvoiceWithWarnings(
     if (input.pricingLinesComplete !== true) await assertPricingLinesSent(tx, tenantId, invoiceId, input.lines);
     const { company, customer, computed, journal, claims, tax } = await prepareInvoice(tx, tenantId, input, scope, {
       invoiceId, lockTx: tx, alsoLockTxnIds: links.map((l) => l.sourceTransactionId),
+      projectId: editProjectId(input, existing),
     });
     // The total can't drop below what was paid (U-128 S6).
     const paid = new Decimal(existing.amountPaid || '0');
@@ -859,6 +910,10 @@ export async function updateInvoiceWithWarnings(
       total: money4(computed.total),
       balanceDue: balanceDue.toFixed(4),
       salesTaxId: tax.salesTaxId, salesTaxRates: tax.unit?.members ?? null,
+      customValuesComplete: input.customValuesComplete,
+      projectsComplete: input.projectsComplete,
+      projectId: input.projectId, // projects-v1: undefined keeps the stored project (ledger keep rule)
+      groupLinesComplete: input.groupLinesComplete,
       lines: journal,
     }, userId, companyId, tx);
 
@@ -1061,6 +1116,31 @@ export async function voidInvoice(
 }
 
 /**
+ * A preview line's group fields (item-groups-v1): present only on a line in a
+ * group; the header adds groupQuantity, printMembers (as sent, else the
+ * item's default when posted: null here), groupAmount and groupRate.
+ */
+function groupPreview(l: ResolvedInvoiceLine, c: InvoiceComputeResult['lines'][number]) {
+  if (!l.group) return {};
+  if (l.group.role !== 'header') return { group: l.group };
+  return {
+    group: l.group, groupQuantity: c.groupQuantity ?? '1', printMembers: l.printMembers ?? null,
+    groupAmount: c.groupAmount ?? '0.00', groupRate: c.groupRate ?? null,
+  };
+}
+
+/**
+ * A stored line's group fields for a copy (item-groups-v1, review B3): the
+ * key and role on every line of a group, the header's quantity and print
+ * snapshot. A line of GET's shape (ledger withGroupView).
+ */
+export function groupFieldsOf(line: { group?: { key: number; role: 'header' | 'member' } | null; groupQuantity?: string | null; printMembers?: boolean | null }) {
+  if (!line.group) return {};
+  if (line.group.role !== 'header') return { group: line.group };
+  return { group: line.group, groupQuantity: line.groupQuantity ?? '1', printMembers: line.printMembers ?? true };
+}
+
+/**
  * A copy of a billed cost's lines is a plain line with no claim (U-128 S4):
  * the client would be billed again for the same cost, so the copy carries
  * this warning.
@@ -1099,6 +1179,10 @@ export async function duplicateInvoiceWithWarnings(tenantId: string, invoiceId: 
     discountPercent: line.discountPercent ?? null,
     // A billed cost's copy is a plain line: no lineRole, no billableSourceLineId (U-128 S4).
     unitPriceSource: line.unitPriceSource === 'billable_cost' ? 'input' : line.unitPriceSource ?? null,
+    // Group items (U-339): key, role and the header's quantity and print snapshot survive the copy.
+    ...groupFieldsOf(line),
+    // projects-v1 (RS3): the line's custom values come along; the header project is stamped on every line.
+    customValues: (line as { customValues?: Record<string, string | boolean> | null }).customValues ?? null,
   }));
 
   const invoice = await ledger.postTransaction(tenantId, {
@@ -1115,8 +1199,10 @@ export async function duplicateInvoiceWithWarnings(tenantId: string, invoiceId: 
     invoiceStatus: 'draft',
     // The copy keeps the original's sales tax (U-147): rows by its items.
     salesTaxId: original.salesTaxId ?? null,
+    // projects-v1 (RS3): the copy keeps the project; an inactive one posts with a warning (Q-P47af).
+    projectId: original.projectId ?? null,
     lines,
-  }, userId, companyId);
+  }, userId, companyId, undefined, { copy: true });
   // The copy prints with the original's layout (U-130), unless it is archived.
   const copyLayoutId = await invoiceTemplates.clientDefaultLayoutId(db, tenantId, { defaultInvoiceLayoutId: original.layoutId }, invoice.companyId);
   if (copyLayoutId) {
@@ -1190,6 +1276,7 @@ export function salesDocumentPreviewLines(doc: Awaited<ReturnType<typeof compute
     taxRate: c.taxRate,
     taxAmount: c.taxAmount,
     ...(doc.lines[i]!.taxCode ? { taxCode: doc.lines[i]!.taxCode } : {}),
+    ...groupPreview(doc.lines[i]!, c),
   }));
 }
 
@@ -1223,7 +1310,7 @@ async function applyDocumentTax(
     salesTaxId: input.salesTaxId, useCurrentRates: input.useCurrentRates,
     lines: lines.map((l, i) => ({
       taxRate: input.lines[i]?.taxRate, taxCodeId: input.lines[i]?.taxCodeId ?? null, isTaxable: l.isTaxable,
-      itemTaxCodeId: l.itemTaxCodeId ?? null, isSubtotal: l.itemType === 'subtotal',
+      itemTaxCodeId: l.itemTaxCodeId ?? null, isSubtotal: l.itemType === 'subtotal' || l.itemType === 'group',
     })),
   }, existing);
   if (tax.codes) lines.forEach((l, i) => { l.taxCode = tax.codes![i]; l.isTaxable = tax.codes![i]!.taxable; });

@@ -154,8 +154,29 @@ const acquireOcrSlot = async (baseUrl: string, cap: number): Promise<() => void>
 };
 
 // In-memory per-page cache keyed on the image sha256 (v1 — no Redis adapter).
-// Bounded by process lifetime; statements re-OCR'd within a process reuse it.
+// Statements re-OCR'd within a process reuse it. At most OCR_CACHE_MAX
+// pages, least recently used dropped first (it used to grow for the life
+// of the worker).
+const OCR_CACHE_MAX = 500;
 const memCache = new Map<string, OcrPageResult>();
+const cacheGet = (key: string): OcrPageResult | undefined => {
+  const found = memCache.get(key);
+  if (found !== undefined) {
+    // Re-insert: a Map iterates in insertion order, so this marks it recent.
+    memCache.delete(key);
+    memCache.set(key, found);
+  }
+  return found;
+};
+const cacheSet = (key: string, value: OcrPageResult): void => {
+  memCache.delete(key);
+  memCache.set(key, value);
+  while (memCache.size > OCR_CACHE_MAX) {
+    const oldest = memCache.keys().next().value;
+    if (oldest === undefined) break;
+    memCache.delete(oldest);
+  }
+};
 export const clearOcrCache = (): void => memCache.clear();
 
 // Module-scoped circuit breaker shared across calls. Trips after THRESHOLD
@@ -394,7 +415,7 @@ const ocrOnePage = async (
   pageIndex: number,
 ): Promise<OcrPageResult> => {
   const key = hashImage(image);
-  const hit = memCache.get(key);
+  const hit = cacheGet(key);
   if (hit) return { ...hit, index: pageIndex };
 
   if (circuitState() === 'open') {
@@ -427,7 +448,7 @@ const ocrOnePage = async (
   }
   // Don't cache truncated reads: a later re-process (after a server fix or a
   // DPI change) should get a fresh chance, not the cached bad read.
-  if (!result.truncated) memCache.set(key, result);
+  if (!result.truncated) cacheSet(key, result);
   return result;
 };
 

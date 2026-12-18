@@ -28,7 +28,12 @@ const idParams = z.object({ id: z.string().uuid() });
 const kindRules = 'Item kinds (item-kinds-sales-v1, item-types-v1): itemType service (default) | non_inventory | other_charge | discount | subtotal | '
   + 'inventory_part. A discount item takes discountPercent (0 < p <= 100, at most 4 places) or unitPrice (the amount off, 0 or more), not both, and is '
   + 'taxable unless isTaxable is false (a taxable discount reduces the taxable base); a subtotal item takes neither; other kinds take no discountPercent. '
-  + 'Otherwise 400 VALIDATION_ERROR. Invoices price them per invoice-pricing-v1 (POST /invoices/preview).';
+  + 'Otherwise 400 VALIDATION_ERROR. Invoices price them per invoice-pricing-v1 (POST /invoices/preview). '
+  + 'Group items (item-groups-v1): itemType group takes no price or percent, and members [{itemId, quantity}] (1 to 50 service, '
+  + 'non_inventory, other_charge or inventory_part items of the company, one level, quantity above 0 with at most 4 places; '
+  + 'sent on PUT the list replaces) and printMembers (the default for a new sales line, true when omitted). Every item returns '
+  + 'members ([] on other kinds) and printMembers (null on other kinds). Moving the kind to or from group while transaction '
+  + 'lines name the item, or turning a member into a group, discount or subtotal, is 409 ITEM_IN_USE.';
 
 const partRules = 'Purchase side on every kind (item-types-v1): purchaseDescription, purchaseCost (a string, 0 or more, at most 4 places), '
   + 'expenseAccountId, preferredVendorId (a vendor of the company). An inventory_part needs inventory on for the company (400 INVENTORY_OFF), '
