@@ -274,6 +274,7 @@ describe('desktop workspace: initialize with a company', () => {
       ['GET', '/api/v1/tenant-settings'],
       ['GET', '/api/v2/me'],
       ['GET', '/api/v1/admin/tenants'],
+      ['GET', '/api/v1/admin/coa-templates'],
     ] as const) {
       const r = await e.call(p, { method, jwt: wsJwt, body: method === 'GET' ? undefined : {} });
       expect(r.status, `${method} ${p}`).toBe(409);
@@ -600,6 +601,29 @@ describe('desktop workspace: initialize without a company', () => {
     expect(me.json.accessibleTenants.map((t: { tenantId: string }) => t.tenantId)).toEqual([ws]);
   });
 
+  it('with no company yet, a signed-in user reads the template list and one template (not 409 WORKSPACE_TENANT)', async () => {
+    if (!dbReady) return;
+    const { jwt } = await login(e);
+    // The options list is public: 200 with and without a workspace session.
+    const anon = await e.call('/api/v1/coa-templates/options');
+    expect(anon.status, JSON.stringify(anon.json)).toBe(200);
+    const opts = await e.call('/api/v1/coa-templates/options', { jwt });
+    expect(opts.status, JSON.stringify(opts.json)).toBe(200);
+    const slugs = (opts.json.options as Array<{ value: string }>).map((o) => o.value);
+    expect(slugs.length).toBeGreaterThan(0);
+    const t = await e.call(`/api/v1/coa-templates/${encodeURIComponent(slugs[0]!)}`, { jwt });
+    expect(t.status, JSON.stringify(t.json)).toBe(200);
+    expect(t.json.slug).toBe(slugs[0]);
+    expect(t.json.accounts.length).toBeGreaterThan(0);
+    const unknown = await e.call('/api/v1/coa-templates/no_such_template_x', { jwt });
+    expect(unknown.status, JSON.stringify(unknown.json)).toBe(404);
+    expect((await e.call(`/api/v1/coa-templates/${encodeURIComponent(slugs[0]!)}`)).status).toBe(401);
+    // Still no company and nothing else opened up.
+    const accounts = await e.call('/api/v1/accounts', { jwt });
+    expect(accounts.status).toBe(409);
+    expect(accounts.json.error.code).toBe('WORKSPACE_TENANT');
+  });
+
   it('one tick of each enabled scheduler runs with zero companies', async () => {
     if (!dbReady) return;
     const { schedulerEnabled } = await import('./features.js');
@@ -862,14 +886,18 @@ describe('workspace helpers on the server (CL_MODE unset)', () => {
 
   it('the allowlist matches whole segments and fails closed on odd paths', async () => {
     const { isWorkspacePathAllowed, WORKSPACE_ALLOWED_PREFIXES } = await import('./workspace.js');
-    expect(WORKSPACE_ALLOWED_PREFIXES).toEqual(['/api/v1/auth/', '/api/v1/tenants', '/api/v1/tenant-archives', '/api/v1/desktop/']);
-    for (const p of ['/api/v1/auth/me', '/api/v1/auth/me/preferences', '/api/v1/tenants', '/api/v1/tenants/x', '/api/v1/tenant-archives/jobs/1', '/api/v1/desktop/info']) {
+    expect(WORKSPACE_ALLOWED_PREFIXES).toEqual(['/api/v1/auth/', '/api/v1/tenants', '/api/v1/tenant-archives', '/api/v1/desktop/', '/api/v1/coa-templates/']);
+    for (const p of [
+      '/api/v1/auth/me', '/api/v1/auth/me/preferences', '/api/v1/tenants', '/api/v1/tenants/x', '/api/v1/tenant-archives/jobs/1', '/api/v1/desktop/info',
+      '/api/v1/coa-templates/options', '/api/v1/coa-templates/general_business',
+    ]) {
       expect(isWorkspacePathAllowed(p), p).toBe(true);
     }
     for (const p of [
       '/api/v1/auth', '/api/v1/tenant-settings', '/api/v1/tenantsx', '/api/v1/accounts', '/api/v1/desktop',
       '/api/v1/auth/../accounts', '/api/v1/auth/%2e%2e/accounts', '/api/v1/auth/..%2Faccounts', '/API/V1/AUTH/me',
       '/api/v1/auth\\..\\accounts', '/api/v1/tenants/./x',
+      '/api/v1/coa-templates', '/api/v1/coa-templatesx', '/api/v1/admin/coa-templates', '/api/v1/coa-templates/../accounts',
     ]) {
       expect(isWorkspacePathAllowed(p), p).toBe(false);
     }

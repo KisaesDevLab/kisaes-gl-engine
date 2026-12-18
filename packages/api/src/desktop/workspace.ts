@@ -38,6 +38,10 @@ export const WORKSPACE_ALLOWED_PREFIXES: readonly string[] = [
   '/api/v1/tenants',
   '/api/v1/tenant-archives',
   '/api/v1/desktop/',
+  // Chart-of-accounts template reads (coa-template-read-v1): no company data,
+  // needed by a new-company interview before any company exists. Only
+  // GET /:slug is mounted below it; the public /options never authenticates.
+  '/api/v1/coa-templates/',
 ];
 
 export const WORKSPACE_TENANT_NAME = 'Workspace';
