@@ -632,6 +632,39 @@ const restoreRuns = new Map<string, RestoreRun>();
 let activeRestoreRunId: string | null = null;
 const MAX_KEPT_RUNS = 5;
 
+/**
+ * The restore's verdict after the recovery key let waiting documents go: the
+ * warnings about documents and locked 2FA users are rebuilt, and the restore
+ * is no longer "with issues" when nothing else was wrong.
+ */
+export function rebuiltOutcome(
+  result: Record<string, unknown>,
+  waiting: number,
+  missingNow: MissingFiles | null,
+  tfaLockedUsers: Array<{ email: string; isSuperAdmin: boolean }>,
+): Record<string, unknown> {
+  const before = result['files'] as RestoredFiles | undefined;
+  if (!before) return {};
+  const files: RestoredFiles = { ...before, waiting, missing: missingNow ?? before.missing };
+  // A result that did not keep its file warnings (from an older run shape) gets the count only.
+  if (!Array.isArray(result['fileWarnings'])) return { files: { ...before, waiting } };
+  const oldFile = result['fileWarnings'] as string[];
+  const oldTfa = typeof result['tfaWarning'] === 'string' ? result['tfaWarning'] : null;
+  const newFile = fileWarnings(files, files.missing, before.fullBackup ?? true, before.checkFailed ?? false);
+  const newTfa = tfaWarning(tfaLockedUsers);
+  const others = (Array.isArray(result['warnings']) ? (result['warnings'] as string[]) : [])
+    .filter((w) => !oldFile.includes(w) && w !== oldTfa);
+  const warnings = [...others, ...newFile, ...(newTfa ? [newTfa] : [])];
+  const out: Record<string, unknown> = { files, warnings, fileWarnings: newFile, tfaWarning: newTfa };
+  if (typeof result['rowsComplete'] === 'boolean' && typeof result['completeMessage'] === 'string') {
+    const finalization = result['finalization'] as { ok?: boolean } | undefined;
+    const issues = !result['rowsComplete'] || newFile.length > 0;
+    out['partial'] = issues || finalization?.ok === false;
+    out['message'] = issues ? RESTORE_ISSUES_MESSAGE : result['completeMessage'];
+  }
+  return out;
+}
+
 function restoreRunView(run: RestoreRun) {
   return {
     runId: run.id,
@@ -774,7 +807,7 @@ setupRouter.post('/restore/runs/:runId/recover-credentials', async (req, res) =>
     const tfaLockedUsers = await findUndecryptableTotpUsers(db);
     run.result = {
       ...run.result,
-      files: { ...(run.result['files'] as Record<string, unknown> | undefined), waiting: files.waiting },
+      ...rebuiltOutcome(run.result, files.waiting, await findMissingFiles().catch(() => null), tfaLockedUsers),
       credentialRecovery: { attempted: true, reencrypted: report.totals.reencrypted, unreadable: report.totals.unreadable },
       checklist,
       tfaLockedUsers,
@@ -876,8 +909,33 @@ async function runGuardedSetupRestore(
 }
 
 /** Put the unpacked files in place and look for any the books name that are not there. */
-async function restoreFiles(unpacked: UnpackReport | null): Promise<{ complete: boolean; warnings: string[]; files: FileRestoreReport & { missing: MissingFiles } }> {
+/** What a restore says about its documents. Rebuilt when the recovery key later lets waiting documents go. */
+function fileWarnings(delivered: FileRestoreReport, missing: MissingFiles, fullBackup: boolean, checkFailed: boolean): string[] {
   const warnings: string[] = [];
+  if (checkFailed) warnings.push('Checking the restored documents did not finish — see files report');
+  if (delivered.readErrors > 0) warnings.push(`${delivered.readErrors} document(s) in the backup are damaged and could not be read`);
+  if (delivered.waiting > 0) warnings.push(`${delivered.waiting} document(s) could not be put in their storage yet. They are safe on this server and are tried again every hour, and when you enter the recovery key`);
+  const lost = missing.total - delivered.waiting;
+  if (lost > 0) {
+    warnings.push(fullBackup
+      ? `${lost} document(s) named in the books were not in this backup and are not in storage`
+      : `This backup holds the database only: ${lost} document(s) named in the books are not on this server. Use a full system backup to get them back`);
+  }
+  return warnings;
+}
+
+type RestoredFiles = FileRestoreReport & { missing: MissingFiles; fullBackup: boolean; checkFailed: boolean };
+
+function tfaWarning(tfaLockedUsers: Array<{ email: string; isSuperAdmin: boolean }>): string | null {
+  if (tfaLockedUsers.length === 0) return null;
+  const admins = tfaLockedUsers.filter((u) => u.isSuperAdmin).map((u) => u.email);
+  return `${tfaLockedUsers.length} user(s) with authenticator-app 2FA cannot sign in until their secrets are re-encrypted` +
+    (admins.length ? ` — including super admin ${admins.join(', ')}` : '') +
+    '. Enter your original recovery key below before going to the login page.';
+}
+
+async function restoreFiles(unpacked: UnpackReport | null): Promise<{ complete: boolean; warnings: string[]; files: RestoredFiles }> {
+  let checkFailed = false;
   let delivered: FileRestoreReport = { perTable: {}, unknownEntries: 0, readErrors: 0, waiting: 0, sampleErrors: [] };
   let missing: MissingFiles = { perTable: {}, total: 0, unchecked: 0, samples: [] };
   try {
@@ -888,21 +946,16 @@ async function restoreFiles(unpacked: UnpackReport | null): Promise<{ complete: 
     console.error('[restore] putting files back threw (database already committed):', err);
     delivered.waiting = pendingFileCount();
     delivered.sampleErrors.push(err instanceof Error ? err.message : String(err));
-    warnings.push('Checking the restored documents did not finish — see files report');
+    checkFailed = true;
   }
   delivered.readErrors = unpacked?.readErrors ?? 0;
   delivered.sampleErrors.push(...(unpacked?.sampleErrors ?? []));
-  if (delivered.readErrors > 0) warnings.push(`${delivered.readErrors} document(s) in the backup are damaged and could not be read`);
-  if (delivered.waiting > 0) warnings.push(`${delivered.waiting} document(s) could not be put in their storage yet. They are safe on this server and are tried again every hour, and when you enter the recovery key`);
-  const lost = missing.total - delivered.waiting;
-  if (lost > 0) {
-    warnings.push(unpacked
-      ? `${lost} document(s) named in the books were not in this backup and are not in storage`
-      : `This backup holds the database only: ${lost} document(s) named in the books are not on this server. Use a full system backup to get them back`);
-  }
+  const warnings = fileWarnings(delivered, missing, unpacked !== null, checkFailed);
   console.log('[restore] files:', JSON.stringify({ ...delivered, missing }));
-  return { complete: warnings.length === 0, warnings, files: { ...delivered, missing } };
+  return { complete: warnings.length === 0, warnings, files: { ...delivered, missing, fullBackup: unpacked !== null, checkFailed } };
 }
+
+const RESTORE_ISSUES_MESSAGE = 'Restore completed with ISSUES — not everything came back. Review the report below before relying on this data.';
 
 async function restoreOpened(bundle: RestoreBundle, recoveryKey: string | undefined): Promise<Record<string, unknown>> {
       const { sql } = await import('drizzle-orm');
@@ -1118,14 +1171,8 @@ async function restoreOpened(bundle: RestoreBundle, recoveryKey: string | undefi
         warnings.push(...filesOut.warnings);
         const partial = !rowsOut.complete || !filesOut.complete;
 
-        if (tfaLockedUsers.length > 0) {
-          const admins = tfaLockedUsers.filter((u) => u.isSuperAdmin).map((u) => u.email);
-          warnings.push(
-            `${tfaLockedUsers.length} user(s) with authenticator-app 2FA cannot sign in until their secrets are re-encrypted` +
-              (admins.length ? ` — including super admin ${admins.join(', ')}` : '') +
-              '. Enter your original recovery key below before going to the login page.',
-          );
-        }
+        const lockedWarning = tfaWarning(tfaLockedUsers);
+        if (lockedWarning) warnings.push(lockedWarning);
 
         // F22: stash for wizard re-display resilience — only when a new key
         // was actually issued and must be shown to the operator. The claim
@@ -1151,9 +1198,12 @@ async function restoreOpened(bundle: RestoreBundle, recoveryKey: string | undefi
           success: true,
           partial: partial || !finalization.ok,
           needsAdminUser: false,
-          message: partial
-            ? 'Restore completed with ISSUES — not everything came back. Review the report below before relying on this data.'
-            : okMessage,
+          message: partial ? RESTORE_ISSUES_MESSAGE : okMessage,
+          // For recover-credentials, which rebuilds partial, message and warnings once waiting documents go.
+          rowsComplete: rowsOut.complete,
+          completeMessage: okMessage,
+          fileWarnings: filesOut.warnings,
+          tfaWarning: lockedWarning,
           tenants_restored: after.tenants,
           users_restored: after.users,
           installationId: sentinelResultRestore?.installationId ?? null,
