@@ -133,6 +133,36 @@ const TEXT_JSON_NAME = /(json|filter|config|setting|state|payload|options)/i;
 /** uuid columns of accounts that are not another account: its key, scope and provenance. */
 const ACCOUNTS_OWN_NOT_ACCOUNT = ['id', 'tenant_id', 'company_id', 'import_batch_id'];
 
+/**
+ * Text columns whose name suggests JSON, and polymorphic ids, checked to hold
+ * no account id (an address state, a mode, another kind of row).
+ */
+const OTHER_WITHOUT_ACCOUNT_IDS: Record<string, string[]> = {
+  // Names, modes and US states, not JSON.
+  ai_config: ['statement_extraction_model', 'statement_extraction_provider'],
+  bank_statements: ['statement_type'],
+  companies: ['category_filter_mode', 'state'],
+  contact_tax_exemptions: ['state'],
+  contacts: ['billing_state', 'shipping_state'],
+  document_requests: ['statement_routing'],
+  fs_firm_profiles: ['state'],
+  recurring_document_requests: ['statement_routing'],
+  tax_param_ai_check_runs: ['state'],
+  tb_status: ['workflow_state'],
+  vendor_1099_profile: ['address_state'],
+  // Encrypted tax-estimator history: what was true when it was taken.
+  tax_est_snapshots: ['payload_encrypted'],
+  // Polymorphic ids of other kinds: an AI job's bank feed item, attachment or text; a bank or conditional rule;
+  // a staff user or portal contact.
+  ai_jobs: ['input_id'],
+  bank_feed_accept_groups: ['rule_id'],
+  bank_feed_items: ['suggested_rule_id'],
+  portal_question_messages: ['sender_id'],
+  // A request's primary record (entity_type 'account' for an account create or merge): the replay of a past
+  // request reads the record it made, merged or not.
+  idempotency_keys: ['entity_id', 'state'],
+};
+
 const key = (t: string, c: string) => `${t}.${c}`;
 
 async function columns() {
@@ -153,7 +183,8 @@ describe('account merge schema walk (account-merge-v1)', () => {
       WHERE k.contype = 'f' AND k.confrelid = 'public.accounts'::regclass`)).rows as Array<{ table_name: string; column_name: string }>;
 
     const classified = new Set(ACCOUNT_REFS.map((r) => key(r.table, r.column)));
-    const jsonNone = new Set(Object.entries(JSON_WITHOUT_ACCOUNT_IDS).flatMap(([t, cs]) => cs.map((c) => key(t, c))));
+    const jsonNone = new Set([JSON_WITHOUT_ACCOUNT_IDS, OTHER_WITHOUT_ACCOUNT_IDS]
+      .flatMap((list) => Object.entries(list).flatMap(([t, cs]) => cs.map((c) => key(t, c)))));
 
     const candidates = new Set<string>();
     for (const f of fks) candidates.add(key(f.table_name.replace(/^public\./, ''), f.column_name));

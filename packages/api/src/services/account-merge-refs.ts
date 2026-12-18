@@ -178,6 +178,7 @@ export const ACCOUNT_REFS: readonly AccountRef[] = [
   { table: 'audit_log', column: 'entity_id', action: 'leave', reason: 'history: past audit rows keep the id they were written with' },
   { table: 'import_batches', column: 'prior_values', action: 'leave', reason: 'an import batch\'s undo snapshot (accounts[<id>].parentId, counters.checks[<id>]): undo finds what the batch created through import_batch_id, and a kept account holding lines from outside the batch blocks the undo (used_by_other_transaction) instead of being deleted' },
   { table: 'mcp_actions', column: 'account_ids', action: 'leave', reason: 'an MCP proposal is hashed (payload_sha256); rewriting it breaks its check. An accepted old proposal posts to the inactive source, which still exists' },
+  { table: 'mcp_actions', column: 'payload', action: 'leave', reason: 'the MCP proposal itself, hashed (payload_sha256) like account_ids above' },
   { table: 'plaid_account_mappings', column: 'plaid_account_id', action: 'not_account', reason: 'a plaid_accounts row id, not a ledger account' },
 ];
 

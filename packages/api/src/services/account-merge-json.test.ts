@@ -89,9 +89,9 @@ describe('rewriteFsLayout', () => {
     expect(r).toMatchObject({ changed: true, kept: 1 });
     const parsed = fsClientLayoutSchema.parse(r.value);
     const body = parsed.statements[0]!.body as Array<Record<string, any>>;
-    expect(body[0]!.refs).toEqual([{ accountId: tgt }]);
-    expect(body[1]!.refs).toEqual([{ accountId: src }]);
-    expect(body[3]!.scheduleLines[0].accountRefs).toEqual([{ systemTag: 'ar' }]);
+    expect(body[0]!['refs']).toEqual([{ accountId: tgt }]);
+    expect(body[1]!['refs']).toEqual([{ accountId: src }]);
+    expect(body[3]!['scheduleLines'][0].accountRefs).toEqual([{ systemTag: 'ar' }]);
   });
 
   it('a layout that does not name the source is unchanged', () => {
