@@ -101,19 +101,29 @@ const mergeAccountsBodyDoc = mergeAccountsSchema.extend({
   closingPassword: z.string().optional().describe('closing-date password (closing-password-v1); needed when a moved transaction is in a closed period; never stored or echoed'),
 });
 
-accountsRouter.post('/merge', companyContext, expectItemStamps('accounts', 'refuse'), closingPasswordLimiter, lockContextMiddleware, validate(mergeAccountsSchema), describe({
+accountsRouter.post('/merge', companyContext, idempotent({
+  successStatus: 200,
+  // A replay without a stored body: the kept account as it is now.
+  replay: async (req, entity) => ({ account: await accountsService.getById(req.tenantId, entity?.id ?? String(req.body?.targetId ?? '')) }),
+}), expectItemStamps('accounts', 'refuse'), closingPasswordLimiter, lockContextMiddleware, validate(mergeAccountsSchema), describe({
   summary: 'Merge an account into another (moves postings and references; account-merge-v1)',
   description: 'account-merge-v1 (U-31): the source account\'s journal lines and every record that names it (defaults, items, '
     + 'bank rules, templates, budgets, saved reports, ...) move to the target in one transaction; both balances are '
     + 'recomputed from posted lines; the source is made inactive (name and number unchanged). Response {account (the '
     + 'target), moved: {"<table>.<column>": n}, dropped: {"<table>.<column>": n} (source rows whose key the target already '
-    + 'had), transactions: n, closedPeriodOverride: boolean}. Refused before anything changes: the same account, '
-    + 'different types, or one shared and one company account (400, ACCOUNT_MERGE_COMPANY); a bank or card source into '
-    + 'another kind (400 ACCOUNT_MERGE_REGISTER); a target under the source (400 ACCOUNT_MERGE_DESCENDANT); a built-in '
+    + 'had; tax_est_account_treatment_splits.treatment_id counts the splits deleted with them), transactions: n, '
+    + 'closedPeriodOverride: boolean}. moved may include report_definitions.skipped (saved reports left as they were) '
+    + 'and fs_company_layouts.skipped (statement lines that keep the empty merged account because the layout already '
+    + 'places the target). Budgets holding the source get version + 1. Idempotency-Key as idempotency-v1. Refused '
+    + 'before anything changes: the same account, '
+    + 'different types, or one shared and one company account (400, ACCOUNT_MERGE_COMPANY); a bank or card register with '
+    + 'any other kind, either way (400 ACCOUNT_MERGE_REGISTER); a target under the source (400 ACCOUNT_MERGE_DESCENDANT); '
+    + 'an inactive target (409 ACCOUNT_MERGE_INACTIVE_TARGET); a built-in '
     + 'account on either side (409 ACCOUNT_MERGE_SYSTEM); a source with reconciliations, a bank connection, bank file '
     + 'imports or statements (409 ACCOUNT_MERGE_RECONCILED {uses}); a firm-wide rule naming the source (409 '
     + 'ACCOUNT_MERGE_FIRM_RULE); an inventory asset account as the target (409 ACCOUNT_IN_USE); one hidden and one not (409 '
-    + `ACCOUNT_MERGE_SENSITIVE). Closing date: 423 TB_PERIOD_LOCKED / 403 CLOSING_PASSWORD_INVALID. ${INVENTORY_ACCOUNT_NOTE}`,
+    + 'ACCOUNT_MERGE_SENSITIVE). Closing date: 423 TB_PERIOD_LOCKED / 403 CLOSING_PASSWORD_INVALID. A transaction saved to '
+    + `the source while the merge ran: 409 RETRY, nothing changed. ${INVENTORY_ACCOUNT_NOTE}`,
   body: mergeAccountsBodyDoc,
 }), async (req, res) => {
   const result = await accountsService.merge(req.tenantId, req.body.sourceId, req.body.targetId, req.userId, req.companyId);

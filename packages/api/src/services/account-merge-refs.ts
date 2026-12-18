@@ -23,6 +23,14 @@
 //                  occurrence of the source id is replaced by the target id.
 //   json_key       A JSON object keyed by account id: the source key is renamed
 //                  to the target, or dropped when the target already has one.
+//   check_settings companies.check_settings: nextCheckNumbers (keyed by account)
+//                  keeps the higher of the two numbers, layouts (keyed by
+//                  account) keeps the target's entry, defaultBankAccountId is
+//                  replaced (account-merge.service.ts, mergeCheckSettings).
+//   fs_layout      A client statement layout: each account ref to the source
+//                  becomes the target, or is dropped when the layout already
+//                  places the target (a node left with no ref keeps the
+//                  source's, which is empty after the merge).
 //   report_refs    Saved reports: repointDefinitionRefs (versioned, audited).
 //   leave          History or a hashed record, left as written (reason given).
 //   not_account    The name says account but the id is not a ledger account.
@@ -43,7 +51,8 @@ export type RefScope =
   | 'global';
 
 export type RefAction =
-  | 'repoint' | 'repoint_unique' | 'combine' | 'refuse' | 'json' | 'json_key' | 'report_refs' | 'leave' | 'not_account';
+  | 'repoint' | 'repoint_unique' | 'combine' | 'refuse' | 'json' | 'json_key' | 'check_settings' | 'fs_layout'
+  | 'report_refs' | 'leave' | 'not_account';
 
 export interface AccountRef {
   table: string;
@@ -54,6 +63,8 @@ export interface AccountRef {
   where?: string;
   /** repoint_unique: the unique key's other columns, compared with IS NOT DISTINCT FROM. */
   key?: string[];
+  /** repoint_unique: child rows deleted with a dropped row (ON DELETE CASCADE), counted in `dropped`. */
+  cascades?: Array<{ table: string; column: string }>;
   /** The row belongs to a dated transaction: this column holds its id, for the closing-date guard. */
   txnColumn?: string;
   /** The column is text holding JSON (json action only). */
@@ -86,7 +97,7 @@ export const ACCOUNT_REFS: readonly AccountRef[] = [
   R('companies', 'nsf_fee_income_account_id'),
   R('companies', 'sales_discount_account_id'),
   R('companies', 'write_off_account_id'),
-  { table: 'companies', column: 'check_settings', action: 'json', scope: 'tenant' },
+  { table: 'companies', column: 'check_settings', action: 'check_settings', scope: 'tenant' },
   R('contacts', 'default_expense_account_id'),
   R('items', 'income_account_id'),
   R('items', 'expense_account_id'),
@@ -152,17 +163,20 @@ export const ACCOUNT_REFS: readonly AccountRef[] = [
   { table: 'account_tax_assignments', column: 'account_id', action: 'repoint_unique', scope: 'tenant', key: ['company_id', 'activity_unit_id'] },
   { table: 'tb_grouping_accounts', column: 'account_id', action: 'repoint_unique', scope: 'tenant', key: ['company_id'] },
   { table: 'fs_cash_flow_overrides', column: 'account_id', action: 'repoint_unique', scope: 'tenant', key: ['company_id', 'grouping_id'] },
-  { table: 'tax_est_account_treatments', column: 'account_id', action: 'repoint_unique', scope: 'tenant', key: ['company_id'] },
+  { table: 'tax_est_account_treatments', column: 'account_id', action: 'repoint_unique', scope: 'tenant', key: ['company_id'],
+    cascades: [{ table: 'tax_est_account_treatment_splits', column: 'treatment_id' }] },
   R('tax_est_adjustments', 'account_id'),
   R('tb_notes', 'account_id'),
   R('tb_tickmark_applications', 'account_id'),
   R('tb_tax_entry_lines', 'account_id'),
   R('tb_row_attachments', 'account_id'),
   { table: 'company_tax_profiles', column: 'equity_roles', action: 'json_key', scope: 'tenant' },
+  { table: 'fs_company_layouts', column: 'layout_json', action: 'fs_layout', scope: 'tenant' },
 
   // ── Left as written ───────────────────────────────────────────────
   { table: 'tenant_firm_account_mappings', column: 'source_account_id', action: 'leave', reason: 'other clients\' rows keyed by this account for a firm-wide rule; the account still exists, and a firm-wide rule naming it refuses the merge (ACCOUNT_MERGE_FIRM_RULE), so no other tenant is written' },
   { table: 'audit_log', column: 'entity_id', action: 'leave', reason: 'history: past audit rows keep the id they were written with' },
+  { table: 'import_batches', column: 'prior_values', action: 'leave', reason: 'an import batch\'s undo snapshot (accounts[<id>].parentId, counters.checks[<id>]): undo finds what the batch created through import_batch_id, and a kept account holding lines from outside the batch blocks the undo (used_by_other_transaction) instead of being deleted' },
   { table: 'mcp_actions', column: 'account_ids', action: 'leave', reason: 'an MCP proposal is hashed (payload_sha256); rewriting it breaks its check. An accepted old proposal posts to the inactive source, which still exists' },
   { table: 'plaid_account_mappings', column: 'plaid_account_id', action: 'not_account', reason: 'a plaid_accounts row id, not a ledger account' },
 ];

@@ -37,8 +37,8 @@ let port = 0;
 const tenantIds: string[] = [];
 const suffix = () => Date.now() + '-' + Math.random().toString(36).slice(2, 6);
 
-function request(method: string, pathname: string, token: string, body?: unknown) {
-  return new Promise<{ status: number; json: any }>((resolve, reject) => {
+function request(method: string, pathname: string, token: string, body?: unknown, extraHeaders: Record<string, string> = {}) {
+  return new Promise<{ status: number; json: any; headers: http.IncomingHttpHeaders }>((resolve, reject) => {
     const data = body !== undefined ? Buffer.from(JSON.stringify(body)) : undefined;
     const req = http.request({
       hostname: '127.0.0.1', port, path: pathname, method,
@@ -46,14 +46,15 @@ function request(method: string, pathname: string, token: string, body?: unknown
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
         ...(data ? { 'Content-Length': String(data.length) } : {}),
+        ...extraHeaders,
       },
     }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => {
         const raw = Buffer.concat(chunks).toString('utf8');
-        try { resolve({ status: res.statusCode ?? 0, json: raw ? JSON.parse(raw) : null }); }
-        catch { resolve({ status: res.statusCode ?? 0, json: raw }); }
+        try { resolve({ status: res.statusCode ?? 0, json: raw ? JSON.parse(raw) : null, headers: res.headers }); }
+        catch { resolve({ status: res.statusCode ?? 0, json: raw, headers: res.headers }); }
       });
     });
     req.on('error', reject);
@@ -150,7 +151,18 @@ async function mergeAudits(tenantId = s.tenantId) {
   return rows.filter((r) => afterOf(r)?.merged_into);
 }
 
-const merge = (body: Record<string, unknown>, token = s.token) => request('POST', '/api/v1/accounts/merge', token, body);
+const merge = (body: Record<string, unknown>, token = s.token, headers: Record<string, string> = {}) =>
+  request('POST', '/api/v1/accounts/merge', token, body, headers);
+
+/** Two new accounts of one kind whose ids sort source after target (the order a text replace of keyed JSON got wrong). */
+async function orderedPair(name: string, accountType: string, detailType: string | null) {
+  const co = (await account(s.bankId)).companyId;
+  for (;;) {
+    const a = await newAccount(s.tenantId, co, `${name} A`, accountType, detailType);
+    const b = await newAccount(s.tenantId, co, `${name} B`, accountType, detailType);
+    if (a.id !== b.id) return a.id > b.id ? { source: a, target: b } : { source: b, target: a };
+  }
+}
 
 /** account id -> net (debit - credit) exact, per period, from the engine's trial balance. */
 async function trialBalances(periods: Array<[string, string]>) {
@@ -252,7 +264,7 @@ describe('account merge moves postings (U-31)', () => {
     await db.update(companies).set({ writeOffAccountId: s.dup }).where(eq(companies.id, s.companyId));
     const child = await newAccount(t, (await account(s.dup)).companyId, 'Paper', 'expense', 'office_expenses', { parentId: s.dup });
     // Budgets: both accounts in one budget combine; a period only the source has moves.
-    const budget = (await db.execute(sql`INSERT INTO budgets (tenant_id, name, fiscal_year) VALUES (${t}, 'FY26', 2026) RETURNING id`)).rows[0] as { id: string };
+    const budget = (await db.execute(sql`INSERT INTO budgets (tenant_id, name, fiscal_year) VALUES (${t}, 'FY26', 2026) RETURNING id, version`)).rows[0] as { id: string; version: number };
     await db.execute(sql`INSERT INTO budget_lines (budget_id, account_id, month_1) VALUES (${budget.id}, ${s.keep}, '100.1000')`);
     await db.execute(sql`INSERT INTO budget_lines (budget_id, account_id, month_1, month_2) VALUES (${budget.id}, ${s.dup}, '50.5000', '10.0000')`);
     await db.execute(sql`INSERT INTO budget_periods (budget_id, account_id, period_index, amount) VALUES
@@ -262,6 +274,9 @@ describe('account merge moves postings (U-31)', () => {
     // JSON holders: a saved filter (text JSON) and the TB equity roles (keyed by account id).
     await db.execute(sql`INSERT INTO saved_report_filters (tenant_id, company_id, name, report_type, filters)
       VALUES (${t}, ${s.companyId}, 'Supplies', 'general_ledger', ${JSON.stringify({ accountIds: [s.dup.toUpperCase(), s.other] })})`);
+    // A filter on both accounts names the kept one once.
+    await db.execute(sql`INSERT INTO saved_report_filters (tenant_id, company_id, name, report_type, filters)
+      VALUES (${t}, ${s.companyId}, 'Both', 'general_ledger', ${JSON.stringify({ accountIds: [s.keep, s.dup] })})`);
     await db.execute(sql`INSERT INTO company_tax_profiles (tenant_id, company_id, return_form, equity_roles)
       VALUES (${t}, ${s.companyId}, '1120S', ${JSON.stringify({ [s.dup]: 'distributions' })}::jsonb)`);
     // A tenant rule (jsonb actions), a statement override on both accounts (nullable key: the target's wins)
@@ -281,7 +296,7 @@ describe('account merge moves postings (U-31)', () => {
     expect(res.json.moved).toMatchObject({
       'contacts.default_expense_account_id': 1, 'bank_rules.assign_account_id': 1, 'companies.write_off_account_id': 1,
       'accounts.parent_id': 1, 'budget_lines.account_id': 1, 'budget_periods.account_id': 2,
-      'saved_report_filters.filters': 1, 'company_tax_profiles.equity_roles': 1,
+      'saved_report_filters.filters': 2, 'company_tax_profiles.equity_roles': 1,
       'conditional_rules.actions': 1, 'report_definitions.definition_json': 1,
     });
     expect(res.json.dropped).toEqual({ 'vendor_1099_account_mappings.account_id': 1, 'fs_cash_flow_overrides.account_id': 1 });
@@ -306,8 +321,11 @@ describe('account merge moves postings (U-31)', () => {
     ]);
     const maps = (await db.execute(sql`SELECT account_id, form_box FROM vendor_1099_account_mappings WHERE tenant_id = ${t}`)).rows;
     expect(maps).toEqual([{ account_id: s.keep, form_box: 'NEC-1' }]);
-    const filters = (await db.execute(sql`SELECT filters FROM saved_report_filters WHERE tenant_id = ${t}`)).rows[0] as { filters: string };
-    expect(JSON.parse(filters.filters)).toEqual({ accountIds: [s.keep, s.other] });
+    const filters = (await db.execute(sql`SELECT name, filters FROM saved_report_filters WHERE tenant_id = ${t} ORDER BY name`)).rows as Array<{ filters: string }>;
+    expect(filters.map((f) => JSON.parse(f.filters))).toEqual([{ accountIds: [s.keep] }, { accountIds: [s.keep, s.other] }]);
+    // U-203: the budget's version moved, so a grid read before the merge can not write the old cells back.
+    const bv = (await db.execute(sql`SELECT version FROM budgets WHERE id = ${budget.id}`)).rows[0] as { version: number };
+    expect(bv.version).toBe(budget.version + 1);
     const roles = (await db.execute(sql`SELECT equity_roles FROM company_tax_profiles WHERE tenant_id = ${t}`)).rows[0] as { equity_roles: unknown };
     expect(roles.equity_roles).toEqual({ [s.keep]: 'distributions' });
 
@@ -334,6 +352,72 @@ describe('account merge moves postings (U-31)', () => {
     const co = (await db.execute(sql`SELECT check_settings->>'defaultBankAccountId' AS d FROM companies WHERE id = ${s.companyId}`)).rows[0] as { d: string };
     expect(co.d).toBe(kept.id);
     expect(await linesOn(bank2.id)).toEqual([]);
+  });
+
+  it('check settings keyed by account: the higher next check number and the target\'s layout (source id sorts last)', async () => {
+    const { source, target } = await orderedPair('Checking', 'asset', 'checking');
+    expect(source.id > target.id).toBe(true);
+    const settings = {
+      nextCheckNumbers: { [target.id]: 1012, [source.id]: 2051, [s.bankId]: 7 },
+      layouts: { [target.id]: { format: 'voucher', note: 'target' }, [source.id]: { format: 'standard', note: 'source' } },
+      defaultBankAccountId: source.id,
+      printMicrLine: true,
+    };
+    await db.execute(sql`UPDATE companies SET check_settings = ${JSON.stringify(settings)}::jsonb WHERE id = ${s.companyId}`);
+    const res = await merge({ sourceId: source.id, targetId: target.id });
+    expect(res.status).toBe(200);
+    expect(res.json.moved['companies.check_settings']).toBe(1);
+    const co = (await db.execute(sql`SELECT check_settings FROM companies WHERE id = ${s.companyId}`)).rows[0] as { check_settings: any };
+    expect(co.check_settings).toEqual({
+      nextCheckNumbers: { [target.id]: 2051, [s.bankId]: 7 },
+      layouts: { [target.id]: { format: 'voucher', note: 'target' } },
+      defaultBankAccountId: target.id,
+      printMicrLine: true,
+    });
+  });
+
+  it('client statement layouts: the source becomes the target, or is dropped where the target is placed', async () => {
+    const t = s.tenantId;
+    const layout = (body: unknown[]) => ({
+      version: 1,
+      statements: [{ id: 'is', kind: 'income_statement', enabled: true, body }],
+      schedules: { enabled: false, dividerTitle: 'Schedules', numbering: 'numeric' },
+    });
+    const only = layout([
+      { type: 'account', id: 'dup', caption: 'Supplies (dup)', refs: [{ accountId: s.dup }] },
+      { type: 'account', id: 'rent', caption: 'Rent', refs: [{ accountId: s.other }] },
+    ]);
+    const both = layout([
+      { type: 'account', id: 'sup', caption: 'Supplies', refs: [{ accountId: s.keep }, { accountId: s.dup }] },
+      { type: 'account', id: 'rent', caption: 'Rent', refs: [{ accountId: s.other }] },
+    ]);
+    const ids: string[] = [];
+    for (const [name, json] of [['Only', only], ['Both', both]] as const) {
+      const r = (await db.execute(sql`INSERT INTO fs_company_layouts (tenant_id, company_id, name, layout_json, style_json)
+        VALUES (${t}, ${s.companyId}, ${name}, ${JSON.stringify(json)}::jsonb, '{}'::jsonb) RETURNING id`)).rows[0] as { id: string };
+      ids.push(r.id);
+    }
+    const res = await merge({ sourceId: s.dup, targetId: s.keep });
+    expect(res.status).toBe(200);
+    expect(res.json.moved['fs_company_layouts.layout_json']).toBe(2);
+    const { fsClientLayoutSchema } = await import('@kis-books/shared');
+    const read = async (lid: string) => fsClientLayoutSchema.parse(((await db.execute(sql`SELECT layout_json FROM fs_company_layouts WHERE id = ${lid}`)).rows[0] as { layout_json: unknown }).layout_json);
+    const refsOf = (l: Awaited<ReturnType<typeof read>>) => (l.statements[0]!.body as Array<{ refs?: unknown }>).map((n) => n.refs);
+    expect(refsOf(await read(ids[0]!))).toEqual([[{ accountId: s.keep }], [{ accountId: s.other }]]);
+    expect(refsOf(await read(ids[1]!))).toEqual([[{ accountId: s.keep }], [{ accountId: s.other }]]);
+  });
+
+  it('an Idempotency-Key retry replays the merge\'s reply', async () => {
+    await post('2026-04-02', [{ accountId: s.dup, debit: '5.0000' }, { accountId: s.bankId, credit: '5.0000' }]);
+    const key = { 'Idempotency-Key': `acct-merge-${Math.random().toString(36).slice(2, 12)}` };
+    const first = await merge({ sourceId: s.dup, targetId: s.keep }, s.token, key);
+    expect(first.status).toBe(200);
+    expect(first.json.moved['journal_lines.account_id']).toBe(1);
+    const again = await merge({ sourceId: s.dup, targetId: s.keep }, s.token, key);
+    expect(again.status).toBe(200);
+    expect(again.headers['idempotent-replayed']).toBe('true');
+    expect(again.json.moved).toEqual(first.json.moved);
+    expect(await mergeAudits()).toHaveLength(1);
   });
 });
 
@@ -428,12 +512,23 @@ describe('account merge refusals change nothing', () => {
     const prepaid = await newAccount(s.tenantId, co, 'Prepaid', 'asset', 'other_current_asset');
     let r = await merge({ sourceId: bank2.id, targetId: prepaid.id });
     expect([r.status, r.json.error.code]).toEqual([400, 'ACCOUNT_MERGE_REGISTER']);
+    // And the other way: an ordinary asset into a bank register.
+    r = await merge({ sourceId: prepaid.id, targetId: bank2.id });
+    expect([r.status, r.json.error.code]).toEqual([400, 'ACCOUNT_MERGE_REGISTER']);
+    expect(await mergeAudits()).toEqual([]);
     const under = await newAccount(s.tenantId, (await account(s.dup)).companyId, 'Under dup', 'expense', 'office_expenses', { parentId: s.dup });
     r = await merge({ sourceId: s.dup, targetId: under.id });
     expect([r.status, r.json.error.code]).toEqual([400, 'ACCOUNT_MERGE_DESCENDANT']);
     const otherScope = await newAccount(s.tenantId, co ? null : s.companyId, 'Other scope', 'expense', 'office_expenses');
     r = await merge({ sourceId: s.dup, targetId: otherScope.id });
     expect([r.status, r.json.error.code]).toEqual([400, 'ACCOUNT_MERGE_COMPANY']);
+    await expectUnchanged(s.dup, 1);
+  });
+
+  it('an inactive target: 409 ACCOUNT_MERGE_INACTIVE_TARGET', async () => {
+    await db.update(accounts).set({ isActive: false }).where(eq(accounts.id, s.keep));
+    const r = await merge({ sourceId: s.dup, targetId: s.keep });
+    expect([r.status, r.json.error.code]).toEqual([409, 'ACCOUNT_MERGE_INACTIVE_TARGET']);
     await expectUnchanged(s.dup, 1);
   });
 

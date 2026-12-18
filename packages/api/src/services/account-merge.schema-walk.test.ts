@@ -7,8 +7,11 @@
 // unique indexes exist only in migrations) and fails when:
 //   - a column that may hold an account id is not classified in ACCOUNT_REFS
 //     (or, for JSON columns, in JSON_WITHOUT_ACCOUNT_IDS below): a foreign key
-//     to accounts, a uuid / uuid[] column whose name says account, or any
-//     json / jsonb column;
+//     to accounts, a uuid / uuid[] column whose name says account, a
+//     polymorphic uuid X_id with a sibling X_type / X_kind column, a uuid
+//     column of accounts itself (other than its key, scope and provenance),
+//     any json / jsonb column, or a text / varchar column whose name suggests
+//     JSON (TEXT_JSON_NAME);
 //   - an ACCOUNT_REFS entry names a table or column that does not exist, or a
 //     scope column the table lacks;
 //   - a re-pointed column sits in a unique index without a clash rule.
@@ -20,9 +23,10 @@ import { db } from '../db/index.js';
 import { ACCOUNT_REFS } from './account-merge-refs.js';
 
 /**
- * JSON columns checked to hold no account id a merge must follow (history,
- * logs, snapshots, settings of another kind). Moving a column out of this list
- * means adding it to ACCOUNT_REFS.
+ * JSON columns (and JSON-named text columns, and polymorphic ids) checked to
+ * hold no account id a merge must follow (history, logs, snapshots, settings
+ * of another kind). Moving a column out of this list means adding it to
+ * ACCOUNT_REFS.
  */
 const JSON_WITHOUT_ACCOUNT_IDS: Record<string, string[]> = {
   // History, logs and stored results: they keep what was true when written.
@@ -40,7 +44,7 @@ const JSON_WITHOUT_ACCOUNT_IDS: Record<string, string[]> = {
   extraction_review_queue: ['correction'],
   findings: ['payload'],
   idempotency_keys: ['response_body'],
-  import_batches: ['error', 'options', 'prior_values', 'result', 'spot_check', 'tieout'],
+  import_batches: ['error', 'options', 'result', 'spot_check', 'tieout'],
   import_rows: ['data'],
   import_sessions: ['commit_result', 'options', 'parsed_rows', 'validation_errors'],
   integrity_runs: ['findings', 'summary'],
@@ -87,7 +91,7 @@ const JSON_WITHOUT_ACCOUNT_IDS: Record<string, string[]> = {
   document_send_events: ['recipients'],
   firm_users: ['capabilities'],
   form_email_queue: ['bcc_addresses', 'cc_addresses', 'to_addresses'],
-  fs_company_layouts: ['layout_json', 'style_json'],
+  fs_company_layouts: ['style_json'],
   fs_layout_templates: ['layout_json'],
   fs_reports: ['columns_json', 'front_matter_json'],
   fs_style_presets: ['style_json'],
@@ -123,6 +127,12 @@ const JSON_WITHOUT_ACCOUNT_IDS: Record<string, string[]> = {
   vendor_layout_templates: ['field_regions', 'line_table'],
 };
 
+/** Text or varchar columns whose name suggests JSON: each must be classified like a json column. */
+const TEXT_JSON_NAME = /(json|filter|config|setting|state|payload|options)/i;
+
+/** uuid columns of accounts that are not another account: its key, scope and provenance. */
+const ACCOUNTS_OWN_NOT_ACCOUNT = ['id', 'tenant_id', 'company_id', 'import_batch_id'];
+
 const key = (t: string, c: string) => `${t}.${c}`;
 
 async function columns() {
@@ -147,11 +157,25 @@ describe('account merge schema walk (account-merge-v1)', () => {
 
     const candidates = new Set<string>();
     for (const f of fks) candidates.add(key(f.table_name.replace(/^public\./, ''), f.column_name));
+    const has = (t: string, c: string) => cols.some((x) => x.table_name === t && x.column_name === c);
     for (const c of cols) {
-      if ((c.udt_name === 'uuid' || c.udt_name === '_uuid') && /account/i.test(c.column_name) && c.table_name !== 'accounts') {
+      const isUuid = c.udt_name === 'uuid' || c.udt_name === '_uuid';
+      // The chart's own uuid columns (a sub-account's parent, ...), not its keys or provenance.
+      if (c.table_name === 'accounts') {
+        if (isUuid && !ACCOUNTS_OWN_NOT_ACCOUNT.includes(c.column_name)) candidates.add(key(c.table_name, c.column_name));
+        continue;
+      }
+      if (isUuid && /account/i.test(c.column_name)) candidates.add(key(c.table_name, c.column_name));
+      // A polymorphic id: X_id typed by a sibling X_type / X_kind column.
+      const poly = /^(.*)_id$/.exec(c.column_name);
+      if (isUuid && poly && (has(c.table_name, `${poly[1]}_type`) || has(c.table_name, `${poly[1]}_kind`))) {
         candidates.add(key(c.table_name, c.column_name));
       }
       if (c.udt_name === 'jsonb' || c.udt_name === 'json') candidates.add(key(c.table_name, c.column_name));
+      // Text that may hold JSON (saved filters, configs, payloads).
+      if ((c.udt_name === 'text' || c.udt_name === 'varchar') && TEXT_JSON_NAME.test(c.column_name)) {
+        candidates.add(key(c.table_name, c.column_name));
+      }
     }
     const unclassified = [...candidates].filter((k) => !classified.has(k) && !jsonNone.has(k)).sort();
     expect(unclassified, 'add these to ACCOUNT_REFS (account-merge-refs.ts) or JSON_WITHOUT_ACCOUNT_IDS').toEqual([]);
@@ -176,10 +200,13 @@ describe('account merge schema walk (account-merge-v1)', () => {
       if (scopeCol && !has(r.table, scopeCol)) problems.push(`${r.table}: no ${scopeCol} for scope ${r.scope}`);
       for (const k of r.key ?? []) if (!has(r.table, k)) problems.push(`${r.table}: no key column ${k}`);
       if (r.txnColumn && !has(r.table, r.txnColumn)) problems.push(`${r.table}: no ${r.txnColumn}`);
-      if (r.action === 'json' && !r.textJson) {
+      if (['json', 'check_settings', 'fs_layout'].includes(r.action) && !r.textJson) {
         const c = cols.find((x) => x.table_name === r.table && x.column_name === r.column);
         if (c && c.udt_name !== 'jsonb') problems.push(`${r.table}.${r.column}: json action on ${c.udt_name}`);
       }
+      // The JSON actions rewrite row by row, by id.
+      if (['json', 'check_settings', 'fs_layout'].includes(r.action) && !has(r.table, 'id')) problems.push(`${r.table}: no id for ${r.action}`);
+      for (const k of r.cascades ?? []) if (!has(k.table, k.column)) problems.push(`${r.table}: no cascade column ${k.table}.${k.column}`);
       // Only refusals may look at tenant-less shared rows; a merge writes only its own tenant's rows.
       if (r.scope === 'global' && r.action !== 'refuse') problems.push(`${r.table}.${r.column}: global scope must refuse`);
     }
