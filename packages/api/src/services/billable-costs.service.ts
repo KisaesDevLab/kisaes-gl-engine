@@ -49,8 +49,9 @@ export interface BillableCostListFilters {
  * The company's unbilled costs: lines billable to a customer, not billed,
  * on a posted source (not a void reversal), of the request's company (or
  * of none). Sorted by source date, then line id. totalCount and
- * totalAmount (the sum of costAmount) are over every page. projectId is
- * accepted and ignored until projects-v1.
+ * totalAmount (the sum of costAmount) are over every page. projectId
+ * (projects-v1, Q-P47ab): a project's costs plus its customer's costs with no
+ * project; 'none' only costs with no project. Each item carries its projectId.
  */
 export async function listBillableCosts(tenantId: string, filters: BillableCostListFilters, companyId?: string) {
   const limit = Math.min(Math.max(filters.limit ?? 100, 1), 500);
@@ -59,7 +60,10 @@ export async function listBillableCosts(tenantId: string, filters: BillableCostL
     AND jl.billed_status = 'unbilled' AND jl.is_billable = true AND jl.is_void_reversal = false
     AND t.status = 'posted'
     ${companyId ? sql`AND (t.company_id = ${companyId} OR t.company_id IS NULL)` : sql``}
-    ${filters.contactId ? sql`AND jl.contact_id = ${filters.contactId}` : sql``}`;
+    ${filters.contactId ? sql`AND jl.contact_id = ${filters.contactId}` : sql``}
+    ${filters.projectId === 'none' ? sql`AND jl.project_id IS NULL`
+      : filters.projectId ? sql`AND (jl.project_id = ${filters.projectId} OR (jl.project_id IS NULL AND jl.contact_id =
+        (SELECT p.customer_id FROM projects p WHERE p.tenant_id = ${tenantId} AND p.id = ${filters.projectId})))` : sql``}`;
   const totals = await db.execute(sql`
     SELECT count(*)::int AS n, coalesce(sum(round(jl.debit - jl.credit, 2)), 0)::text AS amount
     FROM journal_lines jl JOIN transactions t ON t.tenant_id = jl.tenant_id AND t.id = jl.transaction_id
@@ -68,7 +72,7 @@ export async function listBillableCosts(tenantId: string, filters: BillableCostL
     SELECT jl.id AS source_line_id, jl.transaction_id, t.txn_type, t.txn_number, t.txn_date::text AS txn_date,
       v.display_name AS vendor_name, jl.description, jl.account_id, jl.item_id, jl.quantity::text AS quantity,
       jl.unit_price::text AS unit_price, (jl.debit - jl.credit)::text AS source_amount,
-      jl.contact_id, i.income_account_id
+      jl.contact_id, jl.project_id, i.income_account_id
     FROM journal_lines jl
     JOIN transactions t ON t.tenant_id = jl.tenant_id AND t.id = jl.transaction_id
     LEFT JOIN contacts v ON v.tenant_id = t.tenant_id AND v.id = t.contact_id
@@ -93,6 +97,7 @@ export async function listBillableCosts(tenantId: string, filters: BillableCostL
         sourceNumber: r['txn_number'] ?? null,
         sourceDate: r['txn_date']!,
         contactId: r['contact_id'] ?? null,
+        projectId: r['project_id'] ?? null,
         vendorName: r['vendor_name'] ?? null,
         description: r['description'] ?? null,
         expenseAccountId: r['account_id']!,
@@ -111,6 +116,97 @@ export async function listBillableCosts(tenantId: string, filters: BillableCostL
     limit,
     offset,
   };
+}
+
+// ─── Unbilled Costs report (U-341, project-reports-v1) ──────────────
+
+export interface UnbilledCostRow {
+  sourceLineId: string;
+  sourceTransactionId: string;
+  sourceTxnType: string;
+  sourceNumber: string | null;
+  sourceDate: string;
+  vendorName: string | null;
+  description: string | null;
+  expenseAccountId: string;
+  /** round2(debit - credit), half away from zero: what an invoice would bill before markup. */
+  costAmountExact: string;
+}
+export interface UnbilledCostProject { projectId: string | null; projectName: string | null; rows: UnbilledCostRow[]; totalExact: string }
+export interface UnbilledCostCustomer { customerId: string | null; customerName: string | null; projects: UnbilledCostProject[]; totalExact: string }
+
+/**
+ * Unbilled Costs as of a date (U-341, Q-P47ac, review S12): the costs marked
+ * billable to a customer, on a posted source dated on or before `asOf`, that
+ * no posted invoice dated on or before `asOf` bills. It reads today's links,
+ * so a cost billed and later released counts as unbilled at earlier dates too.
+ * Customer, then project subtotals ("No project" last); hidden accounts
+ * (U-33) are left out. Without `asOf` (today) the costs are those GET
+ * /billable-costs lists.
+ */
+export async function buildUnbilledCosts(
+  tenantId: string, asOf: string, companyId: string | null | undefined, hidden: readonly string[] = [],
+) {
+  const visible = hidden.length > 0
+    ? sql`AND jl.account_id NOT IN (${sql.join(hidden.map((id) => sql`${id}::uuid`), sql`, `)})`
+    : sql``;
+  const rows = await db.execute(sql`
+    SELECT jl.id::text AS source_line_id, jl.transaction_id::text AS transaction_id, t.txn_type, t.txn_number,
+      t.txn_date::text AS txn_date, v.display_name AS vendor_name, jl.description, jl.account_id::text AS account_id,
+      (jl.debit - jl.credit)::text AS source_amount,
+      jl.contact_id::text AS contact_id, cu.display_name AS customer_name,
+      jl.project_id::text AS project_id, p.name AS project_name
+    FROM journal_lines jl
+    JOIN transactions t ON t.tenant_id = jl.tenant_id AND t.id = jl.transaction_id
+    LEFT JOIN contacts v ON v.tenant_id = t.tenant_id AND v.id = t.contact_id
+    LEFT JOIN contacts cu ON cu.tenant_id = jl.tenant_id AND cu.id = jl.contact_id
+    LEFT JOIN projects p ON p.tenant_id = jl.tenant_id AND p.id = jl.project_id
+    WHERE jl.tenant_id = ${tenantId}
+      AND jl.is_billable = true AND jl.billed_status IS NOT NULL AND jl.is_void_reversal = false
+      AND t.status = 'posted' AND t.txn_date <= ${asOf}
+      ${companyId ? sql`AND (t.company_id = ${companyId} OR t.company_id IS NULL)` : sql``}
+      ${visible}
+      AND NOT EXISTS (
+        SELECT 1 FROM billable_cost_links l
+        JOIN transactions inv ON inv.tenant_id = l.tenant_id AND inv.id = l.invoice_id
+        WHERE l.tenant_id = ${tenantId} AND l.source_line_id = jl.id AND l.released_at IS NULL
+          AND inv.status = 'posted' AND inv.txn_date <= ${asOf})
+    ORDER BY t.txn_date, jl.transaction_id, jl.line_order, jl.id`);
+
+  const customers = new Map<string, UnbilledCostCustomer & { byProject: Map<string, UnbilledCostProject> }>();
+  let grand = new Decimal(0);
+  for (const r of rows.rows as Array<Record<string, string | null>>) {
+    const cost = new Decimal(r['source_amount'] ?? '0').toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    const ck = r['contact_id'] ?? '';
+    let c = customers.get(ck);
+    if (!c) {
+      c = { customerId: r['contact_id'] ?? null, customerName: r['customer_name'] ?? null, projects: [], totalExact: '0', byProject: new Map() };
+      customers.set(ck, c);
+    }
+    const pk = r['project_id'] ?? '';
+    let p = c.byProject.get(pk);
+    if (!p) {
+      p = { projectId: r['project_id'] ?? null, projectName: r['project_name'] ?? null, rows: [], totalExact: '0' };
+      c.byProject.set(pk, p);
+    }
+    p.rows.push({
+      sourceLineId: r['source_line_id']!, sourceTransactionId: r['transaction_id']!, sourceTxnType: r['txn_type']!,
+      sourceNumber: r['txn_number'] ?? null, sourceDate: r['txn_date']!, vendorName: r['vendor_name'] ?? null,
+      description: r['description'] ?? null, expenseAccountId: r['account_id']!, costAmountExact: cost.toFixed(2),
+    });
+    p.totalExact = new Decimal(p.totalExact).plus(cost).toFixed(2);
+    c.totalExact = new Decimal(c.totalExact).plus(cost).toFixed(2);
+    grand = grand.plus(cost);
+  }
+  const lc = (s: string | null) => (s ?? '').toLowerCase();
+  const out: UnbilledCostCustomer[] = [...customers.values()]
+    .sort((a, b) => (a.customerId === null ? 1 : 0) - (b.customerId === null ? 1 : 0) || lc(a.customerName).localeCompare(lc(b.customerName)))
+    .map(({ byProject, ...c }) => ({
+      ...c,
+      projects: [...byProject.values()].sort((a, b) => (a.projectId === null ? 1 : 0) - (b.projectId === null ? 1 : 0)
+        || lc(a.projectName).localeCompare(lc(b.projectName))),
+    }));
+  return { title: 'Unbilled Costs', asOfDate: asOf, customers: out, totalExact: grand.toFixed(2) };
 }
 
 // ─── Claim ──────────────────────────────────────────────────────────

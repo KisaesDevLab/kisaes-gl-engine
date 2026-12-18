@@ -822,7 +822,7 @@ describe('inventory-costing-v1 returns, cash sales, checks and card charges (U-1
 });
 
 describe('inventory-costing-v1 on cash basis (golden G, U-158)', () => {
-  it('G: rule 3 scales the invoice COGS and relief by payment / total; settlement by credit memo, a $0 sale or a write-off recognises the rest (Q-PR4a)', async () => {
+  it('G: COGS and relief stay on the sale date (U-335); a credit memo, a $0 sale and a write-off as the golden file says', async () => {
     c = await h.company('0.081000');
     const w = await setup();
     const g = gcase('G');
@@ -860,7 +860,7 @@ describe('inventory-costing-v1 on cash basis (golden G, U-158)', () => {
     const accrual = await reports.buildBalanceSheet(c.tenantId, '2026-01-31', 'accrual', c.companyId);
     expect(accrual.assets.find((a) => a.accountId === w.asset)!.balance.toFixed(2)).toBe(want.accrual.glInventory);
     expect((await figures(w))['assetValue']).toBe(want.accrual.valuation);
-    // Q-PR4a (PR-4 S3): settlement by an applied credit memo, a $0 sale and a write-off recognise COGS and relief in proportion.
+    // U-335 (replaces Q-PR4a): a credit memo's and a $0 sale's costing lines on their own dates; a write-off moves no COGS.
     const [badDebts] = await db.insert(accounts).values({ tenantId: c.tenantId, companyId: c.companyId, name: 'Bad debts', accountType: 'expense' }).returning();
     for (const s of g['settlements']['steps'] as Body[]) {
       if (s['event'] === 'credit_memo') {
@@ -926,6 +926,7 @@ const ITEM_WRITE_ROUTES: Record<string, string> = {
   'POST /api/v1/invoices/preview': 'writes nothing', 'POST /api/v1/credit-memos/preview': 'writes nothing', 'POST /api/v1/sales-receipts/preview': 'writes nothing',
   'POST /api/v1/estimates': 'moves nothing (estimates store units)',
   'POST /api/v1/price-levels': 'moves nothing (prices)', 'PUT /api/v1/price-levels/{id}': 'moves nothing (prices)',
+  'POST /api/v1/items': 'moves nothing (group members, U-339)', 'PUT /api/v1/items/{id}': 'moves nothing (group members, U-339)',
   'POST /api/v1/plaid/link-token/update': 'not an item of the item list (a Plaid item)',
   'POST /api/v1/inventory/adjustments': 'costs (an inventory_adjustment through the ledger core)', 'PUT /api/v1/inventory/adjustments/{id}': 'costs',
   'POST /api/v1/inventory/counts': 'costs (one adjustment for the differences)',
