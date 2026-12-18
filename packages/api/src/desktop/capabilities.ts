@@ -2938,7 +2938,8 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * (a statement line keeps the empty merged account when the layout already places the target), dropped may add
    * tax_est_account_treatment_splits.treatment_id. Keyed by account id: check settings keep the higher next check number
    * and the target's layout; equity roles and other JSON keep the target's entry; id lists name the target once. Budgets
-   * holding the source get version + 1 (U-203). Idempotency-Key with idempotency-v1's contract. A transaction saved to the
+   * holding the source get version + 1 (U-203). Idempotency-Key with idempotency-v1's contract (a replay
+   * without a stored reply sends {account} alone). A transaction saved to the
    * source while the merge ran: 409 RETRY, nothing changed. Refusals, before any write: 400 (same account, different types),
    * 400 ACCOUNT_MERGE_COMPANY (one shared and one company account), 400 ACCOUNT_MERGE_REGISTER (a bank or card register
    * with any other kind, either way), 400 ACCOUNT_MERGE_DESCENDANT (the target is under the source), 409

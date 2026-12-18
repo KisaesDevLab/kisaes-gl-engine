@@ -158,9 +158,7 @@ const OTHER_WITHOUT_ACCOUNT_IDS: Record<string, string[]> = {
   bank_feed_accept_groups: ['rule_id'],
   bank_feed_items: ['suggested_rule_id'],
   portal_question_messages: ['sender_id'],
-  // A request's primary record (entity_type 'account' for an account create or merge): the replay of a past
-  // request reads the record it made, merged or not.
-  idempotency_keys: ['entity_id', 'state'],
+  idempotency_keys: ['state'],
 };
 
 const key = (t: string, c: string) => `${t}.${c}`;
