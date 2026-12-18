@@ -48,8 +48,12 @@ const part = (acc: { asset: string; cogs: string }, extra: Body = {}) => ({
   reorderPoint: '5', reorderQuantity: '20', unitLabel: 'ea', ...extra,
 });
 
+// The default chart (general_business) has "Inventory" 10700, which turning inventory on adopts; tests of the created account drop it.
+const dropTemplateInventory = (tenantId: string) => db.delete(accounts).where(and(eq(accounts.tenantId, tenantId), eq(accounts.name, 'Inventory')));
+
 describe('company-inventory-flag-v1 and inventory-account-v1 (U-25, U-156)', () => {
   it('is off by default (NULL); turning it on creates and tags Inventory Asset once and keeps a COGS account', async () => {
+    await dropTemplateInventory(c.tenantId);
     expect((await get('/company/settings')).json['settings'].inventoryEnabled).toBe(false);
     const first = await turnOn();
     const again = await turnOn();
@@ -71,6 +75,85 @@ describe('company-inventory-flag-v1 and inventory-account-v1 (U-25, U-156)', () 
     expect(on.asset).toBe(mine!.id);
     const [cogs] = await db.select().from(accounts).where(eq(accounts.id, on.cogs));
     expect([cogs!.name, cogs!.detailType]).toEqual(['Cost of Goods Sold', 'cost_of_goods_sold']);
+  });
+
+  // A chart template's inventory account ("Inventory", "Parts Inventory", "Retail Inventory") is adopted when it is the only one.
+  const asset = (name: string, extra: Body = {}) => db.insert(accounts).values({
+    tenantId: c.tenantId, companyId: c.companyId, name, accountType: 'asset', detailType: 'other_current_asset', ...extra,
+  }).returning().then((r) => r[0]!);
+  const tagged = () => db.select().from(accounts).where(and(eq(accounts.tenantId, c.tenantId), eq(accounts.systemTag, 'inventory_asset')));
+  const named = (name: string) => db.select().from(accounts).where(and(eq(accounts.tenantId, c.tenantId), eq(accounts.name, name)));
+
+  it('no template inventory account: near misses are not adopted and "Inventory Asset" is created', async () => {
+    await dropTemplateInventory(c.tenantId);
+    await asset('Inventory Deposits', { accountNumber: '10710' });
+    await asset('Inventory', { accountType: 'expense', detailType: null, accountNumber: '60700' });
+    await db.insert(accounts).values({
+      tenantId: c.tenantId, companyId: c.companyId, name: 'Purchases/Inventory', accountType: 'cogs', detailType: 'cost_of_goods_sold', accountNumber: '50200',
+    });
+    const on = await turnOn();
+    const [made] = await db.select().from(accounts).where(eq(accounts.id, on.asset));
+    expect([made!.name, made!.accountNumber]).toEqual(['Inventory Asset', null]);
+    expect(await tagged()).toHaveLength(1);
+  });
+
+  it('adopts the one template inventory account, keeping its name and number; turning on again keeps it', async () => {
+    // The default chart's own "Inventory" 10700.
+    const [mine] = await named('Inventory');
+    const on = await turnOn();
+    expect(on.asset).toBe(mine!.id);
+    const [adopted] = await db.select().from(accounts).where(eq(accounts.id, mine!.id));
+    expect([adopted!.name, adopted!.accountNumber, adopted!.systemTag]).toEqual(['Inventory', '10700', 'inventory_asset']);
+    expect(await named('Inventory Asset')).toHaveLength(0);
+    await put('/company/settings', { inventoryEnabled: false });
+    expect(await turnOn()).toEqual(on);
+    // "… Inventory" is a candidate too (case-insensitive).
+    const other = await h.company();
+    await dropTemplateInventory(other.tenantId);
+    const [plain] = await db.insert(accounts).values({
+      tenantId: other.tenantId, companyId: other.companyId, name: 'PARTS inventory', accountType: 'asset', detailType: 'other_current_asset', accountNumber: '10700',
+    }).returning();
+    const r = await h.request('PUT', '/api/v1/company/settings', other.token, { inventoryEnabled: true });
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    const [t] = await db.select().from(accounts).where(and(eq(accounts.tenantId, other.tenantId), eq(accounts.systemTag, 'inventory_asset')));
+    expect(t!.id).toBe(plain!.id);
+  });
+
+  it('two or more template inventory accounts (a farm chart): neither is adopted and "Inventory Asset" is created', async () => {
+    await dropTemplateInventory(c.tenantId);
+    const grain = await asset('Grain & Feed Inventory', { accountNumber: '10450' });
+    const stock = await asset('Market Livestock Inventory', { accountNumber: '10460' });
+    const on = await turnOn();
+    expect([grain.id, stock.id]).not.toContain(on.asset);
+    const [made] = await db.select().from(accounts).where(eq(accounts.id, on.asset));
+    expect(made!.name).toBe('Inventory Asset');
+    const [g, s] = await Promise.all([grain.id, stock.id].map((id) => db.select().from(accounts).where(eq(accounts.id, id))));
+    expect([g![0]!.systemTag, s![0]!.systemTag]).toEqual([null, null]);
+  });
+
+  it('an inactive template inventory account is not adopted; an active one beside it is', async () => {
+    await db.update(accounts).set({ isActive: false }).where(and(eq(accounts.tenantId, c.tenantId), eq(accounts.name, 'Inventory')));
+    const [old] = await named('Inventory');
+    const lone = await turnOn();
+    expect(lone.asset).not.toBe(old!.id);
+    expect((await db.select().from(accounts).where(eq(accounts.id, lone.asset)))[0]!.name).toBe('Inventory Asset');
+
+    const other = await h.company();
+    await db.update(accounts).set({ isActive: false }).where(and(eq(accounts.tenantId, other.tenantId), eq(accounts.name, 'Inventory')));
+    const [live] = await db.insert(accounts).values({
+      tenantId: other.tenantId, companyId: other.companyId, name: 'Retail Inventory', accountType: 'asset', detailType: 'other_current_asset',
+    }).returning();
+    expect((await h.request('PUT', '/api/v1/company/settings', other.token, { inventoryEnabled: true })).status).toBe(200);
+    const [t] = await db.select().from(accounts).where(and(eq(accounts.tenantId, other.tenantId), eq(accounts.systemTag, 'inventory_asset')));
+    expect(t!.id).toBe(live!.id);
+  });
+
+  it('"Inventory Asset" still wins over a template inventory account', async () => {
+    const [tpl] = await named('Inventory');
+    const mine = await asset('Inventory Asset');
+    const on = await turnOn();
+    expect(on.asset).toBe(mine.id);
+    expect((await db.select().from(accounts).where(eq(accounts.id, tpl!.id)))[0]!.systemTag).toBeNull();
   });
 
   it('a service chart\'s other cogs-type accounts are not adopted: turning on makes "Cost of Goods Sold" (PR-4 QA-3); an existing one is kept', async () => {
