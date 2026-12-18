@@ -63,11 +63,13 @@ export interface ResolveOptions {
 // with multiple set_account / split_by_* legs against the same
 // source account triggers one query instead of N.
 export interface ResolveCaches {
-  sourceAccountById: Map<string, { tenantId: string; systemTag: string | null; isActive: boolean } | null>;
+  sourceAccountById: Map<string, { tenantId: string; systemTag: string | null; standardTag: string | null; accountType: string; isActive: boolean } | null>;
   mappedAccountIdBySource: Map<string, string | null>;
   mappedContactIdBySource: Map<string, string | null>;
   vendorNameBySourceContactId: Map<string, string | null>;
   targetAccountIdBySystemTag: Map<string, string | null>;
+  /** `${accountType}|${standardTag}` -> the target's one active account, or null. */
+  targetAccountIdByStandardTag: Map<string, string | null>;
   targetContactIdByName: Map<string, string | null>;
   // 3-tier rules plan, Phase 7 — caches the
   // tenantFirmTagBindings.tag_id lookup so a rule with several
@@ -85,6 +87,7 @@ export function newCaches(): ResolveCaches {
     mappedContactIdBySource: new Map(),
     vendorNameBySourceContactId: new Map(),
     targetAccountIdBySystemTag: new Map(),
+    targetAccountIdByStandardTag: new Map(),
     targetContactIdByName: new Map(),
     tagIdByTemplateKey: new Map(),
     managingFirmId: undefined,
@@ -202,7 +205,9 @@ async function resolveOneAction(
 //      tenant (the client the global rule was written on);
 //   2. the target tenant's explicit mapping for that source account under
 //      its managing firm (tenant_firm_account_mappings);
-//   3. the target tenant's active account with the same system_tag.
+//   3. the target tenant's active account with the same system_tag;
+//   4. the target tenant's one active account with the same standard_tag
+//      and account type (migration 0303) — none or several: no match.
 // Returns null when none apply.
 async function resolveAccountIdAcrossTenants(
   targetTenantId: string,
@@ -213,9 +218,12 @@ async function resolveAccountIdAcrossTenants(
   if (source === undefined) {
     const row = await db.query.accounts.findFirst({
       where: eq(accounts.id, sourceAccountId),
-      columns: { tenantId: true, systemTag: true, isActive: true },
+      columns: { tenantId: true, systemTag: true, standardTag: true, accountType: true, isActive: true },
     });
-    source = row ? { tenantId: row.tenantId, systemTag: row.systemTag ?? null, isActive: row.isActive !== false } : null;
+    source = row ? {
+      tenantId: row.tenantId, systemTag: row.systemTag ?? null, standardTag: row.standardTag ?? null,
+      accountType: row.accountType, isActive: row.isActive !== false,
+    } : null;
     caches.sourceAccountById.set(sourceAccountId, source);
   }
   if (!source) return null;
@@ -227,7 +235,7 @@ async function resolveAccountIdAcrossTenants(
   if (mapped) return mapped;
 
   const systemTag = source.systemTag;
-  if (!systemTag) return null;
+  if (!systemTag) return resolveByStandardTag(targetTenantId, source, caches);
 
   const cached = caches.targetAccountIdBySystemTag.get(systemTag);
   if (cached !== undefined) return cached;
@@ -242,6 +250,26 @@ async function resolveAccountIdAcrossTenants(
   });
   const id = row?.id ?? null;
   caches.targetAccountIdBySystemTag.set(systemTag, id);
+  return id;
+}
+
+async function resolveByStandardTag(
+  targetTenantId: string,
+  source: { standardTag: string | null; accountType: string },
+  caches: ResolveCaches,
+): Promise<string | null> {
+  if (!source.standardTag) return null;
+  const key = `${source.accountType}|${source.standardTag}`;
+  const cached = caches.targetAccountIdByStandardTag.get(key);
+  if (cached !== undefined) return cached;
+  const rows = await db.select({ id: accounts.id }).from(accounts).where(and(
+    eq(accounts.tenantId, targetTenantId),
+    eq(accounts.standardTag, source.standardTag),
+    eq(accounts.accountType, source.accountType),
+    eq(accounts.isActive, true),
+  )).limit(2);
+  const id = rows.length === 1 ? rows[0]!.id : null;
+  caches.targetAccountIdByStandardTag.set(key, id);
   return id;
 }
 

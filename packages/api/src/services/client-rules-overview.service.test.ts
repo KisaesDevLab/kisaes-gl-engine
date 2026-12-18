@@ -78,8 +78,7 @@ async function registerTenant(label: string) {
 async function expenseAccounts(tenantId: string) {
   return db.select().from(accounts)
     .where(and(eq(accounts.tenantId, tenantId), eq(accounts.accountType, 'expense'), eq(accounts.isActive, true)))
-    .orderBy(accounts.accountNumber)
-    .limit(2);
+    .orderBy(accounts.accountNumber);
 }
 
 async function pendingItem(tenantId: string, connectionId: string, description: string) {
@@ -126,7 +125,9 @@ beforeEach(async () => {
   await db.insert(tenantFirmAssignments).values({ tenantId: tenantA, firmId });
   await db.insert(tenantFirmAssignments).values({ tenantId: tenantB, firmId });
 
-  sourceAccountId = (await expenseAccounts(tenantA))[0]!.id;
+  // An account without a standard tag (migration 0303), so B has no
+  // equivalent until it is mapped.
+  sourceAccountId = (await expenseAccounts(tenantA)).find((a) => !a.standardTag)!.id;
   bAccountId = (await expenseAccounts(tenantB))[1]!.id;
 
   await db.insert(conditionalRules).values({
@@ -176,6 +177,17 @@ describe('getOverview', () => {
     expect(b.unmappedAccounts).toEqual([
       expect.objectContaining({ sourceAccountId, sourceAccountType: 'expense', items: 2 }),
     ]);
+  });
+
+  it('counts a match as ready when B has the account with the same standard tag', async () => {
+    const [aUtil] = await db.select().from(accounts).where(and(eq(accounts.tenantId, tenantA), eq(accounts.standardTag, 'utilities')));
+    await db.update(conditionalRules).set({ actions: [{ type: 'set_account', accountId: aUtil!.id }] })
+      .where(eq(conditionalRules.ownerFirmId, firmId));
+    const b = rowFor(await service.getOverview(userId, QUERY), tenantB)!;
+    expect(b.matched).toBe(2);
+    expect(b.needsMapping).toBe(0);
+    expect(b.ready).toBe(2);
+    expect(b.unmappedAccounts).toEqual([]);
   });
 
   it('flags a client whose firm/global rules are switched off', async () => {

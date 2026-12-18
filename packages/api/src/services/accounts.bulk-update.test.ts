@@ -22,8 +22,8 @@ async function seed() {
   tenantId = t!.id;
   const rows = await db.insert(accounts).values([
     { tenantId, accountNumber: '10100', name: 'Cash', accountType: 'asset', detailType: 'bank', isSystem: true, systemTag: 'cash_on_hand' },
-    { tenantId, accountNumber: '60100', name: 'Office Supplies', accountType: 'expense', detailType: 'office_expenses' },
-    { tenantId, accountNumber: '60200', name: 'Software', accountType: 'expense', detailType: 'office_expenses' },
+    { tenantId, accountNumber: '60100', name: 'Office Supplies', accountType: 'expense', detailType: 'office_expenses', standardTag: 'office_supplies' },
+    { tenantId, accountNumber: '60200', name: 'Software', accountType: 'expense', detailType: 'office_expenses', standardTag: 'software' },
     { tenantId, accountNumber: '40100', name: 'Sales', accountType: 'revenue', detailType: 'service' },
   ]).returning();
   return Object.fromEntries(rows.map((r) => [r.name, r]));
@@ -52,6 +52,17 @@ describe('accountsService.bulkUpdate', () => {
     const audits = await db.select().from(auditLogTable)
       .where(and(eq(auditLogTable.tenantId, tenantId), eq(auditLogTable.entityType, 'account')));
     expect(audits.length).toBe(2);
+  });
+
+  it('clears the standard tag of an account whose type changes, and keeps it otherwise', async () => {
+    const a = await seed();
+    await bulkUpdate(tenantId, { updates: [
+      { id: a['Office Supplies']!.id, accountType: 'other_expense' },
+      { id: a['Software']!.id, name: 'Software & Apps' },
+    ] });
+    const rows = await db.select().from(accounts).where(eq(accounts.tenantId, tenantId));
+    expect(rows.find((r) => r.id === a['Office Supplies']!.id)!.standardTag).toBeNull();
+    expect(rows.find((r) => r.id === a['Software']!.id)!.standardTag).toBe('software');
   });
 
   it('supports swapping two account numbers', async () => {
