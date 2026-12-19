@@ -6,12 +6,14 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { Router } from 'express';
+import { z } from 'zod';
 import multer from 'multer';
 import { authenticate, requireSuperAdmin } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/permission.js';
 import { validatePassphraseStrength } from '../services/portable-encryption.service.js';
 import * as backupService from '../services/backup.service.js';
 import { refuseAgentPrincipal } from '../services/principal-context.js';
+import { getDrBundleJob, startDrBundleJob } from '../services/dr-bundle-job.service.js';
 
 // To disk: a backup can be larger than this process may hold.
 const CHECK_DIR = path.join(process.env['UPLOAD_DIR'] || '/data/uploads', '.restore-tmp');
@@ -165,6 +167,39 @@ backupRouter.post('/system/download', requireSuperAdmin, async (req, res) => {
   });
   res.on('close', () => stream.destroy());
   stream.pipe(res);
+});
+
+// Background DR bundle, used by the Installation Security page. Building the
+// bundle takes longer than proxies hold one request open (nginx 60 s,
+// Cloudflare 100 s), so the page starts a job here, polls it, then fetches
+// each part through GET /system/parts/:fileName. The job is the dr_bundle
+// backup_runs row; see services/dr-bundle-job.service.ts.
+const bundleJobStartSchema = z.object({ passphrase: z.string().min(1, 'Passphrase is required') });
+const bundleJobIdSchema = z.string().uuid();
+
+backupRouter.post('/system/bundle-jobs', requireSuperAdmin, async (req, res) => {
+  const parsed = bundleJobStartSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: { message: 'Passphrase is required' } });
+    return;
+  }
+  const strength = validatePassphraseStrength(parsed.data.passphrase);
+  if (!strength.valid) {
+    res.status(400).json({ error: { message: strength.message } });
+    return;
+  }
+  // createSystemBackup writes the audit row when the bundle is built.
+  const { jobId } = await startDrBundleJob(parsed.data.passphrase, req.userId);
+  res.status(202).json({ jobId });
+});
+
+backupRouter.get('/system/bundle-jobs/:jobId', requireSuperAdmin, async (req, res) => {
+  const parsed = bundleJobIdSchema.safeParse(req.params['jobId']);
+  if (!parsed.success) {
+    res.status(400).json({ error: { message: 'Invalid job id' } });
+    return;
+  }
+  res.json(await getDrBundleJob(parsed.data));
 });
 
 // Download one part of a multi-part DR bundle created by /system/download.
