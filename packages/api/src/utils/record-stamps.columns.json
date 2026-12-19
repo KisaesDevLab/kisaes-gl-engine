@@ -92,7 +92,8 @@
     "card_last4",
     "is_sensitive",
     "import_batch_id",
-    "standard_tag"
+    "standard_tag",
+    "merged_into_id"
   ],
   "contacts": [
     "id",
