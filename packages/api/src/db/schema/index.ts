@@ -71,6 +71,7 @@ export * from './firm-peers.js';
 export * from './tenant-detail-types.js';
 export * from './backup-runs.js';
 export * from './share.js';
+export * from './live-help.js';
 export * from './tb.js';
 export * from './tax-estimator.js';
 export * from './tax-estimator-taxpayers.js';

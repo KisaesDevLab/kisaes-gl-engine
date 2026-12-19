@@ -42272,6 +42272,434 @@
         "x-lan": "host"
       }
     },
+    "/api/v1/firms/{firmId}/help/colleagues": {
+      "get": {
+        "operationId": "get_api_v1_firms_by_firmId_help_colleagues",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "firmId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "firms"
+        ],
+        "x-lan": "host"
+      }
+    },
+    "/api/v1/firms/{firmId}/help/log": {
+      "get": {
+        "operationId": "get_api_v1_firms_by_firmId_help_log",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "firmId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "firms"
+        ],
+        "x-lan": "host"
+      }
+    },
+    "/api/v1/firms/{firmId}/help/log.csv": {
+      "get": {
+        "operationId": "get_api_v1_firms_by_firmId_help_log_csv",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "firmId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "firms"
+        ],
+        "x-lan": "host"
+      }
+    },
+    "/api/v1/firms/{firmId}/help/queue": {
+      "get": {
+        "operationId": "get_api_v1_firms_by_firmId_help_queue",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "firmId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "firms"
+        ],
+        "x-lan": "host"
+      }
+    },
+    "/api/v1/firms/{firmId}/help/requests/{id}/callback-done": {
+      "post": {
+        "operationId": "post_api_v1_firms_by_firmId_help_requests_by_id_callback_done",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "firmId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "firms"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/firms/{firmId}/help/requests/{id}/end": {
+      "post": {
+        "operationId": "post_api_v1_firms_by_firmId_help_requests_by_id_end",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "firmId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "firms"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/firms/{firmId}/help/requests/{id}/invite": {
+      "post": {
+        "operationId": "post_api_v1_firms_by_firmId_help_requests_by_id_invite",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "firmId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "firms"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/firms/{firmId}/help/requests/{id}/join": {
+      "post": {
+        "operationId": "post_api_v1_firms_by_firmId_help_requests_by_id_join",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "firmId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "firms"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/firms/{firmId}/help/requests/{id}/ticket": {
+      "post": {
+        "operationId": "post_api_v1_firms_by_firmId_help_requests_by_id_ticket",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "firmId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "firms"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/firms/{firmId}/help/settings": {
+      "get": {
+        "operationId": "get_api_v1_firms_by_firmId_help_settings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "firmId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "firms"
+        ],
+        "x-lan": "host"
+      },
+      "put": {
+        "operationId": "put_api_v1_firms_by_firmId_help_settings",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "firmId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "firms"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/firms/{firmId}/help/waiting": {
+      "get": {
+        "operationId": "get_api_v1_firms_by_firmId_help_waiting",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "firmId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "firms"
+        ],
+        "x-lan": "host"
+      }
+    },
     "/api/v1/firms/{firmId}/integrations/tax1099": {
       "get": {
         "operationId": "get_api_v1_firms_by_firmId_integrations_tax1099",
@@ -44148,6 +44576,189 @@
           "health"
         ],
         "x-lan": "workstation"
+      }
+    },
+    "/api/v1/help/requests": {
+      "post": {
+        "operationId": "post_api_v1_help_requests",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "pagePath": {
+                    "maxLength": 200,
+                    "pattern": "^\\/[A-Za-z0-9/_:-]*$",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "help"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/help/requests/{id}/callback": {
+      "post": {
+        "operationId": "post_api_v1_help_requests_by_id_callback",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "note": {
+                    "maxLength": 500,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "note"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "help"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/help/requests/{id}/stop": {
+      "post": {
+        "operationId": "post_api_v1_help_requests_by_id_stop",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "help"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/help/requests/{id}/ticket": {
+      "post": {
+        "operationId": "post_api_v1_help_requests_by_id_ticket",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "help"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/help/state": {
+      "get": {
+        "operationId": "get_api_v1_help_state",
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "help"
+        ],
+        "x-lan": "host"
       }
     },
     "/api/v1/imports": {
@@ -93148,6 +93759,68 @@
         "x-lan": "host"
       }
     },
+    "/api/v1/share/admin/kill-switch": {
+      "get": {
+        "operationId": "get_api_v1_share_admin_kill_switch",
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "share"
+        ],
+        "x-lan": "host"
+      },
+      "put": {
+        "operationId": "put_api_v1_share_admin_kill_switch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "on": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "on"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "share"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
     "/api/v1/share/admin/metrics": {
       "get": {
         "operationId": "get_api_v1_share_admin_metrics",
@@ -93325,487 +93998,6 @@
           },
           "required": true
         },
-        "responses": {
-          "default": {
-            "description": "Response not yet documented in this specification."
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          },
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "tags": [
-          "share"
-        ],
-        "x-lan": "host",
-        "x-stale": "n-a"
-      }
-    },
-    "/api/v1/share/capabilities": {
-      "get": {
-        "operationId": "get_api_v1_share_capabilities",
-        "responses": {
-          "default": {
-            "description": "Response not yet documented in this specification."
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          },
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "tags": [
-          "share"
-        ],
-        "x-lan": "host"
-      }
-    },
-    "/api/v1/share/participants/{participantId}/ticket": {
-      "post": {
-        "operationId": "post_api_v1_share_participants_by_participantId_ticket",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "participantId",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "Response not yet documented in this specification."
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          },
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "tags": [
-          "share"
-        ],
-        "x-lan": "host",
-        "x-stale": "n-a"
-      }
-    },
-    "/api/v1/share/sessions": {
-      "post": {
-        "operationId": "post_api_v1_share_sessions",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": true,
-                "properties": {
-                  "entityContext": {
-                    "anyOf": [
-                      {
-                        "format": "uuid",
-                        "type": "string"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
-                  }
-                },
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "default": {
-            "description": "Response not yet documented in this specification."
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          },
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "tags": [
-          "share"
-        ],
-        "x-lan": "host",
-        "x-stale": "n-a"
-      }
-    },
-    "/api/v1/share/sessions/mine": {
-      "get": {
-        "operationId": "get_api_v1_share_sessions_mine",
-        "responses": {
-          "default": {
-            "description": "Response not yet documented in this specification."
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          },
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "tags": [
-          "share"
-        ],
-        "x-lan": "host"
-      }
-    },
-    "/api/v1/share/sessions/request": {
-      "post": {
-        "operationId": "post_api_v1_share_sessions_request",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": true,
-                "properties": {
-                  "code": {
-                    "maxLength": 32,
-                    "minLength": 4,
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "code"
-                ],
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "default": {
-            "description": "Response not yet documented in this specification."
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          },
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "tags": [
-          "share"
-        ],
-        "x-lan": "host",
-        "x-stale": "n-a"
-      }
-    },
-    "/api/v1/share/sessions/{sessionId}": {
-      "get": {
-        "operationId": "get_api_v1_share_sessions_by_sessionId",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "sessionId",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "Response not yet documented in this specification."
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          },
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "tags": [
-          "share"
-        ],
-        "x-lan": "host"
-      }
-    },
-    "/api/v1/share/sessions/{sessionId}/end": {
-      "post": {
-        "operationId": "post_api_v1_share_sessions_by_sessionId_end",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "sessionId",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "Response not yet documented in this specification."
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          },
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "tags": [
-          "share"
-        ],
-        "x-lan": "host",
-        "x-stale": "n-a"
-      }
-    },
-    "/api/v1/share/sessions/{sessionId}/extend": {
-      "post": {
-        "operationId": "post_api_v1_share_sessions_by_sessionId_extend",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "sessionId",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "Response not yet documented in this specification."
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          },
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "tags": [
-          "share"
-        ],
-        "x-lan": "host",
-        "x-stale": "n-a"
-      }
-    },
-    "/api/v1/share/sessions/{sessionId}/participants/{participantId}/approve": {
-      "post": {
-        "operationId": "post_api_v1_share_sessions_by_sessionId_participants_by_participantId_approve",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "sessionId",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "participantId",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": true,
-                "properties": {
-                  "crossFirmConfirmed": {
-                    "type": "boolean"
-                  },
-                  "scopeWarningConfirmed": {
-                    "type": "boolean"
-                  }
-                },
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "default": {
-            "description": "Response not yet documented in this specification."
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          },
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "tags": [
-          "share"
-        ],
-        "x-lan": "host",
-        "x-stale": "n-a"
-      }
-    },
-    "/api/v1/share/sessions/{sessionId}/participants/{participantId}/context": {
-      "get": {
-        "operationId": "get_api_v1_share_sessions_by_sessionId_participants_by_participantId_context",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "sessionId",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "participantId",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "Response not yet documented in this specification."
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          },
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "tags": [
-          "share"
-        ],
-        "x-lan": "host"
-      }
-    },
-    "/api/v1/share/sessions/{sessionId}/participants/{participantId}/deny": {
-      "post": {
-        "operationId": "post_api_v1_share_sessions_by_sessionId_participants_by_participantId_deny",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "sessionId",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "participantId",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "Response not yet documented in this specification."
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          },
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "tags": [
-          "share"
-        ],
-        "x-lan": "host",
-        "x-stale": "n-a"
-      }
-    },
-    "/api/v1/share/sessions/{sessionId}/participants/{participantId}/eject": {
-      "post": {
-        "operationId": "post_api_v1_share_sessions_by_sessionId_participants_by_participantId_eject",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "sessionId",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "participantId",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "default": {
-            "description": "Response not yet documented in this specification."
-          }
-        },
-        "security": [
-          {
-            "BearerAuth": []
-          },
-          {
-            "ApiKeyAuth": []
-          }
-        ],
-        "tags": [
-          "share"
-        ],
-        "x-lan": "host",
-        "x-stale": "n-a"
-      }
-    },
-    "/api/v1/share/sessions/{sessionId}/ticket": {
-      "post": {
-        "operationId": "post_api_v1_share_sessions_by_sessionId_ticket",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "sessionId",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
         "responses": {
           "default": {
             "description": "Response not yet documented in this specification."

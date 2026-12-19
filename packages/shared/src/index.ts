@@ -54,6 +54,7 @@ export * from './schemas/practice-classification.js';
 export * from './schemas/match-actions.js';
 export * from './schemas/conditional-rules.js';
 export * from './schemas/global-rule-suggestions.js';
+export * from './schemas/live-help.js';
 export * from './schemas/client-rules-overview.js';
 export * from './schemas/review-checks.js';
 export * from './schemas/company.js';

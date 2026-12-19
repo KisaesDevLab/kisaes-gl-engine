@@ -78,6 +78,9 @@ const OVERRIDES: RowOverrides = {
   client_category_suggestions: { submitted_by_contact_id: null, target_kind: 'bank_feed_item', transaction_id: null },
   conditional_rules: { scope: 'tenant_user', owner_firm_id: null },
   document_drafts: { content_sha256: 'a'.repeat(64) },
+  // Its CHECK is 1-12; the generic integer depends on how many tables come first.
+  budget_periods: { period_index: '6' },
+  firm_help_settings: { closed_dates: '{2026-12-24,2026-12-25}', weekly_hours: '{"mon":{"open":"09:00","close":"17:00"}}' },
   firm_rule_suggestion_settings: { min_clients: '5', months: '12', min_lines: '3', agreement_pct: '80', name_match_pct: '70', min_amount: '5' },
   firm_tax_codes: { code: 'FIRM:É-1', firm_id: null },
   fs_cash_flow_overrides: { grouping_id: null },

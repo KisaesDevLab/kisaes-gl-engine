@@ -2968,7 +2968,7 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    */
   'account-merge-v1',
   /**
-   * Merged accounts are refused (U-356, migration 0313_accounts_merged_into). POST /accounts/merge also sets the
+   * Merged accounts are refused (U-356, migration 0314_accounts_merged_into). POST /accounts/merge also sets the
    * source's new `mergedIntoId` (accounts.merged_into_id, a soft reference to the kept account; null on every other
    * account and on accounts merged before this migration) and returns it on the account everywhere an account is read.
    * A merged account takes nothing new: a posting or edit of any transaction (journal entries, invoices, bills, checks,

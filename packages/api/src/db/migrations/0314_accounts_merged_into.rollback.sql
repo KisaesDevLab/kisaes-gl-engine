@@ -2,7 +2,7 @@
 -- Licensed under the PolyForm Internal Use License 1.0.0.
 -- See LICENSE and NOTICE.md for terms.
 --
--- Rollback for 0313_accounts_merged_into. Lost: which accounts were merged
+-- Rollback for 0314_accounts_merged_into. Lost: which accounts were merged
 -- and into which account; merged accounts stay inactive, and posting to
 -- them is no longer refused. The code that reads the column must be rolled
 -- back too.

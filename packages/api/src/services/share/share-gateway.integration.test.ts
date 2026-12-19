@@ -13,6 +13,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
 
 process.env['SHARE_ENABLED'] = 'true';
 process.env['REDIS_URL'] = process.env['SHARE_TEST_REDIS_URL'] || 'redis://127.0.0.1:6390';
@@ -50,11 +51,22 @@ let port = 0;
 
 interface TestActors {
   sessionId: string;
-  joinCode: string;
   sharerId: string;
   viewerId: string;
   participantId: string;
   tenantId: string;
+}
+
+async function addParticipant(sessionId: string, viewerUserId: string, viewerTenantId: string, status: 'approved' | 'requested'): Promise<string> {
+  const db = dbMod!.db;
+  const [p] = await db
+    .insert(schema!.shareSessionParticipants)
+    .values({ sessionId, viewerUserId, viewerTenantId, status, approvedVia: 'help_request', isCrossFirm: false, approvedAt: status === 'approved' ? new Date() : null })
+    .returning();
+  if (status === 'approved') {
+    await db.update(schema!.shareSessions).set({ status: 'active' }).where(eq(schema!.shareSessions.id, sessionId));
+  }
+  return p!.id;
 }
 
 async function seedActors(): Promise<TestActors> {
@@ -72,11 +84,10 @@ async function seedActors(): Promise<TestActors> {
     .values({ tenantId: tenant!.id, email: `gw-viewer-${randomUUID().slice(0, 8)}@t.local`, passwordHash: 'x', role: 'accountant', userType: 'staff', isActive: true })
     .returning();
   const created = await shareService!.createSession(sharer!.id, tenant!.id, {});
-  const reqd = await shareService!.requestJoin(viewer!.id, tenant!.id, created.joinCode, {});
-  await shareService!.approveParticipant(created.sessionId, reqd.participantId, sharer!.id, {});
+  // An approved viewer, recorded as Live Help's join records one.
+  const reqd = { participantId: await addParticipant(created.sessionId, viewer!.id, tenant!.id, 'approved') };
   return {
     sessionId: created.sessionId,
-    joinCode: created.joinCode,
     sharerId: sharer!.id,
     viewerId: viewer!.id,
     participantId: reqd.participantId,
@@ -226,9 +237,9 @@ d('share WS gateway — abuse and relay (integration)', () => {
     expect(p.y).toBe(0);
     expect(p.participantId).toBe(actors.participantId);
 
-    // Ejecting closes ONLY that viewer's socket, with the eject code (3.10).
+    // A viewer leaving closes ONLY that viewer's socket (3.10, 3.12).
     const closed = nextClose(viewerWs);
-    await shareService!.ejectParticipant(actors.sessionId, actors.participantId, actors.sharerId);
+    await shareService!.leaveSession(actors.sessionId, actors.viewerId);
     expect((await closed).code).toBe(gateway!.CLOSE_CODES.EJECTED);
     expect(sharerWs.readyState).toBe(WebSocket.OPEN);
 
@@ -264,8 +275,8 @@ d('share WS gateway — abuse and relay (integration)', () => {
       .values({ tenantId: tenant!.id, email: `gw-p2-${randomUUID().slice(0, 8)}@t.local`, passwordHash: 'x', role: 'accountant', userType: 'staff', isActive: true })
       .returning();
     const created = await shareService!.createSession(sharer!.id, tenant!.id, {});
-    const reqd = await shareService!.requestJoin(pending!.id, tenant!.id, created.joinCode, {});
-    await expect(shareService!.issueViewerTicket(reqd.participantId, pending!.id)).rejects.toThrow(/not yet approved/i);
+    const participantId = await addParticipant(created.sessionId, pending!.id, tenant!.id, 'requested');
+    await expect(shareService!.issueViewerTicket(participantId, pending!.id)).rejects.toThrow(/not yet approved/i);
     await shareService!.endSession(created.sessionId, 'ended_by_sharer', sharer!.id);
   });
 });
