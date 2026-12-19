@@ -2968,6 +2968,20 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    */
   'account-merge-v1',
   /**
+   * Merged accounts are refused (U-356, migration 0313_accounts_merged_into). POST /accounts/merge also sets the
+   * source's new `mergedIntoId` (accounts.merged_into_id, a soft reference to the kept account; null on every other
+   * account and on accounts merged before this migration) and returns it on the account everywhere an account is read.
+   * A merged account takes nothing new: a posting or edit of any transaction (journal entries, invoices, bills, checks,
+   * deposits, bill payments, bulk move), a conditional (bank) rule of the tenant (create, update, import), a contact's
+   * default expense account, an item account, a company default account, a journal or transaction template line, or a
+   * new parent account naming it is 409 ACCOUNT_MERGED, details {accountId (the merged account), mergedInto {id,
+   * accountNumber, name}} (accountNumber and name null when the kept account is hidden from the caller, U-33).
+   * PUT /accounts/{id} with isActive true on a merged account is 409 ACCOUNT_MERGED too (other edits of it are
+   * allowed). An account merged into one that is merged later names the latest kept account. Reads, reports and the
+   * audit trail are unchanged. An inactive account that was never merged behaves as before.
+   */
+  'account-merge-guard-v1',
+  /**
    * MyBooks owner Q&A 2026-12-03/04 (migration 0312). Suggested Global rules: GET /firms/{firmId}/rule-suggestions (firm
    * staff; limit, offset) analyses, for the firm's active clients the caller works with banking read and RULES_TIERED_V1
    * on, the bank lines a person categorized in the last `months` (one coded line, not voided or changed, not a transfer or
