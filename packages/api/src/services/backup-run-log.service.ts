@@ -46,6 +46,9 @@ export interface DestinationResult {
   /** Multi-part sets: parts uploaded / total. */
   uploaded?: number;
   partCount?: number;
+  /** Local: the files of the set, so a background DR-bundle job can list
+   *  them for download once the run finishes. */
+  parts?: Array<{ fileName: string; size: number }>;
 }
 
 export interface RunDestinations {

@@ -14525,6 +14525,61 @@
         "x-stale": "n-a"
       }
     },
+    "/api/v1/backup/system/bundle-jobs": {
+      "post": {
+        "operationId": "post_api_v1_backup_system_bundle_jobs",
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "backup"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/backup/system/bundle-jobs/{jobId}": {
+      "get": {
+        "operationId": "get_api_v1_backup_system_bundle_jobs_by_jobId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "jobId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "backup"
+        ],
+        "x-lan": "host"
+      }
+    },
     "/api/v1/backup/system/download": {
       "post": {
         "operationId": "post_api_v1_backup_system_download",
