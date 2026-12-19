@@ -19,6 +19,7 @@ import { assertAccountNotInventory } from './inventory.service.js';
 import { mergeAccounts } from './account-merge.service.js';
 import { isBankDetailType } from './bank-account-types.js';
 import { hiddenAccountIds, isHiddenAccount, visibleAccount } from './visibility.js';
+import { accountMergedError, assertAccountsNotMerged } from './account-merged-guard.js';
 
 /**
  * `companyId` (company-scope-v2, an AI connection's company): only that
@@ -118,6 +119,9 @@ export async function create(tenantId: string, input: CreateAccountInput, userId
     }
   }
 
+  // A merged account is no parent (account-merge-guard-v1, U-356): 409 ACCOUNT_MERGED.
+  if (input.parentId) await assertAccountsNotMerged(db, tenantId, [input.parentId]);
+
   // Sensitive accounts (U-33, review S4): no bank, card or built-in account under a sensitive ancestor.
   await assertSensitivePlacement(tenantId, null, input.parentId ?? null, {
     accountType: input.accountType, detailType: input.detailType ?? null, systemTag: (input as { systemTag?: string | null }).systemTag ?? null,
@@ -168,6 +172,17 @@ export async function update(tenantId: string, id: string, input: UpdateAccountI
   // account of one type: a type change drops it (migration 0311).
   delete sanitized['standardTag'];
   delete sanitized['standard_tag'];
+  // Merged accounts (account-merge-guard-v1, U-356): only the merge sets merged_into_id.
+  delete sanitized['mergedIntoId'];
+  delete sanitized['merged_into_id'];
+  // A merged account stays inactive: making it active again is 409 ACCOUNT_MERGED (naming the kept account), and
+  // so is moving an account under a merged one. Other edits of a merged account (its name, number) are allowed.
+  if (input.isActive === true && existing.mergedIntoId) {
+    const [into] = await db.select({ accountNumber: accounts.accountNumber, name: accounts.name }).from(accounts)
+      .where(and(eq(accounts.tenantId, tenantId), eq(accounts.id, existing.mergedIntoId))).limit(1);
+    throw await accountMergedError({ accountId: id, mergedInto: { id: existing.mergedIntoId, accountNumber: into?.accountNumber ?? null, name: into?.name ?? null } });
+  }
+  if (input.parentId) await assertAccountsNotMerged(db, tenantId, [input.parentId]);
   if (input.accountType && input.accountType !== existing.accountType) sanitized['standardTag'] = null;
 
   // Inventory accounts stay active and keep their type (U-156, S12): 409 ACCOUNT_IN_USE.

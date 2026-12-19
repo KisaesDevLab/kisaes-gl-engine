@@ -15,7 +15,8 @@
 //   4. Both balances are recomputed from posted journal lines (the rule
 //      validateTenantBalances and the integrity check use); the source must
 //      end with no lines and a zero balance.
-//   5. The source is made inactive (name and number unchanged) and one audit
+//   5. The source is made inactive (name and number unchanged), names the
+//      target in merged_into_id (account-merge-guard-v1, U-356) and one audit
 //      row records the before image, what moved, the transaction ids and any
 //      closed-period override.
 // Journal lines move as they are: a transaction with lines on both accounts
@@ -390,7 +391,10 @@ export async function mergeAccounts(
       throw AppError.conflict('Someone saved a transaction to this account while it was being merged. Nothing was changed; try again.', 'RETRY');
     }
 
-    await tx.update(accounts).set({ isActive: false, updatedAt: new Date() })
+    // account-merge-guard-v1 (U-356): the source names the account it was merged into, so a late posting or
+    // reference to it is refused (409 ACCOUNT_MERGED) and it can not be made active again. A source merged
+    // before (an inactive one swept again) takes the new target.
+    await tx.update(accounts).set({ isActive: false, mergedIntoId: tgt, updatedAt: new Date() })
       .where(and(eq(accounts.tenantId, tenantId), eq(accounts.id, src)));
     const [kept] = await tx.select().from(accounts).where(and(eq(accounts.tenantId, tenantId), eq(accounts.id, tgt)));
 

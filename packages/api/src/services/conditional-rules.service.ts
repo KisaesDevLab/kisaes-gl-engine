@@ -18,6 +18,7 @@ import { auditLog } from '../middleware/audit.js';
 import { conditionalRules, conditionalRuleAudit } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import { takeExpectedStamp, staleCondition, staleConflictOf } from './stale-context.js';
+import { assertJsonNamesNoMergedAccount } from './account-merged-guard.js';
 
 // CRUD service for conditional_rules. The engine evaluator
 // (conditional-rules-engine.service.ts) is a pure separate
@@ -252,6 +253,8 @@ export async function create(
   createdBy?: string,
 ): Promise<ConditionalRule> {
   const insertValues = buildInsertForScope(tenantId, input, ctx, createdBy);
+  // account-merge-guard-v1 (U-356): a rule of this tenant naming a merged account is 409 ACCOUNT_MERGED.
+  if (insertValues.tenantId) await assertJsonNamesNoMergedAccount(db, insertValues.tenantId, input.conditions, input.actions);
   // U-300: one transaction, so an Idempotency-Key and the MCP step ledger record the rule with it.
   const row = await db.transaction(async (tx) => {
     const [r] = await tx.insert(conditionalRules).values(insertValues).returning();
@@ -346,6 +349,10 @@ export async function update(
   if (input.continueAfterMatch !== undefined) set.continueAfterMatch = input.continueAfterMatch;
   if (input.active !== undefined) set.active = input.active;
   if (input.autoAccept !== undefined) set.autoAccept = input.autoAccept;
+  // account-merge-guard-v1 (U-356): new conditions or actions naming a merged account of this tenant are refused.
+  if (before.tenantId && (input.conditions !== undefined || input.actions !== undefined)) {
+    await assertJsonNamesNoMergedAccount(db, before.tenantId, input.conditions, input.actions);
+  }
 
   // The route's stamp (U-291), compared in the UPDATE itself (race fix).
   const expected = takeExpectedStamp('conditional_rules', id);

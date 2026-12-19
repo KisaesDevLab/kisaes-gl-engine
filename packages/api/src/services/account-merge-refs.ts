@@ -90,6 +90,8 @@ export const ACCOUNT_REFS: readonly AccountRef[] = [
 
   // ── Chart, settings and defaults ──────────────────────────────────
   R('accounts', 'parent_id'),
+  // An account merged into the source earlier now names the account the source is merged into (U-356).
+  R('accounts', 'merged_into_id'),
   R('companies', 'bill_discount_account_id'),
   R('companies', 'billable_markup_account_id'),
   R('companies', 'finance_charge_income_account_id'),
@@ -178,7 +180,7 @@ export const ACCOUNT_REFS: readonly AccountRef[] = [
   { table: 'audit_log', column: 'entity_id', action: 'leave', reason: 'history: past audit rows keep the id they were written with' },
   { table: 'import_batches', column: 'prior_values', action: 'leave', reason: 'an import batch\'s undo snapshot (accounts[<id>].parentId, counters.checks[<id>]): undo finds what the batch created through import_batch_id, and a kept account holding lines from outside the batch blocks the undo (used_by_other_transaction) instead of being deleted' },
   { table: 'idempotency_keys', column: 'entity_id', action: 'leave', reason: 'history: a past request\'s primary record (entity_type account for an account create or merge); its replay reads the record it made, merged or not' },
-  { table: 'mcp_actions', column: 'account_ids', action: 'leave', reason: 'an MCP proposal is hashed (payload_sha256); rewriting it breaks its check. An accepted old proposal posts to the inactive source, which still exists' },
+  { table: 'mcp_actions', column: 'account_ids', action: 'leave', reason: 'an MCP proposal is hashed (payload_sha256); rewriting it breaks its check. An accepted old proposal that posts to the merged source is refused (409 ACCOUNT_MERGED, account-merge-guard-v1)' },
   { table: 'mcp_actions', column: 'payload', action: 'leave', reason: 'the MCP proposal itself, hashed (payload_sha256) like account_ids above' },
   { table: 'plaid_account_mappings', column: 'plaid_account_id', action: 'not_account', reason: 'a plaid_accounts row id, not a ledger account' },
 ];

@@ -92,6 +92,9 @@ const INVENTORY_ACCOUNT_NOTE = 'An account inventory needs (the inventory asset 
   + 'item names: an active item, or an inactive one with stock movements) can not be made inactive, deleted, merged away or change its type: '
   + '409 ACCOUNT_IN_USE (details.accountId or details.itemIds).';
 
+const MERGED_ACCOUNT_NOTE = 'A merged account (mergedIntoId set, account-merge-guard-v1) can not be made active again, and no '
+  + 'account can be moved under it: 409 ACCOUNT_MERGED, details {accountId, mergedInto {id, accountNumber, name}}.';
+
 // Account merge (account-merge-v1, U-31): the source's postings and every
 // reference move to the target in one transaction. A moved line dated on or
 // before the closing date makes it a closed-period edit (U-47): 423
@@ -109,7 +112,9 @@ accountsRouter.post('/merge', companyContext, idempotent({
   summary: 'Merge an account into another (moves postings and references; account-merge-v1)',
   description: 'account-merge-v1 (U-31): the source account\'s journal lines and every record that names it (defaults, items, '
     + 'bank rules, templates, budgets, saved reports, ...) move to the target in one transaction; both balances are '
-    + 'recomputed from posted lines; the source is made inactive (name and number unchanged). Response {account (the '
+    + 'recomputed from posted lines; the source is made inactive (name and number unchanged) and its mergedIntoId names the '
+    + 'target (account-merge-guard-v1: a merged account takes no new postings or references and can not be made active, '
+    + '409 ACCOUNT_MERGED {accountId, mergedInto {id, accountNumber, name}}). Response {account (the '
     + 'target), moved: {"<table>.<column>": n}, dropped: {"<table>.<column>": n} (source rows whose key the target already '
     + 'had; tax_est_account_treatment_splits.treatment_id counts the splits deleted with them), transactions: n, '
     + 'closedPeriodOverride: boolean}. moved may include report_definitions.skipped (saved reports left as they were) '
@@ -162,7 +167,7 @@ accountsRouter.put('/:id/sensitive', companyContext, expectStamp('accounts'), re
 
 accountsRouter.get('/:id', describe({
   summary: 'Get an account',
-  description: 'Response {account}. mcp-pra3-v1: createdByAi, createdByAiAt, createdByAiAccepted and aiUnreviewed (an AI connection '
+  description: 'Response {account}. account.mergedIntoId (account-merge-guard-v1): the account it was merged into, else null. mcp-pra3-v1: createdByAi, createdByAiAt, createdByAiAccepted and aiUnreviewed (an AI connection '
     + 'created it and no person has saved it since), from the audit trail.',
 }), async (req, res) => {
   // company-scope-v2: another company's account is 404 for an AI connection.
@@ -175,7 +180,7 @@ accountsRouter.put('/:id', companyContext, idempotent({
   replay: async (req) => ({ account: await accountsService.getById(req.tenantId, req.params['id']!) }),
 }), expectStamp('accounts'), validate(updateAccountSchema), describe({
   summary: 'Edit an account',
-  description: `Response {account}. ${INVENTORY_ACCOUNT_NOTE}`,
+  description: `Response {account}. ${MERGED_ACCOUNT_NOTE} ${INVENTORY_ACCOUNT_NOTE}`,
 }), async (req, res) => {
   const account = await accountsService.update(req.tenantId, req.params['id']!, req.body, req.userId, req.companyId);
   res.json({ account });

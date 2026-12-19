@@ -17,6 +17,7 @@ import { assertTagsInTenant } from './tags.service.js';
 import { AppError } from '../utils/errors.js';
 import { lockExpectedStamp, takeExpectedStamp, staleCondition, staleConflictOf } from './stale-context.js';
 import { assertNoHiddenLines, hiddenAccountIds, isHiddenSql } from './visibility.js';
+import { assertAccountsNotMerged } from './account-merged-guard.js';
 
 export async function getTemplate(tenantId: string, id: string) {
   const tpl = await db.query.jeTemplates.findFirst({
@@ -111,6 +112,8 @@ export async function deleteTemplate(tenantId: string, id: string, userId?: stri
 export async function replaceTemplateLines(tenantId: string, templateId: string, lines: JeTemplateLineInput[], userId?: string) {
   await getTemplate(tenantId, templateId); // tenant-scope check
   await assertNoHiddenLines(lines.map((l) => l.accountId));
+  // A merged account (account-merge-guard-v1, U-356): 409 ACCOUNT_MERGED.
+  await assertAccountsNotMerged(db, tenantId, lines.map((l) => l.accountId));
   await assertTagsInTenant(tenantId, lines.flatMap((l) => (l.tagId ? [l.tagId] : [])));
   // One transaction, the template row locked first: the route's stamp (U-291)
   // is compared under that lock, so two saves from one read can't both write
