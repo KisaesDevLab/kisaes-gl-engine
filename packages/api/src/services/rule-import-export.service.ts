@@ -15,6 +15,7 @@ import { conditionalRules } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import * as crudService from './conditional-rules.service.js';
 import { neutralizeCsvFormula } from './export.service.js';
+import { assertJsonNamesNoMergedAccount } from './account-merged-guard.js';
 
 // Phase 5b §5.8 — JSON + CSV import/export.
 //
@@ -153,6 +154,8 @@ export async function importJson(
   if (!createdBy) {
     throw new AppError(400, 'Importing rules requires a logged-in user', 'IMPORT_NO_USER');
   }
+  // account-merge-guard-v1 (U-356): a rule naming a merged account of this tenant refuses the import.
+  await assertJsonNamesNoMergedAccount(db, tenantId, ...bundle.rules.flatMap((r) => [r.conditions, r.actions]));
   await db.transaction(async (tx) => {
     for (const rule of bundle.rules) {
       await tx.insert(conditionalRules).values({

@@ -20,6 +20,7 @@ import { repointDocumentContact } from './document-draft-contacts.js';
 import { repointDefinitionRefs } from './report-definition-refs.js';
 import { toCsvRow } from './export.service.js';
 import { escapeLike } from '../utils/sql-like.js';
+import { assertAccountsNotMerged } from './account-merged-guard.js';
 
 /** A contact's open balances (U-38, contact-balance-v1). Money as 4-place decimal strings. */
 export interface ContactBalance {
@@ -179,6 +180,8 @@ export async function create(tenantId: string, input: CreateContactInput, userId
     await invoiceTemplates.assertInvoiceLayout(tx, tenantId, input.defaultInvoiceLayoutId, companyId);
     // Sales tax defaults (U-147): an active item/group and code of the company.
     await salesTaxSvc.assertTaxRefs(tx, tenantId, companyId ?? null, { defaultSalesTaxId: input.defaultSalesTaxId, taxCodeId: input.taxCodeId });
+    // A merged default expense account (account-merge-guard-v1, U-356): 409 ACCOUNT_MERGED.
+    await assertAccountsNotMerged(tx, tenantId, [input.defaultExpenseAccountId]);
     // Custom fields (custom-fields-v1): customer fields on customers, vendor fields on vendors.
     const customValues = await customFieldsSvc.recordValues(tx, tenantId, companyId,
       { kind: 'contact', contactType: input.contactType }, input.customValues, null);
@@ -225,6 +228,10 @@ export async function update(tenantId: string, id: string, input: UpdateContactI
     defaultSalesTaxId: input.defaultSalesTaxId && input.defaultSalesTaxId !== existing.defaultSalesTaxId ? input.defaultSalesTaxId : null,
     taxCodeId: input.taxCodeId && input.taxCodeId !== existing.taxCodeId ? input.taxCodeId : null,
   });
+  // A new default expense account that was merged away (account-merge-guard-v1, U-356): 409 ACCOUNT_MERGED.
+  if (input.defaultExpenseAccountId && input.defaultExpenseAccountId !== existing.defaultExpenseAccountId) {
+    await assertAccountsNotMerged(db, tenantId, [input.defaultExpenseAccountId]);
+  }
   // Custom fields (custom-fields-v1): keys sent set or clear, the rest are kept.
   const customValues = await customFieldsSvc.recordValues(db, tenantId, companyId ?? existing.companyId,
     { kind: 'contact', contactType: input.contactType ?? existing.contactType }, input.customValues, existing.customValues);

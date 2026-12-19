@@ -806,12 +806,14 @@ export async function importAsNewTenant(
     const oldId = acc['id'] as string;
     const newId = remap(oldId)!;
     const parentId = remap(acc['parent_id'] as string | null);
+    // Merged accounts (account-merge-guard-v1, U-356): the kept account is in the same payload.
+    const mergedIntoId = remap((acc['merged_into_id'] as string | null | undefined) ?? null);
 
     await db.execute(sql`
       INSERT INTO accounts (
         id, tenant_id, company_id, account_number, name, account_type,
         detail_type, description, is_active, is_system, system_tag,
-        parent_id, balance, is_sensitive, standard_tag
+        parent_id, balance, is_sensitive, standard_tag, merged_into_id
       ) VALUES (
         ${newId}, ${tenantId}, ${companyId},
         ${(acc['account_number'] as string) || null},
@@ -825,7 +827,8 @@ export async function importAsNewTenant(
         ${parentId},
         ${(acc['balance'] as string) || '0'},
         ${acc['is_sensitive'] === true},
-        ${(acc['standard_tag'] as string) || null}
+        ${(acc['standard_tag'] as string) || null},
+        ${mergedIntoId}
       )
     `);
     counts.accounts++;

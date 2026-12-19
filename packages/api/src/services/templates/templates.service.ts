@@ -36,6 +36,7 @@ import { autoUnsupported } from './replay.js';
 import { assertNoBillableCostsForRecurring } from '../billable-links.js';
 import { assertNoHiddenLines, hiddenAccountIds } from '../visibility.js';
 import { assertTemplateVisible, visibleTemplate } from './visibility.js';
+import { assertAccountsNotMerged } from '../account-merged-guard.js';
 
 export type TemplateRow = typeof templateTransactions.$inferSelect;
 export type ScheduleRow = typeof recurringSchedules.$inferSelect;
@@ -398,6 +399,8 @@ export async function createTemplate(tenantId: string, companyId: string, userId
 }) {
   const td = parseDraft(input.kind, input.draft);
   await assertNoHiddenLines(draftRefs(td).accountIds);
+  // A merged account (account-merge-guard-v1, U-356): 409 ACCOUNT_MERGED.
+  await assertAccountsNotMerged(db, tenantId, draftRefs(td).accountIds);
   try {
     const id = await db.transaction(async (tx) => {
       await assertGroup(tx, tenantId, companyId, input.groupId);
@@ -483,6 +486,7 @@ export async function updateTemplate(tenantId: string, companyId: string, userId
         }
         td = parseDraft(kind as TemplateDraftKind, input.draft);
         await assertNoHiddenLines(draftRefs(td).accountIds);
+        await assertAccountsNotMerged(db, tenantId, draftRefs(td).accountIds);
       }
       const patch: Partial<typeof templateTransactions.$inferInsert> = {
         version: tpl.version + 1, updatedAt: new Date(), kind,

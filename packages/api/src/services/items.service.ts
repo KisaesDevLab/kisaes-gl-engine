@@ -18,6 +18,7 @@ import { toCsvRow } from './export.service.js';
 import { escapeLike } from '../utils/sql-like.js';
 import { assertNotStale } from './ledger.service.js';
 import { checkExpectedStamp } from './stale-context.js';
+import { assertAccountsNotMerged } from './account-merged-guard.js';
 
 /** `ownOrShared` (company-scope-v2, an AI connection's company): only that company's items and the shared ones. */
 export async function list(tenantId: string, filters?: ItemFilters, companyId?: string | null, ownOrShared?: string) {
@@ -125,6 +126,8 @@ async function assertItemRefs(executor: DbOrTx, tenantId: string, companyId: str
     const [row] = await executor.select().from(accounts)
       .where(and(eq(accounts.tenantId, tenantId), eq(accounts.id, id as string), scope)).limit(1);
     if (!row) throw bad(`${field} is not an account of this company`, field);
+    // account-merge-guard-v1 (U-356): 409 ACCOUNT_MERGED, before the active checks below.
+    if (row.mergedIntoId) await assertAccountsNotMerged(executor, tenantId, [row.id]);
     return row;
   };
   for (const field of ['incomeAccountId', 'expenseAccountId']) await account(field);

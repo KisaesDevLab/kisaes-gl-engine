@@ -23,6 +23,7 @@ import { formatTaxRate, parseSalesTaxRate, TAX_RATE_PLACES } from '../utils/sale
 import { salesTaxItems, salesTaxGroupMembers } from '../db/schema/index.js';
 import { legacyItemFor } from './sales-tax.service.js';
 import { applyInventorySwitch, inventorySettings } from './inventory.service.js';
+import { assertAccountsNotMerged } from './account-merged-guard.js';
 
 const Decimal = DecimalLib.default || DecimalLib;
 
@@ -196,6 +197,12 @@ export async function updateCompany(
       updates['lockDateSetBy'] = userId ?? null;
       updates['lockDateSetAt'] = new Date();
     }
+    // A default account that was merged away (account-merge-guard-v1, U-356): 409 ACCOUNT_MERGED, before the
+    // checks below (they would call it inactive).
+    await assertAccountsNotMerged(tx, tenantId, ([
+      'billDiscountAccountId', 'nsfBankFeeAccountId', 'nsfFeeIncomeAccountId', 'writeOffAccountId',
+      'financeChargeIncomeAccountId', 'salesDiscountAccountId', 'billableMarkupAccountId',
+    ] as const).map((f) => (typeof updates[f] === 'string' ? updates[f] as string : null)));
     // Pay Bills discount account (U-101): an account of this company, not A/P.
     const discountAccountId = updates['billDiscountAccountId'];
     if (typeof discountAccountId === 'string') {
