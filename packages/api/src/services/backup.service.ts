@@ -647,10 +647,15 @@ export async function createSystemBackup(
     /** Run-log kind override — the DR-bundle route passes 'dr_bundle' so a
      *  one-click download is distinguishable from the nightly system run. */
     runKind?: BackupRunKind;
+    /** A run row the caller already started. The background DR-bundle job
+     *  starts its row first so the job id exists before the build begins. */
+    runId?: string | null;
   },
 ): Promise<SystemBackupResult> {
   const kind: BackupRunKind = opts?.runKind ?? (opts?.includeAttachments ? 'system_backup' : 'db_backup');
-  const runId = await startBackupRun({ kind, trigger: opts?.runTrigger ?? 'manual' });
+  const runId = opts?.runId !== undefined
+    ? opts.runId
+    : await startBackupRun({ kind, trigger: opts?.runTrigger ?? 'manual' });
   try {
     return await createSystemBackupInner(passphrase, userId, opts, runId);
   } catch (err) {
@@ -914,7 +919,12 @@ async function createSystemBackupInner(
       // its later proof lands on this run row.
       artifactName: `${baseName}.vmx`,
       destinations: {
-        local: { configured: true, ok: true, partCount: multi.partCount },
+        local: {
+          configured: true,
+          ok: true,
+          partCount: multi.partCount,
+          parts: multi.files.map((f) => ({ fileName: f.fileName, size: f.size })),
+        },
         mirror: mirrorDestination(mirrorRes),
         files: filesDestination(counters),
       },
