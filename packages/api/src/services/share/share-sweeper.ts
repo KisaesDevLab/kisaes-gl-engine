@@ -20,9 +20,8 @@ let retentionTimer: ReturnType<typeof setInterval> | null = null;
 async function sweepOnce(): Promise<void> {
   const shareService = await import('./share.service.js');
   const ended = await shareService.sweepExpiredSessions();
-  const lapsed = await shareService.sweepLapsedParticipants();
-  if (ended > 0 || lapsed > 0) {
-    log.info({ component: 'share-sweeper', event: 'sweep', endedSessions: ended, lapsedParticipants: lapsed });
+  if (ended > 0) {
+    log.info({ component: 'share-sweeper', event: 'sweep', endedSessions: ended });
   }
   // Live Help: re-alert, expire, close requests whose session ended, purge.
   const help = await import('../live-help/help.service.js');

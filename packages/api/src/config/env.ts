@@ -472,11 +472,6 @@ export const envSchema = z.object({
 const resolvedEnvSchema = envSchema.transform((v) => ({
   ...v,
   SHARE_ENABLED: v.SHARE_ENABLED ?? !!v.REDIS_URL,
-  // The older code-and-approve share (start a share, read out a code,
-  // approve each viewer) stays reachable only where an operator set
-  // SHARE_ENABLED=true; turning sharing on by default for Live Help must
-  // not open that API on every install with Redis.
-  SHARE_CODE_FLOW: v.SHARE_ENABLED === true,
 }));
 
 export type Env = z.infer<typeof resolvedEnvSchema>;

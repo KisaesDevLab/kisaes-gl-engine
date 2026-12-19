@@ -1562,20 +1562,21 @@ accountant or bookkeeper can see. Under **Admin → All Users →**, the **Compa
 action lists every company with a Has Access / Excluded toggle. Excluded companies
 disappear from that user's company switcher and cannot be opened.
 
-### Peer Screen Sharing
-When enabled by the appliance operator, users can share their MyBooks screen live with
-other MyBooks users. Both entry points live on the **Help → Knowledge Base** page:
-"Share my screen" starts a session, and viewers use "Join a screen share" with an
-8-character code. It is view-only DOM mirroring of the MyBooks tab only — never
-the desktop or other apps. All typed input is masked and SSN/EIN/routing/card numbers are
-redacted on the sharer's machine before transmission; password/security/API-key screens
-are blocked. A join code alone grants nothing: the sharer approves each viewer by name,
-with an extra confirmation for viewers from another firm and a warning when the viewer
-lacks access to the open company. Sessions auto-end after 60 minutes or 90 seconds of
-inactivity; nothing is recorded; every session is logged for 3 years under Settings →
-Screen Sharing (firm owners), where sharing can also be disabled per firm or per user.
-Safety rule to relay to users: only approve a share request from someone you were already
-talking to — deny anything unexpected.
+### Live Help (screen sharing with your firm)
+A user of a company that has an accounting firm can click **Get help** in the header
+during the firm's help hours. The firm's admins and staff see the request under
+**Firm → Help** (with a badge and a browser notification) and one of them joins; they may
+invite one colleague, and the user's banner always names who is viewing and has **Stop**.
+Clicking Get help is the consent: there is no code to read out and no approve prompt.
+Staff see only the MyBooks tab, read-only, and can point at things; they cannot click or
+type. All typed input, SSN/EIN/routing/card numbers, masked cells and labels are hidden in
+the user's browser before anything is sent; password, security and API-key screens are
+blocked. If no one joins within 10 minutes the user sees the firm's phone and email and can
+leave a callback note. A firm admin turns Help on and sets the hours, closed dates and
+contact under Firm → Help → Settings. A company with no firm has no screen sharing.
+Company owners can turn Get help off for the company or for one user under Settings →
+Screen Sharing, which also lists past sessions; a super admin can end every session at once
+with the kill switch there. Nothing is recorded; the firm's Help log is kept for one year.
 
 ### Account lockout — how a locked user gets back in
 After too many failed sign-ins an account locks and the login page says to contact your
@@ -3038,10 +3039,6 @@ The following screens exist in the application. Use these names and paths when d
 ### Recurring
 
 - **Recurring List** (`/recurring`)
-
-### Share
-
-- **Share Viewer** (`/share/view`)
 
 ### Tax entries
 

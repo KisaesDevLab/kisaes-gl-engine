@@ -15,7 +15,7 @@ import { parseEnv } from './env.js';
 // are the new QUEUE_BACKEND, MAX_SESSIONS_PER_USER, MCP_OAUTH_REDIRECT_ALLOWLIST,
 // QUEUE_POLL_SECONDS, DB_POOL_MAX and SCHEDULERS_IN_WORKER keys with their
 // server defaults, and the Live Help SHARE_ENABLED default (on with Redis)
-// with its SHARE_CODE_FLOW key.
+// (the old code-and-approve share is removed).
 
 const here = dirname(fileURLToPath(import.meta.url));
 const baseline = JSON.parse(
@@ -39,13 +39,11 @@ describe('env.ts server defaults (CL_MODE unset)', () => {
     const r = parseEnv({ ...SERVER_INPUT });
     expect(r.success).toBe(true);
     if (!r.success) return;
-    const { QUEUE_BACKEND, MAX_SESSIONS_PER_USER, MCP_OAUTH_REDIRECT_ALLOWLIST, QUEUE_POLL_SECONDS, DB_POOL_MAX, SCHEDULERS_IN_WORKER, SHARE_ENABLED, SHARE_CODE_FLOW, ...rest } =
+    const { QUEUE_BACKEND, MAX_SESSIONS_PER_USER, MCP_OAUTH_REDIRECT_ALLOWLIST, QUEUE_POLL_SECONDS, DB_POOL_MAX, SCHEDULERS_IN_WORKER, SHARE_ENABLED, ...rest } =
       r.data as Record<string, unknown>;
     // Live Help (2026-12): screen sharing is on by default where Redis is set
-    // (a firm admin still turns Help on); the old code-and-approve share stays
-    // off unless SHARE_ENABLED=true is set explicitly.
+    // (a firm admin still turns Help on).
     expect(SHARE_ENABLED).toBe(true);
-    expect(SHARE_CODE_FLOW).toBe(false);
     const { SHARE_ENABLED: _wasOff, ...expected } = baseline;
     expect(_wasOff).toBe(false);
     expect(QUEUE_BACKEND).toBe('bullmq');
