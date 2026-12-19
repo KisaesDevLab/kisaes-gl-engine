@@ -64,7 +64,14 @@ export async function setKillSwitch(on: boolean): Promise<void> {
     .insert(systemSettings)
     .values({ key: KILL_SWITCH_KEY, value: on ? '1' : '0', updatedAt: new Date() })
     .onConflictDoUpdate({ target: systemSettings.key, set: { value: on ? '1' : '0', updatedAt: new Date() } });
-  if (on) await shareRedis.publishControl({ type: 'kill-all', reason: 'kill_switch' });
+  if (on) {
+    // End every live session in the database first, so each one (and its
+    // Live Help request) is recorded as ended by the kill switch rather than
+    // by the sockets closing.
+    const live = await db.select({ id: shareSessions.id }).from(shareSessions).where(inArray(shareSessions.status, [...LIVE_STATUSES]));
+    for (const s of live) await endSession(s.id, 'kill_switch').catch(() => undefined);
+    await shareRedis.publishControl({ type: 'kill-all', reason: 'kill_switch' });
+  }
 }
 
 /**
@@ -294,7 +301,7 @@ export async function viewerHasEntityAccess(viewerUserId: string, viewerHomeTena
 
 /** SHARE_SCOPE enforcement (4.3). At `any` this is a pass-through, but the
  *  check exists so tightening is a config change, not a code change. */
-async function scopePermitsViewer(viewerUserId: string, viewerHomeTenantId: string, sharerTenantId: string): Promise<boolean> {
+export async function scopePermitsViewer(viewerUserId: string, viewerHomeTenantId: string, sharerTenantId: string): Promise<boolean> {
   if (env.SHARE_SCOPE === 'any') return true;
   if (viewerHomeTenantId === sharerTenantId) return true;
   if (env.SHARE_SCOPE === 'tenant') return false;
@@ -333,7 +340,9 @@ export async function requestJoin(
   }
 
   const code = normalizeJoinCode(rawCode);
-  const session = code.length === JOIN_CODE_LENGTH ? await getLiveSessionByCodeHash(hashJoinCode(code)) : null;
+  const found = code.length === JOIN_CODE_LENGTH ? await getLiveSessionByCodeHash(hashJoinCode(code)) : null;
+  // A Live Help session is joined only from Firm -> Help, never by code.
+  const session = found && found.origin !== 'help' ? found : null;
   if (!session) {
     const n = await shareRedis.recordCodeFailure(viewerUserId);
     if (n === CODE_FAILURE_LOCKOUT) {
@@ -691,6 +700,12 @@ export async function leaveSession(sessionId: string, viewerUserId: string): Pro
     await shareRedis.publishControl({ type: 'eject-participant', sessionId, participantId: participant.id });
     await shareRedis.publishControl({ type: 'participant-update', sessionId });
   }
+}
+
+/** A Live Help session (share_sessions.origin = 'help'). */
+export async function isHelpSession(sessionId: string): Promise<boolean> {
+  const [row] = await db.select({ origin: shareSessions.origin }).from(shareSessions).where(eq(shareSessions.id, sessionId)).limit(1);
+  return row?.origin === 'help';
 }
 
 export async function endSession(

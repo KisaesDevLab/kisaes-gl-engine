@@ -10,7 +10,8 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
-import { authenticate } from '../middleware/auth.js';
+import { authenticate, requireSuperAdmin } from '../middleware/auth.js';
+import { auditLog } from '../middleware/audit.js';
 import { hasTenantOwnerPower } from '../middleware/firm-capabilities.js';
 import { validate } from '../middleware/validate.js';
 import { env } from '../config/env.js';
@@ -36,6 +37,17 @@ async function requireShareEnabled(req: Request, _res: Response, next: NextFunct
   } catch (err) {
     next(err);
   }
+}
+
+// The code-and-approve entry points (start a share, ask to join by code).
+// Live Help replaced them in the web app; they answer only where the
+// operator set SHARE_ENABLED=true explicitly (env.SHARE_CODE_FLOW).
+function requireCodeFlow(_req: Request, _res: Response, next: NextFunction): void {
+  if (!env.SHARE_CODE_FLOW) {
+    next(AppError.notFound('Not found'));
+    return;
+  }
+  next();
 }
 
 // ── Rate limits (13.1) ─────────────────────────────────────────────────────
@@ -93,6 +105,7 @@ const createSessionSchema = z.object({
 shareRouter.post(
   '/sessions',
   authenticate,
+  requireCodeFlow,
   requireShareEnabled,
   createLimiter,
   validate(createSessionSchema),
@@ -114,6 +127,7 @@ const requestJoinSchema = z.object({
 shareRouter.post(
   '/sessions/request',
   authenticate,
+  requireCodeFlow,
   requireShareEnabled,
   submitUserLimiter,
   submitIpLimiter,
@@ -245,7 +259,7 @@ function csvEscape(v: unknown): string {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-shareRouter.get('/admin/sessions', authenticate, requireShareEnabled, requireTenantOwner, async (req, res) => {
+shareRouter.get('/admin/sessions', authenticate, requireGloballyEnabled, requireTenantOwner, async (req, res) => {
   const from = req.query['from'] ? new Date(String(req.query['from'])) : undefined;
   const to = req.query['to'] ? new Date(String(req.query['to'])) : undefined;
   const crossFirmOnly = req.query['crossFirm'] === '1';
@@ -294,7 +308,7 @@ shareRouter.get('/admin/sessions', authenticate, requireShareEnabled, requireTen
 });
 
 // Operational metrics (12.7) — aggregates only, no content (none exists).
-shareRouter.get('/admin/metrics', authenticate, requireShareEnabled, requireTenantOwner, async (req, res) => {
+shareRouter.get('/admin/metrics', authenticate, requireGloballyEnabled, requireTenantOwner, async (req, res) => {
   const { db: database } = await import('../db/index.js');
   const { sql } = await import('drizzle-orm');
   const [row] = (await database.execute(sql`
@@ -316,7 +330,7 @@ shareRouter.get('/admin/metrics', authenticate, requireShareEnabled, requireTena
   res.json({ metrics: row ?? {} });
 });
 
-shareRouter.post('/admin/sessions/:sessionId/end', authenticate, requireShareEnabled, requireTenantOwner, async (req, res) => {
+shareRouter.post('/admin/sessions/:sessionId/end', authenticate, requireGloballyEnabled, requireTenantOwner, async (req, res) => {
   await shareService.adminEndSession(String(req.params['sessionId']), req.userId, req.tenantId);
   res.json({ ended: true });
 });
@@ -356,4 +370,21 @@ shareRouter.put('/admin/users/:userId/share-allowed', authenticate, requireGloba
   if (!target || target.tenantId !== req.tenantId) throw AppError.notFound('User not found');
   await shareService.setUserShareAllowed(target.id, req.body.shareAllowed, req.userId);
   res.json({ userId: target.id, shareAllowed: req.body.shareAllowed });
+});
+
+// The installation kill switch (super admin). On, it ends every share and Live
+// Help session at once and refuses new ones until turned off. It needs only the
+// env switch, so it can always be turned back off.
+const killSwitchSchema = z.object({ on: z.boolean() });
+
+shareRouter.get('/admin/kill-switch', authenticate, requireSuperAdmin, async (_req, res) => {
+  res.json({ shareEnabled: env.SHARE_ENABLED, on: await shareService.isKillSwitchOn() });
+});
+
+shareRouter.put('/admin/kill-switch', authenticate, requireSuperAdmin, validate(killSwitchSchema), async (req, res) => {
+  if (!env.SHARE_ENABLED) throw AppError.badRequest('Screen sharing is off on this server (SHARE_ENABLED).');
+  const before = await shareService.isKillSwitchOn();
+  await shareService.setKillSwitch(req.body.on);
+  await auditLog(req.tenantId, 'update', 'share_kill_switch', 'share_kill_switch', { on: before }, { on: req.body.on }, req.userId);
+  res.json({ shareEnabled: env.SHARE_ENABLED, on: req.body.on });
 });

@@ -433,13 +433,14 @@ export const envSchema = z.object({
     .transform((v) => v === 'true' || v === '1')
     .default('false'),
   // ── Peer screen share (rrweb DOM mirroring) ─────────────────────────────
-  // Off until deliberately enabled. See docs/screen-share.md and the WISP
-  // addendum before flipping this on.
+  // Server master switch for screen sharing and Live Help. Unset: on when
+  // REDIS_URL is set (the relay needs Redis), off otherwise; a firm admin's
+  // Help switch is what shows Get help to clients. 'false' turns it off for
+  // every firm (desktop mode always does). See docs/screen-share.md.
   SHARE_ENABLED: z
     .string()
     .optional()
-    .transform((v) => v === 'true' || v === '1')
-    .default('false'),
+    .transform((v) => (v === undefined || v.trim() === '' ? undefined : v === 'true' || v === '1')),
   // Who may view whom. `any` (default) permits cross-firm viewing subject to
   // per-viewer approval + the D5 second confirmation; `tenant` restricts to
   // the sharer's own tenant; `tenant_and_linked` additionally admits users
@@ -468,11 +469,21 @@ export const envSchema = z.object({
   }
 });
 
-export type Env = z.infer<typeof envSchema>;
+const resolvedEnvSchema = envSchema.transform((v) => ({
+  ...v,
+  SHARE_ENABLED: v.SHARE_ENABLED ?? !!v.REDIS_URL,
+  // The older code-and-approve share (start a share, read out a code,
+  // approve each viewer) stays reachable only where an operator set
+  // SHARE_ENABLED=true; turning sharing on by default for Live Help must
+  // not open that API on every install with Redis.
+  SHARE_CODE_FLOW: v.SHARE_ENABLED === true,
+}));
+
+export type Env = z.infer<typeof resolvedEnvSchema>;
 
 /** Parse an environment without exiting — exported for tests. */
 export function parseEnv(input: NodeJS.ProcessEnv) {
-  return envSchema.safeParse(input);
+  return resolvedEnvSchema.safeParse(input);
 }
 
 function loadEnv(): Env {
@@ -487,7 +498,7 @@ function loadEnv(): Env {
     process.env['CORS_ORIGIN'] = process.env['ALLOWED_ORIGIN'];
   }
 
-  const result = envSchema.safeParse(process.env);
+  const result = resolvedEnvSchema.safeParse(process.env);
   if (!result.success) {
     if (process.env['CL_MODE']?.trim().toLowerCase() === 'desktop') {
       // Field names and messages only — never values.

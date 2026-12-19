@@ -121,6 +121,16 @@ export async function refreshPresence(sessionId: string, ttlSeconds = 60): Promi
   await shareRedis().set(presenceKey(sessionId), '1', 'EX', ttlSeconds);
 }
 
+/** A new token each time a sharer attaches, on any API instance. A detach
+ *  that still sees its own token after a grace period knows nobody came back. */
+export async function markSharerAttached(sessionId: string): Promise<void> {
+  await shareRedis().set(`share:sharer-attach:${sessionId}`, `${Date.now()}-${Math.random().toString(36).slice(2)}`, 'EX', 24 * 3600);
+}
+
+export async function sharerAttachToken(sessionId: string): Promise<string | null> {
+  return shareRedis().get(`share:sharer-attach:${sessionId}`);
+}
+
 export async function hasPresence(sessionId: string): Promise<boolean> {
   return (await shareRedis().exists(presenceKey(sessionId))) === 1;
 }

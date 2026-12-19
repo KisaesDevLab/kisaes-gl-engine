@@ -846,6 +846,7 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   '* /api/v1/plaid/**': 'bank connections',
   '* /api/v1/stripe/**': 'payments setup',
   '* /api/v1/share/**': 'share links',
+  '* /api/v1/help/**': 'Live Help screen sharing',
   '* /api/v1/tax-estimator/**': 'firm tool',
   '* /api/v1/coa-templates/**': 'company setup',
   '* /api/v1/fs-fonts/**': 'firm statements',

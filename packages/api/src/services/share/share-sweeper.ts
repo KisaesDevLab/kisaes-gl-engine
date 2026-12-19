@@ -3,7 +3,8 @@
 // See LICENSE and NOTICE.md for terms.
 
 // Sweeps for peer screen share: TTL/idle session expiry (13.6), approval
-// lapse (3.11), and daily audit-retention purge (12.8). Interval-based with
+// lapse (3.11), Live Help requests (re-alert, expiry, 365-day purge), and
+// daily audit-retention purge (12.8). Interval-based with
 // the shared scheduler advisory lock, like the other appliance schedulers —
 // API and worker can both boot it without double-firing.
 
@@ -23,6 +24,12 @@ async function sweepOnce(): Promise<void> {
   if (ended > 0 || lapsed > 0) {
     log.info({ component: 'share-sweeper', event: 'sweep', endedSessions: ended, lapsedParticipants: lapsed });
   }
+  // Live Help: re-alert, expire, close requests whose session ended, purge.
+  const help = await import('../live-help/help.service.js');
+  const h = await help.sweep();
+  if (h.realerted + h.expired + h.closed + h.purged > 0) {
+    log.info({ component: 'share-sweeper', event: 'help_sweep', ...h });
+  }
 }
 
 async function retentionOnce(): Promise<void> {
@@ -33,8 +40,28 @@ async function retentionOnce(): Promise<void> {
   }
 }
 
+/** With sharing off there are no sessions, but the Help log still has to
+ *  lose rows past 365 days, so only that runs (hourly). */
+function startHelpLogPurgeOnly(): void {
+  const lockedPurge = async () => {
+    const { withSchedulerLock } = await import('../../utils/scheduler-lock.js');
+    const help = await import('../live-help/help.service.js');
+    await withSchedulerLock('help-log-purge', async () => {
+      const purged = await help.purgeOldRequests();
+      if (purged > 0) log.info({ component: 'share-sweeper', event: 'help_log_purge', purged });
+    });
+  };
+  retentionTimer = setInterval(() => {
+    lockedPurge().catch((err) => log.warn({ component: 'share-sweeper', event: 'help_purge_error', message: err instanceof Error ? err.message : String(err) }));
+  }, RETENTION_INTERVAL_MS);
+  retentionTimer.unref?.();
+}
+
 export function startShareSweeper(): void {
-  if (!env.SHARE_ENABLED) return; // feature off ⇒ nothing to sweep
+  if (!env.SHARE_ENABLED) {
+    startHelpLogPurgeOnly();
+    return;
+  }
   console.log('[Share] Sweeper registered (15s lifecycle sweep, hourly retention check)');
   const lockedSweep = async () => {
     const { withSchedulerLock } = await import('../../utils/scheduler-lock.js');
