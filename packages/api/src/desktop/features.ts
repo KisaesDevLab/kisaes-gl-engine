@@ -49,6 +49,7 @@ export const DESKTOP_UNMOUNTED: readonly UnmountedFamily[] = [
   { prefix: '/oauth', reason: 'OAuth provider for third-party apps' },
   { prefix: '/.well-known', reason: 'OAuth discovery documents for the MCP server' },
   { prefix: '/api/v1/share', reason: 'peer screen share (needs Redis)' },
+  { prefix: '/api/v1/help', reason: 'Live Help screen sharing (needs Redis)' },
   { prefix: '/api/v1/admin/tailscale', reason: 'Tailscale remote access' },
   // Appliance recovery file, installation id and sentinel: they write or
   // rotate boot secrets on disk. The desktop app keeps secrets in the OS

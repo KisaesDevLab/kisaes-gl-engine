@@ -252,7 +252,7 @@ export const SIMPLE_MODE_NEUTRAL: readonly string[] = [
   '/api/v1/check-signatures/**', '/api/v1/checks/**', '/api/v1/company/**', '/api/v1/contacts/**', '/api/v1/csp-report',
   '/api/v1/custom-fields/**', '/api/v1/dashboard/**', '/api/v1/desktop/**', '/api/v1/document-numbers/**',
   '/api/v1/document-reading/**', '/api/v1/downloads/**', '/api/v1/export/**', '/api/v1/extractions/**',
-  '/api/v1/firm-invites/**', '/api/v1/firms/**', '/api/v1/forms/**', '/api/v1/integrity/**', '/api/v1/knowledge/**', '/api/v1/mcp-actions/**', '/api/v1/mcp-connections/**',
+  '/api/v1/firm-invites/**', '/api/v1/firms/**', '/api/v1/forms/**', '/api/v1/help/**', '/api/v1/integrity/**', '/api/v1/knowledge/**', '/api/v1/mcp-actions/**', '/api/v1/mcp-connections/**',
   '/api/v1/mcp-settings/**', '/api/v1/plaid/**', '/api/v1/price-levels/**', '/api/v1/project-types/**', '/api/v1/projects/**',
   '/api/v1/public/**', '/api/v1/remote-backup/**', '/api/v1/settings/**', '/api/v1/share/**',
   '/api/v1/stripe/**', '/api/v1/tags/**', '/api/v1/tax-estimator/**', '/api/v1/tb/**', '/api/v1/tenant-archives/**',

@@ -14,7 +14,8 @@ import { parseEnv } from './env.js';
 // or newly-required variable fails this test. The only allowed difference
 // are the new QUEUE_BACKEND, MAX_SESSIONS_PER_USER, MCP_OAUTH_REDIRECT_ALLOWLIST,
 // QUEUE_POLL_SECONDS, DB_POOL_MAX and SCHEDULERS_IN_WORKER keys with their
-// server defaults.
+// server defaults, and the Live Help SHARE_ENABLED default (on with Redis)
+// (the old code-and-approve share is removed).
 
 const here = dirname(fileURLToPath(import.meta.url));
 const baseline = JSON.parse(
@@ -38,8 +39,13 @@ describe('env.ts server defaults (CL_MODE unset)', () => {
     const r = parseEnv({ ...SERVER_INPUT });
     expect(r.success).toBe(true);
     if (!r.success) return;
-    const { QUEUE_BACKEND, MAX_SESSIONS_PER_USER, MCP_OAUTH_REDIRECT_ALLOWLIST, QUEUE_POLL_SECONDS, DB_POOL_MAX, SCHEDULERS_IN_WORKER, ...rest } =
+    const { QUEUE_BACKEND, MAX_SESSIONS_PER_USER, MCP_OAUTH_REDIRECT_ALLOWLIST, QUEUE_POLL_SECONDS, DB_POOL_MAX, SCHEDULERS_IN_WORKER, SHARE_ENABLED, ...rest } =
       r.data as Record<string, unknown>;
+    // Live Help (2026-12): screen sharing is on by default where Redis is set
+    // (a firm admin still turns Help on).
+    expect(SHARE_ENABLED).toBe(true);
+    const { SHARE_ENABLED: _wasOff, ...expected } = baseline;
+    expect(_wasOff).toBe(false);
     expect(QUEUE_BACKEND).toBe('bullmq');
     // U-345: the pg-boss poll and the main pool size became configurable; the
     // server keeps the old constants (2 s, 20 connections).
@@ -52,7 +58,7 @@ describe('env.ts server defaults (CL_MODE unset)', () => {
     // MCP connectors: a new key. Nothing reads it until an admin turns OAuth
     // sign-in on, so an existing server behaves as before.
     expect(MCP_OAUTH_REDIRECT_ALLOWLIST).toBe('https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback');
-    expect(sorted(rest)).toBe(sorted(baseline));
+    expect(sorted(rest)).toBe(sorted(expected));
   });
 
   it('U-345: QUEUE_POLL_SECONDS and DB_POOL_MAX parse and are bounded', () => {

@@ -2,10 +2,11 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
-// Peer screen share — service tests (Phase 14.1, 14.4, 14.5, and the
-// structural half of 14.7: a participant that is not `approved` can never
-// obtain a WS ticket, and the gateway only relays to ticket-authenticated
-// sockets, so zero events reach requested/denied/lapsed/ejected viewers).
+// Screen share — service tests: scope, the participant ticket gate (a
+// participant that is not `approved` never gets a WS ticket, so the gateway
+// relays nothing to it), expiry, limits, audit and enablement. Sessions are
+// created and joined by Live Help now; the code-and-approve flow is gone, so
+// viewers are added the way Live Help's join adds them (addViewer).
 //
 // Redis is mocked in-memory (tickets/bytes/counters); Postgres is the real
 // shared test database.
@@ -14,12 +15,9 @@ import { describe, it, expect, vi, beforeAll } from 'vitest';
 import { randomUUID } from 'node:crypto';
 
 process.env['SHARE_ENABLED'] = 'true';
-process.env['SHARE_MAX_VIEWERS_PER_SESSION'] = '1'; // makes the cap testable
-process.env['SHARE_APPROVAL_WINDOW_SECONDS'] = '60';
 
 // ── In-memory Redis stand-in ────────────────────────────────────────────────
 const tickets = new Map<string, unknown>();
-const counters = new Map<string, number>();
 const activity = new Map<string, number>();
 const bytes = new Map<string, number>();
 export const controlMessages: unknown[] = [];
@@ -35,15 +33,6 @@ vi.mock('./share-redis.js', () => ({
     tickets.delete(t);
     return p;
   }),
-  recordCodeFailure: vi.fn(async (userId: string) => {
-    const n = (counters.get(userId) ?? 0) + 1;
-    counters.set(userId, n);
-    return n;
-  }),
-  clearCodeFailures: vi.fn(async (userId: string) => {
-    counters.delete(userId);
-  }),
-  codeFailureCount: vi.fn(async (userId: string) => counters.get(userId) ?? 0),
   touchActivity: vi.fn(async (id: string) => {
     activity.set(id, Date.now());
   }),
@@ -94,9 +83,24 @@ async function seedUser(tenantId: string, role = 'owner') {
   return u!;
 }
 
-async function seedCompany(tenantId: string, businessName: string) {
-  const [c] = await db.insert(schema.companies).values({ tenantId, businessName }).returning();
-  return c!;
+/** A viewer in the session, as Live Help's join records one. */
+async function addViewer(sessionId: string, viewer: { id: string; tenantId: string }, status: 'approved' | 'requested' = 'approved') {
+  const [p] = await db
+    .insert(schema.shareSessionParticipants)
+    .values({
+      sessionId,
+      viewerUserId: viewer.id,
+      viewerTenantId: viewer.tenantId,
+      status,
+      approvedVia: 'help_request',
+      isCrossFirm: viewer.tenantId !== firmA.id,
+      approvedAt: status === 'approved' ? new Date() : null,
+    })
+    .returning();
+  if (status === 'approved') {
+    await db.update(schema.shareSessions).set({ status: 'active' }).where(eq(schema.shareSessions.id, sessionId));
+  }
+  return p!;
 }
 
 let firmA: { id: string };
@@ -104,7 +108,6 @@ let firmB: { id: string };
 let sharer: { id: string; tenantId: string };
 let sameFirmViewer: { id: string; tenantId: string };
 let crossFirmViewer: { id: string; tenantId: string };
-let companyA: { id: string };
 
 beforeAll(async () => {
   firmA = await seedTenant('Share Test Firm A');
@@ -112,34 +115,6 @@ beforeAll(async () => {
   sharer = await seedUser(firmA.id);
   sameFirmViewer = await seedUser(firmA.id, 'accountant');
   crossFirmViewer = await seedUser(firmB.id);
-  companyA = await seedCompany(firmA.id, 'Share Test Co A');
-});
-
-// ── Join codes (14.1) ───────────────────────────────────────────────────────
-
-describe('join codes', () => {
-  it('generates 8 chars from the Crockford alphabet (no I, L, O, U)', () => {
-    for (let i = 0; i < 200; i += 1) {
-      const code = shareService.generateJoinCode();
-      expect(code).toMatch(/^[0-9ABCDEFGHJKMNPQRSTVWXYZ]{8}$/);
-    }
-  });
-
-  it('two consecutive codes differ (entropy sanity)', () => {
-    expect(shareService.generateJoinCode()).not.toBe(shareService.generateJoinCode());
-  });
-
-  it('normalizes typed codes: case, hyphen, Crockford aliases', () => {
-    expect(shareService.normalizeJoinCode('4f7k-9rb2')).toBe('4F7K9RB2');
-    expect(shareService.normalizeJoinCode('IL O u')).toBe('110V');
-  });
-
-  it('hash comparison is length-guarded and content-exact', () => {
-    const h = shareService.hashJoinCode('4F7K9RB2');
-    expect(shareService.codeHashEquals(h, h)).toBe(true);
-    expect(shareService.codeHashEquals(h, shareService.hashJoinCode('4F7K9RB3'))).toBe(false);
-    expect(shareService.codeHashEquals(h, 'abcd')).toBe(false);
-  });
 });
 
 // ── Cross-firm + entity scope (14.4) ────────────────────────────────────────
@@ -159,148 +134,45 @@ describe('scope computation', () => {
     expect(await shareService.computeIsCrossFirm(linked.id, firmB.id, firmA.id)).toBe(false);
   });
 
-  it('entity access: in-tenant viewer yes, cross-firm viewer no, exclusion strips it', async () => {
-    expect(await shareService.viewerHasEntityAccess(sameFirmViewer.id, firmA.id, companyA.id)).toBe(true);
-    expect(await shareService.viewerHasEntityAccess(crossFirmViewer.id, firmB.id, companyA.id)).toBe(false);
-    await db.insert(schema.accountantCompanyExclusions).values({ userId: sameFirmViewer.id, companyId: companyA.id });
-    expect(await shareService.viewerHasEntityAccess(sameFirmViewer.id, firmA.id, companyA.id)).toBe(false);
-    await db
-      .delete(schema.accountantCompanyExclusions)
-      .where(eq(schema.accountantCompanyExclusions.userId, sameFirmViewer.id));
-  });
-
-  it('returns null when the session recorded no entity context', async () => {
-    expect(await shareService.viewerHasEntityAccess(sameFirmViewer.id, firmA.id, null)).toBeNull();
-  });
 });
 
 // ── Lifecycle + participant state machine (14.5, 14.6, structural 14.7) ────
 
 describe('session lifecycle', () => {
-  it('runs the full multi-viewer arc: create → request → approve/deny → eject → end', async () => {
-    const created = await shareService.createSession(sharer.id, firmA.id, { entityContext: companyA.id });
-    expect(created.joinCode).toMatch(/^[0-9ABCDEFGHJKMNPQRSTVWXYZ]{8}$/);
-
-    // The DB stores only the hash — the plaintext code is unrecoverable.
+  it('creates a session, gates tickets on approval, lets a viewer leave, ends idempotently', async () => {
+    const created = await shareService.createSession(sharer.id, firmA.id, {});
     const row = await db.query.shareSessions.findFirst({ where: eq(schema.shareSessions.id, created.sessionId) });
-    expect(row!.joinCodeHash).not.toContain(created.joinCode);
     expect(row!.status).toBe('pending');
+    // No code exists any more: the column holds 64 random hex characters.
+    expect(row!.joinCodeHash).toMatch(/^[0-9a-f]{64}$/);
 
-    // Sharer cannot view their own session.
-    await expect(
-      shareService.requestJoin(sharer.id, firmA.id, created.joinCode, {}),
-    ).rejects.toThrow(/own share session/i);
+    // The sharer's ticket is the sharer's alone (4.9).
+    expect(await shareService.issueSharerTicket(created.sessionId, sharer.id)).toBeTruthy();
+    await expect(shareService.issueSharerTicket(created.sessionId, sameFirmViewer.id)).rejects.toThrow(/only the sharer/i);
 
-    // Wrong code: identical not-found message + failure counter.
-    await expect(
-      shareService.requestJoin(sameFirmViewer.id, firmA.id, 'AAAAAAAA', {}),
-    ).rejects.toThrow(/not valid/i);
+    // A participant that is not approved never gets a ticket (14.7 gate).
+    const waiting = await addViewer(created.sessionId, crossFirmViewer, 'requested');
+    await expect(shareService.issueViewerTicket(waiting.id, crossFirmViewer.id)).rejects.toThrow(/not yet approved/i);
 
-    // Right code → requested participant. No ticket yet (14.7 gate): 409.
-    const reqd = await shareService.requestJoin(sameFirmViewer.id, firmA.id, created.joinCode, {});
-    await expect(shareService.issueViewerTicket(reqd.participantId, sameFirmViewer.id)).rejects.toThrow(/not yet approved/i);
+    // An approved viewer does, and only for themselves.
+    const p = await addViewer(created.sessionId, sameFirmViewer);
+    expect(await shareService.issueViewerTicket(p.id, sameFirmViewer.id)).toBeTruthy();
+    await expect(shareService.issueViewerTicket(p.id, crossFirmViewer.id)).rejects.toThrow(/not found/i);
 
-    // Only the sharer may approve — a participant cannot approve themselves (4.10).
-    await expect(
-      shareService.approveParticipant(created.sessionId, reqd.participantId, sameFirmViewer.id, {}),
-    ).rejects.toThrow(/only the sharer/i);
+    // Leaving closes that viewer's ticket path.
+    await shareService.leaveSession(created.sessionId, sameFirmViewer.id);
+    await expect(shareService.issueViewerTicket(p.id, sameFirmViewer.id)).rejects.toThrow(/cannot join/i);
 
-    // Approve (same-firm, entity matches → no confirmations needed).
-    await shareService.approveParticipant(created.sessionId, reqd.participantId, sharer.id, {});
-    const ticket = await shareService.issueViewerTicket(reqd.participantId, sameFirmViewer.id);
-    expect(ticket).toBeTruthy();
-
-    // Viewer cap (env pinned to 1): a second viewer is rejected.
-    await expect(
-      shareService.requestJoin(crossFirmViewer.id, firmB.id, created.joinCode, {}),
-    ).rejects.toThrow(/maximum number of viewers/i);
-
-    // Eject → permanent for that user in this session.
-    await shareService.ejectParticipant(created.sessionId, reqd.participantId, sharer.id);
-    await expect(
-      shareService.requestJoin(sameFirmViewer.id, firmA.id, created.joinCode, {}),
-    ).rejects.toThrow(/cannot join/i);
-    // An ejected viewer's ticket path is dead too (4.10).
-    await expect(shareService.issueViewerTicket(reqd.participantId, sameFirmViewer.id)).rejects.toThrow(/cannot join/i);
-
-    // End is idempotent.
+    // End is idempotent, and no ticket is issued afterwards.
     await shareService.endSession(created.sessionId, 'ended_by_sharer', sharer.id);
     await shareService.endSession(created.sessionId, 'ended_by_sharer', sharer.id);
     const ended = await db.query.shareSessions.findFirst({ where: eq(schema.shareSessions.id, created.sessionId) });
     expect(ended!.status).toBe('ended');
+    await expect(shareService.issueSharerTicket(created.sessionId, sharer.id)).rejects.toThrow(/ended/i);
   });
 
-  it('cross-firm approval requires the D5 confirmation server-side', async () => {
-    const created = await shareService.createSession(sharer.id, firmA.id, { entityContext: companyA.id });
-    const reqd = await shareService.requestJoin(crossFirmViewer.id, firmB.id, created.joinCode, {});
-
-    // Approval context names the person, their firm, and the entity mismatch.
-    const ctx = await shareService.approvalContext(created.sessionId, reqd.participantId);
-    expect(ctx.isCrossFirm).toBe(true);
-    expect(ctx.viewerHasEntityAccess).toBe(false);
-    expect(ctx.viewerFirmName).toContain('Firm B');
-
-    // Missing confirmations are rejected regardless of what the UI sends.
-    await expect(
-      shareService.approveParticipant(created.sessionId, reqd.participantId, sharer.id, {}),
-    ).rejects.toThrow(/cross-firm/i);
-    await expect(
-      shareService.approveParticipant(created.sessionId, reqd.participantId, sharer.id, { crossFirmConfirmed: true }),
-    ).rejects.toThrow(/entity-access warning/i);
-
-    await shareService.approveParticipant(created.sessionId, reqd.participantId, sharer.id, {
-      crossFirmConfirmed: true,
-      scopeWarningConfirmed: true,
-    });
-    const p = await db.query.shareSessionParticipants.findFirst({
-      where: eq(schema.shareSessionParticipants.id, reqd.participantId),
-    });
-    expect(p!.status).toBe('approved');
-    expect(p!.scopeWarningShown).toBe(true);
-
-    // Audit rows record both warnings (12.1).
-    const auditRows = await db.query.shareSessionAudit.findMany({
-      where: eq(schema.shareSessionAudit.sessionId, created.sessionId),
-    });
-    const events = auditRows.map((a) => a.event);
-    expect(events).toContain('cross_firm_confirmation_shown');
-    expect(events).toContain('entity_scope_warning_shown');
-
-    await shareService.endSession(created.sessionId, 'ended_by_sharer', sharer.id);
-  });
-
-  it('denied users cannot re-request; lapsed users can', async () => {
+  it('sweeps expired sessions', async () => {
     const created = await shareService.createSession(sharer.id, firmA.id, {});
-    const reqd = await shareService.requestJoin(sameFirmViewer.id, firmA.id, created.joinCode, {});
-    await shareService.denyParticipant(created.sessionId, reqd.participantId, sharer.id);
-    await expect(
-      shareService.requestJoin(sameFirmViewer.id, firmA.id, created.joinCode, {}),
-    ).rejects.toThrow(/cannot join/i);
-
-    // Lapse another viewer's fresh request by aging it, then sweep.
-    const reqd2 = await shareService.requestJoin(crossFirmViewer.id, firmB.id, created.joinCode, {});
-    await db
-      .update(schema.shareSessionParticipants)
-      .set({ requestedAt: new Date(Date.now() - 10 * 60_000) })
-      .where(eq(schema.shareSessionParticipants.id, reqd2.participantId));
-    await shareService.sweepLapsedParticipants();
-    const lapsed = await db.query.shareSessionParticipants.findFirst({
-      where: eq(schema.shareSessionParticipants.id, reqd2.participantId),
-    });
-    expect(lapsed!.status).toBe('lapsed');
-
-    // Lapsed → re-request resets the SAME row (unique index holds).
-    const again = await shareService.requestJoin(crossFirmViewer.id, firmB.id, created.joinCode, {});
-    expect(again.participantId).toBe(reqd2.participantId);
-
-    await shareService.endSession(created.sessionId, 'ended_by_sharer', sharer.id);
-  });
-
-  it('sweeps expired sessions and enforces the one-time extension', async () => {
-    const created = await shareService.createSession(sharer.id, firmA.id, {});
-    await shareService.extendSession(created.sessionId, sharer.id);
-    await expect(shareService.extendSession(created.sessionId, sharer.id)).rejects.toThrow(/already extended/i);
-
     await db
       .update(schema.shareSessions)
       .set({ expiresAt: new Date(Date.now() - 1000) })
@@ -328,8 +200,7 @@ describe('session lifecycle', () => {
   it('per-user disable ends live sessions as sharer AND viewer (13.9)', async () => {
     const created = await shareService.createSession(sharer.id, firmA.id, {});
     const victim = await seedUser(firmA.id);
-    const reqd = await shareService.requestJoin(victim.id, firmA.id, created.joinCode, {});
-    await shareService.approveParticipant(created.sessionId, reqd.participantId, sharer.id, {});
+    const reqd = { participantId: (await addViewer(created.sessionId, victim)).id };
 
     await shareService.setUserShareAllowed(victim.id, false, sharer.id);
     const p = await db.query.shareSessionParticipants.findFirst({

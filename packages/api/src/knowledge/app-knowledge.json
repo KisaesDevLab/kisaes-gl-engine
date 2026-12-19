@@ -446,15 +446,6 @@
       "actions": []
     },
     {
-      "id": "share-view",
-      "path": "/share/view",
-      "component": "ShareViewerPage",
-      "sourceFile": null,
-      "title": "Share Viewer",
-      "section": "Share",
-      "actions": []
-    },
-    {
       "id": "settings-screen-share",
       "path": "/settings/screen-share",
       "component": "ShareAdminPage",
@@ -1690,7 +1681,7 @@
     "Changing a Team Member's Role",
     "Per-Member Permissions",
     "Company Access Control",
-    "Peer Screen Sharing",
+    "Live Help (screen sharing with your firm)",
     "Account lockout — how a locked user gets back in",
     "Password requirements",
     "Bulk Import (Data Migration)",

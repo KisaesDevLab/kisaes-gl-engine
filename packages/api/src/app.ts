@@ -87,6 +87,7 @@ import { magicLinkRouter } from './routes/magic-link.routes.js';
 import { plaidRouter } from './routes/plaid.routes.js';
 import { aiRouter } from './routes/ai.routes.js';
 import { shareRouter } from './routes/share.routes.js';
+import { helpRouter } from './routes/help.routes.js';
 import { chatRouter } from './routes/chat.routes.js';
 import { oauthRouter, oauthWellKnownRouter } from './routes/oauth.routes.js';
 import { storageRouter } from './routes/storage.routes.js';
@@ -732,6 +733,7 @@ serverOnly.use('/api/v1/auth/magic-link', magicLinkRouter);
 serverOnly.use('/api/v1/plaid', plaidRouter);
 app.use('/api/v1/ai', aiRouter);
 serverOnly.use('/api/v1/share', shareRouter);
+serverOnly.use('/api/v1/help', helpRouter);
 app.use('/api/v1/chat', chatRouter);
 // /oauth lives outside the /api prefix and previously had NO rate limit
 // (token/revoke endpoints hit the DB per call). Reuse the global limiter

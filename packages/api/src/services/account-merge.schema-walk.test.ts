@@ -89,6 +89,7 @@ const JSON_WITHOUT_ACCOUNT_IDS: Record<string, string[]> = {
   document_drafts: ['checks'],
   document_requests: ['notify_user_ids'],
   document_send_events: ['recipients'],
+  firm_help_settings: ['weekly_hours'],
   firm_users: ['capabilities'],
   form_email_queue: ['bcc_addresses', 'cc_addresses', 'to_addresses'],
   fs_company_layouts: ['style_json'],

@@ -76,7 +76,6 @@ const snapshotKey = (sessionId: string) => `share:session:${sessionId}:snapshot`
 const presenceKey = (sessionId: string) => `share:session:${sessionId}:presence`;
 const bytesKey = (sessionId: string) => `share:session:${sessionId}:bytes`;
 const activityKey = (sessionId: string) => `share:session:${sessionId}:last-activity`;
-const failCountKey = (userId: string) => `share:codefail:${userId}`;
 
 // ── WS auth tickets (single-use, 30s TTL) ──────────────────────────────────
 
@@ -121,6 +120,16 @@ export async function refreshPresence(sessionId: string, ttlSeconds = 60): Promi
   await shareRedis().set(presenceKey(sessionId), '1', 'EX', ttlSeconds);
 }
 
+/** A new token each time a sharer attaches, on any API instance. A detach
+ *  that still sees its own token after a grace period knows nobody came back. */
+export async function markSharerAttached(sessionId: string): Promise<void> {
+  await shareRedis().set(`share:sharer-attach:${sessionId}`, `${Date.now()}-${Math.random().toString(36).slice(2)}`, 'EX', 24 * 3600);
+}
+
+export async function sharerAttachToken(sessionId: string): Promise<string | null> {
+  return shareRedis().get(`share:sharer-attach:${sessionId}`);
+}
+
 export async function hasPresence(sessionId: string): Promise<boolean> {
   return (await shareRedis().exists(presenceKey(sessionId))) === 1;
 }
@@ -144,26 +153,6 @@ export async function addBytes(sessionId: string, n: number): Promise<number> {
 
 export async function getBytes(sessionId: string): Promise<number> {
   const raw = await shareRedis().get(bytesKey(sessionId));
-  return raw ? Number(raw) : 0;
-}
-
-// ── Brute-force counter for join-code submissions ──────────────────────────
-
-/** Increment the consecutive-failure counter; returns the new count. Resets
- *  on success via clearCodeFailures. Counter self-expires after an hour. */
-export async function recordCodeFailure(userId: string): Promise<number> {
-  const key = failCountKey(userId);
-  const n = await shareRedis().incr(key);
-  await shareRedis().expire(key, 3600);
-  return n;
-}
-
-export async function clearCodeFailures(userId: string): Promise<void> {
-  await shareRedis().del(failCountKey(userId));
-}
-
-export async function codeFailureCount(userId: string): Promise<number> {
-  const raw = await shareRedis().get(failCountKey(userId));
   return raw ? Number(raw) : 0;
 }
 

@@ -20,6 +20,7 @@ import { authenticate, requireSuperAdmin } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { resolveFirmFromPath, requireFirmAdmin, requireFirmStaff } from '../middleware/firm-access.js';
 import { auditLog } from '../middleware/audit.js';
+import { z } from 'zod';
 import { AppError } from '../utils/errors.js';
 import { db } from '../db/index.js';
 import { userTenantAccess } from '../db/schema/index.js';
@@ -104,6 +105,114 @@ firmsRouter.put('/:firmId/integrations/tax1099', requireFirmAdmin, async (req, r
 firmsRouter.post('/:firmId/integrations/tax1099/test', requireFirmStaff, async (req, res) => {
   const { testConnection } = await import('../services/tax1099.service.js');
   res.json(await testConnection(req.firmId!));
+});
+
+// ─── Live Help (Build Plans/LIVE_HELP_PLAN.md) ────────────────
+// Every firm member reads the Help settings (the Firm -> Help header shows
+// the hours); firm admins change them.
+
+firmsRouter.get('/:firmId/help/settings', async (req, res) => {
+  const svc = await import('../services/live-help/settings.service.js');
+  const out = await svc.status(req.firmId!);
+  const { serverAllowsHelp } = await import('../services/live-help/help.service.js');
+  // The same test as requireFirmAdmin, which guards the write.
+  let canEdit = req.firmRole === 'firm_admin';
+  if (canEdit && !req.isSuperAdmin) canEdit = !(await firmsService.getById(req.firmId!)).superAdminManaged;
+  res.json({ ...out, canEdit, serverAllowsHelp: await serverAllowsHelp() });
+});
+
+firmsRouter.put('/:firmId/help/settings', requireFirmAdmin, async (req, res) => {
+  const { liveHelpSettingsSchema } = await import('@kis-books/shared');
+  const input = liveHelpSettingsSchema.parse(req.body);
+  const svc = await import('../services/live-help/settings.service.js');
+  res.json({ settings: await svc.saveSettings(req.firmId!, input, req.userId) });
+});
+
+// The queue, the badge, joining, the session and the log. Any firm member
+// reads the queue and log; firm admins and staff join (firm_readonly can't).
+
+/** A help request id from the path; anything else is a 400, not a database error. */
+function helpRequestIdOf(v: unknown): string {
+  return z.string().uuid().parse(v);
+}
+
+firmsRouter.get('/:firmId/help/queue', async (req, res) => {
+  const svc = await import('../services/live-help/help.service.js');
+  res.json(await svc.queue(req.firmId!));
+});
+
+firmsRouter.get('/:firmId/help/waiting', async (req, res) => {
+  const svc = await import('../services/live-help/help.service.js');
+  const settings = await import('../services/live-help/settings.service.js');
+  const { settings: s } = await settings.getSettings(req.firmId!);
+  if (!s.enabled) {
+    res.json({ waiting: 0, realerted: 0, missed: 0, enabled: false });
+    return;
+  }
+  res.json({ ...(await svc.waitingCount(req.firmId!)), enabled: true, serverAllowsHelp: await svc.serverAllowsHelp() });
+});
+
+firmsRouter.post('/:firmId/help/requests/:id/join', requireFirmStaff, async (req, res) => {
+  const svc = await import('../services/live-help/help.service.js');
+  res.json(await svc.join(req.firmId!, req.userId, helpRequestIdOf(req.params['id'])));
+});
+
+firmsRouter.post('/:firmId/help/requests/:id/ticket', requireFirmStaff, async (req, res) => {
+  const svc = await import('../services/live-help/help.service.js');
+  res.json(await svc.staffTicket(req.firmId!, req.userId, helpRequestIdOf(req.params['id'])));
+});
+
+firmsRouter.get('/:firmId/help/colleagues', requireFirmStaff, async (req, res) => {
+  const svc = await import('../services/live-help/help.service.js');
+  res.json({ colleagues: await svc.invitableColleagues(req.firmId!, req.userId) });
+});
+
+firmsRouter.post('/:firmId/help/requests/:id/invite', requireFirmStaff, async (req, res) => {
+  const { helpInviteSchema } = await import('@kis-books/shared');
+  const input = helpInviteSchema.parse(req.body);
+  const svc = await import('../services/live-help/help.service.js');
+  res.json(await svc.invite(req.firmId!, req.userId, helpRequestIdOf(req.params['id']), input.userId));
+});
+
+firmsRouter.post('/:firmId/help/requests/:id/end', requireFirmStaff, async (req, res) => {
+  const svc = await import('../services/live-help/help.service.js');
+  res.json(await svc.staffEnd(req.firmId!, req.userId, helpRequestIdOf(req.params['id'])));
+});
+
+firmsRouter.post('/:firmId/help/requests/:id/callback-done', requireFirmStaff, async (req, res) => {
+  const svc = await import('../services/live-help/help.service.js');
+  await svc.markCallbackDone(req.firmId!, req.userId, helpRequestIdOf(req.params['id']));
+  res.json({ done: true });
+});
+
+firmsRouter.get('/:firmId/help/log', async (req, res) => {
+  const { helpLogQuerySchema } = await import('@kis-books/shared');
+  const query = helpLogQuerySchema.parse(req.query);
+  const svc = await import('../services/live-help/help.service.js');
+  res.json(await svc.log(req.firmId!, query));
+});
+
+firmsRouter.get('/:firmId/help/log.csv', async (req, res) => {
+  const { helpLogQuerySchema } = await import('@kis-books/shared');
+  const { neutralizeCsvFormula } = await import('../services/export.service.js');
+  const query = helpLogQuerySchema.parse({ ...req.query, limit: 200, offset: 0 });
+  const svc = await import('../services/live-help/help.service.js');
+  const esc = (v: unknown): string => {
+    const s = neutralizeCsvFormula(v == null ? '' : String(v));
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const lines = ['Started,Company,Asked by,Helped by,Colleague,Answered,Ended,Outcome,Reason,Callback note,Callback done'];
+  for (let offset = 0; ; offset += 200) {
+    const page = await svc.log(req.firmId!, { ...query, offset });
+    for (const i of page.items) {
+      lines.push([i.createdAt, i.companyName, i.requesterName, i.helperName, i.colleagueName, i.answeredAt, i.endedAt, i.status, i.endReason, i.callbackNote, i.callbackDoneAt].map(esc).join(','));
+    }
+    if (offset + 200 >= page.total || page.items.length === 0) break;
+  }
+  await auditLog(req.firmId!, 'create', 'help_log_export', req.firmId!, null, { rows: lines.length - 1, from: query.from ?? null, to: query.to ?? null }, req.userId);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="help-log.csv"');
+  res.send(lines.join('\r\n') + '\r\n');
 });
 
 // ─── Suggested Global rules (owner Q&A 2026-12-03/04) ─────────

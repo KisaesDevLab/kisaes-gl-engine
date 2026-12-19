@@ -61,6 +61,8 @@ interface Envelope {
 
 // Per-session, per-instance socket registry.
 const sharerSockets = new Map<string, WebSocket>(); // sessionId → sharer socket
+/** How long a Live Help client may be away (reload, network) before the session ends. */
+const HELP_SHARER_GRACE_MS = 20_000;
 const viewerSockets = new Map<string, Map<string, WebSocket>>(); // sessionId → participantId → socket
 const states = new WeakMap<WebSocket, SocketState>();
 
@@ -283,6 +285,7 @@ async function attachSharer(ws: WebSocket, st: SocketState): Promise<void> {
   const prev = sharerSockets.get(st.sessionId);
   if (prev && prev !== ws) prev.close(CLOSE_CODES.SESSION_ENDED, 'replaced by new sharer connection');
   sharerSockets.set(st.sessionId, ws);
+  await shareRedis.markSharerAttached(st.sessionId);
   await ensureToSharerSubscription(st.sessionId);
   await shareRedis.refreshPresence(st.sessionId);
   await shareRedis.touchActivity(st.sessionId);
@@ -319,8 +322,24 @@ async function detach(ws: WebSocket): Promise<void> {
       sharerSockets.delete(st.sessionId);
       await releaseToSharerSubscription(st.sessionId);
       // Sharer gone ⇒ session over (5.11). A dropped sharer must never leave
-      // a session viewers can silently rejoin.
-      await shareService.endSession(st.sessionId, 'sharer_disconnected').catch(() => undefined);
+      // a session viewers can silently rejoin. A Live Help client gets a
+      // short grace to come back (a reload, a dropped connection, another
+      // tab taking over): nothing is captured meanwhile, and the session
+      // ends unless a sharer attached again, on any instance.
+      if (await shareService.isHelpSession(st.sessionId).catch(() => false)) {
+        const token = await shareRedis.sharerAttachToken(st.sessionId).catch(() => null);
+        const t = setTimeout(() => {
+          void (async () => {
+            const now = await shareRedis.sharerAttachToken(st.sessionId).catch(() => null);
+            if (now === token && !sharerSockets.has(st.sessionId)) {
+              await shareService.endSession(st.sessionId, 'sharer_disconnected').catch(() => undefined);
+            }
+          })();
+        }, HELP_SHARER_GRACE_MS);
+        t.unref?.();
+      } else {
+        await shareService.endSession(st.sessionId, 'sharer_disconnected').catch(() => undefined);
+      }
     }
   } else {
     const sockets = viewerSockets.get(st.sessionId);

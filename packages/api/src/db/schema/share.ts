@@ -16,6 +16,7 @@ import {
   boolean,
   bigint,
   jsonb,
+  varchar,
   index,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
@@ -65,6 +66,8 @@ export const shareSessions = pgTable(
     sharerIp: text('sharer_ip'),
     sharerUserAgent: text('sharer_user_agent'),
     bytesRelayed: bigint('bytes_relayed', { mode: 'number' }).default(0).notNull(),
+    // 'share' (Share screen) or 'help' (Live Help, migration 0313).
+    origin: varchar('origin', { length: 10 }).notNull().default('share'),
   },
   (t) => ({
     tenantCreatedIdx: index('share_sessions_tenant_created_idx').on(t.tenantId, t.createdAt.desc()),
@@ -100,6 +103,9 @@ export const shareSessionParticipants = pgTable(
     viewerIp: text('viewer_ip'),
     viewerUserAgent: text('viewer_user_agent'),
     bytesRelayed: bigint('bytes_relayed', { mode: 'number' }).default(0).notNull(),
+    // 'client' (the sharer approved) or 'help_request' (asking for Live Help
+    // was the consent; migration 0313). Null on rows before 0313.
+    approvedVia: varchar('approved_via', { length: 16 }),
   },
   (t) => ({
     sessionIdx: index('share_participants_session_idx').on(t.sessionId),
