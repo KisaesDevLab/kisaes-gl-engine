@@ -34,6 +34,7 @@ import { resolveLineUnits } from './unit-lines.service.js';
 import { reopenDraftsOfDeletedTransaction } from './document-draft-reopen.service.js';
 import { carryLineReferences } from './line-identity.service.js';
 import { assertNoHiddenLines, hiddenAccountIds, isHiddenSql } from './visibility.js';
+import { assertAccountsNotMerged } from './account-merged-guard.js';
 
 // ADR 0XY §3.2 — belt-and-suspenders default-tag resolution at the
 // ledger write path. When the split-level tags flag is on we batch-load
@@ -336,12 +337,15 @@ export async function assertAccountsInScope(
   if (accountIds.length === 0) return;
   const unique = [...new Set(accountIds)];
   const rows = await executor
-    .select({ id: accounts.id, companyId: accounts.companyId })
+    .select({ id: accounts.id, companyId: accounts.companyId, mergedIntoId: accounts.mergedIntoId })
     .from(accounts)
     .where(and(eq(accounts.tenantId, tenantId), inArray(accounts.id, unique)));
   if (rows.length !== unique.length) {
     throw AppError.badRequest('One or more journal line accounts do not belong to this tenant');
   }
+  // account-merge-guard-v1 (U-356): an account merged into another takes no new lines (409 ACCOUNT_MERGED,
+  // naming the kept account). Every posting, edit, bulk move and bill payment passes here.
+  if (rows.some((r) => r.mergedIntoId)) await assertAccountsNotMerged(executor, tenantId, unique);
   // Company-level check: if the caller is acting within a company scope,
   // only tenant-wide accounts (companyId IS NULL) and accounts belonging to
   // that same company are valid. Otherwise an invoice for company A could

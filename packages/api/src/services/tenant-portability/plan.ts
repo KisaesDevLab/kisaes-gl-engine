@@ -329,6 +329,7 @@ export const SOFT_REFS: Record<string, SoftRefClass> = {
   'accountant_company_exclusions.user_id': 'identity',
   'accountant_company_exclusions.company_id': 'tenant-ref:companies',
   'accounts.parent_id': 'tenant-ref:accounts',
+  'accounts.merged_into_id': 'tenant-ref:accounts',
   'accounts.company_id': 'tenant-ref:companies',
   'accrual_entries.transaction_id': 'tenant-ref:transactions',
   'accrual_entries.posted_by': 'identity',

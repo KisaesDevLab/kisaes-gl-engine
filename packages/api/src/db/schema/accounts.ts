@@ -31,6 +31,11 @@ export const accounts = pgTable('accounts', {
   isSensitive: boolean('is_sensitive').notNull().default(false),
   // U-261 (migration 0282): the Bulk Import batch that created this row (undo finds it by this).
   importBatchId: uuid('import_batch_id'),
+  // Merged accounts (account-merge-guard-v1, U-356, migration 0313): the account
+  // this one was merged into. Set by the merge with isActive false; a merged
+  // account takes no new postings or references (409 ACCOUNT_MERGED) and can
+  // not be made active again. A soft reference like parent_id (no FK).
+  mergedIntoId: uuid('merged_into_id'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow(),
 }, (table) => ({
