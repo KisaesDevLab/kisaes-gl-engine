@@ -2993,7 +2993,9 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * approve, bulk post to suspense, match to an existing entry, transfer (the other bank or card account), deposit),
    * including rows accepted before this capability. A waiting, assigned or excluded row, and a row after Undo or Review
    * again, has null and false. It follows the entry: an edit of the entry's accounts or an account merge shows the
-   * account the entry now has; a voided entry keeps showing its accounts (entryVoided says it was voided). No migration.
+   * account the entry now has; a voided entry keeps showing its accounts (entryVoided says it was voided). An
+   * entryChanged row whose entry's bank line was moved to another bank account reads that account as part of the
+   * other side (often categoryAccountSplit true) until Review again. No migration.
    */
   'bank-feed-account-v1',
   /**

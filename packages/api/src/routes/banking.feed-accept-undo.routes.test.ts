@@ -939,6 +939,20 @@ describe('GET /banking/feed: categoryAccount (U-357, bank-feed-account-v1)', () 
     expect((await rows())[b].categoryAccount).toBeNull();
   });
 
+  it('bulk approve names the staged account; bulk post to suspense names the suspense account', async () => {
+    const staged = await feed('61.0000', { status: 'assigned', assignedAccountId: c.fees });
+    const toSuspense = await feed('62.0000', { suggestedAccountId: null, matchType: null });
+    const ba = await request('POST', `${BASE}/bulk-approve`, { feedItemIds: [staged] });
+    expect(ba.status, JSON.stringify(ba.json)).toBe(200);
+    const bs = await request('POST', `${BASE}/bulk-post-to-suspense`, { feedItemIds: [toSuspense] });
+    expect(bs.status, JSON.stringify(bs.json)).toBe(200);
+    const r = await rows();
+    expect(r[staged].categoryAccount).toEqual(named(c.fees, '6093', 'ZZ Processing Fees'));
+    const suspense = await bySystemTag(c.tenantId, 'suspense');
+    expect(r[toSuspense].status).toBe('categorized');
+    expect(r[toSuspense].categoryAccount).toMatchObject({ id: suspense });
+  });
+
   it('follows an account merge: the row names the account kept', async () => {
     const a = await feed('51.0000');
     expect((await request('PUT', `${BASE}/${a}/categorize`, { accountId: c.repairs })).status).toBe(200);
