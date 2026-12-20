@@ -2982,6 +2982,21 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    */
   'account-merge-guard-v1',
   /**
+   * Bank Feed lines show the account they were accepted with (U-357). GET /banking/feed rows (and every list built on
+   * it) add `categoryAccount` {id, accountNumber, name} or null, and `categoryAccountSplit` (boolean). Read from the
+   * row's linked entry, never stored: for a categorized or matched row with an entry, the entry's other side is its
+   * lines except the row's own bank line (matchedJournalLineId) and any line on the row's bank account, void-reversal
+   * and zero lines left out. One account there: categoryAccount names it (accountNumber and name null when it is hidden
+   * from the caller, U-33) and categoryAccountSplit is false. Several accounts (a split, an entry with sales tax or
+   * fee lines): categoryAccount null and categoryAccountSplit true. Every accept path is covered the same way
+   * (categorize, assign and approve, /accept with values, a rule or "Accept all from this rule", bulk categorize and
+   * approve, bulk post to suspense, match to an existing entry, transfer (the other bank or card account), deposit),
+   * including rows accepted before this capability. A waiting, assigned or excluded row, and a row after Undo or Review
+   * again, has null and false. It follows the entry: an edit of the entry's accounts or an account merge shows the
+   * account the entry now has; a voided entry keeps showing its accounts (entryVoided says it was voided). No migration.
+   */
+  'bank-feed-account-v1',
+  /**
    * MyBooks owner Q&A 2026-12-03/04 (migration 0312). Suggested Global rules: GET /firms/{firmId}/rule-suggestions (firm
    * staff; limit, offset) analyses, for the firm's active clients the caller works with banking read and RULES_TIERED_V1
    * on, the bank lines a person categorized in the last `months` (one coded line, not voided or changed, not a transfer or

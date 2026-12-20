@@ -146,7 +146,10 @@ bankingRouter.get('/feed', describe({
     + '/banking/feed/:id/transfer-candidates and of the matches bucket), else null. transferWindowDays (1-10, default 3; '
     + 'feed-transfer-window-v1) sets that window for transferCandidate, bucket and the matches filter (send the same value to '
     + '/banking/feed/counts). acceptKind (feed-accept-kind-v1): post | match | transfer | deposit | payment, what the live '
-    + 'accept record of the row did (the record POST /banking/feed/undo acts on), null when the row has no entry or no live record. Amounts '
+    + 'accept record of the row did (the record POST /banking/feed/undo acts on), null when the row has no entry or no live record. '
+    + 'categoryAccount and categoryAccountSplit (bank-feed-account-v1): on a categorized or matched row, the account its entry posted '
+    + 'against besides the bank line, {id, accountNumber, name} (number and name null when the account is hidden from the caller), '
+    + 'read from the entry; null with categoryAccountSplit true when that side is several accounts; null and false on any other row. Amounts '
     + 'are decimal strings in the feed sign (positive = money out).',
   query: bankFeedFiltersSchema,
 }), async (req, res) => {
