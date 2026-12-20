@@ -165,6 +165,13 @@ class LineDump {
   private restBytes = 0;
   private readonly hash = crypto.createHash('sha256');
   private checksumOk: boolean | null = null;
+  // Lines read after the metadata line. A checksum counts only when its
+  // metadata line is the last one: that is how today's writer ends a dump,
+  // with the hash of every line before it. The 0.9.x writer put the metadata
+  // second, with checksum '' (filled in only after encoding), so nothing
+  // there was ever a checksum of the dump; checking it refused every 0.9.x
+  // system backup as damaged.
+  private linesAfterMeta = 0;
 
   constructor(private readonly rows: RowSpool, private readonly head: DumpHead) {}
 
@@ -190,7 +197,9 @@ class LineDump {
 
   async end(): Promise<void> {
     if (this.restBytes) await this.line(Buffer.concat(this.rest));
-    if (this.checksumOk === false) throw new Error('The backup file does not match its own checksum; it is damaged.');
+    if (this.checksumOk === false && this.linesAfterMeta === 0) {
+      throw new Error('The backup file does not match its own checksum; it is damaged.');
+    }
   }
 
   private async line(line: Buffer): Promise<void> {
@@ -200,7 +209,12 @@ class LineDump {
       this.head.metadata = (obj.v ?? {}) as Record<string, unknown>;
       const said = this.head.metadata['checksum'];
       // Streamed dumps end with the metadata and the hash of all lines before it.
-      if (typeof said === 'string') this.checksumOk = said === `sha256:${this.hash.copy().digest('hex')}`;
+      this.checksumOk = typeof said === 'string' && said !== ''
+        ? said === `sha256:${this.hash.copy().digest('hex')}`
+        : null;
+      this.linesAfterMeta = 0;
+    } else if (this.checksumOk !== null) {
+      this.linesAfterMeta += 1;
     }
     this.hash.update(line).update(NEWLINE);
     if (obj.vmdump || obj.k === 'meta') return;

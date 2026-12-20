@@ -80,6 +80,17 @@ describe('DumpReader', () => {
     }
   });
 
+  it('reads a 0.9.x system dump, whose metadata line carries checksum "" (filled in after encoding)', async () => {
+    // What 0.9.241 wrote: encodeSystemDump with the metadata object still at
+    // checksum: '' (backup.service set the real value after encoding).
+    const v0_9 = encodeSystemDump({ ...content, metadata: { ...metadata, checksum: '' } });
+    const got = await read(v0_9, () => 64);
+    expect(got.tables).toEqual(expected);
+    // A non-empty value in that early line never covered the dump either.
+    const stale = encodeSystemDump({ ...content, metadata: { ...metadata, checksum: 'sha256:' + '0'.repeat(64) } });
+    expect((await read(stale, () => 64)).tables).toEqual(expected);
+  });
+
   it('reads a company backup: tables, with the metadata at the end', async () => {
     const got = await read(Buffer.from(JSON.stringify({ tables: { accounts: [nasty], tags: [] }, metadata: { tenantId: 't1' } })), () => 5);
     expect(got.tables).toEqual({ accounts: [nasty], tags: [] });
