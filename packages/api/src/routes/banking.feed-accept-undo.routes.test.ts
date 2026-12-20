@@ -11,6 +11,7 @@
 //   #10/#24 deposit undo puts the payment back at exactly 720.00; PAYMENT_BOUNCED
 //   #12 feed-accept.rule-changed; #20 feed-learning.undo; #21 golden 999999999999.99
 //   plus: FEED_UNDO_RECONCILED, a match accept and its undo, split failures, accept-groups GET.
+//   U-357 (bank-feed-account-v1): categoryAccount on every accept path, Undo, Review again, a merge.
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import 'express-async-errors';
@@ -34,6 +35,7 @@ import * as authService from '../services/auth.service.js';
 import * as accountsService from '../services/accounts.service.js';
 import * as ledger from '../services/ledger.service.js';
 import { liveDepositsForSource } from '../services/deposit-links.service.js';
+import { mergeAccounts } from '../services/account-merge.service.js';
 import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
 
 let server: Server | null = null;
@@ -844,5 +846,118 @@ describe('GET /banking/feed: acceptKind (U-178, feed-accept-kind-v1)', () => {
     expect([r[posted].acceptKind, r[matched].acceptKind]).toEqual([null, null]);
     expect((await accept({ items: [{ id: matched, matchTransactionId: e }] })).json.matched).toBe(1);
     expect((await rows())[matched].acceptKind).toBe('match');
+  });
+});
+
+describe('GET /banking/feed: categoryAccount (U-357, bank-feed-account-v1)', () => {
+  const rows = async (query = 'limit=500') => {
+    const r = await request('GET', `${BASE}?${query}`);
+    expect(r.status, JSON.stringify(r.json)).toBe(200);
+    return Object.fromEntries((r.json.data as any[]).map((x) => [x.id, x]));
+  };
+  const named = (id: string, accountNumber: string, name: string) => ({ id, accountNumber, name });
+
+  it('is advertised', () => {
+    expect(DESKTOP_CAPABILITIES).toContain('bank-feed-account-v1');
+  });
+
+  it('every accept path names the account the entry posted against; a split is null with categoryAccountSplit', async () => {
+    const viaAccept = await feed('31.0000');
+    const viaCategorize = await feed('32.0000');
+    const viaApprove = await feed('33.0000', { status: 'assigned', assignedAccountId: c.repairs });
+    const viaBulk = await feed('34.0000');
+    const e = await check('262.0000');
+    const viaMatch = await feed('262.0000');
+    const out = await feed('540.0000', { description: 'ZZQX ONLINE TRANSFER' });
+    const inn = await feed('-540.0000', { bankConnectionId: c.savingsConn, feedDate: '2026-08-15', description: 'ZZQX ONLINE TRANSFER' });
+    const p = await payment('615.0000');
+    const dep = await feed('-615.0000', { description: 'ZZQX DEPOSIT', originalDescription: 'ZZQX DEPOSIT', suggestedAccountId: null, matchType: null });
+    const split = await feed('35.0000');
+    const waiting = await feed('36.0000');
+    const excluded = await feed('37.0000', { status: 'excluded' });
+    // Matched before 0265 (no journal line id, no accept record): the line on the bank account is left out.
+    const e2 = await check('263.0000');
+    const legacy = await feed('263.0000', { status: 'matched', matchedTransactionId: e2 });
+
+    expect((await accept({ items: [{ id: viaAccept }, { id: viaMatch, matchTransactionId: e },
+      { id: split, splits: [{ accountId: c.supplies, amount: '20.00' }, { accountId: c.repairs, amount: '15.00' }] }] })).json)
+      .toMatchObject({ posted: 2, matched: 1, failures: [] });
+    expect((await request('PUT', `${BASE}/${viaCategorize}/categorize`, { accountId: c.fees })).status).toBe(200);
+    expect((await keyed(`${BASE}/${viaApprove}/approve`, {})).status).toBe(200);
+    const bulk = await request('POST', `${BASE}/bulk-categorize`, { feedItemIds: [viaBulk], accountId: c.repairs });
+    expect(bulk.status, JSON.stringify(bulk.json)).toBe(200);
+    expect((await keyed(`${BASE}/${out}/transfer`, { otherFeedItemId: inn })).status).toBe(200);
+    expect((await keyed(`${BASE}/${dep}/deposit`, { sourceTransactionIds: [p] })).status).toBe(200);
+
+    const r = await rows();
+    expect(r[viaAccept].categoryAccount).toEqual(named(c.supplies, '6091', 'ZZ Supplies'));
+    expect(r[viaCategorize].categoryAccount).toEqual(named(c.fees, '6093', 'ZZ Processing Fees'));
+    expect(r[viaApprove].categoryAccount).toEqual(named(c.repairs, '6092', 'ZZ Repairs'));
+    expect(r[viaBulk].categoryAccount).toEqual(named(c.repairs, '6092', 'ZZ Repairs'));
+    expect(r[viaMatch].categoryAccount).toEqual(named(c.repairs, '6092', 'ZZ Repairs'));
+    expect(r[legacy].categoryAccount).toEqual(named(c.repairs, '6092', 'ZZ Repairs'));
+    // A transfer: each side names the other bank account.
+    expect(r[out].categoryAccount).toEqual(named(c.savings, '1091', 'ZZ Savings'));
+    expect(r[inn].categoryAccount).toMatchObject({ id: c.checking });
+    // A deposit of a customer payment: Payments Clearing.
+    expect(r[dep].categoryAccount).toMatchObject({ id: c.clearing });
+    for (const id of [viaAccept, viaCategorize, viaApprove, viaBulk, viaMatch, legacy, out, inn, dep]) {
+      expect(r[id].categoryAccountSplit, id).toBe(false);
+    }
+    expect([r[split].categoryAccount, r[split].categoryAccountSplit]).toEqual([null, true]);
+    for (const id of [waiting, excluded]) expect([r[id].categoryAccount, r[id].categoryAccountSplit], id).toEqual([null, false]);
+    // The same fields on status=accepted.
+    const acc = await rows('status=accepted&limit=500');
+    expect(acc[viaAccept].categoryAccount).toEqual(named(c.supplies, '6091', 'ZZ Supplies'));
+    expect(acc[split].categoryAccountSplit).toBe(true);
+  });
+
+  it('a rule accept names the rule account; Undo and Review again clear it', async () => {
+    const [rule] = await db.insert(conditionalRules).values({
+      tenantId: c.tenantId, scope: 'tenant_user', ownerUserId: c.userId, name: 'ZZQX coffee', priority: 1, autoAccept: true,
+      conditions: { type: 'leaf', field: 'descriptor', operator: 'contains', value: 'blue bottle' },
+      actions: [{ type: 'set_account', accountId: c.supplies }], active: true,
+    }).returning();
+    const a = await feed('41.0000', { suggestedRuleId: rule!.id, suggestedRuleKind: 'conditional' });
+    const b = await feed('42.0000');
+    const updatedAt = (await rows())[a].suggestedRule.updatedAt as string;
+    expect((await accept({ ruleId: rule!.id, ruleKind: 'conditional', ruleUpdatedAt: updatedAt })).json.posted).toBe(1);
+    expect((await accept({ items: [{ id: b }] })).json.posted).toBe(1);
+    let r = await rows();
+    expect(r[a].categoryAccount).toEqual(named(c.supplies, '6091', 'ZZ Supplies'));
+    expect(r[b].categoryAccount).toEqual(named(c.supplies, '6091', 'ZZ Supplies'));
+
+    expect((await undo({ feedItemIds: [a] })).status).toBe(200);
+    const t = (await item(b)).matchedTransactionId!;
+    await ledger.voidTransaction(c.tenantId, t, 'test', c.userId, { companyId: c.companyId });
+    r = await rows();
+    expect([r[a].categoryAccount, r[a].categoryAccountSplit]).toEqual([null, false]);
+    // A voided entry still shows the account it posted to (entryVoided says it was voided).
+    expect(r[b].entryVoided).toBe(true);
+    expect(r[b].categoryAccount).toEqual(named(c.supplies, '6091', 'ZZ Supplies'));
+    expect((await keyed(`${BASE}/${b}/review-again`, {})).status).toBe(200);
+    expect((await rows())[b].categoryAccount).toBeNull();
+  });
+
+  it('bulk approve names the staged account; bulk post to suspense names the suspense account', async () => {
+    const staged = await feed('61.0000', { status: 'assigned', assignedAccountId: c.fees });
+    const toSuspense = await feed('62.0000', { suggestedAccountId: null, matchType: null });
+    const ba = await request('POST', `${BASE}/bulk-approve`, { feedItemIds: [staged] });
+    expect(ba.status, JSON.stringify(ba.json)).toBe(200);
+    const bs = await request('POST', `${BASE}/bulk-post-to-suspense`, { feedItemIds: [toSuspense] });
+    expect(bs.status, JSON.stringify(bs.json)).toBe(200);
+    const r = await rows();
+    expect(r[staged].categoryAccount).toEqual(named(c.fees, '6093', 'ZZ Processing Fees'));
+    const suspense = await bySystemTag(c.tenantId, 'suspense');
+    expect(r[toSuspense].status).toBe('categorized');
+    expect(r[toSuspense].categoryAccount).toMatchObject({ id: suspense });
+  });
+
+  it('follows an account merge: the row names the account kept', async () => {
+    const a = await feed('51.0000');
+    expect((await request('PUT', `${BASE}/${a}/categorize`, { accountId: c.repairs })).status).toBe(200);
+    expect((await rows())[a].categoryAccount).toEqual(named(c.repairs, '6092', 'ZZ Repairs'));
+    await mergeAccounts(c.tenantId, c.repairs, c.supplies, { userId: c.userId, companyId: c.companyId });
+    expect((await rows())[a].categoryAccount).toEqual(named(c.supplies, '6091', 'ZZ Supplies'));
   });
 });

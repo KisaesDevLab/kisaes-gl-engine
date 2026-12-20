@@ -25,7 +25,7 @@ import { escapeLike } from '../utils/sql-like.js';
 import { computeSplitLines, type StagedSplitsConfig } from './bank-feed-splits.js';
 import { lineCandidatePredicate, resolveMatchLine, matchMismatch } from './bank-feed-lines.js';
 import { claimIdempotency } from './idempotency.service.js';
-import { transactionsTouchingHidden, assertTransactionsVisible } from './visibility.js';
+import { transactionsTouchingHidden, assertTransactionsVisible, hiddenAccountIds } from './visibility.js';
 import { errorSummaryForLog } from '../utils/log-safe.js';
 import { isDesktop } from '../desktop/profile.js';
 import { bucketSql, transferCandidateSql, waitingSql } from './bank-feed-buckets.js';
@@ -326,6 +326,30 @@ export async function list(tenantId: string, filters: BankFeedFilters) {
           AND r.transaction_id = ${bankFeedItems.matchedTransactionId} AND r.undone_at IS NULL
         ORDER BY r.created_at DESC, r.id DESC LIMIT 1
       )`,
+      // bank-feed-account-v1 (U-357): the account(s) the accepted row's entry
+      // posted against, read from the entry itself (never stored, so it follows
+      // edits of the entry, account merges and Undo, and covers rows accepted
+      // before this capability). The entry's other side: its lines except the
+      // row's own bank line and any line on the row's bank account, void
+      // reversal and zero lines left out. Folded into categoryAccount and
+      // categoryAccountSplit below.
+      categoryAccountRaw: sql<{ n: number; id: string | null; accountNumber: string | null; name: string | null } | null>`(
+        CASE WHEN ${bankFeedItems.status} IN ('categorized', 'matched') AND ${bankFeedItems.matchedTransactionId} IS NOT NULL
+        THEN (
+          SELECT json_build_object('n', x.n, 'id', ca.id, 'accountNumber', ca.account_number, 'name', ca.name)
+          FROM (
+            SELECT COUNT(DISTINCT jl.account_id)::int AS n, MIN(jl.account_id::text)::uuid AS account_id
+            FROM journal_lines jl
+            WHERE jl.tenant_id = ${tenantId}
+              AND jl.transaction_id = ${bankFeedItems.matchedTransactionId}
+              AND NOT jl.is_void_reversal
+              AND (jl.debit <> 0 OR jl.credit <> 0)
+              AND jl.id IS DISTINCT FROM ${bankFeedItems.matchedJournalLineId}
+              AND jl.account_id IS DISTINCT FROM ${accounts.id}
+          ) x
+          LEFT JOIN accounts ca ON x.n = 1 AND ca.id = x.account_id AND ca.tenant_id = ${tenantId}
+        ) END
+      )`,
     }).from(bankFeedItems)
       .leftJoin(bankConnections, eq(bankFeedItems.bankConnectionId, bankConnections.id))
       .leftJoin(accounts, eq(bankConnections.accountId, accounts.id))
@@ -348,7 +372,22 @@ export async function list(tenantId: string, filters: BankFeedFilters) {
       .where(where),
   ]);
 
-  return { data, total: total[0]?.count ?? 0 };
+  // bank-feed-account-v1 (U-357): categoryAccount {id, accountNumber, name} when
+  // the entry's other side is one account (number and name null when it is
+  // hidden from the viewer, U-33), else null; categoryAccountSplit true when
+  // it is several accounts (a split), else false.
+  const hidden = new Set(await hiddenAccountIds());
+  const rows = data.map(({ categoryAccountRaw: raw, ...row }) => {
+    const one = raw && raw.n === 1 && raw.id ? raw : null;
+    const categoryAccount = one
+      ? (hidden.has(one.id!)
+        ? { id: one.id!, accountNumber: null, name: null }
+        : { id: one.id!, accountNumber: one.accountNumber ?? null, name: one.name ?? null })
+      : null;
+    return { ...row, categoryAccount, categoryAccountSplit: !!raw && raw.n > 1 };
+  });
+
+  return { data: rows, total: total[0]?.count ?? 0 };
 }
 
 export async function updateFeedItem(tenantId: string, feedItemId: string, input: {
