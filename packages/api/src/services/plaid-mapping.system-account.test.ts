@@ -15,10 +15,10 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
-  tenants, companies, accounts, users, userTenantAccess,
+  tenants, companies, accounts, users, userTenantAccess, auditLog,
   plaidItems, plaidAccounts, plaidAccountMappings,
 } from '../db/schema/index.js';
-import { assignAccountToCompany } from './plaid-mapping.service.js';
+import { assignAccountToCompany, remapAccount, toggleSync } from './plaid-mapping.service.js';
 
 let tenantId = '';
 let userId = '';
@@ -65,6 +65,7 @@ afterEach(async () => {
   await db.delete(plaidAccounts).where(eq(plaidAccounts.plaidItemId, plaidItemRowId));
   await db.delete(plaidItems).where(eq(plaidItems.id, plaidItemRowId));
   await db.delete(userTenantAccess).where(eq(userTenantAccess.tenantId, tenantId));
+  await db.delete(auditLog).where(eq(auditLog.tenantId, tenantId));
   await db.delete(accounts).where(eq(accounts.tenantId, tenantId));
   await db.delete(companies).where(eq(companies.tenantId, tenantId));
   await db.delete(users).where(eq(users.tenantId, tenantId));
@@ -157,5 +158,71 @@ describe('assignAccountToCompany — already-mapped message', () => {
     await db.delete(accounts).where(eq(accounts.tenantId, otherTenant!.id));
     await db.delete(companies).where(eq(companies.tenantId, otherTenant!.id));
     await db.delete(tenants).where(eq(tenants.id, otherTenant!.id));
+  });
+});
+
+// Change account (remap) used to unmap and then map again: a refused target
+// left the bank account unmapped, and every change dropped the start date and
+// un-paused the feed (training pass 0.9.247).
+describe('remapAccount: checks first, then changes the mapping in place', () => {
+  const mappingRow = async () => (await db.query.plaidAccountMappings.findFirst({
+    where: eq(plaidAccountMappings.plaidAccountId, plaidAcctId),
+  })) ?? null;
+
+  it('keeps the start date and the paused state, and writes an audit row', async () => {
+    const first = await mkAccount('Operating', 'bank', null);
+    const second = await mkAccount('Second Checking', 'bank', null);
+    const created = await assignAccountToCompany(plaidAcctId, tenantId, first, '2026-03-01', userId);
+    await toggleSync(plaidAcctId, tenantId, false);
+
+    const result = await remapAccount(plaidAcctId, tenantId, second, userId);
+    expect(result.id).toBe(created!.id);
+    const row = await mappingRow();
+    expect(row!.id).toBe(created!.id);
+    expect(row!.mappedAccountId).toBe(second);
+    expect(String(row!.syncStartDate)).toBe('2026-03-01');
+    expect(row!.isSyncEnabled).toBe(false);
+
+    const audits = await db.select().from(auditLog).where(eq(auditLog.tenantId, tenantId));
+    const audit = audits.find((a) => a.entityType === 'plaid_account_mapping' && a.entityId === created!.id);
+    expect(audit).toBeTruthy();
+    expect(audit!.action).toBe('update');
+    expect(audit!.userId).toBe(userId);
+  });
+
+  it('a refused target leaves the mapping, its start date and its pause as they were', async () => {
+    const first = await mkAccount('Operating', 'bank', null);
+    const clearing = await mkAccount('Payments Clearing', 'bank', 'payments_clearing');
+    const expense = await mkAccount('Not A Bank', 'office_supplies', null);
+    await assignAccountToCompany(plaidAcctId, tenantId, first, '2026-03-01', userId);
+    await toggleSync(plaidAcctId, tenantId, false);
+    const before = await mappingRow();
+
+    await expect(remapAccount(plaidAcctId, tenantId, clearing, userId)).rejects.toMatchObject({ code: 'SYSTEM_ACCOUNT_NOT_FEEDABLE' });
+    await expect(remapAccount(plaidAcctId, tenantId, expense, userId)).rejects.toThrow(/Only bank, credit card/);
+    await expect(remapAccount(plaidAcctId, tenantId, '00000000-0000-4000-8000-000000000000', userId)).rejects.toThrow(/Chart of Accounts entry not found/);
+
+    expect(await mappingRow()).toEqual(before);
+  });
+
+  it('refuses a ledger account that already takes another feed, and changes nothing', async () => {
+    const first = await mkAccount('Operating', 'bank', null);
+    const taken = await mkAccount('Taken Checking', 'bank', null);
+    const [other] = await db.insert(plaidAccounts).values({
+      plaidItemId: plaidItemRowId, plaidAccountId: 'acct-' + suffix(),
+      name: 'SAVINGS', accountType: 'depository', accountSubtype: 'savings', mask: '9999',
+    }).returning();
+    await assignAccountToCompany(plaidAcctId, tenantId, first, '2026-03-01', userId);
+    await assignAccountToCompany(other!.id, tenantId, taken, null, userId);
+    const before = await mappingRow();
+
+    await expect(remapAccount(plaidAcctId, tenantId, taken, userId)).rejects.toThrow(/already linked to another Plaid account/);
+    expect(await mappingRow()).toEqual(before);
+  });
+
+  it('an account that is not mapped is not found', async () => {
+    const first = await mkAccount('Operating', 'bank', null);
+    await expect(remapAccount(plaidAcctId, tenantId, first, userId)).rejects.toThrow(/Mapping not found/);
+    expect(await mappingRow()).toBeNull();
   });
 });

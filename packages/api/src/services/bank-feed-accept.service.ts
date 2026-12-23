@@ -589,11 +589,23 @@ export interface UndoRequest {
   undoGroupId?: string;
   /** Undo entries changed since they were accepted (after FEED_UNDO_CHANGED). */
   force?: boolean;
+  /**
+   * feed-undo-void-v1: what happens to an entry the feed posted. 'delete'
+   * (the default, and the only behaviour before this field existed) deletes
+   * it. 'void' keeps it and voids it instead: reversing lines are written,
+   * nothing is deleted, and the rows go back to review all the same. A
+   * request of only matches or payments unlinks in both modes.
+   */
+  mode?: 'delete' | 'void';
 }
 
 export interface UndoResult {
-  /** entry: 'deleted' (the feed posted it), 'kept' (only matches / payments undone, or a voided entry: only unlinked). */
-  undone: Array<{ id: string; kind: string; transactionId: string; entry: 'deleted' | 'kept'; undoGroupId: string }>;
+  /**
+   * entry: 'deleted' (the feed posted it), 'voided' (mode 'void': the feed
+   * posted it and it was voided), 'kept' (only matches / payments undone, or
+   * an entry that was already void: only unlinked).
+   */
+  undone: Array<{ id: string; kind: string; transactionId: string; entry: 'deleted' | 'voided' | 'kept'; undoGroupId: string }>;
   failures: AcceptFailure[];
   /** Document drafts reopened because an entry they were entered as or attached to was deleted (U-180, document-drafts-reopen-v1), sorted. */
   reopenedDrafts: string[];
@@ -607,6 +619,7 @@ interface UndoUnit {
   records: AcceptRecord[];
   /** Every feed item pointing at the entry (both sides of a transfer). */
   linked: FeedRow[];
+  /** 'delete' also stands for the void of mode 'void' until phase 2 (same checks, except FEED_UNDO_CHANGED). */
   action: 'delete' | 'unlink';
 }
 
@@ -661,6 +674,8 @@ export async function undoFeedAccepts(
   tenantId: string, companyId: string | undefined, userId: string | undefined, req: UndoRequest,
 ): Promise<UndoResult> {
   const overrides: Array<{ id: string; l: feed.FeedLearning }> = [];
+  // feed-undo-void-v1: void the posted entry instead of deleting it.
+  const voidMode = req.mode === 'void';
 
   const result = await db.transaction(async (tx) => {
     await claimIdempotency(tx);
@@ -764,7 +779,9 @@ export async function undoFeedAccepts(
         }
       }
       if (unit.action === 'delete') {
-        if (!req.force) {
+        // A void keeps the entry with whatever was changed on it, so there
+        // is nothing to ask about (FEED_UNDO_CHANGED guards a delete only).
+        if (!req.force && !voidMode) {
           const now = await txnFingerprint(tx, tenantId, unit.transactionId);
           if (unit.records.some((r) => r.txnFingerprint && r.txnFingerprint !== now)) {
             changedIds.push(...unit.records.map((r) => r.feedItemId));
@@ -822,15 +839,25 @@ export async function undoFeedAccepts(
           .where(and(eq(transactionClassificationState.tenantId, tenantId), eq(transactionClassificationState.bankFeedItemId, item.id)));
         await auditLog(tenantId, 'update', 'bank_feed', item.id,
           { status: item.status, matchedTransactionId: item.matchedTransactionId },
-          { action: 'undo', status: restore.status, entry: unit.action === 'delete' ? 'deleted' : 'kept',
+          { action: 'undo', status: restore.status, entry: unit.action === 'delete' ? (voidMode ? 'voided' : 'deleted') : 'kept',
             undoGroupId: rec?.groupId ?? null }, userId, tx);
         undone.push({
           id: item.id, kind: rec?.kind ?? unit.records[0]!.kind, transactionId: unit.transactionId,
-          entry: unit.action === 'delete' ? 'deleted' : 'kept', undoGroupId: rec?.groupId ?? unit.records[0]!.groupId,
+          entry: unit.action === 'delete' ? (voidMode ? 'voided' : 'deleted') : 'kept',
+          undoGroupId: rec?.groupId ?? unit.records[0]!.groupId,
         });
       }
       await markUndone(tx, tenantId, recordIds, userId);
-      if (unit.action === 'delete') {
+      if (unit.action === 'delete' && voidMode) {
+        // feed-undo-void-v1: the entry stays in the books as a void, with
+        // reversing lines (never a hard delete). Its rows were unlinked
+        // above, so the void flags none of them "Entry voided". The ledger
+        // void runs its own guards (closed period, completed reconciliation,
+        // deposit and billing links); a refusal there that step 1 could not
+        // predict fails the whole call and nothing is undone.
+        await ledger.voidTransactionInTx(tx, tenantId, unit.transactionId, 'Bank feed Undo', userId, { companyId });
+        if (learn && postRec) overrides.push({ id: postRec.feedItemId, l: learn });
+      } else if (unit.action === 'delete') {
         const del = await ledger.deleteTransactionInTx(tx, tenantId, unit.transactionId, {
           userId, companyId, reason: 'Bank feed Undo',
         });

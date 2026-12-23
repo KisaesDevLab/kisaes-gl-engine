@@ -7,10 +7,16 @@ import { db } from '../db/index.js';
 import { plaidAccounts, plaidAccountMappings, accounts } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import { BANK_FEED_SYSTEM_TAG } from './system-accounts.service.js';
+import { auditLog } from '../middleware/audit.js';
 
-// ─── Step 1: Assign Account to Company ─────────────────────────
+// ─── Checks shared by assign and remap ─────────────────────────
 
-export async function assignAccountToCompany(plaidAccountId: string, tenantId: string, coaAccountId: string, syncStartDate: string | null, userId: string) {
+/**
+ * The caller may map accounts of this Plaid account's connection. Shared by
+ * the first mapping and by Change account (remap), so both refuse the same
+ * callers.
+ */
+async function assertMayMapPlaidAccount(plaidAccountId: string, userId: string) {
   const { users } = await import('../db/schema/index.js');
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
 
@@ -46,7 +52,14 @@ export async function assignAccountToCompany(plaidAccountId: string, tenantId: s
       throw AppError.forbidden('This connection is shared with another client — only a super-admin can map its remaining accounts (Admin → Plaid monitor).');
     }
   }
+  return { user, plaidAccount };
+}
 
+/**
+ * The ledger account may receive a bank feed. Shared by the first mapping
+ * and by Change account (remap).
+ */
+async function assertFeedTarget(tenantId: string, coaAccountId: string) {
   // Validate COA account
   const coaAccount = await db.query.accounts.findFirst({
     where: and(eq(accounts.id, coaAccountId), eq(accounts.tenantId, tenantId)),
@@ -73,6 +86,14 @@ export async function assignAccountToCompany(plaidAccountId: string, tenantId: s
       'SYSTEM_ACCOUNT_NOT_FEEDABLE',
     );
   }
+  return coaAccount;
+}
+
+// ─── Step 1: Assign Account to Company ─────────────────────────
+
+export async function assignAccountToCompany(plaidAccountId: string, tenantId: string, coaAccountId: string, syncStartDate: string | null, userId: string) {
+  const { user } = await assertMayMapPlaidAccount(plaidAccountId, userId);
+  await assertFeedTarget(tenantId, coaAccountId);
 
   // Check no existing mapping on this Plaid account (one bank account → one
   // company). Stays deliberately NOT tenant-scoped: idx_pam_plaid_account_uniq
@@ -161,9 +182,46 @@ export async function unmapAccount(plaidAccountId: string, tenantId: string) {
 
 // ─── Remap Account ─────────────────────────────────────────────
 
+/**
+ * Change account: points an already mapped bank account at another ledger
+ * account. Everything is checked first and the mapping row is then changed
+ * in place, so a refused change leaves the mapping exactly as it was, and an
+ * accepted one keeps the start date and the paused state. (It used to unmap
+ * and then map again: a refused target left the bank account unmapped, and
+ * every change dropped the start date and un-paused the feed.)
+ */
 export async function remapAccount(plaidAccountId: string, tenantId: string, newCoaAccountId: string, userId: string) {
-  await unmapAccount(plaidAccountId, tenantId);
-  return assignAccountToCompany(plaidAccountId, tenantId, newCoaAccountId, null, userId);
+  const { user } = await assertMayMapPlaidAccount(plaidAccountId, userId);
+  const current = await db.query.plaidAccountMappings.findFirst({
+    where: and(eq(plaidAccountMappings.plaidAccountId, plaidAccountId), eq(plaidAccountMappings.tenantId, tenantId)),
+  });
+  if (!current) throw AppError.notFound('Mapping not found');
+  if (current.mappedAccountId === newCoaAccountId) return current;
+  await assertFeedTarget(tenantId, newCoaAccountId);
+
+  return await db.transaction(async (tx) => {
+    // Row lock: two changes at once apply one after the other.
+    const [locked] = await tx.select().from(plaidAccountMappings)
+      .where(and(eq(plaidAccountMappings.tenantId, tenantId), eq(plaidAccountMappings.id, current.id)))
+      .for('update');
+    if (!locked) throw AppError.notFound('Mapping not found');
+    // One ledger account takes one feed.
+    const taken = await tx.query.plaidAccountMappings.findFirst({
+      where: and(eq(plaidAccountMappings.tenantId, tenantId), eq(plaidAccountMappings.mappedAccountId, newCoaAccountId)),
+    });
+    if (taken && taken.id !== locked.id) {
+      throw AppError.conflict('This Chart of Accounts entry is already linked to another Plaid account.');
+    }
+    const [updated] = await tx.update(plaidAccountMappings).set({
+      mappedAccountId: newCoaAccountId,
+      mappedBy: userId,
+      mappedByName: user?.displayName || null,
+      updatedAt: new Date(),
+    }).where(and(eq(plaidAccountMappings.tenantId, tenantId), eq(plaidAccountMappings.id, locked.id))).returning();
+    await auditLog(tenantId, 'update', 'plaid_account_mapping', locked.id,
+      { mappedAccountId: locked.mappedAccountId }, { mappedAccountId: newCoaAccountId, action: 'remap' }, userId, tx);
+    return updated!;
+  });
 }
 
 // ─── Update Sync Start Date ────────────────────────────────────

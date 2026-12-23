@@ -237,7 +237,9 @@ const FEED_FIELDS_NOTE = 'feed-fields-v1: optional `date` (YYYY-MM-DD, a real ca
   + 'suggested payee is not used); omitted uses the staged, else the suggested one. Not allowed with matchTransactionId.';
 const FEED_BULK_CLOSED_PERIOD_NOTE = 'Closed period (feed-closing-date-v1): optional `closingPassword` (or a staff `overrideConfirmed: true`). '
   + 'A wrong password is 403 CLOSING_PASSWORD_INVALID before any item posts (429 CLOSING_PASSWORD_RATE_LIMIT after repeated failures). '
-  + 'An item dated on or before the closing date without it is reported in `failures` as {id, error, code: "TB_PERIOD_LOCKED"}; '
+  + 'An item dated on or before the closing date without it is reported in `failures` as {id, error, code: "TB_PERIOD_LOCKED", '
+  + 'details: {lockDate, canOverride, closingPasswordRequired}} (feed-bulk-closed-details-v1: the same details a single request gets '
+  + 'with its 423, so the caller knows whether to ask for the password or the staff confirmation before sending those items again); '
   + 'every failure carries the error `code` when there is one.';
 
 async function bulkClosingPasswordPrecheck(req: Request, _res: Response, next: NextFunction) {
@@ -343,6 +345,8 @@ const feedUndoSchema = z.object({
   feedItemIds: z.array(z.string().uuid()).min(1).max(feedAccept.FEED_ACCEPT_MAX).optional(),
   undoGroupId: z.string().uuid().optional(),
   force: z.boolean().optional(),
+  // feed-undo-void-v1: 'void' voids a posted entry instead of deleting it.
+  mode: z.enum(['delete', 'void']).optional(),
   closingPassword: z.string().optional(),
   overrideConfirmed: z.boolean().optional(),
 }).strict().refine((b) => (b.feedItemIds ? 1 : 0) + (b.undoGroupId ? 1 : 0) === 1, {
@@ -464,12 +468,19 @@ bankingRouter.post('/feed/undo', requireIdempotencyKey, closingPasswordLimiter, 
       + 'FEED_ITEM_NOT_ACCEPTED, FEED_ITEM_IN_USE. Response {undone: [{id, kind, transactionId, entry: deleted | kept, '
       + 'undoGroupId}], failures, reopenedDrafts}. 404 for an unknown undoGroupId. Idempotency-Key required (400 IDEMPOTENCY_KEY_REQUIRED). '
       + 'Audited per row. reopenedDrafts (document-drafts-reopen-v1): the document drafts entered as or attached to a deleted entry, '
-      + 'status ready again with their files moved back onto a draft key in the same transaction (sorted ids); a kept entry keeps its documents.',
+      + 'status ready again with their files moved back onto a draft key in the same transaction (sorted ids); a kept entry keeps its documents. '
+      + 'feed-undo-void-v1: optional mode: void (default delete, unchanged). With mode void an entry the feed posted is VOIDED, not '
+      + 'deleted: it stays in the books with status void and reversing lines (account balances go back), every row pointing at it is '
+      + 'unlinked and put back to review exactly as in delete mode, and undone[].entry is voided. FEED_UNDO_CHANGED is not raised in '
+      + 'void mode (the entry is kept with its changes; force is ignored). The same refusals apply as failures[]: FEED_UNDO_RECONCILED, '
+      + 'TB_PERIOD_LOCKED (the closing date of the entry’s date), PAYMENT_BOUNCED. A refusal only the ledger void can see (for example '
+      + '409 TXN_DEPOSITED, a billed billable line) fails the whole call with that error and nothing is undone. reopenedDrafts is '
+      + 'empty in void mode: a voided entry keeps its documents. Matches and received payments are unlinked in both modes.',
     body: feedUndoSchema,
     response: z.object({
       undone: z.array(z.object({
         id: z.string().uuid(), kind: z.string(), transactionId: z.string().uuid(),
-        entry: z.enum(['deleted', 'kept']), undoGroupId: z.string().uuid(),
+        entry: z.enum(['deleted', 'voided', 'kept']), undoGroupId: z.string().uuid(),
       })),
       failures: z.array(feedFailureDoc),
       reopenedDrafts: z.array(z.string().uuid()),
@@ -477,7 +488,7 @@ bankingRouter.post('/feed/undo', requireIdempotencyKey, closingPasswordLimiter, 
   }), async (req, res) => {
     const b = req.body as z.infer<typeof feedUndoSchema>;
     res.json(await feedAccept.undoFeedAccepts(req.tenantId, req.companyId, req.userId, {
-      feedItemIds: b.feedItemIds, undoGroupId: b.undoGroupId, force: b.force,
+      feedItemIds: b.feedItemIds, undoGroupId: b.undoGroupId, force: b.force, mode: b.mode,
     }));
   });
 
@@ -998,9 +1009,13 @@ bankingRouter.post('/feed/import', upload.single('file'), async (req, res) => {
   // such line was imported, so the user should check them for a bank-side
   // double listing.
   const repeatedFitids: string[] = ofxResult?.repeatedFitids ?? [];
+  // `skippedRows` (CSV only, additive): rows left out because the date or the
+  // amount could not be read. 0 for OFX.
+  const skippedRows = 'skippedRows' in result && typeof result.skippedRows === 'number' ? result.skippedRows : 0;
   res.status(201).json({
     imported: result.items.length, items: result.items, cleansing: result.cleansing,
     repeatedFitids,
+    skippedRows,
     // Only when this import added lines: a re-import of the same file adds
     // none, and "all lines were imported" would be untrue.
     ...(repeatedFitids.length > 0 && result.items.length > 0 ? {

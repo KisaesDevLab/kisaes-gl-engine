@@ -16,6 +16,7 @@ import * as ledger from './ledger.service.js';
 import { cleanBankDescription } from '../utils/bank-name-cleaner.js';
 import { builtInCleanerOn, cleanBankLineName } from './bank-cleaner.js';
 import { parseCheckNumber } from '../utils/check-number.js';
+import { parseBankCsv, parseCsvAmount } from '../utils/bank-csv.js';
 import { matchByName } from './ai-name-match.js';
 import { cleanNameViaRules } from './bank-rules.service.js';
 import { updateLearning } from './categorization-ai.service.js';
@@ -1449,7 +1450,7 @@ export async function bulkApprove(tenantId: string, feedItemIds: string[], userI
   let approved = 0;
   let skipped = 0;
   // `code` (U-165): the failed item's error code, e.g. TB_PERIOD_LOCKED.
-  const failures: Array<{ id: string; error: string; code?: string }> = [];
+  const failures: BulkPostFailure[] = [];
   for (const id of feedItemIds) {
     try {
       const item = await db.query.bankFeedItems.findFirst({
@@ -1477,7 +1478,7 @@ export async function bulkApprove(tenantId: string, feedItemIds: string[], userI
         skipped++;
       }
     } catch (err: any) {
-      failures.push({ id, error: err?.message || 'unknown error', ...(typeof err?.code === 'string' ? { code: err.code } : {}) });
+      failures.push(bulkPostFailure(id, err));
     }
   }
   return { approved, skipped, failed: failures.length, failures };
@@ -1520,9 +1521,38 @@ export async function bulkAssign(tenantId: string, feedItemIds: string[], input:
   return { assigned, skipped, failed: failures.length, failures };
 }
 
+/**
+ * One refused item of a bulk post (bulk approve, bulk categorize, post to
+ * suspense). `code` is the error code when there is one. `details`
+ * (feed-bulk-closed-details-v1) is sent for a closed period only: the same
+ * {lockDate, canOverride, closingPasswordRequired} a single request gets
+ * with its 423, so a screen can ask for the closing date password (or the
+ * staff confirmation) and send the refused items again.
+ */
+export interface BulkPostFailure {
+  id: string;
+  error: string;
+  code?: string;
+  details?: Record<string, unknown>;
+}
+
+function bulkPostFailure(id: string, err: unknown): BulkPostFailure {
+  const e = err as { message?: unknown; code?: unknown; details?: unknown } | null;
+  const code = typeof e?.code === 'string' ? e.code : undefined;
+  const details = code === 'TB_PERIOD_LOCKED' && e?.details && typeof e.details === 'object'
+    ? e.details as Record<string, unknown>
+    : undefined;
+  return {
+    id,
+    error: typeof e?.message === 'string' && e.message ? e.message : 'unknown error',
+    ...(code ? { code } : {}),
+    ...(details ? { details } : {}),
+  };
+}
+
 export async function bulkCategorize(tenantId: string, feedItemIds: string[], accountId: string, contactId?: string, memo?: string, tagId?: string | null, userId?: string, companyId?: string) {
   let categorized = 0;
-  const failures: Array<{ id: string; error: string; code?: string }> = [];
+  const failures: BulkPostFailure[] = [];
   for (const id of feedItemIds) {
     try {
       const item = await db.query.bankFeedItems.findFirst({
@@ -1533,7 +1563,7 @@ export async function bulkCategorize(tenantId: string, feedItemIds: string[], ac
         categorized++;
       }
     } catch (err: any) {
-      failures.push({ id, error: err?.message || 'unknown error', ...(typeof err?.code === 'string' ? { code: err.code } : {}) });
+      failures.push(bulkPostFailure(id, err));
     }
   }
   return { categorized, failures };
@@ -2728,7 +2758,12 @@ export async function importFromCsv(
   if (Buffer.byteLength(csvText, 'utf8') > MAX_CSV_BYTES) {
     throw AppError.badRequest(`CSV exceeds ${MAX_CSV_BYTES / 1024 / 1024}MB limit`);
   }
-  const lines = csvText.split('\n').filter((l) => l.trim());
+  // A real CSV parse: a quoted field may hold commas, doubled quotes and
+  // line breaks. Splitting on every comma shifted the columns of any row
+  // with "ACME, INC." or "1,234.50" in it. parseBankCsv, not the batch
+  // importer's strict parseCsvRecords: a bank writes inch marks unquoted
+  // (HOME DEPOT 2" PVC), which a strict parser reads as an open quote.
+  const lines = parseBankCsv(csvText);
   if (lines.length < 2) throw AppError.badRequest('CSV must have header + data rows');
   // Cap import size so a caller can't tie up the DB connection with a
   // multi-megabyte CSV. 50k statement lines is well past anything a real
@@ -2739,24 +2774,44 @@ export async function importFromCsv(
   }
 
   const items: Array<typeof bankFeedItems.$inferInsert> = [];
+  // Rows left out because the date or the amount could not be read (blank,
+  // zero or not a number). Reported, so a dropped row is never silent.
+  let skippedRows = 0;
 
   for (let i = 1; i < lines.length; i++) {
-    const cols = lines[i]!.split(',').map((c) => c.trim().replace(/^"|"$/g, ''));
+    const cols = lines[i]!;
     const dateStr = cols[mapping.date] || '';
     const description = cols[mapping.description] || '';
 
-    let amount: number;
+    // Amounts are read as decimal strings ("$1,234.50", "(12.50)", "12.50-",
+    // "12.50 DR"), never through a float.
+    let amount: InstanceType<typeof Decimal> | null;
     if (mapping.debitColumn !== undefined && mapping.creditColumn !== undefined) {
-      const debit = parseFloat(cols[mapping.debitColumn] || '0') || 0;
-      const credit = parseFloat(cols[mapping.creditColumn] || '0') || 0;
-      amount = debit - credit; // positive = spend, negative = deposit
+      const debitCell = cols[mapping.debitColumn] || '';
+      const creditCell = cols[mapping.creditColumn] || '';
+      const debit = parseCsvAmount(debitCell);
+      const credit = parseCsvAmount(creditCell);
+      // A filled cell that is not a number makes the row unreadable; an empty one is zero.
+      amount = (debitCell.trim() && !debit) || (creditCell.trim() && !credit)
+        ? null
+        : new Decimal(debit?.value ?? '0').minus(new Decimal(credit?.value ?? '0')); // positive = spend, negative = deposit
     } else {
-      amount = parseFloat(cols[mapping.amount] || '0') || 0;
-      // The feed stores money out positive (bank-csv-sign-v1).
-      if (moneyOut === 'negative') amount = -amount;
+      const parsed = parseCsvAmount(cols[mapping.amount]);
+      if (!parsed) amount = null;
+      else if (parsed.direction) {
+        // The cell says DR (money out) or CR (money in) itself.
+        const magnitude = new Decimal(parsed.value).abs();
+        amount = parsed.direction === 'out' ? magnitude : magnitude.negated();
+      } else {
+        amount = new Decimal(parsed.value);
+        // The feed stores money out positive (bank-csv-sign-v1).
+        if (moneyOut === 'negative') amount = amount.negated();
+      }
     }
 
-    if (!dateStr || amount === 0) continue;
+    // A date cell with no digit in it (a "Total" footer) is not a date. Any
+    // other spelling goes to the database as before (20260601, 1-Jun-2026).
+    if (!dateStr || !/\d/.test(dateStr) || amount === null || amount.isZero()) { skippedRows++; continue; }
     if (!withinRange(dateStr, dateRange)) continue;
 
     // Check number: an explicitly mapped column wins; otherwise parse it
@@ -2779,7 +2834,11 @@ export async function importFromCsv(
     });
   }
 
-  if (items.length === 0) throw AppError.badRequest('No valid rows found in CSV');
+  if (items.length === 0) {
+    throw AppError.badRequest(skippedRows > 0
+      ? `No valid rows found in CSV: ${skippedRows} row${skippedRows === 1 ? '' : 's'} had no readable date or amount. Check the Date and Amount columns.`
+      : 'No valid rows found in CSV');
+  }
 
   // Duplicate detection: skip items that already exist (same date + amount + original description)
   const deduped = [];
@@ -2796,7 +2855,7 @@ export async function importFromCsv(
     if (!existing) deduped.push(item);
   }
 
-  if (deduped.length === 0) return { items: [], cleansing: emptyCleansingAggregate() };
+  if (deduped.length === 0) return { items: [], cleansing: emptyCleansingAggregate(), skippedRows };
 
   const companyId = await resolveCompanyForConnection(tenantId, bankConnectionId);
   const inserted = await db.insert(bankFeedItems).values(deduped.map((d) => ({ ...d, companyId }))).returning();
@@ -2807,7 +2866,7 @@ export async function importFromCsv(
   // Run categorization pipeline (rules autoConfirm + AI suggestions)
   await runCategorizationPipeline(tenantId, inserted);
 
-  return { items: inserted, cleansing };
+  return { items: inserted, cleansing, skippedRows };
 }
 
 export async function importFromOfx(tenantId: string, bankConnectionId: string, ofxContent: string, dateRange?: ImportDateRange) {

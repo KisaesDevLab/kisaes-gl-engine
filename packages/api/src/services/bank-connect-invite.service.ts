@@ -72,18 +72,108 @@ async function getMailer(): Promise<MailerHandle> {
   };
 }
 
+/** True when a text-message provider is set up on this server. */
+async function smsServiceConfigured(): Promise<boolean> {
+  try {
+    const { getRawConfig } = await import('./tfa-config.service.js');
+    return !!(await getRawConfig()).smsProvider;
+  } catch {
+    return false;
+  }
+}
+
+/** The channels of an invite that this server has no service for. */
+type DeliveryChannel = 'email' | 'sms';
+
+/**
+ * Which of the invite's channels cannot be delivered because no mail
+ * server / text provider is set up, and whether that is every channel the
+ * invite has (`nothing`: no message would reach the client).
+ */
+async function deliveryGap(email: string | null, phone: string | null): Promise<{ notConfigured: DeliveryChannel[]; nothing: boolean }> {
+  const notConfigured: DeliveryChannel[] = [];
+  if (email && (await getMailer()).isStub) notConfigured.push('email');
+  if (phone && !(await smsServiceConfigured())) notConfigured.push('sms');
+  const wanted = (email ? 1 : 0) + (phone ? 1 : 0);
+  return { notConfigured, nothing: wanted > 0 && notConfigured.length === wanted };
+}
+
+/**
+ * What to do when no message can be delivered. Called BEFORE the invite row
+ * is written or its token rotated.
+ *
+ * Default: 400 DELIVERY_NOT_CONFIGURED, so no invite is recorded and nothing
+ * is reported as sent. That is what every caller without a person in front
+ * of it gets (the sync worker's automatic repair invite).
+ *
+ * `linkIfNotDelivered` (owner decision 2026-12-22, bank-invite-link-v1): the
+ * staff routes pass it. The invite is created, nothing is sent, and the
+ * caller gets the link back ONCE to pass on by hand. Returns true in that
+ * case. The link is a bearer link, so it goes only to the person who just
+ * made it (a caller the invite routes already allow to invite), only when
+ * nothing could be delivered, and it is never stored, listed or audited
+ * (the audit row says `linkShown: true`).
+ */
+async function linkInsteadOfDelivery(
+  email: string | null, phone: string | null, linkIfNotDelivered: boolean | undefined,
+): Promise<{ handOver: boolean; notConfigured: DeliveryChannel[] }> {
+  const gap = await deliveryGap(email, phone);
+  if (!gap.nothing) return { handOver: false, notConfigured: gap.notConfigured };
+  if (linkIfNotDelivered) return { handOver: true, notConfigured: gap.notConfigured };
+  const what = email && phone
+    ? 'Email and text messaging are not set up on this server'
+    : email ? 'Email is not set up on this server' : 'Text messaging is not set up on this server';
+  throw AppError.badRequest(
+    `${what}, so the invite was not sent. Set it up under Admin settings, then send the invite again.`,
+    'DELIVERY_NOT_CONFIGURED',
+    { notConfigured: gap.notConfigured },
+  );
+}
+
+/** The public link of an invite. The token exists only here and in the message sent. */
+function inviteLink(baseUrl: string, token: string): string {
+  return `${baseUrl.replace(/\/$/, '')}/connect/${encodeURIComponent(token)}`;
+}
+
+/** `sent_via`: the channels the invite was addressed to, or 'link' when
+ *  nothing could be sent and staff were handed the link instead. */
+function sentViaOf(email: string | null, phone: string | null, handOver: boolean): string {
+  if (handOver) return 'link';
+  return email && phone ? 'both' : email ? 'email' : 'sms';
+}
+
+/** What a staff caller is told about delivery (additive; `link` only when nothing was sent). */
+export interface InviteDelivery {
+  channels: Array<'email' | 'sms'>;
+  notConfigured?: DeliveryChannel[];
+  /** False when no message left this server. */
+  delivered: boolean;
+  /** Only with `linkIfNotDelivered`, and only when nothing was delivered. Shown once; not stored. */
+  link?: string;
+}
+
+function deliveryOf(channels: Array<'email' | 'sms'>, notConfigured: DeliveryChannel[], link?: string): InviteDelivery {
+  return {
+    channels,
+    ...(notConfigured.length > 0 ? { notConfigured } : {}),
+    delivered: channels.length > 0,
+    ...(link ? { link } : {}),
+  };
+}
+
 async function sendInviteSms(phone: string, body: string): Promise<{ success: boolean; error?: string; isStub?: boolean }> {
   try {
     const { getRawConfig } = await import('./tfa-config.service.js');
     const cfg = await getRawConfig();
     if (!cfg.smsProvider) {
+      // No provider: nothing is sent, and nothing is reported as sent.
       // eslint-disable-next-line no-console
       console.log(JSON.stringify({
         ts: new Date().toISOString(), level: 'info',
-        component: 'bank-connect-sms-stub', event: 'send',
+        component: 'bank-connect-sms-stub', event: 'not_sent',
         to: phone, preview: body.slice(0, 200),
       }));
-      return { success: true, isStub: true };
+      return { success: false, isStub: true, error: 'Text messaging is not set up on this server' };
     }
     const { getSmsProvider } = await import('./sms-providers/index.js');
     const provider = getSmsProvider(cfg);
@@ -145,10 +235,13 @@ async function composeAndSend(args: {
   // Present on repair invites: switches copy from "connect your bank" to
   // "your existing connection needs its login updated".
   repair?: { institutionName: string | null };
-}): Promise<{ channels: Array<'email' | 'sms'>; viaEmailStub: boolean; smsError?: string }> {
+}): Promise<{ channels: Array<'email' | 'sms'>; notConfigured: DeliveryChannel[]; viaEmailStub: boolean; smsError?: string }> {
   const firmName = await firmNameFor(args.tenantId, args.companyId);
-  const link = `${args.baseUrl.replace(/\/$/, '')}/connect/${encodeURIComponent(args.token)}`;
+  const link = inviteLink(args.baseUrl, args.token);
+  // `channels` lists only what was really handed to a mail server or a text
+  // provider. A channel with no service behind it goes to `notConfigured`.
   const channels: Array<'email' | 'sms'> = [];
+  const notConfigured: DeliveryChannel[] = [];
   let viaEmailStub = false;
   let smsError: string | undefined;
 
@@ -172,24 +265,28 @@ async function composeAndSend(args: {
       html = `<p>${hGreeting}</p><p><strong>${hFirm}</strong> has asked you to securely connect your bank account so your bookkeeping stays up to date. It takes about two minutes, and your banking credentials go directly to your bank — never to us.</p><p><a href="${escapeHtml(link)}" style="display:inline-block;background:#4f46e5;color:#fff;padding:10px 16px;text-decoration:none;border-radius:6px">Connect your bank</a></p><p style="color:#888;font-size:12px">Link valid for ${INVITE_TTL_DAYS} days. If you didn't expect this, you can ignore this message.</p>${hMessage ? `<hr><p>${hMessage}</p>` : ''}`;
     }
     const mailer = await getMailer();
+    // The stub still logs the message (a developer can read the link in the
+    // server log), but a stub is not a delivery.
     await mailer.send(args.invite.recipientEmail, subject, html, text);
     viaEmailStub = mailer.isStub;
-    channels.push('email');
+    if (mailer.isStub) notConfigured.push('email');
+    else channels.push('email');
   }
 
   if (args.invite.recipientPhone) {
     const result = await sendInviteSms(args.invite.recipientPhone, args.repair ? buildRepairSmsBody(link) : buildInviteSmsBody(link));
     if (result.success) channels.push('sms');
+    else if (result.isStub) notConfigured.push('sms');
     else {
       smsError = result.error ?? 'SMS delivery failed';
-      // SMS-only invite with a failed send = nothing delivered — fail loud.
-      if (!args.invite.recipientEmail) {
+      // A failed text with no delivered email = nothing delivered — fail loud.
+      if (channels.length === 0) {
         throw AppError.badRequest(`SMS delivery failed: ${smsError}`);
       }
     }
   }
 
-  return { channels, viaEmailStub, smsError };
+  return { channels, notConfigured, viaEmailStub, smsError };
 }
 
 /** SMS channel gate: per-tenant outbound switch + STOP-list check. */
@@ -217,13 +314,18 @@ export async function createInvite(args: {
   phone?: string;
   message?: string;
   baseUrl: string;
-}): Promise<{ inviteId: string; channels: Array<'email' | 'sms'> }> {
+  /** Staff routes only: with nothing to send with, create the invite and return its link once. */
+  linkIfNotDelivered?: boolean;
+}): Promise<{ inviteId: string } & InviteDelivery> {
   const email = args.email?.trim().toLowerCase() || null;
   const phone = args.phone?.trim() || null;
   const recipientName = args.recipientName.trim();
   if (!recipientName) throw AppError.badRequest('Recipient name is required');
   if (!email && !phone) throw AppError.badRequest('Provide an email address, a phone number, or both');
   if (phone) await assertSmsAllowed(args.tenantId, phone);
+  // Nothing to send with: refuse before an invite is recorded as sent, or
+  // (staff routes) create it and hand the link to the person inviting.
+  const { handOver, notConfigured: gap } = await linkInsteadOfDelivery(email, phone, args.linkIfNotDelivered);
 
   const inviter = await db.query.users.findFirst({ where: eq(users.id, args.createdBy) });
 
@@ -238,13 +340,22 @@ export async function createInvite(args: {
     message: args.message?.trim() || null,
     tokenHash: sha256Hex(token),
     status: 'sent',
-    sentVia: email && phone ? 'both' : email ? 'email' : 'sms',
+    sentVia: sentViaOf(email, phone, handOver),
     expiresAt,
     createdBy: args.createdBy,
     createdByName: inviter?.displayName ?? null,
     createdByEmail: inviter?.email ?? null,
   }).returning();
   if (!row) throw AppError.internal('Invite insert failed');
+
+  if (handOver) {
+    // Nothing is composed or sent (so the link is in no log either). The
+    // audit row records that the link was shown, never the link.
+    await auditLog(args.tenantId, 'create', 'bank_connect_invite', row.id, null, {
+      recipientName, email, phone, channels: [], notConfigured: gap, delivered: false, linkShown: true,
+    }, args.createdBy);
+    return { inviteId: row.id, ...deliveryOf([], gap, inviteLink(args.baseUrl, token)) };
+  }
 
   const sent = await composeAndSend({
     invite: { id: row.id, recipientName, recipientEmail: email, recipientPhone: phone, message: row.message },
@@ -257,9 +368,10 @@ export async function createInvite(args: {
   await auditLog(args.tenantId, 'create', 'bank_connect_invite', row.id, null, {
     recipientName, email, phone, channels: sent.channels,
     viaEmailStub: sent.viaEmailStub, smsError: sent.smsError,
+    ...(sent.notConfigured.length > 0 ? { notConfigured: sent.notConfigured } : {}),
   }, args.createdBy);
 
-  return { inviteId: row.id, channels: sent.channels };
+  return { inviteId: row.id, ...deliveryOf(sent.channels, sent.notConfigured) };
 }
 
 /** The most recent invite that touched this plaid item — the connection's
@@ -291,7 +403,9 @@ export async function createRepairInvite(args: {
   message?: string;
   baseUrl: string;
   autoSent?: boolean;
-}): Promise<{ inviteId: string; channels: Array<'email' | 'sms'>; recipientName: string }> {
+  /** Staff route only (never the worker): with nothing to send with, create the invite and return its link once. */
+  linkIfNotDelivered?: boolean;
+}): Promise<{ inviteId: string; recipientName: string } & InviteDelivery> {
   const item = await db.query.plaidItems.findFirst({ where: eq(plaidItems.id, args.plaidItemId) });
   if (!item || item.itemStatus === 'removed') throw AppError.notFound('Bank connection not found');
 
@@ -322,6 +436,12 @@ export async function createRepairInvite(args: {
 
   const createdBy = args.requestedBy ?? prior?.createdBy;
   if (!createdBy) throw AppError.badRequest('No inviting user on record for this connection');
+  // Nothing to send with: refuse before an invite is recorded as sent, or
+  // (the staff route) create it and hand the link to the person asking. An
+  // automatic send has nobody to hand it to and is always refused.
+  const { handOver, notConfigured: gap } = await linkInsteadOfDelivery(
+    email, phone, !!args.linkIfNotDelivered && !args.autoSent && !!args.requestedBy,
+  );
   const inviter = await db.query.users.findFirst({ where: eq(users.id, createdBy) });
 
   const token = generateToken();
@@ -338,13 +458,22 @@ export async function createRepairInvite(args: {
     autoSent: args.autoSent ?? false,
     tokenHash: sha256Hex(token),
     status: 'sent',
-    sentVia: email && phone ? 'both' : email ? 'email' : 'sms',
+    sentVia: sentViaOf(email, phone, handOver),
     expiresAt,
     createdBy,
     createdByName: inviter?.displayName ?? prior?.createdByName ?? null,
     createdByEmail: inviter?.email ?? prior?.createdByEmail ?? null,
   }).returning();
   if (!row) throw AppError.internal('Invite insert failed');
+
+  if (handOver) {
+    await auditLog(tenantId, 'create', 'bank_connect_invite', row.id, null, {
+      kind: 'repair', plaidItemId: args.plaidItemId, institutionName: item.institutionName,
+      recipientName, email, phone, channels: [], autoSent: false,
+      notConfigured: gap, delivered: false, linkShown: true,
+    }, createdBy);
+    return { inviteId: row.id, recipientName, ...deliveryOf([], gap, inviteLink(args.baseUrl, token)) };
+  }
 
   const sent = await composeAndSend({
     invite: { id: row.id, recipientName, recipientEmail: email, recipientPhone: phone, message: row.message },
@@ -359,9 +488,10 @@ export async function createRepairInvite(args: {
     kind: 'repair', plaidItemId: args.plaidItemId, institutionName: item.institutionName,
     recipientName, email, phone, channels: sent.channels, autoSent: args.autoSent ?? false,
     viaEmailStub: sent.viaEmailStub, smsError: sent.smsError,
+    ...(sent.notConfigured.length > 0 ? { notConfigured: sent.notConfigured } : {}),
   }, createdBy);
 
-  return { inviteId: row.id, channels: sent.channels, recipientName };
+  return { inviteId: row.id, recipientName, ...deliveryOf(sent.channels, sent.notConfigured) };
 }
 
 // Auto-send throttle: at most one worker-dispatched repair invite per item
@@ -406,7 +536,21 @@ export async function autoSendRepairInvite(plaidItemId: string): Promise<{ sent:
 
   const origin = env.PUBLIC_URL.replace(/\/+$/, '');
   const basePath = appBasePath().replace(/\/+$/, '');
-  const result = await createRepairInvite({ plaidItemId, baseUrl: `${origin}${basePath}`, autoSent: true });
+  let result: Awaited<ReturnType<typeof createRepairInvite>>;
+  try {
+    result = await createRepairInvite({ plaidItemId, baseUrl: `${origin}${basePath}`, autoSent: true });
+  } catch (err) {
+    // No mail server / text provider: skip quietly, record nothing as sent.
+    if (err instanceof AppError && err.code === 'DELIVERY_NOT_CONFIGURED') {
+      // eslint-disable-next-line no-console
+      console.log(JSON.stringify({
+        ts: new Date().toISOString(), level: 'info', component: 'bank-connect-invite',
+        event: 'auto_repair_invite_skipped', plaidItemId, reason: 'delivery_not_configured',
+      }));
+      return { sent: false, reason: 'no email or text service configured' };
+    }
+    throw err;
+  }
   // eslint-disable-next-line no-console
   console.log(JSON.stringify({
     ts: new Date().toISOString(), level: 'info', component: 'bank-connect-invite',
@@ -480,13 +624,22 @@ export async function listInvites(tenantId: string, opts: ListInvitesOpts) {
  * revoked stays revoked, connected invites are still live so resending them
  * is also allowed (client may have lost the email mid-way through banks).
  */
-export async function resendInvite(tenantId: string, inviteId: string, userId: string, baseUrl: string): Promise<{ channels: Array<'email' | 'sms'> }> {
+export async function resendInvite(
+  tenantId: string, inviteId: string, userId: string, baseUrl: string,
+  /** Staff route only: with nothing to send with, rotate the link and return the new one once. */
+  opts: { linkIfNotDelivered?: boolean } = {},
+): Promise<InviteDelivery> {
   const invite = await db.query.bankConnectInvites.findFirst({
     where: and(eq(bankConnectInvites.tenantId, tenantId), eq(bankConnectInvites.id, inviteId)),
   });
   if (!invite) throw AppError.notFound('Invite not found');
   if (invite.status === 'revoked') throw AppError.badRequest('This invite was revoked — create a new one instead');
   if (invite.recipientPhone) await assertSmsAllowed(tenantId, invite.recipientPhone);
+  // Nothing to send with: refuse before the old link is replaced, or (the
+  // staff route) replace it and hand the new link to the person asking.
+  const { handOver, notConfigured: gap } = await linkInsteadOfDelivery(
+    invite.recipientEmail, invite.recipientPhone, opts.linkIfNotDelivered,
+  );
 
   const token = generateToken();
   const expiresAt = new Date(Date.now() + INVITE_TTL_DAYS * 24 * 60 * 60 * 1000);
@@ -494,8 +647,18 @@ export async function resendInvite(tenantId: string, inviteId: string, userId: s
     tokenHash: sha256Hex(token),
     expiresAt,
     status: invite.status === 'expired' ? 'sent' : invite.status,
+    // Keeps the list honest: 'link' while nothing can be sent, the
+    // addressed channels again once a resend really goes out.
+    sentVia: sentViaOf(invite.recipientEmail, invite.recipientPhone, handOver),
     updatedAt: new Date(),
-  }).where(eq(bankConnectInvites.id, invite.id));
+  }).where(and(eq(bankConnectInvites.tenantId, tenantId), eq(bankConnectInvites.id, invite.id)));
+
+  if (handOver) {
+    await auditLog(tenantId, 'update', 'bank_connect_invite', invite.id, { status: invite.status }, {
+      action: 'resend', channels: [], notConfigured: gap, delivered: false, linkShown: true,
+    }, userId);
+    return deliveryOf([], gap, inviteLink(baseUrl, token));
+  }
 
   const repairItem = invite.kind === 'repair' && invite.repairPlaidItemId
     ? await db.query.plaidItems.findFirst({ where: eq(plaidItems.id, invite.repairPlaidItemId) })
@@ -512,8 +675,9 @@ export async function resendInvite(tenantId: string, inviteId: string, userId: s
 
   await auditLog(tenantId, 'update', 'bank_connect_invite', invite.id, { status: invite.status }, {
     action: 'resend', channels: sent.channels,
+    ...(sent.notConfigured.length > 0 ? { notConfigured: sent.notConfigured } : {}),
   }, userId);
-  return { channels: sent.channels };
+  return deliveryOf(sent.channels, sent.notConfigured);
 }
 
 export async function revokeInvite(tenantId: string, inviteId: string, userId: string): Promise<void> {

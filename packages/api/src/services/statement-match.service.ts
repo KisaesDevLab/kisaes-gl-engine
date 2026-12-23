@@ -1126,7 +1126,7 @@ export async function confirmStatementLine(
     // of the same journal line serialize instead of double-claiming it.
     const { line, recon } = await lockLineAndReconciliation(tx, tenantId, statementLineId);
     if (line.matchStatus === 'confirmed' || line.matchStatus === 'auto') {
-      throw AppError.conflict('This statement line is already matched. Un-clear it from the worksheet first.', 'STATEMENT_LINE_ALREADY_MATCHED');
+      throw AppError.conflict('This statement line is already matched. Untick the matched entry in the reconciliation worksheet first.', 'STATEMENT_LINE_ALREADY_MATCHED');
     }
 
     // The journal line must be on this reconciliation's worksheet (any
@@ -1180,7 +1180,7 @@ export async function rejectStatementLine(
       // A cleared match is undone from the worksheet (un-clearing resets the
       // statement line) — rejecting here would leave the worksheet cleared
       // against a rejected line.
-      throw AppError.badRequest('This line is already matched and cleared — un-clear it on the worksheet instead.');
+      throw AppError.badRequest('This line is already matched and cleared. Untick the matched entry in the reconciliation worksheet instead.');
     }
 
     await tx.execute(sql`
@@ -1215,7 +1215,7 @@ export async function setStatementLineExcluded(
   return await db.transaction(async (tx) => {
     const { line } = await lockLineAndReconciliation(tx, tenantId, statementLineId);
     if (line.matchStatus === 'confirmed' || line.matchStatus === 'auto') {
-      throw AppError.badRequest('This line is already matched and cleared — un-clear it on the worksheet instead.');
+      throw AppError.badRequest('This line is already matched and cleared. Untick the matched entry in the reconciliation worksheet instead.');
     }
     const target = excluded ? 'excluded' : 'unmatched';
     await tx.execute(sql`
@@ -1455,7 +1455,7 @@ export async function confirmStatementLineGroup(
   return await db.transaction(async (tx) => {
     const { line, recon } = await lockLineAndReconciliation(tx, tenantId, statementLineId);
     if (line.matchStatus === 'confirmed' || line.matchStatus === 'auto') {
-      throw AppError.conflict('This statement line is already matched. Un-clear it from the worksheet first.', 'STATEMENT_LINE_ALREADY_MATCHED');
+      throw AppError.conflict('This statement line is already matched. Untick the matched entry in the reconciliation worksheet first.', 'STATEMENT_LINE_ALREADY_MATCHED');
     }
 
     const rows = await loadGroupWorksheetRows(tx, tenantId, recon.id, journalLineIds);
@@ -1528,7 +1528,7 @@ export async function confirmStatementLineManyToOne(
   return await db.transaction(async (tx) => {
     const { line, recon } = await lockLineAndReconciliation(tx, tenantId, statementLineId);
     if (line.matchStatus === 'confirmed' || line.matchStatus === 'auto') {
-      throw AppError.conflict('This statement line is already matched. Un-clear it from the worksheet first.', 'STATEMENT_LINE_ALREADY_MATCHED');
+      throw AppError.conflict('This statement line is already matched. Untick the matched entry in the reconciliation worksheet first.', 'STATEMENT_LINE_ALREADY_MATCHED');
     }
 
     // Members: same statement, locked, and not already resolved.

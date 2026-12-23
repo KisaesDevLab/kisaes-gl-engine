@@ -442,6 +442,18 @@ describe('Statement Match Engine', () => {
       ).rejects.toThrow(/already matched/i);
     });
 
+    // The message names what the worksheet has (tick boxes); there is no
+    // "Un-clear" button (training pass 2026-12-22).
+    it('a statement line that is already matched says to untick it in the worksheet', async () => {
+      const { result } = await suggestedSetup();
+      const [s1] = result.suggestions;
+      const jl = s1!.candidates[0]!.journalLineId;
+      await statementMatch.confirmStatementLine(tenantId, s1!.statementLine.id, jl);
+      const again = statementMatch.confirmStatementLine(tenantId, s1!.statementLine.id, jl);
+      await expect(again).rejects.toThrow('This statement line is already matched. Untick the matched entry in the reconciliation worksheet first.');
+      await expect(again).rejects.not.toThrow(/un-clear/i);
+    });
+
     it('rejects a worksheet line id that is not on the reconciliation', async () => {
       const { result } = await suggestedSetup();
       await expect(
@@ -585,7 +597,7 @@ describe('Statement Match Engine', () => {
       }).returning();
       await expect(
         bankStatementsService.importReconcileOnly(tenantId, { jobId: job!.id, accountId: bankAccountId }),
-      ).rejects.toThrow(/could not be created/i);
+      ).rejects.toThrow(/could not be saved for reconciliation/i);
     });
   });
 
