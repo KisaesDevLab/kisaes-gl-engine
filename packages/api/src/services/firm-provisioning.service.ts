@@ -111,6 +111,17 @@ export async function resolveFirmForNewClient(
   isSuperAdmin: boolean,
   requestedFirmId?: string,
 ): Promise<Firm> {
+  return (await findFirmForNewClient(creatorUserId, isSuperAdmin, requestedFirmId))
+    ?? ensureApplianceFirm(creatorUserId);
+}
+
+// The same rule without writing anything (the MCP create_client preview).
+// null: the appliance firm, which does not exist yet and would be made.
+export async function findFirmForNewClient(
+  creatorUserId: string,
+  isSuperAdmin: boolean,
+  requestedFirmId?: string,
+): Promise<Firm | null> {
   const memberships = await firmsService.listForUser(creatorUserId);
   if (requestedFirmId) {
     if (isSuperAdmin) {
@@ -130,11 +141,29 @@ export async function resolveFirmForNewClient(
       { firms: memberships.map((f) => ({ id: f.id, name: f.name })) },
     );
   }
-  if (isSuperAdmin) return ensureApplianceFirm(creatorUserId);
+  if (isSuperAdmin) return firmsService.getBySlug(APPLIANCE_FIRM_SLUG);
   throw AppError.forbidden(
     'Only practice staff can create client companies. Ask a firm administrator to add you to the firm first.',
     'FIRM_MEMBERSHIP_REQUIRED',
   );
+}
+
+// Who may create a client company at all (POST /auth/create-client and the
+// MCP create_client tool): practice staff, never an external client-type
+// user. "accountant" is only a per-tenant role (any self-signup owner can
+// invite a second account as accountant), so the role alone must not be the
+// ticket in: an active firm membership is required, or a super admin. Each
+// caller adds its own role check; resolveFirmForNewClient re-checks
+// membership against an explicit firmId.
+export async function assertPracticeStaffForNewClient(
+  caller: { userId: string; userType?: string | null; isSuperAdmin: boolean },
+): Promise<void> {
+  if (caller.isSuperAdmin) return;
+  if (caller.userType === 'client') throw AppError.notFound('Not found');
+  const memberships = await firmsService.listForUser(caller.userId);
+  if (memberships.length === 0) {
+    throw AppError.forbidden('Only practice staff can create client companies. Ask a firm administrator to add you to the firm first.', 'FIRM_MEMBERSHIP_REQUIRED');
+  }
 }
 
 // Assignment-only variant for SELF-SIGNUP tenants: the tenant is

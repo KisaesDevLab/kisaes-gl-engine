@@ -5,7 +5,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { db } from '../../db/index.js';
-import { tenants, companies, transactions, findings } from '../../db/schema/index.js';
+import { tenants, companies, contacts, accounts, journalLines, transactions, findings } from '../../db/schema/index.js';
 
 const m = vi.hoisted(() => ({
   config: {} as Record<string, unknown>,
@@ -59,7 +59,10 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await db.delete(findings).where(eq(findings.tenantId, tenantId));
+  await db.delete(journalLines).where(eq(journalLines.tenantId, tenantId));
   await db.delete(transactions).where(eq(transactions.tenantId, tenantId));
+  await db.delete(accounts).where(eq(accounts.tenantId, tenantId));
+  await db.delete(contacts).where(eq(contacts.tenantId, tenantId));
   await db.delete(companies).where(eq(companies.tenantId, tenantId));
   await db.delete(tenants).where(eq(tenants.id, tenantId));
 });
@@ -88,6 +91,32 @@ describe('close review AI', () => {
     const after = await getFindingAi(tenantId, findingId);
     expect(after.ai?.explanation).toBe('Large one-off purchase.');
     expect(after.stale).toBe(true);
+  });
+
+  it('a changed account is explained from the finding\'s own company', async () => {
+    const mine = (await db.select().from(findings).where(eq(findings.id, findingId)))[0]!.companyId!;
+    const [sister] = await db.insert(companies).values({ tenantId, businessName: 'Sister' }).returning();
+    const [a] = await db.insert(accounts).values({ tenantId, name: 'Rent', accountType: 'expense', accountNumber: '6500', balance: '0' }).returning();
+    const book = async (companyId: string, payee: string, amount: string) => {
+      const [c] = await db.insert(contacts).values({ tenantId, displayName: payee, contactType: 'vendor' }).returning();
+      const [t] = await db.insert(transactions).values({
+        tenantId, companyId, txnType: 'expense', txnDate: '2026-08-12', total: amount, status: 'posted', contactId: c!.id,
+      }).returning();
+      await db.insert(journalLines).values({ tenantId, companyId, transactionId: t!.id, accountId: a!.id, debit: amount, credit: '0' });
+    };
+    await book(mine, 'Own Landlord', '100.0000');
+    await book(sister!.id, 'Sister Landlord', '900.0000');
+    const [f] = await db.insert(findings).values({
+      tenantId, companyId: mine, checkKey: 'flux_variance', severity: 'med', status: 'open',
+      periodStart: '2026-08-01', periodEnd: '2026-09-01', payload: { accountId: a!.id, summary: 'Rent up' },
+    }).returning();
+    await explainFinding(tenantId, f!.id);
+    const prompt = (m.execute.mock.calls[0]![0] as { userPrompt: string }).userPrompt;
+    expect(prompt).toContain('Own Landlord');
+    expect(prompt).not.toContain('Sister Landlord');
+    // A sister company's later entry does not make the explanation out of date.
+    await book(sister!.id, 'Sister Landlord 2', '50.0000');
+    expect((await getFindingAi(tenantId, f!.id)).stale).toBe(false);
   });
 
   it('refuses without consent, with AI off, or without a provider', async () => {

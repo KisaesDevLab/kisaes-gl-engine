@@ -749,6 +749,10 @@ export async function listBills(tenantId: string, filters: BillFilters, companyI
   if (companyId) conditions.push(eq(transactions.companyId, companyId));
 
   if (filters.contactId) conditions.push(eq(transactions.contactId, filters.contactId));
+  // The record's own status (bill-list-status-v1). A void bill keeps its old
+  // billStatus and balance, so a caller listing "unpaid" or "overdue" bills
+  // sends status=posted with it. Omitted = every bill, as before.
+  if (filters.status && filters.status.length > 0) conditions.push(inArray(transactions.status, filters.status));
   if (Array.isArray(filters.billStatus)) {
     if (filters.billStatus.length > 0) {
       // The table derives "overdue" from the due date (the column keeps the

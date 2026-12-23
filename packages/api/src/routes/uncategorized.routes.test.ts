@@ -7,7 +7,7 @@
 // on this page posts to or moves money in the general ledger, so it carries
 // requireResource('banking') on top of the usual practice flag gate.
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import 'express-async-errors';
 import express from 'express';
 import http from 'http';
@@ -21,11 +21,22 @@ import {
   tenants, users, companies, accounts, bankConnections, bankFeedItems,
   transactions, journalLines, auditLog as auditLogTable, tenantFeatureFlags,
   portalContacts, portalContactCompanies, reminderSends, reminderSuppressions,
+  clientCategorySuggestions, contacts,
 } from '../db/schema/index.js';
 import { uncategorizedRouter } from './uncategorized.routes.js';
+
+// A mail server is "set up" for this file (SMTP_HOST plus a fake transport):
+// with none, the email is not sent and the outcome is 'email_not_configured'
+// instead of 'sent' (training pass 0.9.247).
+vi.mock('../utils/mail-transport.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../utils/mail-transport.js')>();
+  return { ...actual, createMailTransport: () => ({ sendMail: async () => ({}) }) };
+});
+process.env['SMTP_HOST'] = process.env['SMTP_HOST'] || 'smtp.test.example';
 import { errorHandler } from '../middleware/error-handler.js';
 import * as ledger from '../services/ledger.service.js';
 import { getSuspenseAccountId } from '../services/system-accounts.service.js';
+import { runWithLockContext } from '../services/lock-context.js';
 
 let server: Server | null = null;
 let port = 0;
@@ -284,6 +295,381 @@ describe('uncategorized router — posting to and clearing suspense', () => {
     // The flag gate fires first for this tenant, which is itself the answer:
     // no cross-tenant write is reachable from here.
     expect(res.status).toBe(404);
+  });
+});
+
+// Owner decision 2026-12-22 (third Q&A): Practice > Uncategorized offers the
+// closing date password prompt, so this route takes the same closed-period
+// answer as POST /banking/feed/bulk-post-to-suspense. It took none before:
+// a closed-period line could not be posted from this screen at all.
+describe('uncategorized router — post to suspense in a closed period', () => {
+  const PASSWORD = 'uncat-closing-pass-1';
+  const URL = '/api/v1/practice/uncategorized/post-to-suspense';
+
+  async function closedLine(withPassword: boolean): Promise<string> {
+    await db.update(companies).set({
+      lockDate: '2026-01-31',
+      closingPasswordHash: withPassword ? await bcrypt.hash(PASSWORD, 4) : null,
+    }).where(eq(companies.id, companyId));
+    const [item] = await db.insert(bankFeedItems).values({
+      tenantId, bankConnectionId, companyId, feedDate: '2026-01-10',
+      description: 'Closed Month Vendor', amount: '19.0000', status: 'pending',
+    }).returning();
+    return item!.id;
+  }
+  const statusOf = async (id: string) =>
+    (await db.query.bankFeedItems.findFirst({ where: eq(bankFeedItems.id, id) }))?.status;
+
+  it('reports the closed line with what would open it; a wrong password posts nothing; the right one posts', async () => {
+    const id = await closedLine(true);
+    const first = await request('POST', URL, { feedItemIds: [id] }, ownerToken);
+    expect(first.status).toBe(200);
+    expect(first.json.posted).toBe(0);
+    expect(first.json.failures).toEqual([expect.objectContaining({
+      id, code: 'TB_PERIOD_LOCKED',
+      details: { lockDate: '2026-01-31', canOverride: false, closingPasswordRequired: true },
+    })]);
+
+    const wrong = await request('POST', URL, { feedItemIds: [id], closingPassword: 'wrong-wrong-wrong' }, ownerToken);
+    expect(wrong.status).toBe(403);
+    expect(wrong.json.error.code).toBe('CLOSING_PASSWORD_INVALID');
+    expect(await statusOf(id)).toBe('pending');
+
+    const ok = await request('POST', URL, { feedItemIds: [id], closingPassword: PASSWORD }, ownerToken);
+    expect(ok.status).toBe(200);
+    expect(ok.json.posted).toBe(1);
+    expect(ok.json.failures).toEqual([]);
+    expect(await statusOf(id)).not.toBe('pending');
+
+    const audit = await db.select().from(auditLogTable).where(eq(auditLogTable.tenantId, tenantId));
+    expect(audit.some((a) => a.entityType === 'closing_date_override')).toBe(true);
+    expect(audit.some((a) => a.entityType === 'closing_password_failed')).toBe(true);
+    // The password itself is never written anywhere.
+    expect(JSON.stringify(audit)).not.toContain(PASSWORD);
+    expect(JSON.stringify(audit)).not.toContain('wrong-wrong-wrong');
+  });
+
+  it('with no password set: staff confirm with overrideConfirmed, and a password is refused', async () => {
+    const id = await closedLine(false);
+    const first = await request('POST', URL, { feedItemIds: [id] }, ownerToken);
+    expect(first.json.failures[0]).toMatchObject({
+      code: 'TB_PERIOD_LOCKED', details: { canOverride: true, closingPasswordRequired: false },
+    });
+    const withPassword = await request('POST', URL, { feedItemIds: [id], closingPassword: PASSWORD }, ownerToken);
+    expect(withPassword.status).toBe(403);
+    expect(await statusOf(id)).toBe('pending');
+    const ok = await request('POST', URL, { feedItemIds: [id], overrideConfirmed: true }, ownerToken);
+    expect([ok.status, ok.json.posted]).toEqual([200, 1]);
+  });
+
+  it('the answer does not get past the guards: read-only is still refused', async () => {
+    const id = await closedLine(true);
+    const res = await request('POST', URL, { feedItemIds: [id], closingPassword: PASSWORD }, readonlyToken);
+    expect(res.status).toBe(403);
+    expect(await statusOf(id)).toBe('pending');
+  });
+});
+
+// Owner decision 2026-12-22 (fourth Q&A): "In suspense" > Clear and "Client
+// suggested" > Approve get the closing date password prompt too. Before, a
+// transaction in the closed period was only skipped (`locked`) and nothing
+// the request carried could open it (suspense-closed-period-v1).
+describe('uncategorized router — clear and approve in a closed period', () => {
+  const PASSWORD = 'uncat-closing-pass-2';
+  const CLEAR = '/api/v1/practice/uncategorized/clear';
+  const APPROVE = '/api/v1/practice/uncategorized/suggestions/approve';
+  const LOCKED = { lockDate: '2026-01-31', canOverride: false, closingPasswordRequired: true };
+
+  afterEach(async () => {
+    if (tenantId) await db.delete(clientCategorySuggestions).where(eq(clientCategorySuggestions.tenantId, tenantId));
+  });
+
+  /** An amount in suspense dated in January, then the books closed through January. */
+  async function closedSuspenseTxn(withPassword: boolean, amount = '10.00'): Promise<string> {
+    const suspenseId = await getSuspenseAccountId(tenantId, companyId);
+    const txn = await ledger.postTransaction(tenantId, {
+      txnType: 'expense', txnDate: '2026-01-10',
+      lines: [
+        { accountId: suspenseId, debit: amount, credit: '0' },
+        { accountId: bankGlAccountId, debit: '0', credit: amount },
+      ],
+    }, undefined, companyId);
+    await close(withPassword);
+    return txn.id;
+  }
+  async function close(withPassword: boolean) {
+    await db.update(companies).set({
+      lockDate: '2026-01-31',
+      closingPasswordHash: withPassword ? await bcrypt.hash(PASSWORD, 4) : null,
+    }).where(eq(companies.id, companyId));
+  }
+  const onSuspense = async (txnId: string) => {
+    const suspenseId = await getSuspenseAccountId(tenantId, companyId);
+    const rows = await db.select({ id: journalLines.id }).from(journalLines)
+      .where(and(eq(journalLines.transactionId, txnId), eq(journalLines.accountId, suspenseId)));
+    return rows.length > 0;
+  };
+  const auditOf = () => db.select().from(auditLogTable).where(eq(auditLogTable.tenantId, tenantId));
+
+  it('clear: nothing moved answers 422 with what would open it; wrong password 403; the right one moves it', async () => {
+    const txnId = await closedSuspenseTxn(true);
+    const first = await request('POST', CLEAR, { transactionIds: [txnId], accountId: expenseAccountId }, ownerToken);
+    expect(first.status).toBe(422);
+    expect(first.json.error.code).toBe('SUSPENSE_CLEAR_SKIPPED');
+    expect(first.json.error.details.skipped).toEqual([{ id: txnId, reason: 'locked', code: 'TB_PERIOD_LOCKED', details: LOCKED }]);
+    expect(await onSuspense(txnId)).toBe(true);
+
+    const wrong = await request('POST', CLEAR, { transactionIds: [txnId], accountId: expenseAccountId, closingPassword: 'wrong-wrong-wrong' }, ownerToken);
+    expect(wrong.status).toBe(403);
+    expect(wrong.json.error.code).toBe('CLOSING_PASSWORD_INVALID');
+    expect(await onSuspense(txnId)).toBe(true);
+
+    const ok = await request('POST', CLEAR, { transactionIds: [txnId], accountId: expenseAccountId, closingPassword: PASSWORD }, ownerToken);
+    expect(ok.status).toBe(200);
+    expect(ok.json.updated).toBe(1);
+    expect(ok.json.skipped).toEqual([]);
+    expect(await onSuspense(txnId)).toBe(false);
+    expect((await ledger.validateBalance(tenantId)).valid).toBe(true);
+
+    const audit = await auditOf();
+    const override = audit.find((a) => a.entityType === 'closing_date_override');
+    expect(override?.entityId).toBe(txnId);
+    expect(audit.some((a) => a.entityType === 'closing_password_failed')).toBe(true);
+    expect(JSON.stringify(audit)).not.toContain(PASSWORD);
+    expect(JSON.stringify(audit)).not.toContain('wrong-wrong-wrong');
+  });
+
+  it('clear: an open line moves and the closed one comes back in skipped with its details', async () => {
+    const closedId = await closedSuspenseTxn(true);
+    const suspenseId = await getSuspenseAccountId(tenantId, companyId);
+    const open = await ledger.postTransaction(tenantId, {
+      txnType: 'expense', txnDate: '2026-03-05',
+      lines: [
+        { accountId: suspenseId, debit: '7.00', credit: '0' },
+        { accountId: bankGlAccountId, debit: '0', credit: '7.00' },
+      ],
+    }, undefined, companyId);
+    const res = await request('POST', CLEAR, { transactionIds: [closedId, open.id], accountId: expenseAccountId }, ownerToken);
+    expect(res.status).toBe(200);
+    expect(res.json.updated).toBe(1);
+    expect(res.json.skipped).toEqual([{ id: closedId, reason: 'locked', code: 'TB_PERIOD_LOCKED', details: LOCKED }]);
+    expect(await onSuspense(closedId)).toBe(true);
+    expect(await onSuspense(open.id)).toBe(false);
+  });
+
+  it('clear with no password set: staff confirm with overrideConfirmed, and a password is refused', async () => {
+    const txnId = await closedSuspenseTxn(false);
+    const first = await request('POST', CLEAR, { transactionIds: [txnId], accountId: expenseAccountId }, ownerToken);
+    expect(first.json.error.details.skipped[0]).toMatchObject({
+      code: 'TB_PERIOD_LOCKED', details: { canOverride: true, closingPasswordRequired: false },
+    });
+    const withPassword = await request('POST', CLEAR, { transactionIds: [txnId], accountId: expenseAccountId, closingPassword: PASSWORD }, ownerToken);
+    expect(withPassword.status).toBe(403);
+    expect(await onSuspense(txnId)).toBe(true);
+    const ok = await request('POST', CLEAR, { transactionIds: [txnId], accountId: expenseAccountId, overrideConfirmed: true }, ownerToken);
+    expect([ok.status, ok.json.updated]).toEqual([200, 1]);
+    const override = (await auditOf()).find((a) => a.entityType === 'closing_date_override');
+    expect(JSON.stringify(override?.afterData)).toContain('confirmed');
+  });
+
+  it('clear: with a password set, overrideConfirmed alone opens nothing; read-only is refused with the right password', async () => {
+    const txnId = await closedSuspenseTxn(true);
+    const confirmed = await request('POST', CLEAR, { transactionIds: [txnId], accountId: expenseAccountId, overrideConfirmed: true }, ownerToken);
+    expect(confirmed.status).toBe(422);
+    const readonly = await request('POST', CLEAR, { transactionIds: [txnId], accountId: expenseAccountId, closingPassword: PASSWORD }, readonlyToken);
+    expect(readonly.status).toBe(403);
+    expect(await onSuspense(txnId)).toBe(true);
+  });
+
+  it('the bulk edit of the transaction list is unchanged: a closed line is skipped whatever the request carries', async () => {
+    const txnId = await closedSuspenseTxn(false);
+    const suspenseId = await getSuspenseAccountId(tenantId, companyId);
+    // The same context a staff request with overrideConfirmed gets.
+    const res = await runWithLockContext({ userType: 'staff', overrideConfirmed: true }, () =>
+      ledger.bulkUpdateTransactions(tenantId, { txnIds: [txnId], moveFromAccountId: suspenseId, moveToAccountId: expenseAccountId }, undefined, companyId));
+    expect(res).toEqual({ updated: 0, skipped: [{ id: txnId, reason: 'locked' }] });
+    expect(await onSuspense(txnId)).toBe(true);
+  });
+
+  // suspense-payee-closed-period-v1 (owner decision 2026-12-23): Set payee on
+  // an amount in suspense takes the same closed-period answer as the clear.
+  describe('set payee', () => {
+    const SET_PAYEE = '/api/v1/practice/uncategorized/set-payee';
+    let contactId = '';
+
+    beforeEach(async () => {
+      const [c] = await db.insert(contacts).values({ tenantId, companyId, contactType: 'vendor', displayName: 'Closed Month Vendor' }).returning();
+      contactId = c!.id;
+    });
+    afterEach(async () => {
+      if (tenantId) await db.delete(contacts).where(eq(contacts.tenantId, tenantId));
+    });
+    const payeeOf = async (txnId: string) =>
+      (await db.select({ contactId: transactions.contactId }).from(transactions).where(eq(transactions.id, txnId)))[0]?.contactId ?? null;
+
+    it('an open entry: the payee is set with no question, and null clears it', async () => {
+      const suspenseId = await getSuspenseAccountId(tenantId, companyId);
+      const open = await ledger.postTransaction(tenantId, {
+        txnType: 'expense', txnDate: '2026-03-05',
+        lines: [{ accountId: suspenseId, debit: '7.00', credit: '0' }, { accountId: bankGlAccountId, debit: '0', credit: '7.00' }],
+      }, undefined, companyId);
+      const set = await request('POST', SET_PAYEE, { transactionIds: [open.id], contactId }, ownerToken);
+      expect(set.status).toBe(200);
+      expect(set.json).toEqual({ updated: 1, skipped: [] });
+      expect(await payeeOf(open.id)).toBe(contactId);
+      const cleared = await request('POST', SET_PAYEE, { transactionIds: [open.id], contactId: null }, ownerToken);
+      expect([cleared.status, cleared.json.updated]).toEqual([200, 1]);
+      expect(await payeeOf(open.id)).toBeNull();
+      expect(await onSuspense(open.id)).toBe(true);
+    });
+
+    it('a closed entry comes back with what would open it; wrong password 403; the right one sets the payee, audited', async () => {
+      const txnId = await closedSuspenseTxn(true);
+      const first = await request('POST', SET_PAYEE, { transactionIds: [txnId], contactId }, ownerToken);
+      expect(first.status).toBe(200);
+      expect(first.json).toEqual({ updated: 0, skipped: [{ id: txnId, reason: 'locked', code: 'TB_PERIOD_LOCKED', details: LOCKED }] });
+      expect(await payeeOf(txnId)).toBeNull();
+
+      const wrong = await request('POST', SET_PAYEE, { transactionIds: [txnId], contactId, closingPassword: 'wrong-wrong-wrong' }, ownerToken);
+      expect(wrong.status).toBe(403);
+      expect(wrong.json.error.code).toBe('CLOSING_PASSWORD_INVALID');
+      expect(await payeeOf(txnId)).toBeNull();
+
+      // With a password set, a confirmation alone opens nothing.
+      const confirmed = await request('POST', SET_PAYEE, { transactionIds: [txnId], contactId, overrideConfirmed: true }, ownerToken);
+      expect(confirmed.json.updated).toBe(0);
+      expect(await payeeOf(txnId)).toBeNull();
+
+      const ok = await request('POST', SET_PAYEE, { transactionIds: [txnId], contactId, closingPassword: PASSWORD }, ownerToken);
+      expect(ok.status).toBe(200);
+      expect(ok.json).toEqual({ updated: 1, skipped: [] });
+      expect(await payeeOf(txnId)).toBe(contactId);
+      expect(await onSuspense(txnId)).toBe(true);
+
+      const audit = await auditOf();
+      expect(audit.find((a) => a.entityType === 'closing_date_override')?.entityId).toBe(txnId);
+      expect(audit.some((a) => a.entityType === 'closing_password_failed')).toBe(true);
+      expect(audit.some((a) => a.entityType === 'suspense_set_payee')).toBe(true);
+      expect(JSON.stringify(audit)).not.toContain(PASSWORD);
+      expect(JSON.stringify(audit)).not.toContain('wrong-wrong-wrong');
+    });
+
+    it('with no password set: staff confirm with overrideConfirmed, and a password is refused', async () => {
+      const txnId = await closedSuspenseTxn(false);
+      const first = await request('POST', SET_PAYEE, { transactionIds: [txnId], contactId }, ownerToken);
+      expect(first.json.skipped[0]).toMatchObject({ code: 'TB_PERIOD_LOCKED', details: { canOverride: true, closingPasswordRequired: false } });
+      const withPassword = await request('POST', SET_PAYEE, { transactionIds: [txnId], contactId, closingPassword: PASSWORD }, ownerToken);
+      expect(withPassword.status).toBe(403);
+      expect(await payeeOf(txnId)).toBeNull();
+      const ok = await request('POST', SET_PAYEE, { transactionIds: [txnId], contactId, overrideConfirmed: true }, ownerToken);
+      expect([ok.status, ok.json.updated]).toEqual([200, 1]);
+      expect(await payeeOf(txnId)).toBe(contactId);
+    });
+
+    it('the answer opens only entries that are in suspense: any other closed entry is skipped untouched', async () => {
+      const inSuspense = await closedSuspenseTxn(true);
+      const other = await ledger.postTransaction(tenantId, {
+        txnType: 'expense', txnDate: '2026-03-05',
+        lines: [{ accountId: expenseAccountId, debit: '5.00', credit: '0' }, { accountId: bankGlAccountId, debit: '0', credit: '5.00' }],
+      }, undefined, companyId);
+      await db.update(transactions).set({ txnDate: '2026-01-12' }).where(eq(transactions.id, other.id));
+      const res = await request('POST', SET_PAYEE, { transactionIds: [other.id, inSuspense], contactId, closingPassword: PASSWORD }, ownerToken);
+      expect(res.status).toBe(200);
+      expect(res.json.updated).toBe(1);
+      expect(res.json.skipped).toEqual([{ id: other.id, reason: 'not_in_suspense' }]);
+      expect(await payeeOf(other.id)).toBeNull();
+      expect(await payeeOf(inSuspense)).toBe(contactId);
+      const alone = await request('POST', SET_PAYEE, { transactionIds: [other.id], contactId, closingPassword: PASSWORD }, ownerToken);
+      expect(alone.json).toEqual({ updated: 0, skipped: [{ id: other.id, reason: 'not_in_suspense' }] });
+    });
+
+    it('the guards stay: read-only and a client user are refused with the right password; another tenant\'s contact is refused', async () => {
+      const txnId = await closedSuspenseTxn(true);
+      const readonly = await request('POST', SET_PAYEE, { transactionIds: [txnId], contactId, closingPassword: PASSWORD }, readonlyToken);
+      expect(readonly.status).toBe(403);
+      const client = await request('POST', SET_PAYEE, { transactionIds: [txnId], contactId, closingPassword: PASSWORD }, clientToken);
+      expect(client.status).toBe(404);
+      const [foreign] = await db.insert(contacts).values({ tenantId: flagOffTenantId, contactType: 'vendor', displayName: 'Not Ours' }).returning();
+      const bad = await request('POST', SET_PAYEE, { transactionIds: [txnId], contactId: foreign!.id, closingPassword: PASSWORD }, ownerToken);
+      expect(bad.status).toBe(400);
+      await db.delete(contacts).where(eq(contacts.id, foreign!.id));
+      expect(await payeeOf(txnId)).toBeNull();
+      const malformed = await request('POST', SET_PAYEE, { transactionIds: [], contactId }, ownerToken);
+      expect(malformed.status).toBe(400);
+    });
+
+    it('the payee edit of the transaction list is unchanged: a closed entry is skipped whatever the request carries', async () => {
+      const txnId = await closedSuspenseTxn(false);
+      const res = await runWithLockContext({ userType: 'staff', overrideConfirmed: true }, () =>
+        ledger.bulkUpdateTransactions(tenantId, { txnIds: [txnId], setPayeeContactId: contactId }, undefined, companyId));
+      expect(res).toEqual({ updated: 0, skipped: [{ id: txnId, reason: 'locked' }] });
+      expect(await payeeOf(txnId)).toBeNull();
+    });
+  });
+
+  async function suggestionFor(target: { feedItemId?: string; transactionId?: string }, amount: string): Promise<string> {
+    const submitter = await seedUser(tenantId, 'bookkeeper');
+    const [row] = await db.insert(clientCategorySuggestions).values({
+      tenantId, companyId,
+      targetKind: target.feedItemId ? 'bank_feed_item' : 'transaction',
+      bankFeedItemId: target.feedItemId ?? null,
+      transactionId: target.transactionId ?? null,
+      suggestedAccountId: expenseAccountId, suggestedLabel: 'Office Supplies',
+      status: 'pending', submittedByUserId: submitter.id,
+      snapshotAmount: amount, snapshotDate: '2026-01-10', snapshotDescription: 'Closed Month Vendor',
+    }).returning();
+    return row!.id;
+  }
+  const suggestionStatus = async (id: string) =>
+    (await db.select().from(clientCategorySuggestions).where(eq(clientCategorySuggestions.id, id)))[0]?.status;
+
+  it('approve (amount in suspense): refused with the details, stays pending; the password approves it', async () => {
+    const txnId = await closedSuspenseTxn(true, '10.00');
+    const sid = await suggestionFor({ transactionId: txnId }, '10.0000');
+    const first = await request('POST', APPROVE, { ids: [sid] }, ownerToken);
+    expect(first.status).toBe(200);
+    expect(first.json.approved).toEqual([]);
+    expect(first.json.failed).toEqual([expect.objectContaining({ id: sid, code: 'TB_PERIOD_LOCKED', details: LOCKED })]);
+    expect(await suggestionStatus(sid)).toBe('pending');
+
+    const wrong = await request('POST', APPROVE, { ids: [sid], closingPassword: 'wrong-wrong-wrong' }, ownerToken);
+    expect(wrong.status).toBe(403);
+    expect(wrong.json.error.code).toBe('CLOSING_PASSWORD_INVALID');
+    expect(await suggestionStatus(sid)).toBe('pending');
+
+    const ok = await request('POST', APPROVE, { ids: [sid], closingPassword: PASSWORD }, ownerToken);
+    expect(ok.status).toBe(200);
+    expect(ok.json.approved).toEqual([sid]);
+    expect(await suggestionStatus(sid)).toBe('approved');
+    expect(await onSuspense(txnId)).toBe(false);
+    expect(JSON.stringify(await auditOf())).not.toContain(PASSWORD);
+  });
+
+  it('approve (bank line not posted yet): refused with the details; with no password set staff confirm', async () => {
+    await close(false);
+    const [item] = await db.insert(bankFeedItems).values({
+      tenantId, bankConnectionId, companyId, feedDate: '2026-01-10',
+      description: 'Closed Month Vendor', amount: '19.0000', status: 'pending',
+    }).returning();
+    const sid = await suggestionFor({ feedItemId: item!.id }, '19.0000');
+    const first = await request('POST', APPROVE, { ids: [sid] }, ownerToken);
+    expect(first.json.failed).toEqual([expect.objectContaining({
+      id: sid, code: 'TB_PERIOD_LOCKED', details: { lockDate: '2026-01-31', canOverride: true, closingPasswordRequired: false },
+    })]);
+    expect(await suggestionStatus(sid)).toBe('pending');
+    const withPassword = await request('POST', APPROVE, { ids: [sid], closingPassword: PASSWORD }, ownerToken);
+    expect(withPassword.status).toBe(403);
+    const ok = await request('POST', APPROVE, { ids: [sid], overrideConfirmed: true }, ownerToken);
+    expect(ok.json.approved).toEqual([sid]);
+    expect(await suggestionStatus(sid)).toBe('approved');
+  });
+
+  it('approve: a failure that is not the closed period carries no code or details', async () => {
+    const txnId = await closedSuspenseTxn(true);
+    const sid = await suggestionFor({ transactionId: txnId }, '10.0000');
+    await db.update(clientCategorySuggestions).set({ suggestedAccountId: null, isPersonal: true }).where(eq(clientCategorySuggestions.id, sid));
+    const res = await request('POST', APPROVE, { ids: [sid] }, ownerToken);
+    expect(res.json.failed).toEqual([{ id: sid, reason: 'personal_needs_account' }]);
   });
 });
 

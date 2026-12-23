@@ -32,6 +32,7 @@ import * as ledger from './ledger.service.js';
 import * as firmIntSvc from './firm-integrations.service.js';
 import * as tax1099 from './tax1099.service.js';
 import * as client from './tax1099-client.js';
+import { submit1099FilingSchema } from '@kis-books/shared';
 
 let tenantId: string;
 let firmId: string;
@@ -197,5 +198,200 @@ describe('submission end-to-end (client mocked)', () => {
     const [after] = await db.select().from(annual1099Filings)
       .where(eq(annual1099Filings.id, result.filingId));
     expect(after!.submissionStatus).toBe('accepted');
+  });
+});
+
+// Training bug-fix pass 0.9.247 (tb-tax item a): "Submit to Tax1099" could be
+// pressed twice for the same year and vendors, and both went to the IRS.
+describe('resubmit guard', () => {
+  const accountant = (): tax1099.SubmitterContext => ({ userId: randomUUID(), userRole: 'accountant', isSuperAdmin: false });
+  const NEC_2026 = { taxYear: 2026, formType: '1099-NEC' as const };
+
+  async function seedVendor(name: string, amount: string) {
+    const existing = await db.select().from(accounts).where(eq(accounts.tenantId, tenantId));
+    let checking = existing.find((a) => a.accountNumber === '1000');
+    let expAcct = existing.find((a) => a.accountNumber === '6100');
+    if (!checking) [checking] = await db.insert(accounts).values({ tenantId, name: 'Checking', accountNumber: '1000', accountType: 'asset', detailType: 'checking' }).returning();
+    if (!expAcct) {
+      [expAcct] = await db.insert(accounts).values({ tenantId, name: 'Contract Labor', accountNumber: '6100', accountType: 'expense' }).returning();
+      await db.insert(vendor1099AccountMappings).values({ tenantId, accountId: expAcct!.id, formBox: 'NEC-1' });
+    }
+    const [vendor] = await db.insert(contacts).values({
+      tenantId, displayName: name, contactType: 'vendor',
+      is1099Eligible: true, taxId: '123-45-6789',
+      billingLine1: '9 Oak Ave', billingCity: 'Monett', billingState: 'MO', billingZip: '65708',
+    }).returning();
+    await ledger.postTransaction(tenantId, {
+      txnType: 'expense', txnDate: '2026-06-01', memo: 'contract work', contactId: vendor!.id,
+      lines: [
+        { accountId: expAcct!.id, debit: amount, credit: '0' },
+        { accountId: checking!.id, debit: '0', credit: amount },
+      ],
+    });
+    return vendor!;
+  }
+  const filingRows = () => db.select().from(annual1099Filings).where(eq(annual1099Filings.tenantId, tenantId));
+  const setEnvironment = (environment: 'sandbox' | 'production') => firmIntSvc.saveTax1099Settings(firmId, { environment });
+
+  it('records the environment on the filing', async () => {
+    await configureIntegration();
+    await seedVendor('Jane Contractor', '2400');
+    const first = await tax1099.submitFilings(tenantId, accountant(), NEC_2026);
+    const [row] = await filingRows();
+    expect(row!.id).toBe(first.filingId);
+    expect(row!.environment).toBe('sandbox');
+  });
+
+  it('refuses a second submission of the same vendors and sends nothing', async () => {
+    await configureIntegration();
+    const vendor = await seedVendor('Jane Contractor', '2400');
+    const first = await tax1099.submitFilings(tenantId, accountant(), NEC_2026);
+    expect(client.submitForms).toHaveBeenCalledTimes(1);
+
+    const second = await tax1099.submitFilings(tenantId, accountant(), NEC_2026).then(() => null, (e: unknown) => e);
+    expect(second).toMatchObject({ statusCode: 409, code: 'TAX1099_ALREADY_SUBMITTED' });
+    const details = (second as { details: Record<string, any> }).details;
+    expect(details['overlapCount']).toBe(1);
+    expect(details['overlapVendors']).toEqual(['Jane Contractor']);
+    expect(details['environment']).toBe('sandbox');
+    expect(details['priorFilings']).toHaveLength(1);
+    expect(details['priorFilings'][0]).toMatchObject({
+      id: first.filingId, submissionStatus: 'submitted', providerReference: 'TEST-REF-1', vendorCount: 1, overlapCount: 1,
+    });
+    expect(typeof details['priorFilings'][0].submittedAt).toBe('string');
+    // No full TIN in the refusal.
+    expect(JSON.stringify(details)).not.toContain('123-45-6789');
+    // Nothing went to the provider and nothing was recorded.
+    expect(client.submitForms).toHaveBeenCalledTimes(1);
+    expect(await filingRows()).toHaveLength(1);
+    expect(vendor.id).toBeTruthy();
+  });
+
+  it('still blocks after the first filing was accepted or is processing', async () => {
+    await configureIntegration();
+    await seedVendor('Jane Contractor', '2400');
+    const first = await tax1099.submitFilings(tenantId, accountant(), NEC_2026);
+    for (const status of ['accepted', 'processing']) {
+      await db.update(annual1099Filings).set({ submissionStatus: status }).where(eq(annual1099Filings.id, first.filingId));
+      await expect(tax1099.submitFilings(tenantId, accountant(), NEC_2026)).rejects.toMatchObject({ code: 'TAX1099_ALREADY_SUBMITTED' });
+    }
+    expect(client.submitForms).toHaveBeenCalledTimes(1);
+  });
+
+  it('files again when allowResubmit is sent, and the audit row says so', async () => {
+    await configureIntegration();
+    await seedVendor('Jane Contractor', '2400');
+    const first = await tax1099.submitFilings(tenantId, accountant(), NEC_2026);
+    const again = await tax1099.submitFilings(tenantId, accountant(), { ...NEC_2026, allowResubmit: true });
+    expect(again.filingId).not.toBe(first.filingId);
+    expect(client.submitForms).toHaveBeenCalledTimes(2);
+    expect(await filingRows()).toHaveLength(2);
+
+    const audits = await db.select().from(auditLog)
+      .where(and(eq(auditLog.tenantId, tenantId), eq(auditLog.entityType, 'tax1099_submission')));
+    const byFiling = new Map(audits.map((a) => [a.entityId, a.afterData as Record<string, unknown>]));
+    expect(byFiling.get(first.filingId)).not.toHaveProperty('resubmit');
+    expect(byFiling.get(again.filingId)).toMatchObject({ resubmit: true, resubmitOverlapCount: 1, resubmitOfFilingIds: [first.filingId] });
+    // The request schema carries the flag through (a stripped flag would refuse for ever).
+    expect(submit1099FilingSchema.parse({ ...NEC_2026, allowResubmit: true }).allowResubmit).toBe(true);
+    expect(submit1099FilingSchema.parse(NEC_2026).allowResubmit).toBeUndefined();
+  });
+
+  it('a rejected or failed earlier filing does not block', async () => {
+    await configureIntegration();
+    await seedVendor('Jane Contractor', '2400');
+    const first = await tax1099.submitFilings(tenantId, accountant(), NEC_2026);
+    await db.update(annual1099Filings).set({ submissionStatus: 'rejected' }).where(eq(annual1099Filings.id, first.filingId));
+    const second = await tax1099.submitFilings(tenantId, accountant(), NEC_2026);
+    await db.update(annual1099Filings).set({ submissionStatus: 'error' }).where(eq(annual1099Filings.id, second.filingId));
+    await expect(tax1099.submitFilings(tenantId, accountant(), NEC_2026)).resolves.toMatchObject({ vendorCount: 1 });
+    expect(client.submitForms).toHaveBeenCalledTimes(3);
+  });
+
+  it('a sandbox test submission does not block the production filing, but an old row without an environment does', async () => {
+    await configureIntegration();
+    await seedVendor('Jane Contractor', '2400');
+    const sandbox = await tax1099.submitFilings(tenantId, accountant(), NEC_2026);
+    await setEnvironment('production');
+    const production = await tax1099.submitFilings(tenantId, accountant(), NEC_2026);
+    const rows = await filingRows();
+    expect(rows.find((r) => r.id === production.filingId)!.environment).toBe('production');
+    // Now production is blocked by its own filing only.
+    const refused = await tax1099.submitFilings(tenantId, accountant(), NEC_2026).then(() => null, (e: unknown) => e);
+    expect((refused as { details: Record<string, any> }).details['priorFilings'].map((f: { id: string }) => f.id)).toEqual([production.filingId]);
+
+    // A filing from before the environment was recorded reads as production.
+    await db.delete(annual1099Filings).where(eq(annual1099Filings.id, production.filingId));
+    await db.update(annual1099Filings).set({ environment: null }).where(eq(annual1099Filings.id, sandbox.filingId));
+    await expect(tax1099.submitFilings(tenantId, accountant(), NEC_2026)).rejects.toMatchObject({ code: 'TAX1099_ALREADY_SUBMITTED' });
+    await setEnvironment('sandbox');
+    await expect(tax1099.submitFilings(tenantId, accountant(), NEC_2026)).resolves.toMatchObject({ vendorCount: 1 });
+  });
+
+  it('does not count CSV exports, corrections, other years or vendors that were not in the earlier filing', async () => {
+    await configureIntegration();
+    await seedVendor('Jane Contractor', '2400');
+    const base = {
+      tenantId, taxYear: 2026, formType: '1099-NEC', vendorCount: 1, totalAmount: '2400.0000',
+      exportedBy: randomUUID(), submissionStatus: 'accepted', submittedAt: new Date(), environment: 'sandbox',
+    };
+    const someoneElse = [{ contactId: randomUUID(), displayName: 'Other Vendor', amount: 900 }];
+    const [live] = await db.insert(annual1099Filings).values({ ...base, exportFormat: 'tax1099', detailsJson: someoneElse }).returning();
+    await db.insert(annual1099Filings).values([
+      { ...base, exportFormat: 'generic', submissionStatus: null, environment: null, detailsJson: null }, // CSV export
+      { ...base, exportFormat: 'tax1099', correctionOf: live!.id, detailsJson: null },                      // a correction
+      { ...base, exportFormat: 'tax1099', taxYear: 2025, detailsJson: null },                              // another year
+      { ...base, exportFormat: 'tax1099', formType: '1099-MISC', detailsJson: null },                      // another form
+    ]);
+    await expect(tax1099.submitFilings(tenantId, accountant(), NEC_2026)).resolves.toMatchObject({ vendorCount: 1 });
+  });
+
+  it('names only the vendors that were filed before when a new vendor joins', async () => {
+    await configureIntegration();
+    await seedVendor('Jane Contractor', '2400');
+    await tax1099.submitFilings(tenantId, accountant(), NEC_2026);
+    await seedVendor('New Roofer', '2600'); // above the 2026 threshold
+    const refused = await tax1099.submitFilings(tenantId, accountant(), NEC_2026).then(() => null, (e: unknown) => e);
+    expect(refused).toMatchObject({ code: 'TAX1099_ALREADY_SUBMITTED' });
+    const details = (refused as { details: Record<string, any> }).details;
+    expect(details['vendorCount']).toBe(2);
+    expect(details['overlapCount']).toBe(1);
+    expect(details['overlapVendors']).toEqual(['Jane Contractor']);
+  });
+
+  it('preview tells what would be sent and what was filed before, and sends nothing', async () => {
+    await configureIntegration();
+    await seedVendor('Jane Contractor', '2400');
+    const before = await tax1099.previewSubmission(tenantId, accountant(), NEC_2026);
+    expect(before).toMatchObject({ environment: 'sandbox', vendorCount: 1, overlapCount: 0, priorFilings: [], skipped: [] });
+    expect(before.totalAmount).toBeCloseTo(2400, 2);
+
+    const first = await tax1099.submitFilings(tenantId, accountant(), NEC_2026);
+    const after = await tax1099.previewSubmission(tenantId, accountant(), NEC_2026);
+    expect(after.overlapCount).toBe(1);
+    expect(after.priorFilings.map((f) => f.id)).toEqual([first.filingId]);
+    expect(client.submitForms).toHaveBeenCalledTimes(1);
+    expect(await filingRows()).toHaveLength(1);
+
+    // A year with nothing to file is an empty preview, not an error.
+    await expect(tax1099.previewSubmission(tenantId, accountant(), { taxYear: 2024, formType: '1099-NEC' }))
+      .resolves.toMatchObject({ vendorCount: 0, overlapCount: 0 });
+    // Same permission as the submit.
+    await expect(tax1099.previewSubmission(tenantId, { userId: randomUUID(), userRole: 'bookkeeper', isSuperAdmin: false }, NEC_2026))
+      .rejects.toMatchObject({ statusCode: 403, code: 'TAX1099_SUBMIT_FORBIDDEN' });
+  });
+
+  it('two submissions at the same moment: one files, the other is refused', async () => {
+    await configureIntegration();
+    await seedVendor('Jane Contractor', '2400');
+    const results = await Promise.allSettled([
+      tax1099.submitFilings(tenantId, accountant(), NEC_2026),
+      tax1099.submitFilings(tenantId, accountant(), NEC_2026),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    const rejected = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect(rejected.reason).toMatchObject({ code: 'TAX1099_ALREADY_SUBMITTED' });
+    expect(client.submitForms).toHaveBeenCalledTimes(1);
+    expect(await filingRows()).toHaveLength(1);
   });
 });

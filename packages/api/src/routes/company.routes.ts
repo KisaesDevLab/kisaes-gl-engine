@@ -28,7 +28,9 @@ import {
   formDesignSchema,
   FORM_LAYOUT_TYPES,
 } from '@kis-books/shared';
-import { authenticate } from '../middleware/auth.js';
+import { authenticate, requireSessionAuth } from '../middleware/auth.js';
+import { notInDesktop } from '../desktop/features.js';
+import { setCompanyMcpAccess } from '../services/mcp-access.service.js';
 import { requireTenantCapability } from '../middleware/firm-capabilities.js';
 import { companyContext } from '../middleware/company.js';
 import { requirePermission } from '../middleware/permission.js';
@@ -160,6 +162,20 @@ companyRouter.put('/', requireCompanySettingsWrite, expectStamp('companies', (re
   res.json({ company });
 });
 
+// Settings > Company Profile > API & MCP Access. Its own route because
+// opening the books to MCP is the owner's decision, while PUT /company is
+// open to anyone with the company settings right (and never took this field).
+companyRouter.put('/mcp-access', notInDesktop('MCP server'), requireSessionAuth, describe({
+  summary: 'Switch MCP on or off for the active company',
+  description: 'Owner or super admin, signed in as themselves. Response {mcpEnabled}. AI consent is not touched.',
+}), validate(z.object({ enabled: z.boolean() }).strict()), async (req, res) => {
+  if (req.userRole !== 'owner' && !req.isSuperAdmin) {
+    throw AppError.forbidden('Only the company owner or a super admin can change MCP access here', 'OWNER_REQUIRED');
+  }
+  if (req.impersonating) throw AppError.forbidden('Sign in as yourself to change MCP access', 'IMPERSONATING');
+  res.json(await setCompanyMcpAccess(req.tenantId, req.companyId, (req.body as { enabled: boolean }).enabled, req.userId));
+});
+
 companyRouter.post('/logo', requireCompanySettingsWrite, upload.single('logo'), async (req, res) => {
   if (!req.file) {
     res.status(400).json({ error: { message: 'No file uploaded' } });
@@ -243,7 +259,7 @@ companyRouter.put('/settings', requireCompanySettingsWrite, expectStamp('compani
     + 'account named "Inventory Asset", else the one such account named "Inventory" or ending in " Inventory" (not when two or more match), '
     + 'or creates "Inventory Asset", tags it inventory_asset (inventory-account-v1) and makes sure a cost of goods sold account '
     + 'exists; false while any item still has stock or value is 409 INVENTORY_IN_USE. '
-    + 'lockDate (closing-date-admin-v1, U-229): in desktop mode a change is for the company owner or a super admin only (in server mode: anyone with company settings update, with the closing date password when one is set; never an AI connection), 403 CLOSING_DATE_ADMIN_ONLY '
+    + 'lockDate (closing-date-admin-v1, U-229): in desktop mode a change is for the company owner or a super admin only (in server mode: owner, super admin, the accountant role, or a firm admin of the managing firm, with company settings update and the closing date password when one is set; never an AI connection), 403 CLOSING_DATE_ADMIN_ONLY '
     + 'for anyone else (nothing saved); an unchanged lockDate and the other settings still save with company_settings update. '
     + 'simpleMode (simple-mode-v1): true also sets accountingMethod to cash in the same update; false leaves the method.',
   body: updateCompanySettingsBodyDoc,
@@ -379,16 +395,23 @@ companyRouter.get('/closing-password', describe({
   response: z.object({
     closingDate: z.string().nullable(), setBy: z.string().nullable(),
     setAt: z.string().nullable(), closingPasswordSet: z.boolean(),
+    canChangeClosingDate: z.boolean().describe('whether the caller may set or move the closing date'),
+    resetNeedsAccountPassword: z.boolean().describe('closing-password-reset-sso-v1: whether POST /company/closing-password/reset needs accountPassword from this session; false only for a session that came from single sign-on. It does not say who may reset.'),
   }),
 }), async (req, res) => {
-  res.json(await closingPasswordService.getClosingDateStatus(req.tenantId, req.companyId));
+  res.json(await closingPasswordService.getClosingDateStatus(req.tenantId, req.companyId, {
+    userId: req.userId, userRole: req.userRole, isSuperAdmin: req.isSuperAdmin, principalKind: req.principalKind,
+    sessionChainId: req.sessionChainId,
+  }));
 });
 
-// Set, change or clear (newPassword: null). Owner or super admin only
-// (U-229): with a password set anyone else gets 403 CLOSING_DATE_ADMIN_ONLY
-// (before the current password is checked); setting the first one stays
-// 403 CLOSING_PASSWORD_OWNER_REQUIRED. With a password set the current one
-// is required. Wrong current password: 403 CLOSING_PASSWORD_INVALID.
+// Set, change or clear (newPassword: null). For the people who may change
+// the closing date (canChangeClosingDate, closing-password-editors-v1):
+// owner or super admin; in server mode also the accountant role and a firm
+// admin of the managing firm. Anyone else: 403 CLOSING_DATE_ADMIN_ONLY when
+// a password is set (before the current password is checked), 403
+// CLOSING_PASSWORD_OWNER_REQUIRED when none is. With a password set the
+// current one is required. Wrong current password: 403 CLOSING_PASSWORD_INVALID.
 const closingPasswordBody = z.object({
   currentPassword: z.string().max(200).optional(),
   newPassword: z.string().max(200).nullable(),
@@ -396,7 +419,9 @@ const closingPasswordBody = z.object({
 
 companyRouter.put('/closing-password', requireCompanySettingsWrite, expectStamp('companies', (req) => req.companyId, { precheck: true }), closingPasswordLimiter, validate(closingPasswordBody), describe({
   summary: 'Set, change or clear the closing-date password',
-  description: 'Desktop mode: owner or super admin only (closing-date-admin-v1). Server mode: changing or clearing an existing password needs company settings update and the current password; setting the first one stays owner or super admin only. 403 CLOSING_DATE_ADMIN_ONLY when a password is set, '
+  description: 'closing-password-editors-v1: for the people who may change the closing date. Desktop mode: owner or super admin only (closing-date-admin-v1). '
+    + 'Server mode: owner, super admin, the accountant role, or a firm admin of the managing firm, with company settings update; never an AI connection. '
+    + 'newPassword null clears it; with a password set, currentPassword is required. Anyone else: 403 CLOSING_DATE_ADMIN_ONLY when a password is set (the current password is not checked), '
     + '403 CLOSING_PASSWORD_OWNER_REQUIRED when none is; 403 CLOSING_PASSWORD_INVALID for a wrong currentPassword.',
   response: z.object({ closingPasswordSet: z.boolean() }),
 }), async (req, res) => {
@@ -413,19 +438,28 @@ companyRouter.put('/closing-password', requireCompanySettingsWrite, expectStamp(
 // password: 403 ACCOUNT_PASSWORD_INVALID; not the owner: 403
 // CLOSING_PASSWORD_OWNER_REQUIRED. Rate limited with the other closing
 // password routes.
+// closing-password-reset-sso-v1: accountPassword may be left out only on a
+// session that came from single sign-on (the server's own session record
+// decides, see resetNeedsAccountPassword); on any other session that is 400
+// ACCOUNT_PASSWORD_REQUIRED. A password that is sent is always checked.
 const closingPasswordResetBody = z.object({
-  accountPassword: z.string().min(1).max(200),
+  accountPassword: z.string().min(1).max(200).optional(),
   newPassword: z.string().max(200).nullable(),
 });
 
 companyRouter.post('/closing-password/reset', requireCompanySettingsWrite, closingPasswordLimiter, validate(closingPasswordResetBody), describe({
   summary: 'Owner reset of the closing-date password (needs the caller sign-in password)',
+  description: 'Owner or super admin only. accountPassword is the caller\'s own sign-in password. closing-password-reset-sso-v1: it may be left out only when the session came from single sign-on '
+    + '(GET /company/closing-password resetNeedsAccountPassword false); otherwise 400 ACCOUNT_PASSWORD_REQUIRED. A wrong one: 403 ACCOUNT_PASSWORD_INVALID.',
   response: z.object({ closingPasswordSet: z.boolean() }),
 }), async (req, res) => {
   const result = await closingPasswordService.resetClosingPassword(req.tenantId, req.companyId, {
     accountPassword: req.body.accountPassword,
     newPassword: req.body.newPassword,
-  }, { userId: req.userId, userRole: req.userRole, isSuperAdmin: req.isSuperAdmin, principalKind: req.principalKind });
+  }, {
+    userId: req.userId, userRole: req.userRole, isSuperAdmin: req.isSuperAdmin, principalKind: req.principalKind,
+    sessionChainId: req.sessionChainId,
+  });
   res.json(result);
 });
 
@@ -645,6 +679,10 @@ companyRouter.get('/users', async (req, res) => {
   const sanitized = users.map((u) => ({
     id: u.id, email: u.email, displayName: u.displayName, role: u.role, userType: u.userType,
     isActive: u.isActive, lastLoginAt: u.lastLoginAt, createdAt: u.createdAt,
+    // The access row for this client alone (isActive also needs the account
+    // itself to be on). True with isActive false: the account was switched
+    // off by an administrator, and Reactivate here would change nothing.
+    tenantActive: u.tenantActive === true,
     // Login lockout state, so the Team page can show it and offer Unlock.
     isLocked: u.isLocked, loginFailedAttempts: u.loginFailedAttempts,
     // Must choose a new password at the next sign-in (U-230).
@@ -700,12 +738,12 @@ companyRouter.patch('/users/:userId', requireTeamManagement, validate(updateUser
 });
 
 companyRouter.post('/users/:userId/deactivate', requireTeamManagement, async (req, res) => {
-  await authService.deactivateUser(req.tenantId, req.params['userId']!);
+  await authService.deactivateUser(req.tenantId, req.params['userId']!, req.userId);
   res.json({ message: 'User deactivated' });
 });
 
 companyRouter.post('/users/:userId/reactivate', requireTeamManagement, async (req, res) => {
-  await authService.reactivateUser(req.tenantId, req.params['userId']!);
+  await authService.reactivateUser(req.tenantId, req.params['userId']!, req.userId);
   res.json({ message: 'User reactivated' });
 });
 

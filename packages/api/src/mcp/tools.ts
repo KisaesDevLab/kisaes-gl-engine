@@ -29,6 +29,20 @@ import {
   McpToolError, companyTool, date, id, jsonArray, money, optBool, optDate, optId, optInt, optText,
   sessionTool, text, userTool, type ToolContext,
 } from './registry.js';
+// Tool families in their own files: one line each.
+import './tools-close.js';
+import './tools-uncategorized.js';
+import './tools-rules.js';
+import './tools-tb.js';
+import './tools-payroll.js';
+import './tools-receipts.js';
+import './tools-1099.js';
+import './tools-practice-reports.js';
+import './tools-doc-requests.js';
+import './tools-portal.js';
+import './tools-accruals.js';
+import './tools-create-client.js';
+import './tools-across-clients.js';
 
 const FIN_REPORT = ['reports', 'financial_reports'] as const;
 const AR_REPORT = ['reports', 'invoices'] as const;
@@ -93,6 +107,45 @@ async function reconciliationInCompany(ctx: ToolContext, reconciliationId: strin
     .leftJoin(accounts, eq(accounts.id, reconciliations.accountId))
     .where(and(eq(reconciliations.tenantId, ctx.tenantId), eq(reconciliations.id, reconciliationId))).limit(1);
   assertSameCompany('reconciliation', row?.own ?? row?.account, ctx);
+}
+
+// ─── Signed-off months ──────────────────────────────────────────
+//
+// A change over MCP is refused in a month whose close has both sign-offs and
+// in a year whose trial balance is Complete, so finished work cannot change. Each tool below that
+// changes something dated names the dates in `touches`. Rows of a sibling
+// company are left out: the handler refuses those itself.
+
+/** The dates of these transactions, and of entries that reverse them (voided along with them). */
+async function txnDates(ctx: ToolContext, ids: string[]): Promise<string[]> {
+  if (ids.length === 0) return [];
+  const rows = await db.select({ day: transactions.txnDate }).from(transactions).where(and(
+    eq(transactions.tenantId, ctx.tenantId), inCompany(transactions.companyId, ctx),
+    or(inArray(transactions.id, ids), inArray(transactions.reversesTransactionId, ids)),
+  ));
+  return rows.map((r) => r.day);
+}
+
+/** The dates of these bank lines, and of the transactions they are matched to. */
+async function feedDates(ctx: ToolContext, ids: string[]): Promise<string[]> {
+  if (ids.length === 0) return [];
+  const rows = await db.select({ day: bankFeedItems.feedDate, txn: transactions.txnDate }).from(bankFeedItems)
+    .leftJoin(transactions, and(eq(transactions.tenantId, bankFeedItems.tenantId), eq(transactions.id, bankFeedItems.matchedTransactionId)))
+    .where(and(eq(bankFeedItems.tenantId, ctx.tenantId), inCompany(bankFeedItems.companyId, ctx), inArray(bankFeedItems.id, ids)));
+  return rows.flatMap((r) => (r.txn ? [r.day, r.txn] : [r.day]));
+}
+
+const chargeDates = (...charges: unknown[]): string[] =>
+  charges.flatMap((c) => { const day = (c as { date?: unknown } | null | undefined)?.date; return typeof day === 'string' ? [day] : []; });
+
+/** A reconciliation's statement date and the dates of the charges it posts. */
+async function reconDates(ctx: ToolContext, reconciliationId: string): Promise<string[]> {
+  const rows = await db.select({
+    statement: reconciliations.statementDate, charge: reconciliations.serviceChargeDate, interest: reconciliations.interestDate,
+  }).from(reconciliations).where(and(
+    eq(reconciliations.tenantId, ctx.tenantId), inCompany(reconciliations.companyId, ctx), eq(reconciliations.id, reconciliationId),
+  ));
+  return rows.flatMap((r) => [r.statement, r.charge, r.interest]).filter((d): d is string => !!d);
 }
 
 /** The published shape of one field of a shared request schema (unwrapping a refined object). */
@@ -284,6 +337,7 @@ companyTool('create_expense', {
     memo: optText('Memo'),
   },
   scope: 'write', resource: 'transactions', mode: 'write',
+  touches: (p) => [p.date],
   handler: async (p, ctx) => {
     const { createExpense } = await import('../services/expense.service.js');
     const input = createExpenseSchema.parse({
@@ -302,6 +356,7 @@ companyTool('create_journal_entry', {
     memo: optText('Memo'),
   },
   scope: 'write', resource: 'transactions', mode: 'write',
+  touches: (p) => [p.date],
   handler: async (p, ctx) => {
     const { createJournalEntry } = await import('../services/journal-entry.service.js');
     const input = createJournalEntrySchema.parse({ txnDate: p.date, lines: p.lines, memo: p.memo ?? '' });
@@ -317,6 +372,7 @@ companyTool('void_transaction', {
     reason: optText('Why it is being voided (kept in the audit trail)'),
   },
   scope: 'write', resource: 'transactions', mode: 'write', destructive: true,
+  touches: (p, ctx) => txnDates(ctx, [p.transaction_id]),
   handler: async (p, ctx) => {
     await transactionInCompany(ctx, p.transaction_id);
     const { voidTransaction } = await import('../services/ledger.service.js');
@@ -336,6 +392,7 @@ companyTool('create_transfer', {
     memo: optText('Memo'),
   },
   scope: 'write', resource: 'transactions', mode: 'write',
+  touches: (p) => [p.date],
   handler: async (p, ctx) => {
     const { createTransfer } = await import('../services/transfer.service.js');
     const input = createTransferSchema.parse({
@@ -356,6 +413,7 @@ companyTool('create_cash_sale', {
     memo: optText('Memo'),
   },
   scope: 'write', resource: 'transactions', mode: 'write',
+  touches: (p) => [p.date],
   handler: async (p, ctx) => {
     const { createCashSale } = await import('../services/cash-sale.service.js');
     const input = createCashSaleSchema.parse({
@@ -399,6 +457,7 @@ companyTool('tag_transaction', {
     tag_ids: jsonArray(z.array(z.string().uuid()).max(50), 'Tag ids to apply (empty to clear)'),
   },
   scope: 'write', resource: 'transactions', mode: 'write', idempotent: true,
+  touches: (p, ctx) => txnDates(ctx, [p.transaction_id]),
   handler: async (p, ctx) => {
     await transactionInCompany(ctx, p.transaction_id);
     // ADR 0XX §4 — the split-level model is line-authoritative. replaceTags
@@ -418,6 +477,7 @@ companyTool('set_transaction_tag', {
     tag_id: optId('The tag; omit to clear'),
   },
   scope: 'write', resource: 'transactions', mode: 'write', idempotent: true,
+  touches: (p, ctx) => txnDates(ctx, [p.transaction_id]),
   handler: async (p, ctx) => {
     await transactionInCompany(ctx, p.transaction_id);
     const { setTransactionLineTag } = await import('../services/tags.service.js');
@@ -485,6 +545,7 @@ companyTool('create_invoice', {
     memo: optText('Memo'),
   },
   scope: 'invoicing', resource: 'invoices', mode: 'write',
+  touches: (p) => [p.date],
   handler: async (p, ctx) => {
     const { createInvoice } = await import('../services/invoice.service.js');
     // A line without isTaxable stays taxable here, as before (U-122 made the
@@ -505,6 +566,7 @@ companyTool('send_invoice', {
     + 'To email it, the user opens the invoice in the app and uses Send there. Never tell the user an email was sent.',
   input: { invoice_id: id('The invoice') },
   scope: 'invoicing', resource: 'invoices', mode: 'write', idempotent: true,
+  touches: (p, ctx) => txnDates(ctx, [p.invoice_id]),
   handler: async (p, ctx) => {
     const { sendInvoice } = await import('../services/invoice.service.js');
     await sendInvoice(ctx.tenantId, p.invoice_id, ctx.userId, ctx.companyId);
@@ -539,6 +601,7 @@ companyTool('record_payment', {
     memo: optText('Memo'),
   },
   scope: 'invoicing', resource: 'receive_payment', mode: 'write',
+  touches: (p) => [p.date],
   handler: async (p, ctx) => {
     const { receivePayment } = await import('../services/payment.service.js');
     const input = receivePaymentSchema.parse({
@@ -580,6 +643,7 @@ companyTool('create_deposit', {
     memo: optText('Memo'),
   },
   scope: 'write', resource: 'banking', mode: 'write',
+  touches: (p) => [p.date],
   handler: async (p, ctx) => {
     const { createDeposit } = await import('../services/deposit.service.js');
     const input = createDepositSchema.parse({ txnDate: p.date, depositToAccountId: p.account_id, lines: p.lines, memo: p.memo ?? '' });
@@ -659,6 +723,7 @@ companyTool('categorize_feed_item', {
     tag_id: optId('Tag for the posted lines'),
   },
   scope: 'banking', resource: 'banking', mode: 'write',
+  touches: (p, ctx) => feedDates(ctx, [p.feed_item_id]),
   handler: async (p, ctx) => {
     await feedItemsInCompany(ctx, [p.feed_item_id]);
     const { categorize } = await import('../services/bank-feed.service.js');
@@ -679,6 +744,7 @@ companyTool('match_feed_item', {
     transaction_id: id('The existing transaction'),
   },
   scope: 'banking', resource: 'banking', mode: 'write',
+  touches: async (p, ctx) => [...await feedDates(ctx, [p.feed_item_id]), ...await txnDates(ctx, [p.transaction_id])],
   handler: async (p, ctx) => {
     await Promise.all([feedItemsInCompany(ctx, [p.feed_item_id]), transactionInCompany(ctx, p.transaction_id)]);
     const { match } = await import('../services/bank-feed.service.js');
@@ -692,6 +758,7 @@ companyTool('exclude_feed_item', {
   description: 'Leaves a bank feed item out of the books (a duplicate or a personal charge).',
   input: { feed_item_id: id('The bank feed item') },
   scope: 'banking', resource: 'banking', mode: 'write',
+  touches: (p, ctx) => feedDates(ctx, [p.feed_item_id]),
   handler: async (p, ctx) => {
     await feedItemsInCompany(ctx, [p.feed_item_id]);
     const { exclude } = await import('../services/bank-feed.service.js');
@@ -705,6 +772,7 @@ companyTool('bulk_approve_feed_items', {
   description: 'Posts many bank feed items using their suggested categories.',
   input: { feed_item_ids: idList('Bank feed items to approve', 500) },
   scope: 'banking', resource: 'banking', mode: 'write',
+  touches: (p, ctx) => feedDates(ctx, p.feed_item_ids),
   handler: async (p, ctx) => {
     await feedItemsInCompany(ctx, p.feed_item_ids);
     const { bulkApprove } = await import('../services/bank-feed.service.js');
@@ -720,6 +788,7 @@ companyTool('bulk_set_bank_feed_tag', {
     tag_id: optId('The tag; omit to clear'),
   },
   scope: 'banking', resource: 'banking', mode: 'write', idempotent: true,
+  touches: (p, ctx) => feedDates(ctx, p.feed_item_ids),
   handler: async (p, ctx) => {
     await feedItemsInCompany(ctx, p.feed_item_ids);
     const { bulkSetTag } = await import('../services/bank-feed.service.js');
@@ -774,6 +843,7 @@ companyTool('start_reconciliation', {
     interest: chargeSchema('interest').describe('Interest earned on the statement to post: {amount, date, accountId}'),
   },
   scope: 'banking', resource: 'banking', mode: 'write',
+  touches: (p) => [p.statement_date, ...chargeDates(p.service_charge, p.interest)],
   handler: async (p, ctx) => {
     await accountInCompany(ctx, p.account_id);
     const { start } = await import('../services/reconciliation.service.js');
@@ -845,6 +915,7 @@ companyTool('update_reconciliation', {
     interest: chargeSchema('interest').describe('Interest earned {amount, date, accountId}; null removes it'),
   },
   scope: 'banking', resource: 'banking', mode: 'write', idempotent: true,
+  touches: async (p, ctx) => [...await reconDates(ctx, p.reconciliation_id), ...(p.statement_date ? [p.statement_date] : []), ...chargeDates(p.service_charge, p.interest)],
   handler: async (p, ctx) => {
     await reconciliationInCompany(ctx, p.reconciliation_id);
     const { applyHeaderUpdate, getReconciliationSummary } = await import('../services/reconciliation.service.js');
@@ -887,6 +958,7 @@ companyTool('complete_reconciliation', {
     + 'difference. Confirm with the user first.',
   input: { reconciliation_id: reconId },
   scope: 'banking', resource: 'banking', mode: 'write',
+  touches: (p, ctx) => reconDates(ctx, p.reconciliation_id),
   handler: async (p, ctx) => {
     await reconciliationInCompany(ctx, p.reconciliation_id);
     const { complete, getReconciliationSummary } = await import('../services/reconciliation.service.js');
@@ -917,6 +989,7 @@ companyTool('undo_reconciliation', {
       .describe('clear_checks (default): reopen with every line unticked; keep_checks: reopen with ticks kept; discard: remove it'),
   },
   scope: 'banking', resource: 'banking', mode: 'write', destructive: true,
+  touches: (p, ctx) => reconDates(ctx, p.reconciliation_id),
   handler: async (p, ctx) => {
     await reconciliationInCompany(ctx, p.reconciliation_id);
     // A company-admin act, as on the REST route (U-190): owner-only in desktop mode (owner-only-gates.ts).
@@ -1174,6 +1247,7 @@ companyTool('create_bill', {
     memo: optText('Memo'),
   },
   scope: 'write', resource: 'bills', mode: 'write',
+  touches: (p) => [p.date],
   handler: async (p, ctx) => {
     const { createBill } = await import('../services/bill.service.js');
     const input = createBillSchema.parse({
@@ -1190,6 +1264,7 @@ companyTool('void_bill', {
   description: 'Voids a bill with a reversing entry. Confirm with the user first.',
   input: { bill_id: id('The bill'), reason: text('Why it is being voided').min(1) },
   scope: 'write', resource: 'bills', mode: 'write', destructive: true,
+  touches: (p, ctx) => txnDates(ctx, [p.bill_id]),
   handler: async (p, ctx) => {
     const { voidBill } = await import('../services/bill.service.js');
     await voidBill(ctx.tenantId, p.bill_id, p.reason, ctx.userId, { companyId: ctx.companyId });
@@ -1242,6 +1317,7 @@ companyTool('pay_bills', {
     memo: optText('Memo'),
   },
   scope: 'write', resource: 'pay_bills', mode: 'write',
+  touches: (p) => [p.date],
   handler: async (p, ctx) => {
     const { payBills } = await import('../services/bill-payment.service.js');
     const input = payBillsSchema.parse({
@@ -1257,6 +1333,7 @@ companyTool('void_bill_payment', {
   description: 'Voids a bill payment; the bills it paid become open again. Confirm with the user first.',
   input: { payment_id: id('The bill payment'), reason: text('Why it is being voided').min(1) },
   scope: 'write', resource: 'pay_bills', mode: 'write', destructive: true,
+  touches: (p, ctx) => txnDates(ctx, [p.payment_id]),
   handler: async (p, ctx) => {
     const { voidBillPayment } = await import('../services/bill-payment.service.js');
     await voidBillPayment(ctx.tenantId, p.payment_id, p.reason, ctx.userId, { companyId: ctx.companyId });
@@ -1297,6 +1374,7 @@ companyTool('create_vendor_credit', {
     memo: optText('Memo'),
   },
   scope: 'write', resource: 'vendor_credits', mode: 'write',
+  touches: (p) => [p.date],
   handler: async (p, ctx) => {
     const { createVendorCredit } = await import('../services/vendor-credit.service.js');
     const input = createVendorCreditSchema.parse({
@@ -1356,6 +1434,7 @@ companyTool('write_check', {
     print_later: optBool('Queue the check for printing'),
   },
   scope: 'write', resource: 'checks', mode: 'write',
+  touches: (p) => [p.date],
   handler: async (p, ctx) => {
     const { createCheck } = await import('../services/check.service.js');
     const input = writeCheckSchema.parse({
@@ -1398,6 +1477,9 @@ companyTool('post_recurring_now', {
   description: 'Posts the next occurrence of a recurring schedule at once.',
   input: { schedule_id: id('The recurring schedule') },
   scope: 'write', resource: 'recurring', mode: 'write',
+  touches: async (p, ctx) => (await db.select({ day: recurringSchedules.nextOccurrence }).from(recurringSchedules).where(and(
+    eq(recurringSchedules.tenantId, ctx.tenantId), inCompany(recurringSchedules.companyId, ctx), eq(recurringSchedules.id, p.schedule_id),
+  ))).map((r) => r.day),
   handler: async (p, ctx) => {
     // A schedule posts into its own company, whichever one was named.
     const [schedule] = await db.select({ companyId: recurringSchedules.companyId }).from(recurringSchedules)

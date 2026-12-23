@@ -14,14 +14,17 @@ import { db } from '../db/index.js';
 import {
   tenants, users, companies, auditLog, reportInstances, reportTemplates,
   portalContacts, portalContactCompanies, reminderSends, reminderSuppressions,
+  portalSettingsPerPractice,
 } from '../db/schema/index.js';
 import * as svc from './portal-reports.service.js';
 import * as notice from './portal-report-notice.service.js';
 
 const sendMock = vi.hoisted(() => vi.fn(async () => undefined));
+// Flip to true to stand in for an install with no mail service set up.
+const mailerState = vi.hoisted(() => ({ isStub: false }));
 vi.mock('./portal-reminders.service.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./portal-reminders.service.js')>();
-  return { ...actual, getMailer: async () => ({ isStub: false, send: sendMock }) };
+  return { ...actual, getMailer: async () => ({ isStub: mailerState.isStub, send: sendMock }) };
 });
 vi.mock('./portal-pdf.service.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./portal-pdf.service.js')>();
@@ -88,6 +91,7 @@ beforeEach(async () => {
   const [co2] = await db.insert(companies).values({ tenantId, businessName: 'Other Co' }).returning();
   otherCompanyId = co2!.id;
   sendMock.mockClear();
+  mailerState.isStub = false;
 });
 
 afterEach(async () => {
@@ -125,6 +129,51 @@ describe('report published notice', () => {
     const sends = await db.select().from(reminderSends).where(eq(reminderSends.tenantId, tenantId));
     expect(sends).toHaveLength(1);
     expect(sends[0]!.questionId).toBe(id);
+  });
+
+  // With no mail service the "send" only writes a log line. The answer used
+  // to be indistinguishable from a real send, so the screen said "notified".
+  it('says so when there is no mail service (viaStub)', async () => {
+    await contact('a@example.com');
+    const id = await makeInstance();
+    await svc.setStatus(tenantId, id, userId, 'published');
+
+    const real = await notice.sendReportPublishedNotice(tenantId, id, userId);
+    expect(real.viaStub).toBe(false);
+
+    mailerState.isStub = true;
+    const stubbed = await notice.sendReportPublishedNotice(tenantId, id, userId);
+    expect(stubbed.viaStub).toBe(true);
+    const logs = await db.select().from(auditLog).where(eq(auditLog.tenantId, tenantId));
+    const entries = logs.filter((l) => l.entityType === 'report_published_notice');
+    expect(entries.map((l) => (l.afterData as { viaStub?: boolean }).viaStub).sort()).toEqual([false, true]);
+  });
+
+  it('reports the missing mail service even when nobody is eligible', async () => {
+    const id = await makeInstance();
+    await svc.setStatus(tenantId, id, userId, 'published');
+    mailerState.isStub = true;
+    const res = await notice.sendReportPublishedNotice(tenantId, id, userId);
+    expect(res).toEqual({ results: [], viaStub: true });
+  });
+
+  // "Track when reminders are opened" was stored but never read.
+  it('leaves the open-tracking pixel out when the firm switched tracking off', async () => {
+    await contact('a@example.com');
+    const id = await makeInstance();
+    await svc.setStatus(tenantId, id, userId, 'published');
+
+    await notice.sendReportPublishedNotice(tenantId, id, userId);
+    const htmlOn = (sendMock.mock.calls[0] as unknown as [string, string, string, string])[2];
+    expect(htmlOn).toContain('/open.gif');
+
+    await db.insert(portalSettingsPerPractice).values({ tenantId, openTrackingEnabled: false });
+    sendMock.mockClear();
+    await notice.sendReportPublishedNotice(tenantId, id, userId);
+    const htmlOff = (sendMock.mock.calls[0] as unknown as [string, string, string, string])[2];
+    expect(htmlOff).not.toContain('open.gif');
+    // Click tracking on the portal link is a separate thing and stays.
+    expect(htmlOff).toContain('/click?to=');
   });
 
   it('refuses to announce an unpublished report', async () => {

@@ -109,15 +109,20 @@ export async function listSuggestions(
     companyId?: string; status?: string; unread?: boolean;
     sortBy?: SuggestionSortKey; sortDir?: 'asc' | 'desc';
     limit?: number; offset?: number;
+    /** Do not retire handled answers first (they come back with isStale). For callers that may only read. */
+    readOnly?: boolean;
+    /** Only these suggestions. */
+    ids?: string[];
   } = {},
 ): Promise<{ rows: SuggestionRow[]; total: number }> {
   const limit = Math.min(Math.max(opts.limit ?? 50, 1), 500);
   const offset = Math.max(opts.offset ?? 0, 0);
-  await closeHandledSuggestions(tenantId, opts.companyId);
+  if (!opts.readOnly) await closeHandledSuggestions(tenantId, opts.companyId);
 
   const conds = [eq(clientCategorySuggestions.tenantId, tenantId)];
   if (opts.companyId) conds.push(eq(clientCategorySuggestions.companyId, opts.companyId));
   if (opts.status) conds.push(eq(clientCategorySuggestions.status, opts.status));
+  if (opts.ids) conds.push(inArray(clientCategorySuggestions.id, opts.ids));
   // Same predicate and param name as /practice/document-requests?unread=true.
   if (opts.unread) {
     conds.push(eq(clientCategorySuggestions.status, 'pending'));
@@ -161,7 +166,7 @@ export async function listSuggestions(
     .from(clientCategorySuggestions)
     .leftJoin(portalContacts, eq(portalContacts.id, clientCategorySuggestions.submittedByContactId))
     .leftJoin(users, eq(users.id, clientCategorySuggestions.submittedByUserId))
-    .leftJoin(contacts, eq(contacts.id, clientCategorySuggestions.suggestedContactId))
+    .leftJoin(contacts, and(eq(contacts.id, clientCategorySuggestions.suggestedContactId), eq(contacts.tenantId, clientCategorySuggestions.tenantId)))
     .orderBy(orderBy)
     .where(where)
     .limit(limit).offset(offset);
@@ -245,7 +250,32 @@ async function driftFor(tenantId: string, s: SuggestionDb): Promise<{ fields: st
 
 export interface ApproveResult {
   approved: string[];
-  failed: Array<{ id: string; reason: string }>;
+  /**
+   * `reason` is a short key (drifted, stale, no_category...) or the error
+   * text. A row refused for the closed period also has
+   * `code: 'TB_PERIOD_LOCKED'` and the `details` a single request gets with
+   * its 423 (suspense-closed-period-v1), so the caller can ask for the
+   * closing date password or the staff confirmation and send it again.
+   */
+  failed: Array<{ id: string; reason: string; code?: string; details?: Record<string, unknown> }>;
+}
+
+/** The closed-period refusal inside an approval error, if that is what it is. */
+function closedPeriodRefusal(err: unknown): { code: 'TB_PERIOD_LOCKED'; details?: Record<string, unknown> } | null {
+  if (!(err instanceof AppError)) return null;
+  const withDetails = (d: unknown) => ({
+    code: 'TB_PERIOD_LOCKED' as const,
+    ...(d && typeof d === 'object' ? { details: d as Record<string, unknown> } : {}),
+  });
+  // A feed row: the posting itself answered 423.
+  if (err.code === 'TB_PERIOD_LOCKED') return withDetails(err.details);
+  // An amount in suspense: clearSuspense reports its one transaction as skipped.
+  if (err.code === 'SUSPENSE_CLEAR_SKIPPED') {
+    const skipped = (err.details as { skipped?: Array<{ code?: string; details?: unknown }> } | undefined)?.skipped;
+    const locked = Array.isArray(skipped) ? skipped.find((s) => s.code === 'TB_PERIOD_LOCKED') : undefined;
+    if (locked) return withDetails(locked.details);
+  }
+  return null;
 }
 
 /**
@@ -258,7 +288,11 @@ export interface ApproveResult {
 export async function approveSuggestions(
   tenantId: string,
   ids: string[],
-  opts: { overrideAccountId?: string; overrideContactId?: string; confirmDrift?: boolean } = {},
+  opts: {
+    overrideAccountId?: string; overrideContactId?: string; confirmDrift?: boolean;
+    /** What to post, by bank line, when the caller showed it first. A line without one is then refused. */
+    postings?: ReadonlyMap<string, bankFeedService.ExactPosting>;
+  } = {},
   userId?: string,
 ): Promise<ApproveResult> {
   if (ids.length === 0) throw AppError.badRequest('Select at least one suggestion.');
@@ -300,12 +334,18 @@ export async function approveSuggestions(
       // The payee: staff override, else the contact the client picked. A
       // free-text name has no id and applies nothing until staff resolve it
       // through the override (quick-add lives in that picker).
-      const contactId = opts.overrideContactId ?? s.suggestedContactId ?? undefined;
+      const posting = s.bankFeedItemId ? opts.postings?.get(s.bankFeedItemId) : undefined;
+      if (opts.postings && s.bankFeedItemId && posting?.accountId !== accountId) throw new ReviewError('not_shown');
+      const contactId = posting ? posting.contactId ?? undefined : opts.overrideContactId ?? s.suggestedContactId ?? undefined;
 
       let postedTransactionId: string;
       if (s.targetKind === 'bank_feed_item' && s.bankFeedItemId) {
-        const txn = await bankFeedService.categorize(
+        const txn = posting ? await bankFeedService.postExactly(
+          tenantId, s.bankFeedItemId, posting, userId, s.companyId,
+        ) : await bankFeedService.categorize(
           tenantId, s.bankFeedItemId, { accountId, contactId }, userId, s.companyId,
+          // The account on the screen wins over a split a bank rule staged.
+          { ownerChoice: true },
         );
         // Keep Close Review's audit trail consistent, exactly as
         // approveSelected does after categorize.
@@ -347,7 +387,7 @@ export async function approveSuggestions(
       await db.update(clientCategorySuggestions)
         .set({ status: reason === 'stale' ? 'stale' : 'pending', updatedAt: new Date() })
         .where(eq(clientCategorySuggestions.id, id));
-      failed.push({ id, reason });
+      failed.push({ id, reason, ...(closedPeriodRefusal(err) ?? {}) });
     }
   }
   return { approved, failed };
@@ -358,7 +398,7 @@ class ReviewError extends Error {
 }
 
 /** The destination must be a real category, never a control/system account. */
-async function assertUsableCategory(tenantId: string, accountId: string): Promise<void> {
+export async function assertUsableCategory(tenantId: string, accountId: string): Promise<void> {
   const [a] = await db.select({
     id: accounts.id, isActive: accounts.isActive, systemTag: accounts.systemTag,
   })
@@ -374,7 +414,7 @@ async function assertUsableCategory(tenantId: string, accountId: string): Promis
 }
 
 /** An override payee must be a live contact of this tenant. */
-async function assertUsableContact(tenantId: string, contactId: string): Promise<void> {
+export async function assertUsableContact(tenantId: string, contactId: string): Promise<void> {
   const [c] = await db.select({ id: contacts.id, isActive: contacts.isActive })
     .from(contacts)
     .where(and(eq(contacts.tenantId, tenantId), eq(contacts.id, contactId)))

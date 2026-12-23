@@ -156,11 +156,18 @@ export async function deleteGrouping(tenantId: string, companyId: string, id: st
 export async function setAccountGrouping(tenantId: string, companyId: string, accountId: string, groupingId: string | null, userId?: string) {
   return db.transaction(async (tx) => {
     await tx.delete(tbGroupingAccounts)
-      .where(and(eq(tbGroupingAccounts.companyId, companyId), eq(tbGroupingAccounts.accountId, accountId)));
+      .where(and(eq(tbGroupingAccounts.tenantId, tenantId), eq(tbGroupingAccounts.companyId, companyId), eq(tbGroupingAccounts.accountId, accountId)));
     if (groupingId) {
       const [g] = await tx.select({ id: tbGroupings.id }).from(tbGroupings)
-        .where(and(eq(tbGroupings.id, groupingId), eq(tbGroupings.companyId, companyId))).limit(1);
+        .where(and(eq(tbGroupings.id, groupingId), eq(tbGroupings.tenantId, tenantId), eq(tbGroupings.companyId, companyId))).limit(1);
       if (!g) throw AppError.notFound('Grouping not found');
+      // The account id comes from the path: this company's or a shared one only.
+      const [acct] = await tx.select({ id: accounts.id }).from(accounts)
+        .where(and(
+          eq(accounts.tenantId, tenantId), eq(accounts.id, accountId),
+          sql`(${accounts.companyId} = ${companyId} OR ${accounts.companyId} IS NULL)`,
+        )).limit(1);
+      if (!acct) throw AppError.notFound('Account not found');
       await tx.insert(tbGroupingAccounts).values({ tenantId, companyId, groupingId, accountId });
     }
     await auditLog(tenantId, 'update', 'tb_grouping_membership', accountId, null, { groupingId }, userId, tx);
@@ -248,7 +255,10 @@ export async function applyTickmark(tenantId: string, companyId: string, input: 
     .where(and(eq(tbTickmarks.id, input.tickmarkId), eq(tbTickmarks.tenantId, tenantId))).limit(1);
   if (!mark) throw AppError.notFound('Tickmark not found');
   const [acct] = await db.select({ id: accounts.id }).from(accounts)
-    .where(and(eq(accounts.tenantId, tenantId), eq(accounts.id, input.accountId))).limit(1);
+    .where(and(
+      eq(accounts.tenantId, tenantId), eq(accounts.id, input.accountId),
+      sql`(${accounts.companyId} = ${companyId} OR ${accounts.companyId} IS NULL)`,
+    )).limit(1);
   if (!acct) throw AppError.notFound('Account not found');
   const [row] = await db.insert(tbTickmarkApplications).values({
     tenantId, companyId,
@@ -285,7 +295,10 @@ export async function createNote(tenantId: string, companyId: string, input: { p
   const scope = await resolvePeriodScope(tenantId, companyId, { periodEnd: input.periodEnd });
   if (input.accountId) {
     const [acct] = await db.select({ id: accounts.id }).from(accounts)
-      .where(and(eq(accounts.tenantId, tenantId), eq(accounts.id, input.accountId))).limit(1);
+      .where(and(
+        eq(accounts.tenantId, tenantId), eq(accounts.id, input.accountId),
+        sql`(${accounts.companyId} = ${companyId} OR ${accounts.companyId} IS NULL)`,
+      )).limit(1);
     if (!acct) throw AppError.notFound('Account not found');
   }
   const [row] = await db.insert(tbNotes).values({

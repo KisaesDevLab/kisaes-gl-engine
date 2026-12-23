@@ -103,6 +103,8 @@ export const LAN_HOST_RULES: readonly string[] = [
   'WRITE /api/v1/chat/admin/**',
   'WRITE /api/v1/company/smtp/**',
   '* /api/v1/company/stripe/**',
+  // The MCP switch belongs to the server's /mcp; desktop mode answers 404 (notInDesktop).
+  '* /api/v1/company/mcp-access',
   // API keys reach the engine without a session.
   '* /api/v1/api-keys/**',
   // AI connections (U-297): minted, listed and removed on the host only.
@@ -336,6 +338,8 @@ export const STALE_RULES: ReadonlyArray<readonly [string, StaleClass]> = [
   // Recurring schedules (recurring-guard-v1: STALE_SCHEDULE).
   ['POST /api/v1/recurring', C], ['POST /api/v1/recurring/run-due', N], ['POST /api/v1/recurring/*/post-now', G],
   ['WRITE /api/v1/recurring/*', S], ['POST /api/v1/recurring/*/archive', G], ['POST /api/v1/recurring/*/unarchive', G],
+  // Resume locks the schedule and checks its state (archived, already active, ended); its stamp is optional.
+  ['POST /api/v1/recurring/*/resume', G],
   // Saved reports carry a version (report-definitions).
   ['POST /api/v1/report-builder/definition-groups', C], ['WRITE /api/v1/report-builder/definition-groups/*', V],
   ['POST /api/v1/report-builder/definitions', C], ['POST /api/v1/report-builder/definitions/export', N],
@@ -901,6 +905,8 @@ export const MCP_AGENT_REFUSED: Readonly<Record<string, string>> = {
   '* /api/v1/checks/settings': 'check settings (company settings, Q-A11f)',
   'POST /api/v1/bills/extract-from-attachment/*': 'document reading runs on the desktop host',
   'POST /api/v1/bills/*/attach-draft': 'use the document draft tools',
+  'GET /api/v1/bills/duplicate-check': 'a warning of the Enter Bill form; not an MCP tool',
+  'GET /api/v1/vendor-credits/duplicate-check': 'a warning of the Enter Vendor Credit form; not an MCP tool',
   'GET /api/v1/invoices/*/pdf': 'printing runs on the desktop', 'POST /api/v1/invoices/*/duplicate': 'not an MCP tool',
   'POST /api/v1/invoices/*/mark-sent': 'not an MCP tool', 'POST /api/v1/invoices/*/sent': 'not an MCP tool',
   'POST /api/v1/invoices/*/payment': 'use receive payment', 'POST /api/v1/invoices/*/remind': 'not an MCP tool',

@@ -576,10 +576,22 @@ export async function checkLockDate(
       { lockDate, canOverride: false, closingPasswordRequired: false },
     );
   }
+  // This is a REFUSAL, and it has to read like one: the old text ended
+  // "Proceeding will change closed-period balances", which screens without
+  // an override dialog showed as if the change had gone through. It says
+  // "this change", not "nothing": bulk actions return it per row, and other
+  // rows of the same request may have saved. Code and details are unchanged.
+  const canOverride = ctx?.userType === 'staff' && !passwordSet;
+  const closedOn = String(row?.lock_date_set_at ?? '').slice(0, 10) || lockDate;
+  const whatNext = passwordSet
+    ? 'The closing date password is needed to change it.'
+    : canOverride
+      ? 'Confirm the override to post into the closed period.'
+      : 'Move the closing date, or ask the owner to, before trying again.';
   throw AppError.locked(
-    `This period was closed on ${String(row?.lock_date_set_at ?? '').slice(0, 10) || lockDate}. Proceeding will change closed-period balances.`,
+    `This change was not saved. This period was closed on ${closedOn}. ${whatNext}`,
     'TB_PERIOD_LOCKED',
-    { lockDate, canOverride: ctx?.userType === 'staff' && !passwordSet, closingPasswordRequired: passwordSet },
+    { lockDate, canOverride, closingPasswordRequired: passwordSet },
   );
 }
 
@@ -3273,15 +3285,35 @@ function categoryLineAccountCond() {
  *   - Void, lock-dated, and reconciled (cleared in a completed rec)
  *     transactions are skipped for line-touching changes.
  * Returns counts so the UI can report "N updated, M skipped (splits, etc.)".
+ *
+ * `opts.closedPeriodAnswer` (suspense-closed-period-v1; only the callers
+ * that pass it): a lock-dated transaction is put to checkLockDate with the
+ * request's closed-period context instead of being skipped outright. The
+ * closing date password, or a staff `overrideConfirmed` when the company
+ * has no password, lets the change through (audited as
+ * closing_date_override, like a single edit). Without an answer the row is
+ * skipped as before, and its entry also carries `code: 'TB_PERIOD_LOCKED'`
+ * and the `details` a single request gets with its 423. Default (absent):
+ * exactly the old behaviour, whatever the request carries.
  */
+export interface BulkUpdateSkip {
+  id: string;
+  reason: string;
+  updatedAt?: string | null;
+  /** Only with `closedPeriodAnswer`, on a `locked` row. */
+  code?: string;
+  details?: Record<string, unknown>;
+}
+
 export async function bulkUpdateTransactions(
   tenantId: string,
   input: BulkUpdateTransactionsInput,
   userId?: string,
   companyId?: string,
-): Promise<BulkUpdateTransactionsResult> {
+  opts: { closedPeriodAnswer?: boolean } = {},
+): Promise<BulkUpdateTransactionsResult & { skipped: BulkUpdateSkip[] }> {
   const { txnIds, setPayeeContactId, setCategoryAccountId, setTagId, tagAccountId, moveFromAccountId, moveToAccountId } = input;
-  const skipped: Array<{ id: string; reason: string; updatedAt?: string | null }> = [];
+  const skipped: BulkUpdateSkip[] = [];
   let updated = 0;
 
   return await db.transaction(async (tx) => {
@@ -3378,7 +3410,22 @@ export async function bulkUpdateTransactions(
         throw AppError.conflict('A transaction with inventory items can not be recategorized in bulk. Edit it on its own form.', 'INVENTORY_DOCUMENT', { transactionId: txnId });
       }
       const lockDate = txn.companyId ? (lockByCompany.get(txn.companyId) ?? null) : maxLock;
-      if (lockDate && txn.txnDate <= lockDate) { skipped.push({ id: txnId, reason: 'locked' }); continue; }
+      if (lockDate && txn.txnDate <= lockDate) {
+        if (!opts.closedPeriodAnswer) { skipped.push({ id: txnId, reason: 'locked' }); continue; }
+        // The request's answer decides (see the header). A refusal is this
+        // row's skip; a wrong password (403) or anything else ends the batch.
+        try {
+          await checkLockDate(tx, tenantId, txn.txnDate, txn.companyId, undefined, { txnId, oldDate: txn.txnDate, newDate: txn.txnDate });
+        } catch (err) {
+          const e = err as { code?: unknown; details?: unknown };
+          if (!(err instanceof AppError) || e.code !== 'TB_PERIOD_LOCKED') throw err;
+          skipped.push({
+            id: txnId, reason: 'locked', code: 'TB_PERIOD_LOCKED',
+            ...(e.details && typeof e.details === 'object' ? { details: e.details as Record<string, unknown> } : {}),
+          });
+          continue;
+        }
+      }
 
       // Reconciled transactions are intentionally NOT skipped here. A completed
       // reconciliation only ever clears a txn's bank / credit-card line, and

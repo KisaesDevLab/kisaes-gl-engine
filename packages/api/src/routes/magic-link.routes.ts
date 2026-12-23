@@ -98,10 +98,13 @@ magicLinkRouter.post('/tfa/verify', authLimiter, async (req, res) => {
   const user = await authService.getMe(payload.userId);
   const accessibleTenants = await authService.getAccessibleTenants(payload.userId);
 
+  // The shared sign-in rule: refuses (403 NO_ACTIVE_ACCESS) a person whose
+  // access was switched off instead of opening their home client.
+  const signIn = await authService.requireSignInContext(user);
   const { accessToken, refreshToken } = await authService.issueSession({
     userId: user.id,
-    tenantId: user.tenantId,
-    role: user.role,
+    tenantId: signIn.tenantId,
+    role: signIn.role,
     isSuperAdmin: user.isSuperAdmin || false,
   });
 

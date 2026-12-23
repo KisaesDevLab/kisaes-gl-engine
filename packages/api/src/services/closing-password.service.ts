@@ -20,6 +20,9 @@ import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
 import { isAgentPrincipal, type PrincipalKind } from './principal-context.js';
 import { ownerOnlyGates } from './owner-only-gates.js';
+import { getActiveForTenant } from './tenant-firm-assignment.service.js';
+import { getRoleForUser } from './firm-users.service.js';
+import { sessionSignedInByExtension } from './auth-extension.js';
 
 /** bcrypt reads at most 72 bytes; a longer password would silently truncate. */
 export const CLOSING_PASSWORD_MAX_BYTES = 72;
@@ -29,6 +32,9 @@ export const CLOSING_PASSWORD_MIN_LENGTH = 12;
 /** Where a wrong closing-date password was tried (closing_password_failed audit rows). */
 export type ClosingPasswordFailure =
   | 'posting' | 'change_password' | 'closing_date' | 'reset_not_owner'
+  // closing-password-reset-sso-v1: a reset sent without the sign-in password
+  // from a session that did not come from single sign-on.
+  | 'reset_account_password_missing'
   // U-229: a non-admin tried to move the closing date or change the password.
   | 'closing_date_not_admin' | 'change_password_not_admin';
 
@@ -127,7 +133,7 @@ async function lockAndReadHash(tx: Tx, tenantId: string, companyId: string): Pro
   return row.hash ?? null;
 }
 
-export async function getClosingDateStatus(tenantId: string, companyId: string) {
+export async function getClosingDateStatus(tenantId: string, companyId: string, actor?: ClosingPasswordActor) {
   const [row] = await db.select({
     lockDate: companies.lockDate,
     lockDateSetBy: companies.lockDateSetBy,
@@ -142,6 +148,12 @@ export async function getClosingDateStatus(tenantId: string, companyId: string) 
     setBy: row.lockDateSetBy ?? null,
     setAt: row.lockDateSetAt ?? null,
     closingPasswordSet: !!row.hash,
+    // closing-date-editors-v1: whether THIS caller may set or move the date
+    // (the screens disable the control for everyone else). False without an actor.
+    canChangeClosingDate: await canChangeClosingDate(tenantId, actor),
+    // closing-password-reset-sso-v1: whether the owner reset asks THIS
+    // session for the sign-in password (false only for single sign-on).
+    resetNeedsAccountPassword: await resetNeedsAccountPassword(actor),
   };
 }
 
@@ -151,6 +163,32 @@ export interface ClosingPasswordActor {
   isSuperAdmin?: boolean;
   /** 'agent' for an AI connection (U-297): never a closing-date admin. */
   principalKind?: PrincipalKind;
+  /**
+   * The verified session token's chain id (`req.sessionChainId`); absent for
+   * an API key. Only resetNeedsAccountPassword reads it.
+   */
+  sessionChainId?: string;
+}
+
+/**
+ * closing-password-reset-sso-v1 (owner decision 2026-12-23): does the owner
+ * reset of a forgotten closing date password need the caller's sign-in
+ * password? Yes, except when this session was started by the host's single
+ * sign-on: such a person may have no sign-in password they know (an account
+ * made by single sign-on holds a random one), and the identity provider has
+ * already signed them in. The answer comes from the sign-in extension's own
+ * server-side record of the session chain (auth-extension.ts), never from
+ * the request body or a header. True (password needed) with no extension,
+ * in desktop mode, for an API key or an AI connection, and when the check
+ * fails. Who may reset at all is a separate rule (owner or super admin).
+ */
+export async function resetNeedsAccountPassword(actor: ClosingPasswordActor | undefined): Promise<boolean> {
+  if (!actor || isAgentPrincipal(actor)) return true;
+  return !(await sessionSignedInByExtension({ userId: actor.userId, sid: actor.sessionChainId }));
+}
+
+export function accountPasswordRequired(): AppError {
+  return AppError.badRequest('Enter your sign-in password.', 'ACCOUNT_PASSWORD_REQUIRED');
 }
 
 function canSetFirstPassword(actor: ClosingPasswordActor): boolean {
@@ -173,6 +211,10 @@ function canSetFirstPassword(actor: ClosingPasswordActor): boolean {
  * move the date or change an existing password, with the current password
  * when one is set. Never an AI connection. Setting the first password and
  * the owner reset stay owner-only in both modes (canSetFirstPassword).
+ *
+ * No longer the rule for the date (closing-date-editors-v1) or for
+ * PUT /company/closing-password (closing-password-editors-v1): both use
+ * canChangeClosingDate. Kept for callers outside this file.
  */
 export function isClosingDateAdmin(actor: ClosingPasswordActor | undefined): boolean {
   if (!actor) return false;
@@ -190,13 +232,71 @@ export function closingDateAdminOnly(): AppError {
 }
 
 /**
- * Set, change or clear the password. Owner or super admin only (U-229):
- * with one set, anyone else gets 403 CLOSING_DATE_ADMIN_ONLY before the
- * current password is checked (so the route is no password oracle for
- * them); with none set, 403 CLOSING_PASSWORD_OWNER_REQUIRED as before.
- * With one set, `currentPassword` must match.
- * Audited as `closing_password` with only a set/not-set flag
- * (`closingDateProtected`: a key auditLog() does not strip as secret-looking).
+ * Who may set, move or clear the closing date (lock date). The one rule for
+ * both routes that write it, PUT /company/settings `lockDate` and
+ * PUT /tb/closing-date (closing-date-editors-v1):
+ *   - never an AI connection;
+ *   - the company owner or a super admin, in both engine modes;
+ *   - desktop mode (owner-only-gates.ts): nobody else, as before;
+ *   - server mode: also the accountant role, and a firm admin of the firm
+ *     that manages the company, whatever their role in the company.
+ *     Bookkeepers and below may not, on either route.
+ * The route's own permission (company_settings update, or the Trial Balance
+ * module) and the closing date password still apply on top.
+ */
+export async function canChangeClosingDate(tenantId: string, actor: ClosingPasswordActor | undefined): Promise<boolean> {
+  if (!actor || isAgentPrincipal(actor)) return false;
+  if (actor.isSuperAdmin === true || actor.userRole === 'owner') return true;
+  if (ownerOnlyGates()) return false;
+  if (actor.userRole === 'accountant') return true;
+  if (!actor.userId) return false;
+  const assignment = await getActiveForTenant(tenantId);
+  if (!assignment) return false;
+  return (await getRoleForUser(assignment.firmId, actor.userId)) === 'firm_admin';
+}
+
+/** 403 for a closing-date change by someone canChangeClosingDate refuses; the text follows the engine mode. */
+export function closingDateChangeRefused(): AppError {
+  if (ownerOnlyGates()) return closingDateAdminOnly();
+  return AppError.forbidden(
+    'Only the owner, an accountant or a firm administrator can change the closing date.',
+    CLOSING_DATE_ADMIN_ONLY,
+  );
+}
+
+/** What a successful PUT /company/closing-password did (audit only). */
+function closingPasswordAction(wasSet: boolean, isSet: boolean): 'set' | 'change' | 'clear' | 'none' {
+  if (isSet) return wasSet ? 'change' : 'set';
+  return wasSet ? 'clear' : 'none';
+}
+
+/** 403 for a password change by someone canChangeClosingDate refuses; the text follows the engine mode. */
+function closingPasswordChangeRefused(wasSet: boolean): AppError {
+  if (ownerOnlyGates()) {
+    return wasSet
+      ? closingDateAdminOnly()
+      : AppError.forbidden('Only the company owner can set the closing date password.', 'CLOSING_PASSWORD_OWNER_REQUIRED');
+  }
+  return AppError.forbidden(
+    'Only the owner, an accountant or a firm administrator can set, change or clear the closing date password.',
+    wasSet ? CLOSING_DATE_ADMIN_ONLY : 'CLOSING_PASSWORD_OWNER_REQUIRED',
+  );
+}
+
+/**
+ * Set, change or clear the password. For the people who may change the
+ * closing date itself, one rule (canChangeClosingDate, closing-password-
+ * editors-v1): the owner or a super admin; in server mode also the
+ * accountant role and a firm admin of the managing firm; never an AI
+ * connection. Anyone else is refused BEFORE the current password is looked
+ * at (so the route is no password oracle for them, and knowing the password
+ * does not help): 403 CLOSING_DATE_ADMIN_ONLY when a password is set
+ * (audited as a failed attempt), 403 CLOSING_PASSWORD_OWNER_REQUIRED when
+ * none is. With one set, `currentPassword` must match.
+ * Audited as `closing_password` with set/not-set flags
+ * (`closingDateProtected`: a key auditLog() does not strip as
+ * secret-looking) and which of set / change / clear it was; never the
+ * password or a hash.
  */
 export async function setClosingPassword(
   tenantId: string,
@@ -205,6 +305,7 @@ export async function setClosingPassword(
   actor: ClosingPasswordActor,
 ): Promise<{ closingPasswordSet: boolean }> {
   if (input.newPassword !== null) assertNewClosingPassword(input.newPassword);
+  const allowed = await canChangeClosingDate(tenantId, actor);
   return db.transaction(async (tx) => {
     const [row] = await tx.select({ hash: companies.closingPasswordHash, updatedAt: companies.updatedAt }).from(companies)
       .where(and(eq(companies.tenantId, tenantId), eq(companies.id, companyId)))
@@ -214,24 +315,22 @@ export async function setClosingPassword(
     // The route's stamp (U-291), compared under this row lock (race fix).
     checkExpectedStamp('companies', companyId, row, 'The company settings');
     const wasSet = !!row.hash;
-    if (wasSet && !isClosingDateAdmin(actor)) {
+    if (!allowed) {
       // Own connection (as the wrong-password row below), kept on rollback.
-      await auditClosingPasswordFailed(tenantId, companyId, actor.userId, 'change_password_not_admin');
-      throw closingDateAdminOnly();
+      if (wasSet) await auditClosingPasswordFailed(tenantId, companyId, actor.userId, 'change_password_not_admin');
+      throw closingPasswordChangeRefused(wasSet);
     }
-    if (wasSet) {
-      if (!(await closingPasswordMatches(row.hash, input.currentPassword))) {
-        await auditClosingPasswordFailed(tenantId, companyId, actor.userId, 'change_password');
-        throw closingPasswordInvalid();
-      }
-    } else if (!canSetFirstPassword(actor)) {
-      throw AppError.forbidden('Only the company owner can set the closing date password.', 'CLOSING_PASSWORD_OWNER_REQUIRED');
+    if (wasSet && !(await closingPasswordMatches(row.hash, input.currentPassword))) {
+      await auditClosingPasswordFailed(tenantId, companyId, actor.userId, 'change_password');
+      throw closingPasswordInvalid();
     }
     const hash = input.newPassword === null ? null : await hashClosingPassword(input.newPassword);
     await tx.update(companies).set({ closingPasswordHash: hash, updatedAt: new Date() })
       .where(and(eq(companies.tenantId, tenantId), eq(companies.id, companyId)));
     await auditLog(tenantId, 'update', 'closing_password', companyId,
-      { closingDateProtected: wasSet }, { closingDateProtected: hash !== null }, actor.userId, tx);
+      { closingDateProtected: wasSet },
+      { closingDateProtected: hash !== null, change: closingPasswordAction(wasSet, hash !== null) },
+      actor.userId, tx);
     return { closingPasswordSet: hash !== null };
   });
 }
@@ -248,11 +347,17 @@ export function accountPasswordInvalid(): AppError {
  * wrong or none: 403 ACCOUNT_PASSWORD_INVALID, audited as a failed reset).
  * Audited as `closing_password_reset` with set/not-set flags only — never a
  * password or hash.
+ *
+ * closing-password-reset-sso-v1: `accountPassword` may be left out only on a
+ * session that came from single sign-on (resetNeedsAccountPassword); the
+ * audit row then says `method: 'sso_session'`. Left out on any other
+ * session: 400 ACCOUNT_PASSWORD_REQUIRED, audited, nothing changed. A
+ * password that IS sent is always checked, whatever the session.
  */
 export async function resetClosingPassword(
   tenantId: string,
   companyId: string,
-  input: { accountPassword: string; newPassword: string | null },
+  input: { accountPassword?: string; newPassword: string | null },
   actor: ClosingPasswordActor,
 ): Promise<{ closingPasswordSet: boolean }> {
   if (!canSetFirstPassword(actor)) {
@@ -261,16 +366,27 @@ export async function resetClosingPassword(
   }
   if (input.newPassword !== null) assertNewClosingPassword(input.newPassword);
 
-  const user = actor.userId
-    ? await db.query.users.findFirst({ where: eq(users.id, actor.userId), columns: { passwordHash: true } })
-    : undefined;
-  // A malformed stored hash (e.g. an SSO-only account) counts as wrong.
-  const ok = !!user?.passwordHash && input.accountPassword.length > 0
-    && await bcrypt.compare(input.accountPassword, user.passwordHash).catch(() => false);
-  if (!ok) {
-    // Outside the write transaction so the failed attempt stays recorded.
-    await auditLog(tenantId, 'update', 'closing_password_reset_failed', companyId, null, null, actor.userId);
-    throw accountPasswordInvalid();
+  const accountPassword = input.accountPassword;
+  let method: 'account_password' | 'sso_session';
+  if (accountPassword === undefined) {
+    if (await resetNeedsAccountPassword(actor)) {
+      await auditClosingPasswordFailed(tenantId, companyId, actor.userId, 'reset_account_password_missing');
+      throw accountPasswordRequired();
+    }
+    method = 'sso_session';
+  } else {
+    const user = actor.userId
+      ? await db.query.users.findFirst({ where: eq(users.id, actor.userId), columns: { passwordHash: true } })
+      : undefined;
+    // A malformed stored hash counts as wrong.
+    const ok = !!user?.passwordHash && accountPassword.length > 0
+      && await bcrypt.compare(accountPassword, user.passwordHash).catch(() => false);
+    if (!ok) {
+      // Outside the write transaction so the failed attempt stays recorded.
+      await auditLog(tenantId, 'update', 'closing_password_reset_failed', companyId, null, null, actor.userId);
+      throw accountPasswordInvalid();
+    }
+    method = 'account_password';
   }
 
   return db.transaction(async (tx) => {
@@ -284,7 +400,7 @@ export async function resetClosingPassword(
     await tx.update(companies).set({ closingPasswordHash: hash, updatedAt: new Date() })
       .where(and(eq(companies.tenantId, tenantId), eq(companies.id, companyId)));
     await auditLog(tenantId, 'update', 'closing_password_reset', companyId,
-      { closingDateProtected: wasSet }, { closingDateProtected: hash !== null, method: 'account_password' }, actor.userId, tx);
+      { closingDateProtected: wasSet }, { closingDateProtected: hash !== null, method }, actor.userId, tx);
     return { closingPasswordSet: hash !== null };
   });
 }
@@ -298,8 +414,9 @@ export async function resetClosingPassword(
  *   ("set or confirm"); only an owner or super admin may do that.
  * Returns the hash to store when a first password is being set.
  *
- * U-229: only the owner or a super admin may change the date (403
- * CLOSING_DATE_ADMIN_ONLY, audited, checked before any password). With
+ * U-229, closing-date-editors-v1: only the people canChangeClosingDate
+ * allows may change the date (403 CLOSING_DATE_ADMIN_ONLY, audited, checked
+ * before any password). With
  * `dateChanges: false` (a password sent along with an unchanged date) a
  * non-admin changes nothing: a set password is not checked, and setting a
  * first one stays 403 CLOSING_PASSWORD_OWNER_REQUIRED.
@@ -314,10 +431,11 @@ export async function authorizeLockDateChange(
   actor: ClosingPasswordActor,
   opts: { dateChanges?: boolean } = {},
 ): Promise<{ newHash: string | null }> {
-  const admin = isClosingDateAdmin(actor);
+  // closing-date-editors-v1: one rule for both routes (canChangeClosingDate).
+  const admin = await canChangeClosingDate(tenantId, actor);
   if (!admin && opts.dateChanges !== false) {
     await auditClosingPasswordFailed(tenantId, companyId, actor.userId, 'closing_date_not_admin');
-    throw closingDateAdminOnly();
+    throw closingDateChangeRefused();
   }
   const hash = await lockAndReadHash(tx, tenantId, companyId);
   if (hash && !admin) return { newHash: null };

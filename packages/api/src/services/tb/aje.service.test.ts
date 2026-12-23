@@ -119,6 +119,83 @@ describe('AJE workflow', () => {
     expect(firstOfNextMonth('2026-12-31')).toBe('2027-01-01');
   });
 
+  // Second Q&A 2026-12-22: the server refuses a second reversal of the same AJE.
+  it('refuses a second reversal while the first one is live; a voided reversal does not count', async () => {
+    const original = await createAje(tenantId, companyId, {
+      txnDate: '2028-03-31', memo: 'accrue rent', basis: 'both',
+      lines: [line(expenseId, 120, 0), line(cashId, 0, 120)],
+    });
+    const first = await reverseAje(tenantId, companyId, original.id);
+    const [link] = await db.select({ reverses: transactions.reversesTransactionId }).from(transactions)
+      .where(eq(transactions.id, first.id));
+    expect(link?.reverses).toBe(original.id);
+
+    await expect(reverseAje(tenantId, companyId, original.id)).rejects.toMatchObject({
+      statusCode: 409,
+      code: 'AJE_ALREADY_REVERSED',
+      details: { reversalId: first.id, reversalNumber: first.ajeNumberLabel, reversalDate: '2028-04-01' },
+    });
+    await expect(reverseAje(tenantId, companyId, original.id)).rejects.toThrow(
+      new RegExp(`already reversed by ${first.ajeNumberLabel}.*Void ${first.ajeNumberLabel} first`),
+    );
+    const live = await db.select({ id: transactions.id }).from(transactions)
+      .where(eq(transactions.reversesTransactionId, original.id));
+    expect(live).toHaveLength(1);
+
+    // Void the reversal: the original can be reversed again.
+    await voidAje(tenantId, companyId, first.id, 'posted by mistake');
+    const second = await reverseAje(tenantId, companyId, original.id);
+    expect(second.id).not.toBe(first.id);
+    expect(second.txnDate).toBe('2028-04-01');
+    await expect(reverseAje(tenantId, companyId, original.id)).rejects.toMatchObject({
+      code: 'AJE_ALREADY_REVERSED', details: { reversalId: second.id },
+    });
+  });
+
+  it('two reversals sent at the same moment post one entry', async () => {
+    const original = await createAje(tenantId, companyId, {
+      txnDate: '2028-05-31', memo: 'accrue interest', basis: 'both',
+      lines: [line(expenseId, 40, 0), line(cashId, 0, 40)],
+    });
+    const results = await Promise.allSettled([
+      reverseAje(tenantId, companyId, original.id),
+      reverseAje(tenantId, companyId, original.id),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const refused = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect(refused.reason).toMatchObject({ statusCode: 409, code: 'AJE_ALREADY_REVERSED' });
+    const posted = await db.select({ id: transactions.id }).from(transactions)
+      .where(eq(transactions.reversesTransactionId, original.id));
+    expect(posted).toHaveLength(1);
+  });
+
+  it('the link changes nothing else: the original and its reversal are still edited and voided on their own', async () => {
+    const original = await createAje(tenantId, companyId, {
+      txnDate: '2028-07-31', memo: 'accrue fees', basis: 'both',
+      lines: [line(expenseId, 60, 0), line(cashId, 0, 60)],
+    });
+    const reversal = await reverseAje(tenantId, companyId, original.id);
+    // Editing the original leaves the reversal as posted.
+    await updateAje(tenantId, companyId, original.id, {
+      txnDate: '2028-07-31', memo: 'accrue fees (edited)', basis: 'both',
+      lines: [line(expenseId, 65, 0), line(cashId, 0, 65)],
+    });
+    const status = async (id: string) => (await db.select({ status: transactions.status })
+      .from(transactions).where(eq(transactions.id, id)))[0]!;
+    expect((await status(reversal.id)).status).toBe('posted');
+    const revLines = await db.select().from(journalLines).where(eq(journalLines.transactionId, reversal.id));
+    expect(revLines.map((l) => Number(l.debit) + Number(l.credit))).toEqual([60, 60]);
+    // Voiding the original does not void the reversal.
+    await voidAje(tenantId, companyId, original.id, 'test void');
+    expect((await status(original.id)).status).toBe('void');
+    expect((await status(reversal.id)).status).toBe('posted');
+    // A duplicate is not a reversal: it carries no link.
+    const dup = await duplicateAje(tenantId, companyId, reversal.id);
+    const [dupRow] = await db.select({ reverses: transactions.reversesTransactionId }).from(transactions)
+      .where(eq(transactions.id, dup.id));
+    expect(dupRow?.reverses).toBeNull();
+  });
+
   it('duplicates with a fresh number on the same date', async () => {
     const { ajes: before } = await listAjes(tenantId, companyId, { fiscalYear: 2026, limit: 100, offset: 0 });
     const source = before.find((a) => a.memo === 'accrue bonus')!;

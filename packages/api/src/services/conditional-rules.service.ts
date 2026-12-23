@@ -19,6 +19,7 @@ import { conditionalRules, conditionalRuleAudit } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import { takeExpectedStamp, staleCondition, staleConflictOf } from './stale-context.js';
 import { assertJsonNamesNoMergedAccount } from './account-merged-guard.js';
+import { assertRuleRefs, ruleRefs } from './rule-refs.service.js';
 
 // CRUD service for conditional_rules. The engine evaluator
 // (conditional-rules-engine.service.ts) is a pure separate
@@ -253,6 +254,10 @@ export async function create(
   createdBy?: string,
 ): Promise<ConditionalRule> {
   const insertValues = buildInsertForScope(tenantId, input, ctx, createdBy);
+  // The ids come from the request: this client's, or for a global rule also those of the firm's other clients.
+  await assertRuleRefs(tenantId, input.conditions, input.actions, {
+    firmId: ctx.scope === 'global_firm' ? ctx.firmId : null, companyId: input.companyId,
+  });
   // account-merge-guard-v1 (U-356): a rule of this tenant naming a merged account is 409 ACCOUNT_MERGED.
   if (insertValues.tenantId) await assertJsonNamesNoMergedAccount(db, insertValues.tenantId, input.conditions, input.actions);
   // U-300: one transaction, so an Idempotency-Key and the MCP step ledger record the rule with it.
@@ -349,6 +354,12 @@ export async function update(
   if (input.continueAfterMatch !== undefined) set.continueAfterMatch = input.continueAfterMatch;
   if (input.active !== undefined) set.active = input.active;
   if (input.autoAccept !== undefined) set.autoAccept = input.autoAccept;
+  // As on create; ids the stored rule already names may stay (a rule copied from a global one keeps them).
+  await assertRuleRefs(before.tenantId ?? tenantId, input.conditions, input.actions, {
+    firmId: before.scope === 'global_firm' ? before.ownerFirmId : null,
+    keep: ruleRefs(before.conditions, before.actions),
+    companyId: input.companyId && input.companyId !== before.companyId ? input.companyId : null,
+  });
   // account-merge-guard-v1 (U-356): new conditions or actions naming a merged account of this tenant are refused.
   if (before.tenantId && (input.conditions !== undefined || input.actions !== undefined)) {
     await assertJsonNamesNoMergedAccount(db, before.tenantId, input.conditions, input.actions);

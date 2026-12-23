@@ -5,6 +5,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { authenticate } from '../middleware/auth.js';
+import { requireResource } from '../middleware/permission.js';
 import { validate } from '../middleware/validate.js';
 import { AppError } from '../utils/errors.js';
 import * as svc from '../services/portal-contact.service.js';
@@ -37,6 +38,10 @@ portalContactsRouter.use((req, _res, next) => {
   }
   next();
 });
+// Permission matrix (practice-permission-matrix-v1): this Practice router follows the
+// 'contacts' resource, view for GET and full for everything else. After the gate above,
+// so its answers (404 for client users, flag off) stay as they were.
+portalContactsRouter.use(requireResource('contacts'));
 
 const companyAssignmentSchema = z.object({
   companyId: z.string().uuid(),
@@ -105,7 +110,14 @@ portalContactsRouter.post('/contacts', validate(createContactSchema), async (req
   // the service stays free of mail concerns. The response says what
   // actually happened so the UI can tell staff, rather than implying an
   // email that SMTP quietly dropped on the floor.
-  let invite: { sent: boolean; viaStub: boolean; rateLimited: boolean } | null = null;
+  //
+  // portal-invite-link-v1 (owner decision 2026-12-22): with no mail server
+  // set up, the invitation is still made and its link is returned ONCE, in
+  // this answer, to the person who asked (`invite.link`, with
+  // `delivered: false`), for them to pass on by hand. It is not stored,
+  // listed, logged or audited (the audit row says linkShown: true). When an
+  // email really went out, or a set-up mail server failed, there is no link.
+  let invite: InviteAnswer | null = null;
   if (req.body.sendInvite !== false) {
     try {
       const r = await portalAuth.sendPortalInvite({
@@ -114,20 +126,43 @@ portalContactsRouter.post('/contacts', validate(createContactSchema), async (req
         baseUrl: resolveEmailBaseUrl(req.headers, req.protocol),
         ipAddress: req.ip,
         actorUserId: req.userId,
+        linkIfNotDelivered: true,
       });
-      invite = { sent: r.sent, viaStub: r.viaStub, rateLimited: r.rateLimited };
+      invite = inviteAnswer(r);
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error('[portal-contacts] invite send failed after create', err);
-      invite = { sent: false, viaStub: false, rateLimited: false };
+      invite = { sent: false, viaStub: false, rateLimited: false, delivered: false, channels: [] };
     }
   }
   res.status(201).json({ ...result, invite });
 });
 
+interface InviteAnswer {
+  sent: boolean;
+  viaStub: boolean;
+  rateLimited: boolean;
+  delivered: boolean;
+  channels: Array<'email'>;
+  notConfigured?: Array<'email'>;
+  link?: string;
+}
+
+/** What the two invite routes say about the invitation (see portal-invite-link-v1 above). */
+function inviteAnswer(r: portalAuth.PortalInviteResult): InviteAnswer {
+  return {
+    sent: r.sent, viaStub: r.viaStub, rateLimited: r.rateLimited,
+    delivered: r.delivered, channels: r.channels,
+    ...(r.notConfigured ? { notConfigured: r.notConfigured } : {}),
+    ...(r.link ? { link: r.link } : {}),
+  };
+}
+
 // Resend (or send for the first time) the invitation. Same message as the
 // one the create step sends; staff reach for this when the client says they
-// never got it, or when the 7-day link has run out.
+// never got it, or when the 7-day link has run out. With no mail server set
+// up the new link comes back once in the answer instead
+// (portal-invite-link-v1, as on create); the link made before stops working.
 portalContactsRouter.post('/contacts/:id/invite', async (req, res) => {
   const result = await portalAuth.sendPortalInvite({
     tenantId: req.tenantId,
@@ -135,13 +170,15 @@ portalContactsRouter.post('/contacts/:id/invite', async (req, res) => {
     baseUrl: resolveEmailBaseUrl(req.headers, req.protocol),
     ipAddress: req.ip,
     actorUserId: req.userId,
+    linkIfNotDelivered: true,
   });
   if (result.rateLimited) {
     throw AppError.tooManyRequests(
       'This contact hit the link limit (5/hour, shared with their own login page). Wait before sending another.',
     );
   }
-  res.json({ ok: true, sent: result.sent, viaStub: result.viaStub, expiresAt: result.expiresAt });
+  const { rateLimited: _rateLimited, ...answer } = inviteAnswer(result);
+  res.json({ ok: true, ...answer, expiresAt: result.expiresAt });
 });
 
 portalContactsRouter.put('/contacts/:id', validate(updateContactSchema), async (req, res) => {

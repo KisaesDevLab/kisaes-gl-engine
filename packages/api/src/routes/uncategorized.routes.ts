@@ -31,6 +31,9 @@ import { requirePracticeAccess, requireSuggestionReviewer } from '../middleware/
 import { requireResource } from '../middleware/permission.js';
 import { validate } from '../middleware/validate.js';
 import { auditLog } from '../middleware/audit.js';
+import { closingPasswordLimiter, countOnlyWrongClosingPassword } from '../middleware/closing-password-limiter.js';
+import { lockContextMiddleware, getLockContext } from '../services/lock-context.js';
+import { precheckClosingPassword } from '../services/closing-password.service.js';
 import * as suspenseService from '../services/suspense.service.js';
 import * as bankFeedService from '../services/bank-feed.service.js';
 import * as suggestionReview from '../services/client-suggestion-review.service.js';
@@ -245,10 +248,19 @@ uncategorizedRouter.get('/in-suspense', async (req, res) => {
 
 // POST /post-to-suspense — move tab 1 rows into tab 2 so the bank
 // reconciles. The destination is resolved by role server-side.
+// Closed period: the same handshake as POST /banking/feed/bulk-post-to-suspense
+// (feed-closing-date-v1). Optional `closingPassword` (taken out of the body
+// by lockContextMiddleware, after the limiter has counted it) or a staff
+// `overrideConfirmed: true` when the company has no closing date password.
+// A wrong password is 403 CLOSING_PASSWORD_INVALID before anything posts; a
+// closed-period line without an answer comes back in `failures` with code
+// TB_PERIOD_LOCKED and its details.
 const postToSuspenseSchema = z.object({
   feedItemIds: z.array(z.string().uuid()).min(1).max(500),
+  overrideConfirmed: z.boolean().optional(),
 });
-uncategorizedRouter.post('/post-to-suspense', requireSuggestionReviewer, validate(postToSuspenseSchema), async (req, res) => {
+uncategorizedRouter.post('/post-to-suspense', requireSuggestionReviewer, closingPasswordLimiter, lockContextMiddleware, validate(postToSuspenseSchema), async (req, res) => {
+  await precheckClosingPassword(req.tenantId, req.companyId, getLockContext());
   const result = await suspenseService.postFeedItemsToSuspense(
     req.tenantId, req.body.feedItemIds, req.userId, req.companyId,
   );
@@ -262,17 +274,66 @@ uncategorizedRouter.post('/post-to-suspense', requireSuggestionReviewer, validat
 
 // POST /clear — tab 2's bulk action. Moves every suspense line on each
 // transaction onto a real category account.
+// Closed period (suspense-closed-period-v1, owner decision 2026-12-22): the
+// same handshake as /post-to-suspense above. A transaction dated on or
+// before the closing date is left alone and reported in `skipped` as
+// {id, reason: 'locked', code: 'TB_PERIOD_LOCKED', details: {lockDate,
+// canOverride, closingPasswordRequired}} (when nothing moved at all, in the
+// 422 SUSPENSE_CLEAR_SKIPPED details.skipped). Sent again with
+// `closingPassword`, or a staff `overrideConfirmed: true` when the company
+// has no closing date password, it moves and the override is audited. A
+// wrong password is 403 CLOSING_PASSWORD_INVALID before anything moves.
 const clearSchema = z.object({
   transactionIds: z.array(z.string().uuid()).min(1).max(500),
   accountId: z.string().uuid(),
+  overrideConfirmed: z.boolean().optional(),
 });
-uncategorizedRouter.post('/clear', requireSuggestionReviewer, validate(clearSchema), async (req, res) => {
-  const result = await suspenseService.clearSuspense(
-    req.tenantId, req.body.transactionIds, req.body.accountId, req.userId, req.companyId,
-  );
+uncategorizedRouter.post('/clear', requireSuggestionReviewer, closingPasswordLimiter, lockContextMiddleware, validate(clearSchema), async (req, res) => {
+  // Only a wrong password is a strike for the limiter: the other refusals
+  // here (422 nothing moved, a bad category) say nothing about the password.
+  const result = await countOnlyWrongClosingPassword(res, async () => {
+    await precheckClosingPassword(req.tenantId, req.companyId, getLockContext());
+    return suspenseService.clearSuspense(
+      req.tenantId, req.body.transactionIds, req.body.accountId, req.userId, req.companyId,
+    );
+  });
   await auditLog(
     req.tenantId, 'update', 'suspense_clear', null, null,
     { updated: result.updated, skipped: result.skipped.length, accountId: req.body.accountId },
+    req.userId,
+  );
+  res.json(result);
+});
+
+// POST /set-payee — tab 2's "Set payee" and the payee half of a row's Save:
+// the header payee of transactions that have an amount in suspense
+// (`contactId` null clears it). Answers 200 {updated, skipped} like
+// POST /transactions/bulk-update, which the screen used before and which
+// still skips a closed-period transaction whatever the request carries.
+// Closed period (suspense-payee-closed-period-v1, owner decision
+// 2026-12-23): the same handshake as /clear above. A transaction dated on
+// or before the closing date comes back in `skipped` as {id, reason:
+// 'locked', code: 'TB_PERIOD_LOCKED', details}; sent again with
+// `closingPassword`, or a staff `overrideConfirmed: true` when the company
+// has no closing date password, its payee is set and the override is
+// audited. A wrong password is 403 CLOSING_PASSWORD_INVALID before anything
+// changes. Only transactions with a line on the suspense account are
+// touched; any other id is skipped as `not_in_suspense`.
+const setPayeeSchema = z.object({
+  transactionIds: z.array(z.string().uuid()).min(1).max(500),
+  contactId: z.string().uuid().nullable(),
+  overrideConfirmed: z.boolean().optional(),
+});
+uncategorizedRouter.post('/set-payee', requireSuggestionReviewer, closingPasswordLimiter, lockContextMiddleware, validate(setPayeeSchema), async (req, res) => {
+  const result = await countOnlyWrongClosingPassword(res, async () => {
+    await precheckClosingPassword(req.tenantId, req.companyId, getLockContext());
+    return suspenseService.setSuspensePayee(
+      req.tenantId, req.body.transactionIds, req.body.contactId, req.userId, req.companyId,
+    );
+  });
+  await auditLog(
+    req.tenantId, 'update', 'suspense_set_payee', null, null,
+    { updated: result.updated, skipped: result.skipped.length, contactId: req.body.contactId },
     req.userId,
   );
   res.json(result);
@@ -336,8 +397,13 @@ const approveSchema = z.object({
   overrideAccountId: z.string().uuid().optional(),
   overrideContactId: z.string().uuid().optional(),
   confirmDrift: z.boolean().optional(),
+  overrideConfirmed: z.boolean().optional(),
 });
-uncategorizedRouter.post('/suggestions/approve', requireSuggestionReviewer, validate(approveSchema), async (req, res) => {
+// Closed period (suspense-closed-period-v1): as /clear. A refused row comes
+// back in `failed` with code TB_PERIOD_LOCKED and its details; optional
+// `closingPassword` / `overrideConfirmed` open it.
+uncategorizedRouter.post('/suggestions/approve', requireSuggestionReviewer, closingPasswordLimiter, lockContextMiddleware, validate(approveSchema), async (req, res) => {
+  await precheckClosingPassword(req.tenantId, req.companyId, getLockContext());
   const result = await suggestionReview.approveSuggestions(
     req.tenantId, req.body.ids,
     { overrideAccountId: req.body.overrideAccountId, overrideContactId: req.body.overrideContactId, confirmDrift: req.body.confirmDrift },

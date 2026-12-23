@@ -11,17 +11,16 @@ import {
   oneOffDocRequestCreateSchema,
   RECURRING_FREQUENCIES,
   type RecurringFrequency,
+  can,
 } from '@kis-books/shared';
 import { authenticate } from '../middleware/auth.js';
+import { requireResource, resolvePermissionsForRequest } from '../middleware/permission.js';
 import { validate } from '../middleware/validate.js';
 import { AppError } from '../utils/errors.js';
 import * as svc from '../services/recurring-doc-request.service.js';
 import * as remind from '../services/portal-reminders.service.js';
 import * as flags from '../services/feature-flags.service.js';
 import * as stmtRouting from '../services/statement-routing.service.js';
-import { db } from '../db/index.js';
-import { accounts, bankConnections } from '../db/schema/index.js';
-import { and, asc, eq } from 'drizzle-orm';
 
 // RECURRING_DOC_REQUESTS_V1 — bookkeeper-side admin for the calendar-
 // cadence document-request feature. Two routers under the same prefix:
@@ -41,6 +40,23 @@ recurringDocRequestsRouter.use(async (req, _res, next) => {
   const enabled = await flags.isEnabled(req.tenantId, 'RECURRING_DOC_REQUESTS_V1');
   if (!enabled) throw AppError.notFound('Feature not enabled');
   next();
+});
+// Permission matrix (practice-permission-matrix-v1): this Practice router follows the
+// 'contacts' resource, view for GET and full for everything else. After the gate above,
+// so its answers (404 for client users, flag off) stay as they were.
+// Two routes here serve the Receipts Inbox, whose own router follows
+// 'attachments': routing a statement receipt needs attachments (full), and
+// the bank connection list is read by both screens, so either resource opens it.
+const followContacts = requireResource('contacts');
+const followAttachments = requireResource('attachments');
+recurringDocRequestsRouter.use(async (req, res, next) => {
+  if (req.path.startsWith('/portal-receipts/')) return followAttachments(req, res, next);
+  if (req.path === '/bank-connections') {
+    const perms = await resolvePermissionsForRequest(req);
+    if (can(perms, 'contacts', 'read') || can(perms, 'attachments', 'read')) return next();
+    throw AppError.forbidden('You do not have permission for this feature', 'PERMISSION_DENIED');
+  }
+  return followContacts(req, res, next);
 });
 
 // ── Standing rules CRUD ─────────────────────────────────────────
@@ -220,21 +236,11 @@ recurringDocRequestsRouter.get('/contacts/:contactId/document-requests', async (
 // "Statement Import" with no mask, so without the account the picker
 // showed identical options and a card statement was bound to Cash.
 recurringDocRequestsRouter.get('/bank-connections', async (req, res) => {
-  const rows = await db
-    .select({
-      id: bankConnections.id,
-      institutionName: bankConnections.institutionName,
-      mask: bankConnections.mask,
-      companyId: bankConnections.companyId,
-      accountName: accounts.name,
-      accountNumber: accounts.accountNumber,
-      accountType: accounts.accountType,
-    })
-    .from(bankConnections)
-    .leftJoin(accounts, and(eq(accounts.id, bankConnections.accountId), eq(accounts.tenantId, bankConnections.tenantId)))
-    .where(eq(bankConnections.tenantId, req.tenantId))
-    .orderBy(asc(accounts.accountNumber), asc(accounts.name));
-  res.json({ connections: rows });
+  const rows = await svc.listBankConnections(req.tenantId);
+  res.json({
+    connections: rows.map(({ id, institutionName, mask, companyId, accountName, accountNumber, accountType }) => (
+      { id, institutionName, mask, companyId, accountName, accountNumber, accountType })),
+  });
 });
 
 // STATEMENT_AUTO_IMPORT_V1 — manual route action for a receipt that

@@ -38,6 +38,7 @@ export const EXCLUDED_SYSTEM_BACKUP_TABLES: Record<string, string> = {
   password_reset_tokens: 'One-time reset tokens; restoring reopens stale reset links.',
   oauth_authorization_codes:
     'OAuth code-exchange state with ~10-minute TTL. (oauth_clients and oauth_tokens ARE included — long-lived MCP grants DR should preserve.)',
+  mcp_confirmations: 'One-time MCP confirmation code hashes with a 10-minute TTL (0316).',
   spatial_ref_sys:
     'PostGIS reference table — ~8500 fixed map-projection rows the extension pre-populates identically on every install. It is NOT user data; restoring it just collides with (or is rejected by) the extension-owned rows, which surfaced as a spurious "8500 rows failed" in the restore report. Excluded so the report reflects only real data.',
 };

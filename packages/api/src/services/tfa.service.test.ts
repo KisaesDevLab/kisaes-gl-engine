@@ -4,6 +4,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import bcrypt from 'bcrypt';
+import crypto from 'crypto';
 import { eq, inArray } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { tenants, users, sessions, companies, accounts, tfaConfig, tfaCodes, tfaTrustedDevices } from '../db/schema/index.js';
@@ -318,51 +319,59 @@ describe('TFA Core Service', () => {
   });
 });
 
-describe('TFA Trusted Devices', () => {
+// "Trust this device" was removed (0.9.247): the fingerprint was browser,
+// screen and time zone text, so it could be guessed or copied. A stored
+// device never skips the second step, nothing new is stored, and the list
+// and revoke calls still work on devices stored before.
+describe('TFA Trusted Devices (removed)', () => {
   beforeEach(async () => { await cleanDb(); });
   afterEach(async () => { await cleanDb(); });
 
-  it('should trust and list devices', async () => {
-    const { user } = await createTestUser();
-    await enableSystemTfa();
+  /** A device as an older version stored it. */
+  async function storeDevice(userId: string, fingerprint: string, deviceName = 'Chrome/120', days = 30) {
+    await db.insert(tfaTrustedDevices).values({
+      userId, deviceName, ipAddress: '192.168.1.1',
+      deviceFingerprintHash: crypto.createHash('sha256').update(fingerprint).digest('hex'),
+      expiresAt: new Date(Date.now() + days * 24 * 60 * 60 * 1000),
+    });
+  }
 
-    await tfaService.trustDevice(user.id, 'fingerprint-abc', 'Chrome/120', '192.168.1.1');
-    const devices = await tfaService.listTrustedDevices(user.id);
-    expect(devices).toHaveLength(1);
-    expect(devices[0]!.deviceName).toBe('Chrome/120');
-  });
-
-  it('should skip 2FA for trusted device', async () => {
-    const { user } = await createTestUser();
-    await enableSystemTfa();
-    await tfaEnrollment.enableTfa(user.id);
-    await tfaEnrollment.addEmailMethod(user.id);
-
-    await tfaService.trustDevice(user.id, 'fingerprint-abc', 'Chrome/120', '192.168.1.1');
-    const result = await tfaService.checkTfaRequired(user.id, 'fingerprint-abc');
-    expect(result.required).toBe(false);
-  });
-
-  it('should revoke device and require 2FA again', async () => {
+  it('a stored, unexpired trusted device with the matching fingerprint still gets the 2FA step', async () => {
     const { user } = await createTestUser();
     await enableSystemTfa();
     await tfaEnrollment.enableTfa(user.id);
     await tfaEnrollment.addEmailMethod(user.id);
-
-    await tfaService.trustDevice(user.id, 'fingerprint-abc', 'Chrome/120', '192.168.1.1');
-    const devices = await tfaService.listTrustedDevices(user.id);
-    await tfaService.revokeDevice(user.id, devices[0]!.id);
+    await storeDevice(user.id, 'fingerprint-abc');
+    expect((await tfaConfigService.getConfig()).trustDeviceEnabled).toBe(true);
 
     const result = await tfaService.checkTfaRequired(user.id, 'fingerprint-abc');
     expect(result.required).toBe(true);
+    expect(result.methods).toContain('email');
+  });
+
+  it('trustDevice stores nothing', async () => {
+    const { user } = await createTestUser();
+    await enableSystemTfa();
+    await tfaService.trustDevice(user.id, 'fingerprint-abc', 'Chrome/120', '192.168.1.1');
+    expect(await db.select().from(tfaTrustedDevices).where(eq(tfaTrustedDevices.userId, user.id))).toHaveLength(0);
+  });
+
+  it('lists devices stored before, and revokes one', async () => {
+    const { user } = await createTestUser();
+    await enableSystemTfa();
+    await storeDevice(user.id, 'fingerprint-abc');
+    const devices = await tfaService.listTrustedDevices(user.id);
+    expect(devices).toHaveLength(1);
+    expect(devices[0]!.deviceName).toBe('Chrome/120');
+    await tfaService.revokeDevice(user.id, devices[0]!.id);
+    expect(await tfaService.listTrustedDevices(user.id)).toHaveLength(0);
   });
 
   it('should revoke all devices', async () => {
     const { user } = await createTestUser();
     await enableSystemTfa();
-
-    await tfaService.trustDevice(user.id, 'fp-1', 'Chrome', '1.1.1.1');
-    await tfaService.trustDevice(user.id, 'fp-2', 'Firefox', '2.2.2.2');
+    await storeDevice(user.id, 'fp-1', 'Chrome');
+    await storeDevice(user.id, 'fp-2', 'Firefox');
     expect(await tfaService.listTrustedDevices(user.id)).toHaveLength(2);
 
     await tfaService.revokeAllDevices(user.id);

@@ -614,10 +614,14 @@ describe('closing date and password are Admin only (U-229, closing-date-admin-v1
     expect(await failedContexts()).toEqual(['closing_date']);
   });
 
-  it('server mode: the first password and an AI connection stay refused', async () => {
+  it('server mode: a bookkeeper\'s first password and an AI connection stay refused', async () => {
     const staff = await seedUser('accountant');
+    // closing-password-editors-v1: in server mode the first password follows
+    // the closing-date rule, so an accountant may set it and a bookkeeper may
+    // not (closing-password.editors.routes.test.ts covers every role).
+    const bookkeeper = await seedUser('bookkeeper');
     await inServerMode(async () => {
-      const first = await call('PUT', '/api/v1/company/closing-password', { newPassword: 'a-first-password' }, staff.token);
+      const first = await call('PUT', '/api/v1/company/closing-password', { newPassword: 'a-first-password' }, bookkeeper.token);
       expect(first.status).toBe(403);
       expect(first.json.error.code).toBe('CLOSING_PASSWORD_OWNER_REQUIRED');
       // With no password set, staff move the date (the rule before U-229).

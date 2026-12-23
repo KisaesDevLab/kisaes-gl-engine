@@ -16,6 +16,7 @@ import {
   reminderSends,
   reminderTemplates,
   companies,
+  journalLines,
   transactions,
 } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
@@ -71,6 +72,22 @@ async function ensureContactLinkedToCompany(
   }
 }
 
+/**
+ * 404 unless every transaction is this tenant's and, when it carries a
+ * company, the question's company (one posted without a company is accepted).
+ * The ids come from the request body.
+ */
+async function assertTransactionsInCompany(tenantId: string, companyId: string, transactionIds: string[]): Promise<void> {
+  const ids = [...new Set(transactionIds.map((id) => id.toLowerCase()))];
+  if (ids.length === 0) return;
+  const rows = await db.select({ id: transactions.id }).from(transactions).where(and(
+    eq(transactions.tenantId, tenantId),
+    inArray(transactions.id, ids),
+    sql`(${transactions.companyId} = ${companyId} OR ${transactions.companyId} IS NULL)`,
+  ));
+  if (rows.length !== ids.length) throw AppError.notFound('Transaction not found');
+}
+
 // 10.2 — bookkeeper creates a question. notified_at stays null on
 // purpose so the deferred-notification queue (10.3) can batch
 // outbound emails per-contact.
@@ -87,6 +104,14 @@ export async function createQuestion(
 
   if (input.assignedContactId) {
     await ensureContactLinkedToCompany(tenantId, input.assignedContactId, input.companyId);
+  }
+  if (input.transactionId) await assertTransactionsInCompany(tenantId, input.companyId, [input.transactionId]);
+  if (input.splitLineId) {
+    // A split line is a line of the question's own transaction.
+    const [line] = input.transactionId ? await db.select({ id: journalLines.id }).from(journalLines).where(and(
+      eq(journalLines.tenantId, tenantId), eq(journalLines.id, input.splitLineId), eq(journalLines.transactionId, input.transactionId),
+    )).limit(1) : [];
+    if (!line) throw AppError.notFound('Transaction line not found');
   }
 
   const inserted = await db
@@ -261,6 +286,7 @@ export async function getQuestionForBookkeeper(
     senderType: string;
     senderId: string;
     body: string;
+    attachments: unknown;
     createdAt: Date;
   }>;
 }> {
@@ -408,6 +434,7 @@ async function questionAudience(
     JOIN portal_contact_companies pcc ON pcc.company_id = q.company_id
     JOIN portal_contacts pc ON pc.id = pcc.contact_id AND pc.tenant_id = q.tenant_id
     WHERE q.tenant_id = ${tenantId}
+      AND q.status <> 'resolved'
       AND pc.status = 'active'
       AND (q.assigned_contact_id IS NULL OR q.assigned_contact_id = pc.id)
       AND (q.assigned_contact_id IS NOT NULL OR pcc.questions_for_us_access)
@@ -440,6 +467,18 @@ export async function sendQuestionNotices(
   const ids = [...new Set(questionIds)];
   if (ids.length === 0) return { released: 0, results: [], viaStub: false, noAudience: 0 };
 
+  const [closed] = await db.select({ id: portalQuestions.id }).from(portalQuestions)
+    .where(and(eq(portalQuestions.tenantId, tenantId), inArray(portalQuestions.id, ids), eq(portalQuestions.status, 'resolved')))
+    .limit(1);
+  if (closed) {
+    throw AppError.conflict(
+      ids.length === 1
+        ? 'This question is closed, so it was not sent to the client.'
+        : 'One of these questions is closed, so nothing was sent. Reload the list and send the open ones.',
+      'QUESTION_CLOSED',
+    );
+  }
+
   const audience = await questionAudience(tenantId, { questionIds: ids });
   const byContact = new Map<string, { email: string; firstName: string | null; questionIds: string[] }>();
   for (const row of audience) {
@@ -469,9 +508,7 @@ export async function sendQuestionNotices(
       portal_link: portalLink,
       firm_name: firmName,
     };
-    const tpl = await loadQuestionTemplate(tenantId);
-    const subject = reminders.renderTemplate(tpl?.subject || DEFAULT_QUESTION_SUBJECT, vars);
-    const text = reminders.renderTemplate(tpl?.body || DEFAULT_QUESTION_BODY, vars);
+    const { subject, text } = await renderQuestionNotice(tenantId, vars);
 
     const [sendRow] = await db.insert(reminderSends).values({
       scheduleId: null, tenantId, contactId, questionId: c.questionIds[0]!, channel: 'email',
@@ -504,6 +541,19 @@ export async function sendQuestionNotices(
     results,
     viaStub: mailer.isStub,
     noAudience: ids.filter((id) => !reachable.has(id)).length,
+  };
+}
+
+/** The notice email's words: the firm's own template, or the built-in one. */
+export async function renderQuestionNotice(
+  tenantId: string,
+  vars: { first_name: string; open_count: number; portal_link: string; firm_name: string },
+): Promise<{ subject: string; text: string }> {
+  const { renderTemplate: render } = await import('./portal-reminders.service.js');
+  const tpl = await loadQuestionTemplate(tenantId);
+  return {
+    subject: render(tpl?.subject || DEFAULT_QUESTION_SUBJECT, vars),
+    text: render(tpl?.body || DEFAULT_QUESTION_BODY, vars),
   };
 }
 
@@ -934,6 +984,7 @@ export async function bulkAsk(
   if (input.assignedContactId) {
     await ensureContactLinkedToCompany(tenantId, input.assignedContactId, input.companyId);
   }
+  await assertTransactionsInCompany(tenantId, input.companyId, input.transactionIds);
   const period = currentClosePeriod();
   const rows = input.transactionIds.map((txnId) => ({
     tenantId,

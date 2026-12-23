@@ -6,8 +6,9 @@ import { aliasedTable, and, desc, eq, gte, inArray, isNull, lt, sql } from 'driz
 import type { Finding, FindingDraft, FindingSeverity, FindingStatus } from '@kis-books/shared';
 import { FINDING_SEVERITIES, FINDING_STATUSES } from '@kis-books/shared';
 import { db } from '../../db/index.js';
-import { findings, findingEvents, transactions, contacts } from '../../db/schema/index.js';
+import { findings, findingEvents, transactions, contacts, users, userTenantAccess, accountantCompanyExclusions } from '../../db/schema/index.js';
 import { auditLog } from '../../middleware/audit.js';
+import { AppError } from '../../utils/errors.js';
 
 // Phase 6 §6.4 — finding writer + reader. Dedupe key per plan
 // §D4: (tenant_id, check_key, transaction_id, vendor_id,
@@ -132,6 +133,8 @@ function existingDedupeKey(
 // ─── Reader API ───────────────────────────────────────────────
 
 export interface FindingsListInput {
+  /** One finding, with the same decoration as the list. */
+  id?: string;
   status?: FindingStatus;
   severity?: FindingSeverity;
   checkKey?: string;
@@ -146,12 +149,10 @@ export interface FindingsListInput {
   limit?: number;
 }
 
-export async function list(
-  tenantId: string,
-  input: FindingsListInput,
-): Promise<{ rows: Finding[]; nextCursor: string | null }> {
-  const limit = Math.min(input.limit ?? 50, 200);
+/** The filters list() and count() share: everything but the page. */
+function filterConditions(tenantId: string, input: FindingsListInput) {
   const conditions = [eq(findings.tenantId, tenantId)];
+  if (input.id) conditions.push(eq(findings.id, input.id));
   if (input.status) conditions.push(eq(findings.status, input.status));
   if (input.severity) conditions.push(eq(findings.severity, input.severity));
   if (input.checkKey) conditions.push(eq(findings.checkKey, input.checkKey));
@@ -163,6 +164,21 @@ export async function list(
   // bleeding into the next month's first-of-month stamp.
   if (input.periodStart) conditions.push(gte(findings.periodStart, input.periodStart.slice(0, 10)));
   if (input.periodEnd) conditions.push(lt(findings.periodStart, input.periodEnd.slice(0, 10)));
+  return conditions;
+}
+
+/** How many findings match the filters of list(), over all pages. */
+export async function count(tenantId: string, input: Omit<FindingsListInput, 'cursor' | 'limit'>): Promise<number> {
+  const [row] = await db.select({ n: sql<number>`count(*)::int` }).from(findings).where(and(...filterConditions(tenantId, input)));
+  return Number(row?.n ?? 0);
+}
+
+export async function list(
+  tenantId: string,
+  input: FindingsListInput,
+): Promise<{ rows: Finding[]; nextCursor: string | null }> {
+  const limit = Math.min(input.limit ?? 50, 200);
+  const conditions = filterConditions(tenantId, input);
   // Composite keyset cursor "createdAtISO|id" matching the
   // (created_at DESC, id DESC) sort. A created_at-only cursor loses
   // every row sharing the boundary timestamp — and one bulkInsert
@@ -297,6 +313,51 @@ export async function getById(tenantId: string, id: string): Promise<Finding | n
   return row ? mapFindingRow(row) : null;
 }
 
+/**
+ * What a change needs before anything is written, for one finding or a batch:
+ *   - resolving or ignoring a high or critical finding needs a note
+ *     (`note` or `resolutionNote`);
+ *   - an assignee must be active staff who can open this client and is not
+ *     excluded from the finding's company.
+ * Ids that are not this client's are left to the per-finding outcome.
+ */
+async function assertTransitionAllowed(tenantId: string, ids: string[], toStatus: FindingStatus, opts: TransitionOptions): Promise<void> {
+  const rows = await db.select({ severity: findings.severity, companyId: findings.companyId }).from(findings)
+    .where(and(eq(findings.tenantId, tenantId), inArray(findings.id, ids)));
+  if ((toStatus === 'resolved' || toStatus === 'ignored')
+    && !opts.note?.trim() && !opts.resolutionNote?.trim()
+    && rows.some((r) => r.severity === 'high' || r.severity === 'critical')) {
+    throw AppError.badRequest(
+      `Add a note to ${toStatus === 'resolved' ? 'resolve' : 'ignore'} a high or critical finding.`, 'FINDING_NOTE_REQUIRED',
+    );
+  }
+  if (opts.assignedTo) await assertAssignee(tenantId, opts.assignedTo, rows.flatMap((r) => (r.companyId ? [r.companyId] : [])));
+}
+
+async function assertAssignee(tenantId: string, userId: string, companyIds: string[]): Promise<void> {
+  const [u] = await db.select({
+    homeTenantId: users.tenantId, isActive: users.isActive, userType: users.userType,
+    isSuperAdmin: users.isSuperAdmin, accessId: userTenantAccess.id, accessActive: userTenantAccess.isActive,
+  }).from(users)
+    .leftJoin(userTenantAccess, and(eq(userTenantAccess.userId, users.id), eq(userTenantAccess.tenantId, tenantId)))
+    .where(eq(users.id, userId)).limit(1);
+  // As at sign-in (auth.service resolveSignInContext): the home client is
+  // open unless it was switched off; any other needs active access.
+  const opensClient = !!u && (u.homeTenantId === tenantId ? u.accessActive !== false : u.accessActive === true);
+  const isStaff = !!u && u.isActive !== false && u.userType !== 'client' && u.userType !== 'agent';
+  let excluded = false;
+  if (u && !u.isSuperAdmin && companyIds.length > 0) {
+    const [e] = await db.select({ companyId: accountantCompanyExclusions.companyId }).from(accountantCompanyExclusions)
+      .where(and(eq(accountantCompanyExclusions.userId, userId), inArray(accountantCompanyExclusions.companyId, [...new Set(companyIds)]))).limit(1);
+    excluded = !!e;
+  }
+  if (!opensClient || !isStaff || excluded) {
+    throw AppError.badRequest('Choose an active staff member who can open this client.', 'FINDING_ASSIGNEE_INVALID');
+  }
+}
+
+export interface TransitionOptions { userId?: string; note?: string; assignedTo?: string | null; resolutionNote?: string }
+
 // State transition with event log. Used by Phase 7 inline
 // resolve / assign / ignore actions. Single-row entry point;
 // see `bulkTransition` for the multi-row variant.
@@ -304,8 +365,13 @@ export async function transition(
   tenantId: string,
   findingId: string,
   toStatus: FindingStatus,
-  opts: { userId?: string; note?: string; assignedTo?: string | null; resolutionNote?: string },
+  opts: TransitionOptions,
 ): Promise<Finding> {
+  await assertTransitionAllowed(tenantId, [findingId], toStatus, opts);
+  return applyTransition(tenantId, findingId, toStatus, opts);
+}
+
+async function applyTransition(tenantId: string, findingId: string, toStatus: FindingStatus, opts: TransitionOptions): Promise<Finding> {
   const before = await getById(tenantId, findingId);
   if (!before) throw new Error(`Finding ${findingId} not found`);
 
@@ -337,22 +403,37 @@ export async function transition(
   return mapFindingRow(updated!);
 }
 
+/**
+ * Adds a note to a finding's activity and changes nothing else. (A transition
+ * to the status it already has would stamp a resolved finding's date again.)
+ */
+export async function addNote(tenantId: string, findingId: string, note: string, userId?: string): Promise<void> {
+  const finding = await getById(tenantId, findingId);
+  if (!finding) throw AppError.notFound('Finding not found');
+  await db.insert(findingEvents).values({
+    findingId, fromStatus: finding.status, toStatus: finding.status, userId: userId ?? null, note,
+  });
+  await auditLog(tenantId, 'update', 'finding', findingId, null, { action: 'note', note }, userId).catch(() => undefined);
+}
+
 // Bulk variant — same options apply to every finding in `ids`.
 // Returns the per-finding outcome so the caller can surface
 // partial success (a finding belonging to a sibling tenant or
-// already-resolved still appears in `failed`).
+// already-resolved still appears in `failed`). A missing note or a bad
+// assignee refuses the whole batch before any row changes.
 export async function bulkTransition(
   tenantId: string,
   ids: string[],
   toStatus: FindingStatus,
-  opts: { userId?: string; note?: string; assignedTo?: string | null; resolutionNote?: string },
+  opts: TransitionOptions,
 ): Promise<{ updated: string[]; failed: Array<{ id: string; reason: string }> }> {
   if (ids.length === 0) return { updated: [], failed: [] };
+  await assertTransitionAllowed(tenantId, ids, toStatus, opts);
   const updated: string[] = [];
   const failed: Array<{ id: string; reason: string }> = [];
   for (const id of ids) {
     try {
-      await transition(tenantId, id, toStatus, opts);
+      await applyTransition(tenantId, id, toStatus, opts);
       updated.push(id);
     } catch (err) {
       failed.push({
@@ -362,6 +443,26 @@ export async function bulkTransition(
     }
   }
   return { updated, failed };
+}
+
+/** bulkTransition plus the audit row for the batch: what a person's bulk action runs. */
+export async function bulkTransitionAudited(
+  tenantId: string,
+  ids: string[],
+  toStatus: FindingStatus,
+  opts: { userId?: string; note?: string; assignedTo?: string | null; resolutionNote?: string },
+): Promise<{ updated: string[]; failed: Array<{ id: string; reason: string }> }> {
+  const result = await bulkTransition(tenantId, ids, toStatus, opts);
+  await auditLog(
+    tenantId,
+    'update',
+    'finding_bulk_transition',
+    null,
+    { ids, status: toStatus },
+    { updated: result.updated.length, failed: result.failed.length },
+    opts.userId,
+  );
+  return result;
 }
 
 // Reader for the per-finding event log — powers the drawer
@@ -496,13 +597,16 @@ export async function countsByCheck(
 // How this finding's payee has been coded over the 12 months before the
 // finding's period: one row per account with count and total. Shown in the
 // detail drawer so the reviewer can see "usually Office Supplies (18 of 20)"
-// before recoding. Empty when the finding has no payee.
+// before recoding. Empty when the finding has no payee. Counts the given company,
+// else the finding's own (a finding without a company: the whole client).
 export async function payeeCodingHistory(
   tenantId: string,
   findingId: string,
+  companyId?: string,
 ): Promise<{ payeeId: string | null; payeeName: string | null; rows: Array<{ accountId: string; accountName: string; count: number; total: string }> }> {
   const f = await getById(tenantId, findingId);
   if (!f) return { payeeId: null, payeeName: null, rows: [] };
+  const scope = companyId ?? f.companyId;
   let payeeId = f.vendorId ?? null;
   if (!payeeId && f.transactionId) {
     const t = await db.execute<{ contact_id: string | null }>(sql`
@@ -525,6 +629,7 @@ export async function payeeCodingHistory(
     LEFT JOIN contacts c ON c.id = t.contact_id
     WHERE t.tenant_id = ${tenantId}
       AND t.contact_id = ${payeeId}
+      ${scope ? sql`AND t.company_id = ${scope}` : sql``}
       AND t.status = 'posted'
       AND t.txn_date >= (${anchor}::date - INTERVAL '12 months')
       AND t.txn_date < ${anchor}::date

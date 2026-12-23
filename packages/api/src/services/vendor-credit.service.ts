@@ -2,7 +2,7 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
-import { eq, and, sql, count } from 'drizzle-orm';
+import { eq, and, sql, count, inArray } from 'drizzle-orm';
 import type { CreateVendorCreditInput } from '@kis-books/shared';
 import { db, type DbOrTx, type Tx } from '../db/index.js';
 import { transactions, accounts, contacts } from '../db/schema/index.js';
@@ -226,6 +226,9 @@ export async function listVendorCredits(tenantId: string, filters: {
   startDate?: string;
   endDate?: string;
   search?: string;
+  // The record's status (bill-list-status-v1): posted, void or both.
+  // Omitted = every credit, as before.
+  status?: Array<'posted' | 'void'>;
   // Server-side column sort (the list paginates). Default: date desc.
   sortBy?: VendorCreditSortKey;
   sortDir?: 'asc' | 'desc';
@@ -238,6 +241,7 @@ export async function listVendorCredits(tenantId: string, filters: {
   ];
   if (companyId) conditions.push(eq(transactions.companyId, companyId));
   if (filters.contactId) conditions.push(eq(transactions.contactId, filters.contactId));
+  if (filters.status && filters.status.length > 0) conditions.push(inArray(transactions.status, filters.status));
   if (filters.startDate) conditions.push(sql`${transactions.txnDate} >= ${filters.startDate}`);
   if (filters.endDate) conditions.push(sql`${transactions.txnDate} <= ${filters.endDate}`);
   if (filters.search) {

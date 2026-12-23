@@ -125,7 +125,8 @@ async function computeBankingHealth(tenantId: string) {
 // document requests past their due date. Each count is gated on its
 // feature's flag so firms without the portal features get null and no
 // banner.
-async function computePortalActivity(tenantId: string) {
+// Exported for test coverage.
+export async function computePortalActivity(tenantId: string) {
   const [portalOn, receiptsOn, docReqOn, categorizeOn] = await Promise.all([
     flags.isEnabled(tenantId, 'CLIENT_PORTAL_V1'),
     flags.isEnabled(tenantId, 'RECEIPT_PWA_V1'),
@@ -147,7 +148,10 @@ async function computePortalActivity(tenantId: string) {
       ? countOf(db.select({ n: sql<number>`COUNT(*)::int` }).from(portalReceipts)
           .where(and(
             eq(portalReceipts.tenantId, tenantId),
-            inArray(portalReceipts.status, ['unmatched', 'ocr_failed']),
+            // pending_ocr counts too: nothing reads an uploaded receipt on
+            // its own, so a new upload stays in that state until staff
+            // attach or dismiss it, and it was missing from this count.
+            inArray(portalReceipts.status, ['pending_ocr', 'unmatched', 'ocr_failed']),
           )))
       : 0,
     docReqOn

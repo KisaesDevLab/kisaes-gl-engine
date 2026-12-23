@@ -297,10 +297,13 @@ export async function kindsOfMcpCall(door: McpSimpleModeDoor, tenantId: string, 
 /**
  * The MCP check (mcp/server.ts, after the access check): a tool listed in
  * MCP_SIMPLE_MODE whose kinds the policy blocks, called by a restricted
- * person on a Simple Mode company, is refused like the route.
+ * person on a Simple Mode company, is refused like the route. `declared` is
+ * the entry a tool carries itself (mcp/registry.ts simpleMode).
  */
-export async function refuseSimpleModeMcpCall(toolName: string, caller: SimpleModeCaller, args: Record<string, unknown>): Promise<void> {
-  const door = MCP_SIMPLE_MODE[toolName];
+export async function refuseSimpleModeMcpCall(
+  toolName: string, caller: SimpleModeCaller, args: Record<string, unknown>, declared?: McpSimpleModeDoor | null,
+): Promise<void> {
+  const door = declared !== undefined ? declared : MCP_SIMPLE_MODE[toolName];
   if (!door) return;
   const policy = getSimpleModePolicy();
   if (policy.blocked.length === 0) return;

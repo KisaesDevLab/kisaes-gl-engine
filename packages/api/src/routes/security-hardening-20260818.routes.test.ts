@@ -183,9 +183,12 @@ describe('API keys — role clamp and no session minting', () => {
     const login = await authService.login({ email: READONLY_B, password: ro.temporaryPassword! });
     const res = await request('POST', '/api/v1/api-keys', { name: 'esc', role: 'accountant' }, bearer(login.tokens.accessToken));
     expect(res.status).toBe(403);
-    expect(res.json['error']?.code).toBe('API_KEY_ROLE_ESCALATION');
-    const ok = await request('POST', '/api/v1/api-keys', { name: 'ro', role: 'readonly' }, bearer(login.tokens.accessToken));
-    expect(ok.status).toBe(201);
+    // 0.9.247: creating a key is for the owner or a super admin, so a
+    // read-only member is refused before the role clamp, at any role.
+    expect(res.json['error']?.code).toBe('API_KEY_OWNER_ONLY');
+    const own = await request('POST', '/api/v1/api-keys', { name: 'ro', role: 'readonly' }, bearer(login.tokens.accessToken));
+    expect(own.status).toBe(403);
+    expect(own.json['error']?.code).toBe('API_KEY_OWNER_ONLY');
   });
 
   it('an API key cannot call switch-tenant or mint more keys', async () => {

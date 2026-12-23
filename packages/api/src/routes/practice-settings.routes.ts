@@ -5,6 +5,7 @@
 import { Router } from 'express';
 import { classificationThresholdsSchema } from '@kis-books/shared';
 import { authenticate } from '../middleware/auth.js';
+import { requireResource } from '../middleware/permission.js';
 import { validate } from '../middleware/validate.js';
 import { auditLog } from '../middleware/audit.js';
 import { AppError } from '../utils/errors.js';
@@ -23,6 +24,10 @@ practiceSettingsRouter.use((req, _res, next) => {
   }
   next();
 });
+// Permission matrix (practice-permission-matrix-v1): this Practice router follows the
+// 'banking' resource, view for GET and full for everything else. After the gate above,
+// so its answers (404 for client users, flag off) stay as they were.
+practiceSettingsRouter.use(requireResource('banking'));
 
 // GET — every staff role can read thresholds (useful for
 // surfacing the values in the review UI). Readonly is allowed

@@ -231,6 +231,80 @@ export async function deactivate(tenantId: string, id: string, userId?: string) 
   }
 }
 
+/**
+ * Restart a stopped schedule (POST /recurring/:id/resume).
+ *
+ * The hourly run posts every due date up to today, so resuming with the old
+ * next date would post every date missed while the schedule was stopped, all
+ * at once. Instead the next date moves forward by the schedule's own
+ * frequency (from its anchor, as a normal run advances it) to the first date
+ * on or after today (the database's CURRENT_DATE, the runner's "today"):
+ * missed dates are skipped and nothing is posted for them.
+ *
+ * Refused: archived (400 RECURRING_ARCHIVED), nothing left to post or the
+ * new next date is past the end date (400 RECURRING_ENDED). An active
+ * schedule is answered unchanged. `expectedUpdatedAt` as on update (409
+ * STALE_SCHEDULE).
+ */
+export async function resume(tenantId: string, id: string, input: { expectedUpdatedAt?: string } = {}, userId?: string) {
+  return db.transaction(async (tx) => {
+    const [before] = await tx.select().from(recurringSchedules)
+      .where(and(eq(recurringSchedules.tenantId, tenantId), eq(recurringSchedules.id, id)))
+      .for('update')
+      .limit(1);
+    if (!before) throw AppError.notFound('Recurring schedule not found');
+    if (before.archivedAt) {
+      throw AppError.badRequest('This schedule is archived. Unarchive it first, then resume it.', 'RECURRING_ARCHIVED');
+    }
+    if (before.isActive) return before;
+    if (before.remainingCount !== null && before.remainingCount <= 0) {
+      throw AppError.badRequest('This schedule has posted all of its entries, so it can’t be resumed. Make a new schedule instead.', 'RECURRING_ENDED');
+    }
+
+    const today = String(((await tx.execute(sql`SELECT CURRENT_DATE::text AS today`)).rows as Array<{ today: string }>)[0]!.today);
+    const anchor = before.anchorDate ?? before.startDate;
+    let next = before.nextOccurrence;
+    // Bounded: a daily schedule stopped for decades still ends the loop.
+    for (let i = 0; i < 50_000 && next < today; i++) {
+      next = nextRecurrenceDate(next, before.frequency, before.intervalValue ?? 1, anchor);
+    }
+    if (next < today) throw AppError.badRequest('The next date of this schedule could not be worked out. Edit its start date, then resume it.', 'RECURRING_RESUME_FAILED');
+    if (before.endDate !== null && next > before.endDate) {
+      throw AppError.badRequest(
+        `This schedule ended on ${before.endDate}; its next date would be ${next}. Change or clear the end date, then resume it.`,
+        'RECURRING_ENDED',
+        { endDate: before.endDate, nextOccurrence: next },
+      );
+    }
+
+    const conds = [eq(recurringSchedules.tenantId, tenantId), eq(recurringSchedules.id, id)];
+    if (input.expectedUpdatedAt !== undefined) {
+      conds.push(sql`date_trunc('milliseconds', ${recurringSchedules.updatedAt}) = ${input.expectedUpdatedAt}::timestamptz`);
+    }
+    const [updated] = await tx.update(recurringSchedules)
+      .set({ isActive: true, nextOccurrence: next, updatedAt: new Date() })
+      .where(and(...conds))
+      .returning();
+    if (!updated) {
+      throw AppError.conflict(
+        'This recurring schedule was changed by someone else since you opened it. Reload it and try again.',
+        'STALE_SCHEDULE',
+        { updatedAt: before.updatedAt },
+      );
+    }
+    // Whoever resumes the schedule owns its auto runs, as on update: they
+    // post only while this user holds the kind's permission.
+    if (userId && updated.templateId) {
+      await tx.update(templateTransactions).set({ updatedBy: userId })
+        .where(and(eq(templateTransactions.tenantId, tenantId), eq(templateTransactions.id, updated.templateId)));
+    }
+    await auditLog(tenantId, 'update', 'recurring_schedule', updated.id, before, {
+      ...updated, action: 'resume', skippedFrom: before.nextOccurrence !== next ? before.nextOccurrence : null,
+    }, userId, tx);
+    return updated;
+  });
+}
+
 // Archive a PAUSED plan (hide from the active list without deleting it). Only a
 // paused (is_active=false) plan may be archived — active plans must be stopped
 // first, mirroring how the UI gates the action.

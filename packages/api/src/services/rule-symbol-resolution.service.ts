@@ -7,6 +7,7 @@ import type { Action, RuleScope } from '@kis-books/shared';
 import { db } from '../db/index.js';
 import { accounts, contacts, tenantFirmAccountMappings, tenantFirmAssignments, tenantFirmContactMappings } from '../db/schema/index.js';
 import * as firmTagTemplatesService from './firm-tag-templates.service.js';
+import { refOwners, ruleRefs } from './rule-refs.service.js';
 
 // 3-tier rules plan, Phase 4 — symbol resolution.
 //
@@ -78,6 +79,10 @@ export interface ResolveCaches {
   // The firm managing the current tenant — looked up once
   // per-resolveActions call rather than per-action.
   managingFirmId: string | null | undefined;
+  /** Whether a source client is, or was, one of the target's managing firm's clients. */
+  sourceTenantInFirm: Map<string, boolean>;
+  /** `account|id`, `contact|id`, `tag|id` -> the client that owns it (null: no such record). */
+  ownerByRef: Map<string, string | null>;
 }
 
 export function newCaches(): ResolveCaches {
@@ -91,6 +96,8 @@ export function newCaches(): ResolveCaches {
     targetContactIdByName: new Map(),
     tagIdByTemplateKey: new Map(),
     managingFirmId: undefined,
+    sourceTenantInFirm: new Map(),
+    ownerByRef: new Map(),
   };
 }
 
@@ -99,16 +106,104 @@ export async function resolveActionsForTenant(
   actions: Action[],
   opts: ResolveOptions,
 ): Promise<Action[]> {
-  // Tenant-scoped rules already store targets in the right tenant.
-  if (opts.scope !== 'global_firm') return actions;
-
   const caches = opts.caches ?? newCaches();
+  // Tenant-scoped rules store targets of their own tenant. One stored before
+  // writes were checked, or copied from a global rule (fork, demote), may
+  // still name another client's: those are never staged as they are.
+  if (opts.scope !== 'global_firm') return ownTargetsOnly(tenantId, actions, caches, opts);
+
   const out: Action[] = [];
   for (const action of actions) {
     const resolved = await resolveOneAction(tenantId, action, caches, opts);
     if (resolved) out.push(resolved);
   }
-  return out;
+  return dropForeignLegTags(tenantId, out, caches);
+}
+
+async function loadOwners(actions: Action[], caches: ResolveCaches): Promise<void> {
+  const refs = ruleRefs(null, actions);
+  const need = {
+    accounts: refs.accounts.filter((id) => !caches.ownerByRef.has(`account|${id}`)),
+    contacts: refs.contacts.filter((id) => !caches.ownerByRef.has(`contact|${id}`)),
+    tags: refs.tags.filter((id) => !caches.ownerByRef.has(`tag|${id}`)),
+  };
+  if (need.accounts.length + need.contacts.length + need.tags.length === 0) return;
+  const owners = await refOwners(need);
+  for (const id of need.accounts) caches.ownerByRef.set(`account|${id}`, owners.accounts.get(id) ?? null);
+  for (const id of need.contacts) caches.ownerByRef.set(`contact|${id}`, owners.contacts.get(id) ?? null);
+  for (const id of need.tags) caches.ownerByRef.set(`tag|${id}`, owners.tags.get(id) ?? null);
+}
+
+/** True when the record exists and is another client's. */
+function isForeign(tenantId: string, kind: 'account' | 'contact' | 'tag', id: string | undefined, caches: ResolveCaches): boolean {
+  if (!id) return false;
+  const owner = caches.ownerByRef.get(`${kind}|${id.toLowerCase()}`);
+  return !!owner && owner !== tenantId;
+}
+
+/**
+ * A tenant rule's actions with every other client's record taken out. A firm
+ * rule's foreign account or vendor (a copy of a global rule) is matched to
+ * this client's own the way the global rule's is; a personal rule's is dropped.
+ */
+async function ownTargetsOnly(tenantId: string, actions: Action[], caches: ResolveCaches, opts: ResolveOptions): Promise<Action[]> {
+  await loadOwners(actions, caches);
+  const out: Action[] = [];
+  for (const action of actions) {
+    const foreign = action.type === 'set_account' ? isForeign(tenantId, 'account', action.accountId, caches)
+      : action.type === 'set_vendor' ? isForeign(tenantId, 'contact', action.vendorId, caches)
+        : action.type === 'split_by_percentage' || action.type === 'split_by_fixed'
+          ? action.splits.some((s) => isForeign(tenantId, 'account', s.accountId, caches))
+          : false;
+    if (action.type === 'set_tag' && isForeign(tenantId, 'tag', action.tagId, caches)) continue;
+    if (!foreign) { out.push(action); continue; }
+    if (opts.scope !== 'tenant_firm') continue;
+    const resolved = await resolveOneAction(tenantId, action, caches, { ...opts, onUnresolvedAccount: undefined });
+    if (resolved && !(resolved.type === 'set_vendor' && resolved.vendorId === (action as { vendorId?: string }).vendorId)) out.push(resolved);
+  }
+  return dropForeignLegTags(tenantId, out, caches);
+}
+
+/** Split lines keep a tag only when it is this client's (a line's tag has no cross-client match). */
+async function dropForeignLegTags(tenantId: string, actions: Action[], caches: ResolveCaches): Promise<Action[]> {
+  if (!actions.some((a) => (a.type === 'split_by_percentage' || a.type === 'split_by_fixed') && a.splits.some((s) => s.tagId))) return actions;
+  await loadOwners(actions, caches);
+  const own = <T extends { tagId?: string }>(leg: T): T => (isForeign(tenantId, 'tag', leg.tagId, caches) ? { ...leg, tagId: undefined } : leg);
+  return actions.map((a) => {
+    if (a.type === 'split_by_percentage') return { ...a, splits: a.splits.map(own) };
+    if (a.type === 'split_by_fixed') return { ...a, splits: a.splits.map(own) };
+    return a;
+  });
+}
+
+/**
+ * A global rule may only read records of the firm's own clients (current or
+ * past): anything else would copy a stranger's names into this client.
+ */
+async function sourceTenantAllowed(targetTenantId: string, sourceTenantId: string, caches: ResolveCaches): Promise<boolean> {
+  if (sourceTenantId === targetTenantId) return true;
+  const cached = caches.sourceTenantInFirm.get(sourceTenantId);
+  if (cached !== undefined) return cached;
+  const firmId = await managingFirmFor(targetTenantId, caches);
+  const row = firmId ? await db.query.tenantFirmAssignments.findFirst({
+    where: and(eq(tenantFirmAssignments.firmId, firmId), eq(tenantFirmAssignments.tenantId, sourceTenantId)),
+    columns: { id: true },
+  }) : undefined;
+  caches.sourceTenantInFirm.set(sourceTenantId, !!row);
+  return !!row;
+}
+
+/** The source vendor's name, or null when it does not exist or is not the firm's to read. */
+async function sourceVendorName(targetTenantId: string, sourceContactId: string, caches: ResolveCaches): Promise<string | null> {
+  const cached = caches.vendorNameBySourceContactId.get(sourceContactId);
+  if (cached !== undefined) return cached;
+  const row = await db.query.contacts.findFirst({
+    where: eq(contacts.id, sourceContactId),
+    columns: { displayName: true, tenantId: true },
+  });
+  const name = row && await sourceTenantAllowed(targetTenantId, row.tenantId, caches) ? row.displayName : null;
+  caches.vendorNameBySourceContactId.set(sourceContactId, name);
+  return name;
 }
 
 async function resolveOneAction(
@@ -119,7 +214,11 @@ async function resolveOneAction(
 ): Promise<Action | null> {
   const resolveAccount = async (sourceAccountId: string) => {
     const id = await resolveAccountIdAcrossTenants(tenantId, sourceAccountId, caches);
-    if (!id) opts.onUnresolvedAccount?.(sourceAccountId);
+    if (!id) {
+      // A stranger's account is not reported either: the overview would show its name.
+      const source = caches.sourceAccountById.get(sourceAccountId);
+      if (!source || await sourceTenantAllowed(tenantId, source.tenantId, caches)) opts.onUnresolvedAccount?.(sourceAccountId);
+    }
     return id;
   };
   switch (action.type) {
@@ -131,6 +230,8 @@ async function resolveOneAction(
     case 'set_vendor': {
       if (opts.dryRun) {
         const found = await lookupVendorIdAcrossTenants(tenantId, action.vendorId, caches);
+        // Not matched yet: the real run would add the source vendor's name, when there is one to read.
+        if (!found && !(await sourceVendorName(tenantId, action.vendorId, caches))) return null;
         return found ? { ...action, vendorId: found } : action;
       }
       const id = await resolveVendorIdAcrossTenants(tenantId, action.vendorId, caches);
@@ -230,6 +331,7 @@ async function resolveAccountIdAcrossTenants(
   // On the client the rule was written on, the account is used as-is —
   // unless it has since been deactivated.
   if (source.tenantId === targetTenantId) return source.isActive ? sourceAccountId : null;
+  if (!(await sourceTenantAllowed(targetTenantId, source.tenantId, caches))) return null;
 
   const mapped = await lookupMappedAccount(targetTenantId, sourceAccountId, caches);
   if (mapped) return mapped;
@@ -360,15 +462,7 @@ async function lookupVendorIdAcrossTenants(
 ): Promise<string | null> {
   const mapped = await lookupMappedContact(targetTenantId, sourceContactId, caches);
   if (mapped) return mapped;
-  let name = caches.vendorNameBySourceContactId.get(sourceContactId);
-  if (name === undefined) {
-    const row = await db.query.contacts.findFirst({
-      where: eq(contacts.id, sourceContactId),
-      columns: { displayName: true },
-    });
-    name = row?.displayName ?? null;
-    caches.vendorNameBySourceContactId.set(sourceContactId, name);
-  }
+  const name = await sourceVendorName(targetTenantId, sourceContactId, caches);
   if (!name) return null;
   const cached = caches.targetContactIdByName.get(name);
   if (cached !== undefined) return cached;
@@ -396,15 +490,7 @@ async function resolveVendorIdAcrossTenants(
 ): Promise<string | null> {
   const mapped = await lookupMappedContact(targetTenantId, sourceContactId, caches);
   if (mapped) return mapped;
-  let name = caches.vendorNameBySourceContactId.get(sourceContactId);
-  if (name === undefined) {
-    const row = await db.query.contacts.findFirst({
-      where: eq(contacts.id, sourceContactId),
-      columns: { displayName: true },
-    });
-    name = row?.displayName ?? null;
-    caches.vendorNameBySourceContactId.set(sourceContactId, name);
-  }
+  const name = await sourceVendorName(targetTenantId, sourceContactId, caches);
   if (!name) return null;
 
   const cached = caches.targetContactIdByName.get(name);

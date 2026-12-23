@@ -190,6 +190,18 @@ describe('Bank Statements Service', () => {
       expect(result).toBeNull();
     });
 
+    // Training pass 0.9.247 (banking item 13): the refusal named a "Re-parse"
+    // action the screens do not have. It now names the real ones.
+    it('reconcile-only import of such a parse points to actions that exist', async () => {
+      const { job } = await mkStatementJob({ periodEnd: null, closingBalance: null });
+      const attempt = bankStatementsService.importReconcileOnly(tenantId, { jobId: job.id, accountId: bankAccountId });
+      await expect(attempt).rejects.toMatchObject({ statusCode: 422, code: 'STATEMENT_CAPTURE_INCOMPLETE' });
+      const message = await attempt.catch((e: Error) => e.message);
+      expect(message).toMatch(/Re-process it from Banking > Statement Processing/);
+      expect(message).toMatch(/"Import transactions to the bank feed"/);
+      expect(message).not.toMatch(/re-parse/i);
+    });
+
     it('stamps imported feed items with the statement id', async () => {
       const { job } = await mkStatementJob({});
       const capture = await bankStatementsService.captureStatementOnImport(tenantId, { jobId: job.id, accountId: bankAccountId });
@@ -299,6 +311,13 @@ DATA:OFXSGML
       await expect(
         bankStatementsService.importStatementFromOfx(tenantId, { content: OFX_SAMPLE, accountId: bankAccountId }),
       ).rejects.toThrow(/already on file/i);
+      // The message names an action that exists, and no "delete it first":
+      // there is no way to delete a statement on file.
+      const refusal = await bankStatementsService
+        .importStatementFromOfx(tenantId, { content: OFX_SAMPLE, accountId: bankAccountId })
+        .then(() => '', (e: unknown) => (e instanceof Error ? e.message : String(e)));
+      expect(refusal).toContain('Reconcile that one from Banking > Reconcile.');
+      expect(refusal).not.toMatch(/delete/i);
     });
 
     it('rejects files without a ledger balance or without transactions', async () => {

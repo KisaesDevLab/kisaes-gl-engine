@@ -16,6 +16,7 @@ import {
 import * as featureFlags from '../services/feature-flags.service.js';
 import { and, eq } from 'drizzle-orm';
 import { authenticate } from '../middleware/auth.js';
+import { requireResource } from '../middleware/permission.js';
 import { validate } from '../middleware/validate.js';
 import { auditLog } from '../middleware/audit.js';
 import { requirePracticeAccess } from '../middleware/practice-access.js';
@@ -38,6 +39,10 @@ reviewChecksRouter.use(authenticate);
 // users + client user_type are excluded; run/suppression/override
 // mutations additionally require owner role checked at the handler.
 reviewChecksRouter.use(requirePracticeAccess('CLOSE_REVIEW_V1'));
+// Permission matrix (practice-permission-matrix-v1): this Practice router follows the
+// 'banking' resource, view for GET and full for everything else. After the gate above,
+// so its answers (404 for client users, flag off) stay as they were.
+reviewChecksRouter.use(requireResource('banking'));
 
 // GET /registry — list all available checks (enabled + disabled).
 // Read-only; surfaces what the engine knows about so the
@@ -71,20 +76,7 @@ reviewChecksRouter.post('/run', validate(runChecksSchema), async (req, res) => {
       throw AppError.notFound('Company not found');
     }
   }
-  const runOptions = { periodStart, periodEnd };
-  const results = companyId
-    ? [await orchestrator.runForCompany(req.tenantId, companyId, req.userId, runOptions)]
-    : await orchestrator.runForTenant(req.tenantId, req.userId, runOptions);
-
-  await auditLog(
-    req.tenantId,
-    'create',
-    'check_run',
-    null,
-    null,
-    { companyId: companyId ?? null, periodStart, periodEnd, runs: results.length },
-    req.userId,
-  );
+  const results = await orchestrator.runOnDemand(req.tenantId, companyId ?? null, req.userId, { periodStart, periodEnd });
   res.json({ runs: results });
 });
 
@@ -117,25 +109,9 @@ reviewChecksRouter.post(
         throw AppError.notFound('Company not found');
       }
     }
-    const results = companyId
-      ? [
-          await orchestrator.runForCompany(req.tenantId, companyId, req.userId, {
-            onlyAiHandlers: true, periodStart, periodEnd,
-          }),
-        ]
-      : await orchestrator.runForTenant(req.tenantId, req.userId, {
-          onlyAiHandlers: true, periodStart, periodEnd,
-        });
-
-    await auditLog(
-      req.tenantId,
-      'create',
-      'check_run_ai_judgment',
-      null,
-      null,
-      { companyId: companyId ?? null, periodStart, periodEnd, runs: results.length },
-      req.userId,
-    );
+    const results = await orchestrator.runOnDemand(req.tenantId, companyId ?? null, req.userId, {
+      onlyAiHandlers: true, periodStart, periodEnd,
+    });
     res.json({ runs: results });
   },
 );
@@ -293,21 +269,12 @@ reviewChecksRouter.post(
   validate(bulkTransitionFindingsSchema),
   async (req, res) => {
     const { ids, status, note, assignedTo, resolutionNote } = req.body;
-    const result = await findingsService.bulkTransition(req.tenantId, ids, status, {
+    const result = await findingsService.bulkTransitionAudited(req.tenantId, ids, status, {
       userId: req.userId,
       note,
       assignedTo: assignedTo ?? undefined,
       resolutionNote,
     });
-    await auditLog(
-      req.tenantId,
-      'update',
-      'finding_bulk_transition',
-      null,
-      { ids, status },
-      { updated: result.updated.length, failed: result.failed.length },
-      req.userId,
-    );
     res.json(result);
   },
 );
@@ -429,7 +396,12 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // Task keys are machine-generated: 'reconcile:<accountId>' or one of
 // the fixed workflow keys. Rejecting free text keeps the sign-off
 // table bounded to rows the checklist can actually display.
-const TASK_KEY_RE = /^(reconcile:[0-9a-f-]{36}|bank_feed|findings|final_review)$/i;
+// The fixed keys come from the checklist service, so every task it can
+// list can also be signed off and reopened.
+const TASK_KEY_RE = new RegExp(
+  `^(reconcile:[0-9a-f-]{36}|${closeChecklist.FIXED_CHECKLIST_TASK_KEYS.join('|')})$`,
+  'i',
+);
 
 function isRealDate(d: string): boolean {
   const parsed = new Date(`${d}T00:00:00Z`);
@@ -483,11 +455,7 @@ reviewChecksRouter.post('/checklist/complete', validate(checklistTaskSchema), as
   const { companyId, periodStart, taskKey, note } = req.body as z.infer<typeof checklistTaskSchema>;
   if (!isRealDate(periodStart)) throw AppError.badRequest('periodStart must be a valid date');
   await assertCompanyInTenant(req.tenantId, companyId ?? null);
-  // Re-signing replaces an existing sign-off — capture the prior state
-  // so the audit trail shows whose acceptance was overwritten.
-  const before = await closeChecklist.getSignoff(req.tenantId, companyId ?? null, periodStart, taskKey);
-  await closeChecklist.completeChecklistTask(req.tenantId, companyId ?? null, periodStart, taskKey, note ?? null, req.userId);
-  await auditLog(req.tenantId, 'update', 'close_checklist_task', null, before, { periodStart, taskKey, companyId: companyId ?? null, done: true, note: note ?? null }, req.userId);
+  await closeChecklist.signOffChecklistTask(req.tenantId, companyId ?? null, periodStart, taskKey, note ?? null, req.userId);
   res.json({ completed: true });
 });
 

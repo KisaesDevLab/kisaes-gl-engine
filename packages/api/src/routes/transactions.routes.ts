@@ -561,7 +561,14 @@ transactionsRouter.delete('/:id', apDocumentPermission('delete'), keyedDelete, d
   res.json({ transaction: txn, reopenedDrafts: r.reopenedDrafts });
 });
 
+// Optional body: the copy's date (the caller's local day); default today (UTC).
+const duplicateTxnBody = z.object({
+  txnDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD').optional(),
+});
+
 transactionsRouter.post('/:id/duplicate', apDocumentPermission('create'), async (req, res) => {
+  // Parsed here, not by validate(): the request may have no body at all.
+  const copyDate = duplicateTxnBody.parse(req.body ?? {}).txnDate;
   const original = await ledger.getTransaction(req.tenantId, req.params['id']!, req.companyId);
   // AJE duplication runs through /tb (numbering + firm gate, rule TB3).
   if (original.txnType === 'aje') {
@@ -574,6 +581,38 @@ transactionsRouter.post('/:id/duplicate', apDocumentPermission('create'), async 
     throw AppError.badRequest('Bills, vendor credits and bill payments can’t be duplicated here. Enter a new one instead.', 'TXN_DUPLICATE_UNSUPPORTED', {
       txnType: original.txnType,
     });
+  }
+  // A bare copy of a customer payment would credit A/R with nothing applied
+  // to any invoice: it is entered through Receive Payment instead.
+  if (original.txnType === 'customer_payment') {
+    throw AppError.badRequest('Customer payments can’t be duplicated. Use Receive Payment.', 'TXN_DUPLICATE_UNSUPPORTED', {
+      txnType: original.txnType,
+    });
+  }
+  // A bare copy of a credit memo has no credit memo number and no stored
+  // subtotal, and still shows as an open credit of the client; a bare copy
+  // of a refund debits A/R without the credit it refunds, its method,
+  // reference or check number. Each is entered on its own screen.
+  if (original.txnType === 'credit_memo') {
+    throw AppError.badRequest('Credit memos can’t be duplicated. Enter a new credit memo instead.', 'TXN_DUPLICATE_UNSUPPORTED', {
+      txnType: original.txnType,
+    });
+  }
+  if (original.txnType === 'customer_refund') {
+    throw AppError.badRequest('Customer refunds can’t be duplicated. Enter a new refund instead.', 'TXN_DUPLICATE_UNSUPPORTED', {
+      txnType: original.txnType,
+    });
+  }
+  // An invoice is copied as an invoice (number, terms and due date, draft
+  // status, balance due), so it can be sent and paid like any other. Same
+  // response shape as the generic copy.
+  if (original.txnType === 'invoice') {
+    const { duplicateInvoiceWithWarnings } = await import('../services/invoice.service.js');
+    const { invoice, warnings } = await copyingStoredDocument(() => duplicateInvoiceWithWarnings(
+      req.tenantId, original.id, req.userId, req.companyId, { txnDate: copyDate },
+    ));
+    res.status(201).json({ transaction: invoice, warnings });
+    return;
   }
   const { groupFieldsOf } = await import('../services/invoice.service.js');
   const lines = original.lines.map((l) => ({
@@ -608,10 +647,22 @@ transactionsRouter.post('/:id/duplicate', apDocumentPermission('create'), async 
     customValues: l.customValues ?? null,
   }));
 
+  const { billableCopyWarnings } = await import('../services/invoice.service.js');
+  // A sales receipt (cash sale) is copied as a receipt: the next receipt
+  // number, and the stored figures, sales tax, payment method and message.
+  // Same response shape as the generic copy.
+  if (original.txnType === 'cash_sale') {
+    const copy = await copyingStoredDocument(() => cashSaleService.duplicateCashSale(req.tenantId, original, lines, {
+      txnDate: copyDate ?? new Date().toISOString().split('T')[0]!, userId: req.userId, companyId: req.companyId,
+    }));
+    res.status(201).json({ transaction: copy, warnings: billableCopyWarnings(original.lines) });
+    return;
+  }
+
   // The copy keeps the original's amounts as stored (server mode: stored-subcent.ts).
   const result = await copyingStoredDocument(() => ledger.postTransaction(req.tenantId, {
     txnType: original.txnType as any,
-    txnDate: new Date().toISOString().split('T')[0]!,
+    txnDate: copyDate ?? new Date().toISOString().split('T')[0]!,
     contactId: original.contactId || undefined,
     memo: original.memo || undefined,
     total: original.total || undefined,
@@ -623,6 +674,5 @@ transactionsRouter.post('/:id/duplicate', apDocumentPermission('create'), async 
   }, req.userId, req.companyId, undefined, { copy: true }));
 
   // A billed cost's lines are copied as plain lines (U-128 S4): warnings says so.
-  const { billableCopyWarnings } = await import('../services/invoice.service.js');
   res.status(201).json({ transaction: result, warnings: billableCopyWarnings(original.lines) });
 });

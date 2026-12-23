@@ -12997,6 +12997,27 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "isActive": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "maxLength": 255,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "default": {
             "description": "Response not yet documented in this specification."
@@ -15663,7 +15684,7 @@
     },
     "/api/v1/banking/feed/bulk-approve": {
       "post": {
-        "description": "Response {approved, skipped, failed, failures: [{id, error, code?}]}. Closed period (feed-closing-date-v1): optional `closingPassword` (or a staff `overrideConfirmed: true`). A wrong password is 403 CLOSING_PASSWORD_INVALID before any item posts (429 CLOSING_PASSWORD_RATE_LIMIT after repeated failures). An item dated on or before the closing date without it is reported in `failures` as {id, error, code: \"TB_PERIOD_LOCKED\"}; every failure carries the error `code` when there is one.",
+        "description": "Response {approved, skipped, failed, failures: [{id, error, code?}]}. Closed period (feed-closing-date-v1): optional `closingPassword` (or a staff `overrideConfirmed: true`). A wrong password is 403 CLOSING_PASSWORD_INVALID before any item posts (429 CLOSING_PASSWORD_RATE_LIMIT after repeated failures). An item dated on or before the closing date without it is reported in `failures` as {id, error, code: \"TB_PERIOD_LOCKED\", details: {lockDate, canOverride, closingPasswordRequired}} (feed-bulk-closed-details-v1: the same details a single request gets with its 423, so the caller knows whether to ask for the password or the staff confirmation before sending those items again); every failure carries the error `code` when there is one.",
         "operationId": "post_api_v1_banking_feed_bulk_approve",
         "requestBody": {
           "content": {
@@ -15799,7 +15820,7 @@
     },
     "/api/v1/banking/feed/bulk-categorize": {
       "post": {
-        "description": "Response {categorized, failures: [{id, error, code?}]}. Closed period (feed-closing-date-v1): optional `closingPassword` (or a staff `overrideConfirmed: true`). A wrong password is 403 CLOSING_PASSWORD_INVALID before any item posts (429 CLOSING_PASSWORD_RATE_LIMIT after repeated failures). An item dated on or before the closing date without it is reported in `failures` as {id, error, code: \"TB_PERIOD_LOCKED\"}; every failure carries the error `code` when there is one.",
+        "description": "Response {categorized, failures: [{id, error, code?}]}. Closed period (feed-closing-date-v1): optional `closingPassword` (or a staff `overrideConfirmed: true`). A wrong password is 403 CLOSING_PASSWORD_INVALID before any item posts (429 CLOSING_PASSWORD_RATE_LIMIT after repeated failures). An item dated on or before the closing date without it is reported in `failures` as {id, error, code: \"TB_PERIOD_LOCKED\", details: {lockDate, canOverride, closingPasswordRequired}} (feed-bulk-closed-details-v1: the same details a single request gets with its 423, so the caller knows whether to ask for the password or the staff confirmation before sending those items again); every failure carries the error `code` when there is one.",
         "operationId": "post_api_v1_banking_feed_bulk_categorize",
         "requestBody": {
           "content": {
@@ -15921,7 +15942,7 @@
     },
     "/api/v1/banking/feed/bulk-post-to-suspense": {
       "post": {
-        "description": "Response {suspenseAccountId, posted, skipped, failures: [{id, error, code?}]}. Closed period (feed-closing-date-v1): optional `closingPassword` (or a staff `overrideConfirmed: true`). A wrong password is 403 CLOSING_PASSWORD_INVALID before any item posts (429 CLOSING_PASSWORD_RATE_LIMIT after repeated failures). An item dated on or before the closing date without it is reported in `failures` as {id, error, code: \"TB_PERIOD_LOCKED\"}; every failure carries the error `code` when there is one.",
+        "description": "Response {suspenseAccountId, posted, skipped, failures: [{id, error, code?}]}. Closed period (feed-closing-date-v1): optional `closingPassword` (or a staff `overrideConfirmed: true`). A wrong password is 403 CLOSING_PASSWORD_INVALID before any item posts (429 CLOSING_PASSWORD_RATE_LIMIT after repeated failures). An item dated on or before the closing date without it is reported in `failures` as {id, error, code: \"TB_PERIOD_LOCKED\", details: {lockDate, canOverride, closingPasswordRequired}} (feed-bulk-closed-details-v1: the same details a single request gets with its 423, so the caller knows whether to ask for the password or the staff confirmation before sending those items again); every failure carries the error `code` when there is one.",
         "operationId": "post_api_v1_banking_feed_bulk_post_to_suspense",
         "requestBody": {
           "content": {
@@ -17617,7 +17638,7 @@
     },
     "/api/v1/banking/feed/undo": {
       "post": {
-        "description": "Body {feedItemIds (1-500) | undoGroupId, force?, closingPassword?}. Acts only on accept records whose row still points at the recorded entry and that are not undone: a stale Undo (the row was undone and accepted again since) does nothing for that row (failures FEED_ITEM_NOT_ACCEPTED). One database transaction: validate every row, then undo. A posted entry (accept, categorize, approve, transfer, deposit) is deleted, fee lines included, after every row pointing at it is unlinked (both sides of a transfer, also a side matched later); a deposit’s payments go back to Payments Clearing exactly. The entry is deleted whenever the row that posted it is in the request, also when a row matched to it later is selected with it. A request of only matches or received payments unlinks them (the entry is kept); so is an entry that was voided (as Review again; no password). Each row gets back the review state it had before the accept and the categorization history counts an override. 409 FEED_UNDO_CHANGED {ids} when an entry to delete was changed after it was accepted: the check covers the entry’s date, contact (name) and memo, and each line’s account, debit, credit and tag (lines added or removed included). Other edits (the entry type, line descriptions, the reference or number, attachments) are not checked: Undo deletes the entry with them without asking. On 409 nothing is undone; ask the owner, then send again with force: true. An entry another request holds (a Void or an edit in progress) is FEED_ITEM_IN_USE for its rows; Undo never waits for it. failures[] {id, code, error, details?}: FEED_UNDO_RECONCILED (in a completed reconciliation, also for a plain match), TB_PERIOD_LOCKED (deleting an entry dated on or before the closing date needs closingPassword), PAYMENT_BOUNCED (a deposit holding a bounced payment stays), FEED_ITEM_NOT_ACCEPTED, FEED_ITEM_IN_USE. Response {undone: [{id, kind, transactionId, entry: deleted | kept, undoGroupId}], failures, reopenedDrafts}. 404 for an unknown undoGroupId. Idempotency-Key required (400 IDEMPOTENCY_KEY_REQUIRED). Audited per row. reopenedDrafts (document-drafts-reopen-v1): the document drafts entered as or attached to a deleted entry, status ready again with their files moved back onto a draft key in the same transaction (sorted ids); a kept entry keeps its documents.",
+        "description": "Body {feedItemIds (1-500) | undoGroupId, force?, closingPassword?}. Acts only on accept records whose row still points at the recorded entry and that are not undone: a stale Undo (the row was undone and accepted again since) does nothing for that row (failures FEED_ITEM_NOT_ACCEPTED). One database transaction: validate every row, then undo. A posted entry (accept, categorize, approve, transfer, deposit) is deleted, fee lines included, after every row pointing at it is unlinked (both sides of a transfer, also a side matched later); a deposit’s payments go back to Payments Clearing exactly. The entry is deleted whenever the row that posted it is in the request, also when a row matched to it later is selected with it. A request of only matches or received payments unlinks them (the entry is kept); so is an entry that was voided (as Review again; no password). Each row gets back the review state it had before the accept and the categorization history counts an override. 409 FEED_UNDO_CHANGED {ids} when an entry to delete was changed after it was accepted: the check covers the entry’s date, contact (name) and memo, and each line’s account, debit, credit and tag (lines added or removed included). Other edits (the entry type, line descriptions, the reference or number, attachments) are not checked: Undo deletes the entry with them without asking. On 409 nothing is undone; ask the owner, then send again with force: true. An entry another request holds (a Void or an edit in progress) is FEED_ITEM_IN_USE for its rows; Undo never waits for it. failures[] {id, code, error, details?}: FEED_UNDO_RECONCILED (in a completed reconciliation, also for a plain match), TB_PERIOD_LOCKED (deleting an entry dated on or before the closing date needs closingPassword), PAYMENT_BOUNCED (a deposit holding a bounced payment stays), FEED_ITEM_NOT_ACCEPTED, FEED_ITEM_IN_USE. Response {undone: [{id, kind, transactionId, entry: deleted | kept, undoGroupId}], failures, reopenedDrafts}. 404 for an unknown undoGroupId. Idempotency-Key required (400 IDEMPOTENCY_KEY_REQUIRED). Audited per row. reopenedDrafts (document-drafts-reopen-v1): the document drafts entered as or attached to a deleted entry, status ready again with their files moved back onto a draft key in the same transaction (sorted ids); a kept entry keeps its documents. feed-undo-void-v1: optional mode: void (default delete, unchanged). With mode void an entry the feed posted is VOIDED, not deleted: it stays in the books with status void and reversing lines (account balances go back), every row pointing at it is unlinked and put back to review exactly as in delete mode, and undone[].entry is voided. FEED_UNDO_CHANGED is not raised in void mode (the entry is kept with its changes; force is ignored). The same refusals apply as failures[]: FEED_UNDO_RECONCILED, TB_PERIOD_LOCKED (the closing date of the entry’s date), PAYMENT_BOUNCED. A refusal only the ledger void can see (for example 409 TXN_DEPOSITED, a billed billable line) fails the whole call with that error and nothing is undone. reopenedDrafts is empty in void mode: a voided entry keeps its documents. Matches and received payments are unlinked in both modes.",
         "operationId": "post_api_v1_banking_feed_undo",
         "parameters": [
           {
@@ -17651,6 +17672,13 @@
                   },
                   "force": {
                     "type": "boolean"
+                  },
+                  "mode": {
+                    "enum": [
+                      "delete",
+                      "void"
+                    ],
+                    "type": "string"
                   },
                   "overrideConfirmed": {
                     "type": "boolean"
@@ -17715,6 +17743,7 @@
                           "entry": {
                             "enum": [
                               "deleted",
+                              "voided",
                               "kept"
                             ],
                             "type": "string"
@@ -20420,7 +20449,7 @@
     },
     "/api/v1/batch/save": {
       "post": {
-        "description": "Grouped shape (ClientLedger Bulk Entry, batch-mixed-v1): `{groups: [{txn_type: check|expense|credit_card_charge|credit_card_credit|deposit|journal_entry, context_account_id, rows}]}`, at most 10000 rows in all, rowNumber unique across groups; amount / debit / credit are decimal strings (a JSON number is 400 VALIDATION_ERROR), at most 15 integer digits and 4 places, never rounded; debit and credit are never negative. context_account_id: a bank account (asset; detail type bank, checking, savings, cash or petty_cash) for check and deposit groups, a credit card account (liability, credit_card) for card groups, either for expense groups. Rows other than journal entry rows cannot post to Accounts Receivable / Payable (row error BATCH_ACCOUNT_AR_AP). Permissions: besides batch_entry, each group needs create on the resource of its row type (check: checks; expense, credit_card_charge, journal_entry: transactions; deposit, credit_card_credit: banking) and auto_create_contacts needs create on contacts, else 403 PERMISSION_DENIED with `details.groupIndex` and `details.resource` (contacts: `details.resource` only). The single-type shape `{txn_type, context_account_id, rows}` (numbers or strings, every txn_type) is unchanged. Grouped save: all or nothing. 201 `{batchId, savedCount, createdContacts: [{displayName, id, contactType}], transactions: [{rowNumber, id, txnType, txnNumber, checkNumber?}]}`; every transaction has source 'batch' and source_id = batchId. Errors (nothing posted): 400 BATCH_INVALID / BATCH_CONTACT_NOT_FOUND with `details.rowNumbers` and `details.rows: [{rowNumber, errors}]`; a posting failure keeps its status and code and adds `details.rowNumbers` / `details.rows`; a database refusal at a row is 400 BATCH_ROW_OUT_OF_RANGE / BATCH_ROW_REJECTED or 409 BATCH_ROW_CONFLICT (else 500 BATCH_ROW_FAILED), with the rows; 409 BATCH_BUSY: another batch save of the tenant is running, or a lock was not free within 5 s (retry; with the same Idempotency-Key a finished save replays); 409 BATCH_TIMEOUT: a statement ran over 120 s; 423 TB_PERIOD_LOCKED and 403 CLOSING_PASSWORD_INVALID add `details.rowNumbers` (the rows dated on or before the closing date); 409 IDEMPOTENCY_KEY_REUSED (same Idempotency-Key, different body or another user); 400 IDEMPOTENCY_KEY_INVALID / IDEMPOTENCY_UNSUPPORTED. A replay answers 201 with the stored body and header `Idempotent-Replayed: true`. Check rows: refNo is the check number (unique per bank account, counter advanced; empty = next number), printLater queues it (no number); validate simulates the counter in row order, so a typed number that an earlier empty row would take automatically is a row error (CHECK_NUMBER_DUPLICATE). Card credits post as a deposit into the card account. Journal entry rows with the same `entry` key (else the same date and refNo) form one entry that must balance exactly; an A/R or A/P row needs a name. auto_create_contacts creates unknown vendors (customers on deposit rows); without it an unknown name is 400 BATCH_CONTACT_NOT_FOUND.",
+        "description": "Grouped shape (ClientLedger Bulk Entry, batch-mixed-v1): `{groups: [{txn_type: check|expense|credit_card_charge|credit_card_credit|deposit|journal_entry, context_account_id, rows}]}`, at most 10000 rows in all, rowNumber unique across groups; amount / debit / credit are decimal strings (a JSON number is 400 VALIDATION_ERROR), at most 15 integer digits and 4 places, never rounded; debit and credit are never negative. context_account_id: a bank account (asset; detail type bank, checking, savings, cash or petty_cash) for check and deposit groups, a credit card account (liability, credit_card) for card groups, either for expense groups. Rows other than journal entry rows cannot post to Accounts Receivable / Payable (row error BATCH_ACCOUNT_AR_AP). Permissions: besides batch_entry, each group needs create on the resource of its row type (check: checks; expense, credit_card_charge, journal_entry: transactions; deposit, credit_card_credit: banking) and auto_create_contacts needs create on contacts, else 403 PERMISSION_DENIED with `details.groupIndex` and `details.resource` (contacts: `details.resource` only). The single-type shape `{txn_type, context_account_id, rows}` (numbers or strings, every txn_type) keeps its request and response. It needs create on the resource of its txn_type too (expense, credit_card_charge, journal_entry: transactions; deposit, credit_card_credit: banking; invoice, credit_memo: invoices; bill: bills; customer_payment: receive_payment) and on contacts for auto_create_contacts, else 403 PERMISSION_DENIED with `details.resource`. Single-type rows: an invoice row's invoiceNo is the invoice number (a number in use, or used twice in the batch, is a row error on `invoice_no`); a customer_payment row is received like POST /payments/receive into context_account_id (a bank account or Payments Clearing, else 400 DEPOSIT_ACCOUNT_INVALID) and applied to the customer's open invoice numbered invoiceNo (at most its balance; the rest, or the whole amount when invoiceNo is empty, stays a customer credit); an invoiceNo that is not exactly one open invoice of the customer is a row error on `invoice_no`, and validate answers `resolvedInvoiceId` per row. The single-type save posts row by row, not in one transaction: when a row is refused after others posted, the error keeps its status and code and adds `details.savedRowNumbers`, `details.failedRowNumber`, `details.failedRowNumbers`, `details.savedCount`, `details.transactions` and `details.createdContacts`, so the caller can drop the saved rows before a retry. Grouped save: all or nothing. 201 `{batchId, savedCount, createdContacts: [{displayName, id, contactType}], transactions: [{rowNumber, id, txnType, txnNumber, checkNumber?}]}`; every transaction has source 'batch' and source_id = batchId. Errors (nothing posted): 400 BATCH_INVALID / BATCH_CONTACT_NOT_FOUND with `details.rowNumbers` and `details.rows: [{rowNumber, errors}]`; a posting failure keeps its status and code and adds `details.rowNumbers` / `details.rows`; a database refusal at a row is 400 BATCH_ROW_OUT_OF_RANGE / BATCH_ROW_REJECTED or 409 BATCH_ROW_CONFLICT (else 500 BATCH_ROW_FAILED), with the rows; 409 BATCH_BUSY: another batch save of the tenant is running, or a lock was not free within 5 s (retry; with the same Idempotency-Key a finished save replays); 409 BATCH_TIMEOUT: a statement ran over 120 s; 423 TB_PERIOD_LOCKED and 403 CLOSING_PASSWORD_INVALID add `details.rowNumbers` (the rows dated on or before the closing date); 409 IDEMPOTENCY_KEY_REUSED (same Idempotency-Key, different body or another user); 400 IDEMPOTENCY_KEY_INVALID / IDEMPOTENCY_UNSUPPORTED. A replay answers 201 with the stored body and header `Idempotent-Replayed: true`. Check rows: refNo is the check number (unique per bank account, counter advanced; empty = next number), printLater queues it (no number); validate simulates the counter in row order, so a typed number that an earlier empty row would take automatically is a row error (CHECK_NUMBER_DUPLICATE). Card credits post as a deposit into the card account. Journal entry rows with the same `entry` key (else the same date and refNo) form one entry that must balance exactly; an A/R or A/P row needs a name. auto_create_contacts creates unknown vendors (customers on deposit rows); without it an unknown name is 400 BATCH_CONTACT_NOT_FOUND.",
         "operationId": "post_api_v1_batch_save",
         "requestBody": {
           "content": {
@@ -20771,7 +20800,7 @@
     },
     "/api/v1/batch/validate": {
       "post": {
-        "description": "Grouped shape (ClientLedger Bulk Entry, batch-mixed-v1): `{groups: [{txn_type: check|expense|credit_card_charge|credit_card_credit|deposit|journal_entry, context_account_id, rows}]}`, at most 10000 rows in all, rowNumber unique across groups; amount / debit / credit are decimal strings (a JSON number is 400 VALIDATION_ERROR), at most 15 integer digits and 4 places, never rounded; debit and credit are never negative. context_account_id: a bank account (asset; detail type bank, checking, savings, cash or petty_cash) for check and deposit groups, a credit card account (liability, credit_card) for card groups, either for expense groups. Rows other than journal entry rows cannot post to Accounts Receivable / Payable (row error BATCH_ACCOUNT_AR_AP). Permissions: besides batch_entry, each group needs create on the resource of its row type (check: checks; expense, credit_card_charge, journal_entry: transactions; deposit, credit_card_credit: banking) and auto_create_contacts needs create on contacts, else 403 PERMISSION_DENIED with `details.groupIndex` and `details.resource` (contacts: `details.resource` only). The single-type shape `{txn_type, context_account_id, rows}` (numbers or strings, every txn_type) is unchanged. Grouped response: `{validCount, invalidCount, closingDate, closingPasswordRequired, closedPeriodRowNumbers, rows: [{rowNumber, groupIndex, txnType, status: valid|warning|invalid, resolvedContactId, resolvedAccountId, errors: [{field, message, code?}], newContact?, closedPeriod, entryKey?}]}`; a missing or wrong context account is 400 BATCH_CONTEXT_ACCOUNT_REQUIRED / BATCH_CONTEXT_ACCOUNT_INVALID with `details.groupIndex`.",
+        "description": "Grouped shape (ClientLedger Bulk Entry, batch-mixed-v1): `{groups: [{txn_type: check|expense|credit_card_charge|credit_card_credit|deposit|journal_entry, context_account_id, rows}]}`, at most 10000 rows in all, rowNumber unique across groups; amount / debit / credit are decimal strings (a JSON number is 400 VALIDATION_ERROR), at most 15 integer digits and 4 places, never rounded; debit and credit are never negative. context_account_id: a bank account (asset; detail type bank, checking, savings, cash or petty_cash) for check and deposit groups, a credit card account (liability, credit_card) for card groups, either for expense groups. Rows other than journal entry rows cannot post to Accounts Receivable / Payable (row error BATCH_ACCOUNT_AR_AP). Permissions: besides batch_entry, each group needs create on the resource of its row type (check: checks; expense, credit_card_charge, journal_entry: transactions; deposit, credit_card_credit: banking) and auto_create_contacts needs create on contacts, else 403 PERMISSION_DENIED with `details.groupIndex` and `details.resource` (contacts: `details.resource` only). The single-type shape `{txn_type, context_account_id, rows}` (numbers or strings, every txn_type) keeps its request and response. It needs create on the resource of its txn_type too (expense, credit_card_charge, journal_entry: transactions; deposit, credit_card_credit: banking; invoice, credit_memo: invoices; bill: bills; customer_payment: receive_payment) and on contacts for auto_create_contacts, else 403 PERMISSION_DENIED with `details.resource`. Single-type rows: an invoice row's invoiceNo is the invoice number (a number in use, or used twice in the batch, is a row error on `invoice_no`); a customer_payment row is received like POST /payments/receive into context_account_id (a bank account or Payments Clearing, else 400 DEPOSIT_ACCOUNT_INVALID) and applied to the customer's open invoice numbered invoiceNo (at most its balance; the rest, or the whole amount when invoiceNo is empty, stays a customer credit); an invoiceNo that is not exactly one open invoice of the customer is a row error on `invoice_no`, and validate answers `resolvedInvoiceId` per row. The single-type save posts row by row, not in one transaction: when a row is refused after others posted, the error keeps its status and code and adds `details.savedRowNumbers`, `details.failedRowNumber`, `details.failedRowNumbers`, `details.savedCount`, `details.transactions` and `details.createdContacts`, so the caller can drop the saved rows before a retry. Grouped response: `{validCount, invalidCount, closingDate, closingPasswordRequired, closedPeriodRowNumbers, rows: [{rowNumber, groupIndex, txnType, status: valid|warning|invalid, resolvedContactId, resolvedAccountId, errors: [{field, message, code?}], newContact?, closedPeriod, entryKey?}]}`; a missing or wrong context account is 400 BATCH_CONTEXT_ACCOUNT_REQUIRED / BATCH_CONTEXT_ACCOUNT_INVALID with `details.groupIndex`.",
         "operationId": "post_api_v1_batch_validate",
         "requestBody": {
           "content": {
@@ -22302,7 +22331,7 @@
     },
     "/api/v1/bills": {
       "get": {
-        "description": "Rows carry billReceived, discountDate, updatedAt and daysOverdue (from the database date).",
+        "description": "Rows carry billReceived, discountDate, updatedAt, status and daysOverdue (from the database date). status (bill-list-status-v1): posted, void or both comma-joined; omitted = every bill. A void bill keeps its old billStatus and balanceDue, so send status=posted with a billStatus filter to leave void bills out.",
         "operationId": "get_api_v1_bills",
         "parameters": [
           {
@@ -22325,6 +22354,22 @@
                   "partial",
                   "paid",
                   "overdue"
+                ],
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "items": {
+                "enum": [
+                  "posted",
+                  "void"
                 ],
                 "type": "string"
               },
@@ -22714,6 +22759,108 @@
         "x-mcp": "create",
         "x-mcp-step": "ledger",
         "x-stale": "create"
+      }
+    },
+    "/api/v1/bills/duplicate-check": {
+      "get": {
+        "description": "Response {duplicate: {transactionId, txnNumber, matchedOn: \"invoice_number\"} | null}. The match is on the vendor and the invoice number (trimmed, case-insensitive) among the request company's bills that are not void or deleted. excludeId: the bill being edited, which never matches itself.",
+        "operationId": "get_api_v1_bills_duplicate_check",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "contactId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "vendorInvoiceNumber",
+            "required": true,
+            "schema": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "excludeId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "duplicate": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": true,
+                          "properties": {
+                            "matchedOn": {
+                              "const": "invoice_number",
+                              "type": "string"
+                            },
+                            "transactionId": {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            "txnNumber": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "transactionId",
+                            "txnNumber",
+                            "matchedOn"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "duplicate"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Is there already a bill of this vendor with this vendor invoice number? (read-only)",
+        "tags": [
+          "bills"
+        ],
+        "x-lan": "workstation"
       }
     },
     "/api/v1/bills/extract-from-attachment/{attachmentId}": {
@@ -25446,8 +25593,195 @@
     },
     "/api/v1/checks": {
       "get": {
+        "description": "Rows of the request's company, void checks included, deleted ones left out. print_status: queue, printed or hand_written. start_date / end_date bound the check date. Response {data, total}: total counts every row of the filter (check-list-fields-v1).",
         "operationId": "get_api_v1_checks",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "bank_account_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "print_status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "start_date",
+            "required": false,
+            "schema": {
+              "description": "YYYY-MM-DD",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "end_date",
+            "required": false,
+            "schema": {
+              "description": "YYYY-MM-DD",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "data": {
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "amount": {
+                            "description": "decimal string",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "bankAccountId": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "the bank account the check is drawn on"
+                          },
+                          "checkNumber": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "contactName": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "memo": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "payeeNameOnCheck": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "printBatchId": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "the print batch (POST /checks/reprint/:batchId)"
+                          },
+                          "printStatus": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "printedAt": {
+                            "description": "ISO timestamp of the print, null when never printed here",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "printedMemo": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "status": {
+                            "description": "posted or void",
+                            "type": "string"
+                          },
+                          "txnDate": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "txnDate",
+                          "amount",
+                          "memo",
+                          "status",
+                          "checkNumber",
+                          "printStatus",
+                          "payeeNameOnCheck",
+                          "printedMemo",
+                          "contactName",
+                          "printedAt",
+                          "printBatchId",
+                          "bankAccountId"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "total": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "total"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
           "default": {
             "description": "Response not yet documented in this specification."
           }
@@ -25460,6 +25794,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "List checks (written checks and payments by check), newest first",
         "tags": [
           "checks"
         ],
@@ -27768,6 +28103,10 @@
                 "schema": {
                   "additionalProperties": true,
                   "properties": {
+                    "canChangeClosingDate": {
+                      "description": "whether the caller may set or move the closing date",
+                      "type": "boolean"
+                    },
                     "closingDate": {
                       "type": [
                         "string",
@@ -27775,6 +28114,10 @@
                       ]
                     },
                     "closingPasswordSet": {
+                      "type": "boolean"
+                    },
+                    "resetNeedsAccountPassword": {
+                      "description": "closing-password-reset-sso-v1: whether POST /company/closing-password/reset needs accountPassword from this session; false only for a session that came from single sign-on. It does not say who may reset.",
                       "type": "boolean"
                     },
                     "setAt": {
@@ -27794,7 +28137,9 @@
                     "closingDate",
                     "setBy",
                     "setAt",
-                    "closingPasswordSet"
+                    "closingPasswordSet",
+                    "canChangeClosingDate",
+                    "resetNeedsAccountPassword"
                   ],
                   "type": "object"
                 }
@@ -27821,7 +28166,7 @@
         "x-lan": "workstation"
       },
       "put": {
-        "description": "Desktop mode: owner or super admin only (closing-date-admin-v1). Server mode: changing or clearing an existing password needs company settings update and the current password; setting the first one stays owner or super admin only. 403 CLOSING_DATE_ADMIN_ONLY when a password is set, 403 CLOSING_PASSWORD_OWNER_REQUIRED when none is; 403 CLOSING_PASSWORD_INVALID for a wrong currentPassword.",
+        "description": "closing-password-editors-v1: for the people who may change the closing date. Desktop mode: owner or super admin only (closing-date-admin-v1). Server mode: owner, super admin, the accountant role, or a firm admin of the managing firm, with company settings update; never an AI connection. newPassword null clears it; with a password set, currentPassword is required. Anyone else: 403 CLOSING_DATE_ADMIN_ONLY when a password is set (the current password is not checked), 403 CLOSING_PASSWORD_OWNER_REQUIRED when none is; 403 CLOSING_PASSWORD_INVALID for a wrong currentPassword.",
         "operationId": "put_api_v1_company_closing_password",
         "requestBody": {
           "content": {
@@ -27897,6 +28242,7 @@
     },
     "/api/v1/company/closing-password/reset": {
       "post": {
+        "description": "Owner or super admin only. accountPassword is the caller's own sign-in password. closing-password-reset-sso-v1: it may be left out only when the session came from single sign-on (GET /company/closing-password resetNeedsAccountPassword false); otherwise 400 ACCOUNT_PASSWORD_REQUIRED. A wrong one: 403 ACCOUNT_PASSWORD_INVALID.",
         "operationId": "post_api_v1_company_closing_password_reset",
         "requestBody": {
           "content": {
@@ -27922,7 +28268,6 @@
                   }
                 },
                 "required": [
-                  "accountPassword",
                   "newPassword"
                 ],
                 "type": "object"
@@ -31455,6 +31800,50 @@
         "x-stale": "n-a"
       }
     },
+    "/api/v1/company/mcp-access": {
+      "put": {
+        "description": "Owner or super admin, signed in as themselves. Response {mcpEnabled}. AI consent is not touched.",
+        "operationId": "put_api_v1_company_mcp_access",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "enabled"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Switch MCP on or off for the active company",
+        "tags": [
+          "company"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
     "/api/v1/company/permission-templates": {
       "get": {
         "operationId": "get_api_v1_company_permission_templates",
@@ -31727,7 +32116,7 @@
         "x-lan": "workstation"
       },
       "put": {
-        "description": "Response {settings}. inventoryEnabled (company-inventory-flag-v1, NULL stored = off): true adopts the active other-current-asset account named \"Inventory Asset\", else the one such account named \"Inventory\" or ending in \" Inventory\" (not when two or more match), or creates \"Inventory Asset\", tags it inventory_asset (inventory-account-v1) and makes sure a cost of goods sold account exists; false while any item still has stock or value is 409 INVENTORY_IN_USE. lockDate (closing-date-admin-v1, U-229): in desktop mode a change is for the company owner or a super admin only (in server mode: anyone with company settings update, with the closing date password when one is set; never an AI connection), 403 CLOSING_DATE_ADMIN_ONLY for anyone else (nothing saved); an unchanged lockDate and the other settings still save with company_settings update. simpleMode (simple-mode-v1): true also sets accountingMethod to cash in the same update; false leaves the method.",
+        "description": "Response {settings}. inventoryEnabled (company-inventory-flag-v1, NULL stored = off): true adopts the active other-current-asset account named \"Inventory Asset\", else the one such account named \"Inventory\" or ending in \" Inventory\" (not when two or more match), or creates \"Inventory Asset\", tags it inventory_asset (inventory-account-v1) and makes sure a cost of goods sold account exists; false while any item still has stock or value is 409 INVENTORY_IN_USE. lockDate (closing-date-admin-v1, U-229): in desktop mode a change is for the company owner or a super admin only (in server mode: owner, super admin, the accountant role, or a firm admin of the managing firm, with company settings update and the closing date password when one is set; never an AI connection), 403 CLOSING_DATE_ADMIN_ONLY for anyone else (nothing saved); an unchanged lockDate and the other settings still save with company_settings update. simpleMode (simple-mode-v1): true also sets accountingMethod to cash in the same update; false leaves the method.",
         "operationId": "put_api_v1_company_settings",
         "requestBody": {
           "content": {
@@ -42940,6 +43329,132 @@
             "ApiKeyAuth": []
           }
         ],
+        "tags": [
+          "firms"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/firms/{firmId}/mcp-access": {
+      "get": {
+        "description": "Firm admin or super admin. Response {systemMcpEnabled, clients: [{tenantId, name, mcp: on | off | partly | no_company, companyCount, companies, hiddenCompanies, aiConsentOk, canOpen, blocked}], total, limit, offset}.",
+        "operationId": "get_api_v1_firms_by_firmId_mcp_access",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "firmId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "MCP and AI consent status of the firm's managed clients",
+        "tags": [
+          "firms"
+        ],
+        "x-lan": "host"
+      },
+      "put": {
+        "description": "Changes every company of each client file; AI consent is not touched. Always 200 with one result per client: {results: [{tenantId, name, status: changed | unchanged | failed, companiesChanged, code?, message?}]}.",
+        "operationId": "put_api_v1_firms_by_firmId_mcp_access",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "firmId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "tenantIds": {
+                    "items": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "maxItems": 100,
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "tenantIds",
+                  "enabled"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Switch MCP on or off for several managed clients",
         "tags": [
           "firms"
         ],
@@ -54661,6 +55176,7 @@
     },
     "/api/v1/invoices/{id}/duplicate": {
       "post": {
+        "description": "Response 201 {invoice, warnings}. The copy is a draft with the full balance due, the next invoice number (the counter advances) and a due date from the original's terms counted from the copy's date (a due date typed over the terms keeps its distance in days). warnings: BILLABLE_COPIED_AS_PLAIN when billed costs were copied as plain lines (U-128 S4). The body is optional.",
         "operationId": "post_api_v1_invoices_by_id_duplicate",
         "parameters": [
           {
@@ -54668,10 +55184,29 @@
             "name": "id",
             "required": true,
             "schema": {
+              "format": "uuid",
               "type": "string"
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "txnDate": {
+                    "description": "date of the copy (YYYY-MM-DD); default today (UTC)",
+                    "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "default": {
             "description": "Response not yet documented in this specification."
@@ -54685,6 +55220,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Duplicate an invoice",
         "tags": [
           "invoices"
         ],
@@ -67846,6 +68382,28 @@
         "x-lan": "workstation"
       }
     },
+    "/api/v1/practice/1099/efile/preview": {
+      "get": {
+        "operationId": "get_api_v1_practice_1099_efile_preview",
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "practice"
+        ],
+        "x-lan": "workstation"
+      }
+    },
     "/api/v1/practice/1099/efile/submit": {
       "post": {
         "operationId": "post_api_v1_practice_1099_efile_submit",
@@ -69310,7 +69868,7 @@
                     "type": "string"
                   },
                   "taskKey": {
-                    "pattern": "^(reconcile:[0-9a-f-]{36}|bank_feed|findings|final_review)$",
+                    "pattern": "^(reconcile:[0-9a-f-]{36}|bank_feed|bank_feed_review|findings|accruals|final_review)$",
                     "type": "string"
                   }
                 },
@@ -69369,7 +69927,7 @@
                     "type": "string"
                   },
                   "taskKey": {
-                    "pattern": "^(reconcile:[0-9a-f-]{36}|bank_feed|findings|final_review)$",
+                    "pattern": "^(reconcile:[0-9a-f-]{36}|bank_feed|bank_feed_review|findings|accruals|final_review)$",
                     "type": "string"
                   }
                 },
@@ -75320,6 +75878,11 @@
                     "minimum": 0,
                     "type": "integer"
                   },
+                  "timezone": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
                   "triggerType": {
                     "enum": [
                       "unanswered_question",
@@ -78349,6 +78912,9 @@
                     "format": "uuid",
                     "type": "string"
                   },
+                  "overrideConfirmed": {
+                    "type": "boolean"
+                  },
                   "transactionIds": {
                     "items": {
                       "format": "uuid",
@@ -78610,10 +79176,76 @@
                     "maxItems": 500,
                     "minItems": 1,
                     "type": "array"
+                  },
+                  "overrideConfirmed": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
                   "feedItemIds"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "practice"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/practice/uncategorized/set-payee": {
+      "post": {
+        "operationId": "post_api_v1_practice_uncategorized_set_payee",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "contactId": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "overrideConfirmed": {
+                    "type": "boolean"
+                  },
+                  "transactionIds": {
+                    "items": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "maxItems": 500,
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "transactionIds",
+                  "contactId"
                 ],
                 "type": "object"
               }
@@ -78687,6 +79319,9 @@
                   "overrideAccountId": {
                     "format": "uuid",
                     "type": "string"
+                  },
+                  "overrideConfirmed": {
+                    "type": "boolean"
                   },
                   "overrideContactId": {
                     "format": "uuid",
@@ -80482,6 +81117,60 @@
             "ApiKeyAuth": []
           }
         ],
+        "tags": [
+          "recurring"
+        ],
+        "x-lan": "workstation",
+        "x-stale": "state-guarded"
+      }
+    },
+    "/api/v1/recurring/{id}/resume": {
+      "post": {
+        "description": "Sets the schedule active again. Its next date moves forward by its own frequency to the first date on or after today, so dates missed while it was stopped are skipped: nothing is posted for them. Response 200 {schedule}. An active schedule is answered unchanged. Errors: 400 RECURRING_ARCHIVED (unarchive it first), 400 RECURRING_ENDED (no entries left, or the new next date is after the end date; `details.endDate`, `details.nextOccurrence`), 409 STALE_SCHEDULE (expectedUpdatedAt mismatch), 404. The body is optional. Auto runs then post under the user who resumed it.",
+        "operationId": "post_api_v1_recurring_by_id_resume",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "expectedUpdatedAt": {
+                    "description": "updatedAt of the schedule as last read; a mismatch is 409 STALE_SCHEDULE",
+                    "format": "date-time",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Restart a stopped recurring schedule",
         "tags": [
           "recurring"
         ],
@@ -120018,6 +120707,53 @@
         "x-stale": "n-a"
       }
     },
+    "/api/v1/users/me/mcp-connection": {
+      "get": {
+        "description": "Staff only. Response {address, checks: [{code, severity: blocks | practice | check}], clients: [{id, name, role, reachable, reason, practice, practiceReason}], total, limit, offset}. Holds no token. 403 for a client (portal) user and for a super admin acting as someone else.",
+        "operationId": "get_api_v1_users_me_mcp_connection",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "What stands between the signed-in person and a working MCP connection",
+        "tags": [
+          "users"
+        ],
+        "x-lan": "workstation"
+      }
+    },
     "/api/v1/users/me/tfa/devices": {
       "delete": {
         "operationId": "delete_api_v1_users_me_tfa_devices",
@@ -120388,8 +121124,103 @@
     },
     "/api/v1/vendor-credits": {
       "get": {
-        "description": "Rows carry vendorInvoiceNumber and updatedAt; search also matches vendorInvoiceNumber.",
+        "description": "Rows carry vendorInvoiceNumber, status and updatedAt; search also matches vendorInvoiceNumber. status (bill-list-status-v1): posted, void or both comma-joined, omitted = every credit; an unknown value is 400 VALIDATION_ERROR. A void credit keeps its old balanceDue.",
         "operationId": "get_api_v1_vendor_credits",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "contactId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "startDate",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "endDate",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "items": {
+                "enum": [
+                  "posted",
+                  "void"
+                ],
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sortBy",
+            "required": false,
+            "schema": {
+              "enum": [
+                "txnNumber",
+                "contactName",
+                "txnDate",
+                "total",
+                "balanceDue",
+                "memo"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sortDir",
+            "required": false,
+            "schema": {
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "default": {
             "description": "Response not yet documented in this specification."
@@ -120663,6 +121494,108 @@
         "x-lan": "workstation",
         "x-mcp": "read",
         "x-mcp-step": "none"
+      }
+    },
+    "/api/v1/vendor-credits/duplicate-check": {
+      "get": {
+        "description": "Response {duplicate: {transactionId, txnNumber, matchedOn: \"invoice_number\"} | null}. The match is on the vendor and the credit memo number (vendorInvoiceNumber; trimmed, case-insensitive) among the request company's vendor credits that are not void or deleted. Bills are not looked at (GET /bills/duplicate-check). excludeId: a credit being edited, which never matches itself.",
+        "operationId": "get_api_v1_vendor_credits_duplicate_check",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "contactId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "vendorInvoiceNumber",
+            "required": true,
+            "schema": {
+              "maxLength": 100,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "excludeId",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "duplicate": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": true,
+                          "properties": {
+                            "matchedOn": {
+                              "const": "invoice_number",
+                              "type": "string"
+                            },
+                            "transactionId": {
+                              "format": "uuid",
+                              "type": "string"
+                            },
+                            "txnNumber": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "transactionId",
+                            "txnNumber",
+                            "matchedOn"
+                          ],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "duplicate"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Is there already a vendor credit of this vendor with this credit memo number? (read-only)",
+        "tags": [
+          "vendor-credits"
+        ],
+        "x-lan": "workstation"
       }
     },
     "/api/v1/vendor-credits/{id}": {

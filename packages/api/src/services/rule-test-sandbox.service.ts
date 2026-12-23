@@ -2,7 +2,7 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import type {
   Action,
   ActionsField,
@@ -75,11 +75,20 @@ export async function runOnLast100(
   tenantId: string,
   rule: SandboxRuleBody,
   limit = 100,
+  /** Only this company's lines, and lines of no company (MCP Practice tools). */
+  opts: { companyScope?: string } = {},
 ): Promise<BatchSandboxResult> {
   const items = await db
     .select()
     .from(bankFeedItems)
-    .where(eq(bankFeedItems.tenantId, tenantId))
+    .where(and(
+      eq(bankFeedItems.tenantId, tenantId),
+      opts.companyScope
+        ? sql`COALESCE(${bankFeedItems.companyId}, (
+            SELECT bcs.company_id FROM bank_connections bcs WHERE bcs.id = ${bankFeedItems.bankConnectionId}
+          ), ${opts.companyScope}::uuid) = ${opts.companyScope}::uuid`
+        : undefined,
+    ))
     .orderBy(desc(bankFeedItems.feedDate), desc(bankFeedItems.createdAt))
     .limit(Math.min(limit, 100));
 

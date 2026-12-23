@@ -15,7 +15,7 @@
 // here would be a second source of truth for the ledger.
 
 import { isEquityRoleTag } from '@kis-books/shared';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { accounts, journalLines, transactions } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
@@ -32,7 +32,8 @@ export interface PostToSuspenseResult {
   posted: number;
   /** Rows that were not in `pending` status, so bulkCategorize ignored them. */
   skipped: Array<{ id: string; reason: string }>;
-  failures: Array<{ id: string; error: string; code?: string }>;
+  /** `details` is sent for a closed period only (see BulkPostFailure). */
+  failures: Array<{ id: string; error: string; code?: string; details?: Record<string, unknown> }>;
 }
 
 /**
@@ -50,6 +51,8 @@ export async function postFeedItemsToSuspense(
   feedItemIds: string[],
   userId?: string,
   companyId?: string,
+  /** What each line posts besides the account, when the caller showed it first. A line without one is then refused. */
+  postings?: ReadonlyMap<string, Omit<bankFeedService.ExactPosting, 'accountId'>>,
 ): Promise<PostToSuspenseResult> {
   if (feedItemIds.length === 0) throw AppError.badRequest('Select at least one bank line.');
 
@@ -75,6 +78,22 @@ export async function postFeedItemsToSuspense(
 
   if (eligible.length === 0) {
     return { suspenseAccountId, posted: 0, skipped, failures: [] };
+  }
+
+  if (postings) {
+    const failures: PostToSuspenseResult['failures'] = [];
+    let posted = 0;
+    for (const id of eligible) {
+      const posting = postings.get(id);
+      if (!posting) { skipped.push({ id, reason: 'not_shown' }); continue; }
+      try {
+        await bankFeedService.postExactly(tenantId, id, { ...posting, accountId: suspenseAccountId }, userId, companyId);
+        posted++;
+      } catch (err) {
+        failures.push(bankFeedService.bulkPostFailure(id, err));
+      }
+    }
+    return { suspenseAccountId, posted, skipped, failures };
   }
 
   const res = await bankFeedService.bulkCategorize(
@@ -337,7 +356,13 @@ export async function listInSuspense(
 
 export interface ClearSuspenseResult {
   updated: number;
-  skipped: Array<{ id: string; reason: string }>;
+  /**
+   * A transaction in the closed period that the request did not open
+   * (suspense-closed-period-v1) has reason `locked`, code TB_PERIOD_LOCKED
+   * and the `details` a single request gets with its 423
+   * ({lockDate, canOverride, closingPasswordRequired}).
+   */
+  skipped: Array<{ id: string; reason: string; code?: string; details?: Record<string, unknown> }>;
   targetAccountId: string;
 }
 
@@ -410,6 +435,11 @@ export async function clearSuspense(
     },
     userId,
     companyId,
+    // The request's closing date password, or a staff confirmation when the
+    // company has none, opens a closed-period transaction here. Both callers
+    // (POST /practice/uncategorized/clear and /suggestions/approve) run
+    // inside lockContextMiddleware; with no answer the row is skipped.
+    { closedPeriodAnswer: true },
   );
 
   if (res.updated === 0) {
@@ -438,4 +468,68 @@ export async function hasSuspenseLine(tenantId: string, transactionId: string): 
     ))
     .limit(1);
   return Boolean(row);
+}
+
+// ── Payee on an amount in suspense ──────────────────────────────
+
+export interface SetSuspensePayeeResult {
+  updated: number;
+  /**
+   * As ClearSuspenseResult.skipped: a transaction in the closed period that
+   * the request did not open has reason `locked`, code TB_PERIOD_LOCKED and
+   * `details`. A transaction with no line on the suspense account is
+   * `not_in_suspense` and is never touched, whatever the request carries.
+   */
+  skipped: Array<{ id: string; reason: string; code?: string; details?: Record<string, unknown> }>;
+}
+
+/**
+ * Set (or clear, with null) the header payee of transactions that have an
+ * amount in suspense: tab 2's "Set payee" and a row's Save
+ * (suspense-payee-closed-period-v1, owner decision 2026-12-23).
+ *
+ * The same bulk update as the Transactions list's payee edit, with one
+ * difference: like clearSuspense, it lets the request's closed-period answer
+ * (the closing date password, or a staff confirmation when the company has
+ * none) open a transaction dated on or before the closing date. That answer
+ * must not become a way to edit any closed-period entry, so only
+ * transactions that really have a line on the suspense account are passed
+ * on; the rest are skipped here. Callers run inside lockContextMiddleware.
+ */
+export async function setSuspensePayee(
+  tenantId: string,
+  txnIds: string[],
+  contactId: string | null,
+  userId?: string,
+  companyId?: string,
+): Promise<SetSuspensePayeeResult> {
+  if (txnIds.length === 0) throw AppError.badRequest('Select at least one transaction.');
+  if (txnIds.length > 500) throw AppError.badRequest('Change at most 500 transactions at a time.');
+
+  const suspenseAccountId = await findSystemAccountId(tenantId, SUSPENSE_TAG);
+  if (!suspenseAccountId) {
+    throw AppError.badRequest('This company has no suspense account.', 'SUSPENSE_NOT_CONFIGURED');
+  }
+
+  const ids = [...new Set(txnIds)];
+  const held = await db.selectDistinct({ id: journalLines.transactionId }).from(journalLines)
+    .where(and(
+      eq(journalLines.tenantId, tenantId),
+      inArray(journalLines.transactionId, ids),
+      eq(journalLines.accountId, suspenseAccountId),
+    ));
+  const inSuspense = new Set(held.map((r) => r.id));
+  const skipped: SetSuspensePayeeResult['skipped'] = ids
+    .filter((id) => !inSuspense.has(id))
+    .map((id) => ({ id, reason: 'not_in_suspense' }));
+  if (inSuspense.size === 0) return { updated: 0, skipped };
+
+  const res = await bulkUpdateTransactions(
+    tenantId,
+    { txnIds: ids.filter((id) => inSuspense.has(id)), setPayeeContactId: contactId },
+    userId,
+    companyId,
+    { closedPeriodAnswer: true },
+  );
+  return { updated: res.updated, skipped: [...skipped, ...res.skipped] };
 }

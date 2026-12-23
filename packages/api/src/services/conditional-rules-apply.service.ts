@@ -75,6 +75,17 @@ export async function applyForFeedItem(
   return applyTiered(tenantId, feedItem, opts.currentUserId ?? null);
 }
 
+/** Matches of this client's own rules, without any target that is another client's (rule-symbol-resolution). */
+export async function ownActionsOf(
+  tenantId: string, matches: RuleEvaluationResult[], caches: symbolResolution.ResolveCaches = symbolResolution.newCaches(),
+): Promise<RuleEvaluationResult[]> {
+  const out: RuleEvaluationResult[] = [];
+  for (const m of matches) {
+    out.push({ ...m, appliedActions: await symbolResolution.resolveActionsForTenant(tenantId, m.appliedActions, { scope: 'tenant_user', caches }) });
+  }
+  return out;
+}
+
 // Legacy (pre-Phase-4) path. Single-tier flat aggregation.
 async function applyLegacy(
   tenantId: string,
@@ -94,7 +105,7 @@ async function applyLegacy(
   }
 
   const ctx = engine.contextFromFeedItem(feedItem);
-  const matches = engine.evaluateRules(rules, ctx);
+  const matches = await ownActionsOf(tenantId, engine.evaluateRules(rules, ctx));
   if (matches.length === 0) {
     return { shortCircuitedLegacyRules: false, fires: [], appliedActionTypes: [] };
   }
@@ -494,7 +505,7 @@ export async function evaluateForInput(
     }
     aggregated = aggregateActionsTiered(resolvedMatches, ruleById);
   } else {
-    aggregated = aggregateActions(matches.flatMap((m) => m.appliedActions));
+    aggregated = aggregateActions((await ownActionsOf(tenantId, matches)).flatMap((m) => m.appliedActions));
   }
 
   const first = ruleById.get(matches[0]!.ruleId)!;
@@ -592,7 +603,7 @@ export async function dryRunForFeedItem(
     }
     aggregated = aggregateActionsTiered(resolvedMatches, ruleById);
   } else {
-    aggregated = aggregateActions(matches.flatMap((m) => m.appliedActions));
+    aggregated = aggregateActions((await ownActionsOf(tenantId, matches, caches)).flatMap((m) => m.appliedActions));
   }
 
   const hasCategory = aggregated.some((a) =>

@@ -10,6 +10,7 @@ import { db } from '../db/index.js';
 import { accrualSchedules, accrualEntries, accounts, transactions } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
+import { assertAccountIdsInScope } from './account-scope.js';
 import * as journalEntries from './journal-entry.service.js';
 import * as ledger from './ledger.service.js';
 
@@ -40,12 +41,6 @@ function monthEnd(periodStart: string): string {
   return new Date(Date.UTC(y!, m!, 0)).toISOString().slice(0, 10);
 }
 
-async function assertAccounts(tenantId: string, ids: string[]) {
-  const rows = await db.select({ id: accounts.id }).from(accounts)
-    .where(and(eq(accounts.tenantId, tenantId), inArray(accounts.id, ids)));
-  if (rows.length !== new Set(ids).size) throw AppError.badRequest('One of the accounts was not found.');
-}
-
 function entriesFor(input: ScheduleInput) {
   const lines = buildAccrualSchedule({
     totalAmount: input.totalAmount, startDate: input.startDate, months: input.months, method: input.method,
@@ -62,11 +57,15 @@ function entriesFor(input: ScheduleInput) {
   };
 }
 
+/** The months a schedule with these terms has, without saving anything. */
+export function plannedEntries(input: ScheduleInput) {
+  try { return entriesFor(input); } catch (e) { throw AppError.badRequest(e instanceof Error ? e.message : String(e)); }
+}
+
 export async function createSchedule(tenantId: string, input: ScheduleInput, userId?: string) {
   if (!input.description.trim()) throw AppError.badRequest('Describe what this schedule is for.');
-  await assertAccounts(tenantId, [input.balanceAccountId, input.recognitionAccountId]);
-  let built;
-  try { built = entriesFor(input); } catch (e) { throw AppError.badRequest(e instanceof Error ? e.message : String(e)); }
+  await assertAccountIdsInScope(db, tenantId, input.companyId, [input.balanceAccountId, input.recognitionAccountId]);
+  const built = plannedEntries(input);
   return db.transaction(async (tx) => {
     const [s] = await tx.insert(accrualSchedules).values({
       tenantId,
@@ -103,9 +102,8 @@ export async function updateSchedule(tenantId: string, id: string, input: Omit<S
   if (s.status !== 'active') {
     throw AppError.badRequest(`This schedule is ${s.status}. Create a new schedule instead.`, 'ACCRUAL_NOT_ACTIVE');
   }
-  await assertAccounts(tenantId, [input.balanceAccountId, input.recognitionAccountId]);
-  let built;
-  try { built = entriesFor({ ...input, companyId: s.companyId }); } catch (e) { throw AppError.badRequest(e instanceof Error ? e.message : String(e)); }
+  await assertAccountIdsInScope(db, tenantId, s.companyId, [input.balanceAccountId, input.recognitionAccountId]);
+  const built = plannedEntries({ ...input, companyId: s.companyId });
   await db.transaction(async (tx) => {
     // Lock the schedule and every entry first, then decide. A Post racing
     // this edit either committed before (we see it and refuse) or waits on
@@ -267,11 +265,16 @@ export async function postEntry(tenantId: string, entryId: string, userId?: stri
 /** Post every draft for the month. Stops at the first failure (e.g. a locked period). */
 export async function postAllForMonth(tenantId: string, companyId: string | null, periodStart: string, userId?: string) {
   const rows = (await entriesForMonth(tenantId, companyId, periodStart)) as Array<{ id: string; status: string }>;
+  return postEntries(tenantId, rows.filter((x) => x.status === 'draft').map((x) => x.id), userId);
+}
+
+/** Post these drafts in order. Stops at the first failure; the ones before it stay posted. */
+export async function postEntries(tenantId: string, entryIds: string[], userId?: string) {
   let posted = 0;
   let skipped = 0;
-  for (const r of rows.filter((x) => x.status === 'draft')) {
+  for (const id of entryIds) {
     try {
-      await postEntry(tenantId, r.id, userId);
+      await postEntry(tenantId, id, userId);
       posted++;
     } catch (err) {
       // Someone else posted (or changed) this one since the list was read:
@@ -405,9 +408,13 @@ export async function candidates(tenantId: string, companyId: string | null, per
  * Per balance account used by schedules: the ledger balance at month end vs
  * what the schedules say should still be there. A difference means an
  * unscheduled item, a missed posting, or a schedule that needs fixing.
+ * `companyOnly` counts only what is stamped with the company: accounts can be
+ * shared by the companies of one file, and by default their whole balance and
+ * the schedules without a company are included.
  */
-export async function tieOut(tenantId: string, companyId: string | null, periodEnd: string) {
+export async function tieOut(tenantId: string, companyId: string | null, periodEnd: string, opts: { companyOnly?: boolean } = {}) {
   const pe = periodEnd.slice(0, 10);
+  const only = opts.companyOnly && companyId ? companyId : null;
   const rows = await db.execute(sql`
     WITH sched AS (
       SELECT s.balance_account_id, s.kind,
@@ -416,7 +423,7 @@ export async function tieOut(tenantId: string, companyId: string | null, periodE
              WHERE e.schedule_id = s.id AND e.status = 'posted' AND e.post_period < ${pe}::date)) AS recognized
       FROM accrual_schedules s
       WHERE s.tenant_id = ${tenantId}
-        ${companyId ? sql`AND (s.company_id = ${companyId} OR s.company_id IS NULL)` : sql``}
+        ${only ? sql`AND s.company_id = ${only}` : companyId ? sql`AND (s.company_id = ${companyId} OR s.company_id IS NULL)` : sql``}
       GROUP BY s.balance_account_id, s.kind
     )
     SELECT a.id AS account_id, a.name AS account_name, a.account_type, sc.kind,
@@ -424,7 +431,8 @@ export async function tieOut(tenantId: string, companyId: string | null, periodE
       COALESCE(sc.recognized, 0)::text AS recognized,
       (SELECT COALESCE(SUM(COALESCE(jl.debit,0) - COALESCE(jl.credit,0)), 0)
          FROM journal_lines jl JOIN transactions t ON t.id = jl.transaction_id AND t.status = 'posted'
-         WHERE jl.account_id = a.id AND jl.tenant_id = ${tenantId} AND t.txn_date < ${pe}::date)::text AS ledger_net
+         WHERE jl.account_id = a.id AND jl.tenant_id = ${tenantId} AND t.txn_date < ${pe}::date
+           ${only ? sql`AND t.company_id = ${only}` : companyId ? sql`AND (t.company_id = ${companyId} OR t.company_id IS NULL)` : sql``})::text AS ledger_net
     FROM sched sc JOIN accounts a ON a.id = sc.balance_account_id
     ORDER BY a.name
   `);

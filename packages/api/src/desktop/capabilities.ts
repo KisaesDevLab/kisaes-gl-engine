@@ -3014,4 +3014,93 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * .../rule-suggestions/dismiss {keyText, accountKey}, DELETE .../rule-suggestions/dismissals; each audited.
    */
   'global-rule-suggestions-v1',
+  /**
+   * MyBooks training pass 2026-12-22 (no migration). POST /banking/feed/undo takes an optional mode: "delete" | "void".
+   * Omitted or "delete": unchanged (an entry the feed posted is deleted). "void": that entry is VOIDED instead, in the
+   * same transaction: it stays with status void and reversing lines, account balances go back, and every row pointing
+   * at it is unlinked and returned to review exactly as in delete mode; undone[].entry is "voided" and reopenedDrafts
+   * is empty (a voided entry keeps its documents). FEED_UNDO_CHANGED is not raised in void mode (force is ignored).
+   * failures[] as before: FEED_UNDO_RECONCILED, TB_PERIOD_LOCKED (closingPassword / overrideConfirmed as on delete),
+   * PAYMENT_BOUNCED, FEED_ITEM_NOT_ACCEPTED. A refusal only the ledger void can see fails the whole call with that
+   * error and nothing is undone. Matches and received payments are unlinked in both modes.
+   */
+  'feed-undo-void-v1',
+  /**
+   * MyBooks training pass 2026-12-22 (no migration). Bulk Bank Feed posting: a `failures[]` entry of POST
+   * /banking/feed/bulk-categorize, /bulk-approve and /bulk-post-to-suspense whose code is TB_PERIOD_LOCKED also carries
+   * details {lockDate, canOverride, closingPasswordRequired}, the details a single request gets with its 423, so a
+   * caller knows whether to ask for the closing date password or the staff confirmation before sending those items
+   * again. No other failure carries details. POST /practice/uncategorized/post-to-suspense takes the same answer as
+   * the banking route: closingPassword? / overrideConfirmed?, 403 CLOSING_PASSWORD_INVALID before anything posts, 429
+   * CLOSING_PASSWORD_RATE_LIMIT.
+   */
+  'feed-bulk-closed-details-v1',
+  /**
+   * MyBooks training pass 2026-12-22 (no migration). Bank connection invites when no mail server / text provider is
+   * set up for ANY channel of the invite: POST /plaid/invites, POST /plaid/invites/{id}/resend and POST
+   * /plaid/items/{id}/send-repair-invite still create (or renew) the invite and answer {channels: [], notConfigured,
+   * delivered: false, link}. `link` is the client's connect link, returned once to the caller to pass on by hand; it
+   * is not stored, not listed by GET /plaid/invites and not audited (the audit row has linkShown: true). When anything
+   * was delivered there is no `link`. Every answer of the three routes carries delivered: boolean; `channels` lists
+   * only real deliveries. The invite's sentVia is "link" while nothing was sent. The automatic repair invite of the
+   * sync worker is still skipped when nothing is set up.
+   */
+  'bank-invite-link-v1',
+  /**
+   * MyBooks training pass 2026-12-22 (no migration). POST /practice/uncategorized/clear and POST
+   * /practice/uncategorized/suggestions/approve take the closed-period answer of POST /practice/uncategorized/post-to-suspense:
+   * optional `closingPassword` (403 CLOSING_PASSWORD_INVALID before anything changes, 429 CLOSING_PASSWORD_RATE_LIMIT), or a
+   * staff `overrideConfirmed: true` when the company has no closing date password. Before, a transaction dated on or before the
+   * closing date was skipped whatever the request carried. Without an answer it still is, and its entry says what would open
+   * it: clear `skipped[]` {id, reason: "locked", code: "TB_PERIOD_LOCKED", details: {lockDate, canOverride,
+   * closingPasswordRequired}} (inside 422 SUSPENSE_CLEAR_SKIPPED details.skipped when nothing moved); approve `failed[]`
+   * {id, reason, code: "TB_PERIOD_LOCKED", details}. An opened transaction writes the usual closing_date_override audit row.
+   * POST /transactions/bulk-update is unchanged: it skips a closed-period transaction as `locked`, with no code or details.
+   */
+  'suspense-closed-period-v1',
+  /**
+   * MyBooks training pass 2026-12-22 (no migration). Client portal contact invitations when no mail server is set up: POST
+   * /practice/portal/contacts (with sendInvite) and POST /practice/portal/contacts/{id}/invite still make the invitation and
+   * answer {sent: false, viaStub: true, delivered: false, channels: [], notConfigured: ["email"], link} (inside `invite` on
+   * create). `link` is the contact's invitation link, returned once to the caller to pass on by hand; it is not stored, not
+   * listed, not logged and not audited (the audit row has linkShown: true), and nothing is written to the console stub. With a
+   * mail server set up there is never a `link`, whether or not the send worked. Every answer carries delivered: boolean and
+   * `channels` (real deliveries only). Before, both routes answered sent: true, viaStub: true and logged a preview.
+   */
+  'portal-invite-link-v1',
+  /**
+   * MyBooks 2026-12-23 (no migration). Owner reset of a forgotten closing date password from a single sign-on session: POST
+   * /company/closing-password/reset takes `accountPassword` as optional. It may be left out only when the session chain was
+   * started by the host's sign-in extension (AuthExtension.isExtensionSession, the extension's own server-side record; never a
+   * request field); the audit row closing_password_reset then has method "sso_session". Left out on any other session: 400
+   * ACCOUNT_PASSWORD_REQUIRED (audited as closing_password_failed, context reset_account_password_missing). A password that is
+   * sent is checked as before, and the reset stays owner / super admin only. GET /company/closing-password and GET
+   * /tb/closing-date answer resetNeedsAccountPassword: boolean (true with no extension registered and in desktop mode).
+   */
+  'closing-password-reset-sso-v1',
+  /**
+   * MyBooks 2026-12-23 (no migration). New route POST /practice/uncategorized/set-payee {transactionIds, contactId | null,
+   * closingPassword?, overrideConfirmed?}: the header payee of transactions that have an amount in suspense, answering
+   * {updated, skipped[]} like POST /transactions/bulk-update. It takes the closed-period answer of POST
+   * /practice/uncategorized/clear (suspense-closed-period-v1): a closed-period transaction comes back in skipped[] as {id,
+   * reason: "locked", code: "TB_PERIOD_LOCKED", details}, and with the closing date password (403 CLOSING_PASSWORD_INVALID
+   * before anything changes) or a staff overrideConfirmed when no password is set its payee is set (closing_date_override
+   * audit row). A transaction with no line on the suspense account is skipped as "not_in_suspense". POST
+   * /transactions/bulk-update is unchanged.
+   */
+  'suspense-payee-closed-period-v1',
+  /**
+   * MyBooks 2026-12-23 (migration 0316: mcp_confirmations, mcp_daily_counts). Practice tools on the server's /mcp endpoint
+   * (server only; the desktop has no /mcp route). New token scopes practice_read (view) and practice (changes and client
+   * contact; includes view). API keys: 'all' includes both; an accountant key may hold them, a read-only key never. OAuth:
+   * GET /oauth/authorize/details adds `practice` {view, changes} (what may be offered) and POST /oauth/authorize takes
+   * optional practiceView / practiceChanges booleans; only `true` grants, and a page that sends neither grants no Practice
+   * scope. Existing tools and scopes are unchanged. Practice tools also need the feature flag, a staff role other than
+   * read-only and the company's AI consent; posting and sending tools preview first and run with a one-time confirm_token.
+   * GET and PUT /firms/{firmId}/mcp-access list and switch MCP for managed clients (a result per client); PUT
+   * /company/mcp-access {enabled} is the owner's switch; GET /users/me/mcp-connection says what blocks a connection; GET
+   * /oauth/apps rows add `active`. The general tools (create_expense, void_transaction, categorize_feed_item and the rest)
+   * now answer CLOSE_SIGNED_OFF for a date in a month whose close has both sign-offs, and TB_COMPLETE in a completed year.
+   */
+  'mcp-practice-v1',
 ];

@@ -3,6 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import { and, asc, count, desc, eq, gte, inArray, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
+import type { ExactPosting } from './bank-feed.service.js';
 import type {
   BucketReceiptOcr,
   BucketRow,
@@ -594,8 +595,8 @@ export async function listByBucket(
     })
     .from(transactionClassificationState)
     .innerJoin(bankFeedItems, eq(bankFeedItems.id, transactionClassificationState.bankFeedItemId))
-    .leftJoin(accounts, eq(accounts.id, transactionClassificationState.suggestedAccountId))
-    .leftJoin(contacts, eq(contacts.id, transactionClassificationState.suggestedVendorId))
+    .leftJoin(accounts, and(eq(accounts.id, transactionClassificationState.suggestedAccountId), eq(accounts.tenantId, tenantId)))
+    .leftJoin(contacts, and(eq(contacts.id, transactionClassificationState.suggestedVendorId), eq(contacts.tenantId, tenantId)))
     .leftJoin(conditionalRules, eq(conditionalRules.id, transactionClassificationState.matchedRuleId))
     .where(and(...conditions))
     .orderBy(desc(transactionClassificationState.createdAt), asc(transactionClassificationState.id))
@@ -750,6 +751,8 @@ export async function approveSelected(
   tenantId: string,
   stateIds: string[],
   userId?: string,
+  /** What to post, by bank line, when the caller showed it first. A line without one is then refused. */
+  postings?: ReadonlyMap<string, ExactPosting>,
 ): Promise<{ approved: string[]; failed: Array<{ stateId: string; reason: string }> }> {
   if (stateIds.length === 0) return { approved: [], failed: [] };
 
@@ -781,8 +784,15 @@ export async function approveSelected(
       failed.push({ stateId: state.id, reason: 'missing_suggested_account' });
       continue;
     }
+    const posting = postings?.get(state.bankFeedItemId);
+    if (postings && !posting) {
+      failed.push({ stateId: state.id, reason: 'not_shown' });
+      continue;
+    }
     try {
-      const txn = await bankFeedService.categorize(
+      const txn = posting ? await bankFeedService.postExactly(
+        tenantId, state.bankFeedItemId, posting, userId, state.companyId ?? undefined,
+      ) : await bankFeedService.categorize(
         tenantId,
         state.bankFeedItemId,
         {

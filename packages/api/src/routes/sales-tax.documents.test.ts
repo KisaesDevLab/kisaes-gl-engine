@@ -158,6 +158,20 @@ describe('golden 4-5: credit memo and sales receipt', () => {
     expectSalesTax(sr['salesTax'], s['expect']['salesTax']);
     expect(await lineSet(c, sr['id'])).toEqual(expectedLines(s['expect']['journal']));
     expect((await invariant(sr['id'])).sum).toBe('8.88');
+
+    // 0.9.247: its copy through POST /transactions/:id/duplicate is a numbered
+    // receipt with the same sales tax, tax rows and journal.
+    const dup = await req('POST', `/api/v1/transactions/${sr['id']}/duplicate`, { txnDate: sr['date'] });
+    expect(dup.status, JSON.stringify(dup.json)).toBe(201);
+    const dupId = dup.json['transaction']['id'] as string;
+    expect(dup.json['transaction']['txnNumber']).toBeTruthy();
+    expect(dup.json['transaction']['txnNumber']).not.toBe(sr['number']);
+    const copy = (await req('GET', `/api/v1/sales-receipts/${dupId}`)).json['salesReceipt'];
+    expect(copy['number']).toBe(dup.json['transaction']['txnNumber']);
+    expectSalesTax(copy['salesTax'], s['expect']['salesTax']);
+    expect(copy['totals']).toEqual(sr['totals']);
+    expect(await lineSet(c, dupId)).toEqual(expectedLines(s['expect']['journal']));
+    expect((await invariant(dupId)).sum).toBe('8.88');
   });
 });
 

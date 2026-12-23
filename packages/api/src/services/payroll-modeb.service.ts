@@ -371,7 +371,7 @@ export async function generateModeBJE(tenantId: string, sessionId: string, execu
   const accountIds = [...new Set(descMappings.map(m => m.accountId))];
   const accts = accountIds.length > 0
     ? await executor.select({ id: accounts.id, name: accounts.name, accountNumber: accounts.accountNumber })
-        .from(accounts).where(inArray(accounts.id, accountIds))
+        .from(accounts).where(and(eq(accounts.tenantId, tenantId), inArray(accounts.id, accountIds)))
     : [];
   const acctMap = new Map(accts.map(a => [a.id, a]));
 
@@ -395,7 +395,7 @@ export async function generateModeBJE(tenantId: string, sessionId: string, execu
       return {
         lineType: e.description,
         description: e.description,
-        accountId: mapping?.accountId || null,
+        accountId: acct?.id ?? null,
         accountName: acct?.name || null,
         accountNumber: acct?.accountNumber || null,
         debit: e.debit.gt(0) ? e.debit.toFixed(2) : '0.00',
@@ -457,9 +457,11 @@ export async function postChecks(
   clearingAccountId: string,
   checkIds: string[],
   userId: string,
-  companyId?: string,
+  activeCompanyId?: string,
 ) {
-  await importService.getSession(tenantId, sessionId);
+  const session = await importService.getSession(tenantId, sessionId);
+  // The import's own company; the active one only for an import without a company.
+  const companyId = session.companyId ?? activeCompanyId;
 
   // Verify both accounts exist
   const acctIds = [bankAccountId, clearingAccountId];

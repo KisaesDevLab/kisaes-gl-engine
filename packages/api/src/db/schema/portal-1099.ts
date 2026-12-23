@@ -132,6 +132,10 @@ export const annual1099Filings = pgTable('annual_1099_filings', {
   submittedAt: timestamp('submitted_at', { withTimezone: true }),
   statusMessage: text('status_message'),
   firmId: uuid('firm_id'),
+  // Tax1099 environment an e-filed row went to: sandbox | production
+  // (migration 0315). NULL on CSV exports and on rows written before it; the
+  // resubmit guard reads NULL on an e-filed row as production.
+  environment: varchar('environment', { length: 20 }),
 }, (table) => ({
   yearIdx: index('idx_annual_1099_filings_year').on(table.tenantId, table.taxYear),
 }));

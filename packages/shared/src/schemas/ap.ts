@@ -188,12 +188,28 @@ export const payableBillsQuerySchema = z.object({
   paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'A date YYYY-MM-DD').optional(),
 });
 
+/** The `status` filter of the bill and vendor-credit lists. */
+export const recordStatusFilterValues = ['posted', 'void'] as const;
+
+// GET /bills/duplicate-check (bill-duplicate-check-v1): is there already a
+// bill of this vendor with this vendor invoice number? Read-only.
+export const billDuplicateCheckQuerySchema = z.object({
+  contactId: z.string().uuid(),
+  vendorInvoiceNumber: z.string().trim().min(1).max(100),
+  // The bill being edited, so it does not match itself.
+  excludeId: z.string().uuid().optional(),
+});
+
 export const billSortKeys = ['number', 'vendor', 'vendorInvoiceNumber', 'date', 'dueDate', 'status', 'total', 'balance'] as const;
 
 export const billFiltersSchema = z.object({
   contactId: z.string().uuid().optional(),
   // One status, or a comma-joined set (the Bills list's Status filter).
   billStatus: csvEnumSet(billStatuses),
+  // The record's own status (bill-list-status-v1): posted, void, or both
+  // comma-joined. Omitted = every bill, as before. A void bill keeps its old
+  // billStatus and balance, so an "unpaid" list sends status=posted with it.
+  status: csvEnumSet(recordStatusFilterValues),
   sortBy: sortBySchema(billSortKeys),
   sortDir: sortDirSchema.optional(),
   startDate: z.string().optional(),

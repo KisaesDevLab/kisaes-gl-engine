@@ -189,7 +189,8 @@ beforeAll(async () => {
     const token = (await authService.issueSession({ userId: u!.id, tenantId, role: 'bookkeeper', email: u!.email } as never)).accessToken;
     return { id: u!.id, token };
   };
-  const acct = await mkUser('bk', { attachments: 'full', transactions: 'full' });
+  // banking: the statement-parse routes need it (ai-statement-permission-v1); the company scoping is what is tested.
+  const acct = await mkUser('bk', { attachments: 'full', transactions: 'full', banking: 'full' });
   const noPerm = await mkUser('np', { attachments: 'none' });
   const [txnA] = await db.insert(transactions).values({
     tenantId, companyId: companyA!.id, txnType: 'expense', txnDate: '2026-10-01', total: '42.0000', memo: 'A secret memo',

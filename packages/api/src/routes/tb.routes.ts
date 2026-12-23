@@ -30,6 +30,7 @@ import * as attachmentService from '../services/attachment.service.js';
 import * as assignmentsService from '../services/tb/assignments.service.js';
 import * as diagnosticsService from '../services/tb/diagnostics.service.js';
 import * as signoffsService from '../services/tb/signoffs.service.js';
+import { listClosedPeriodChanges } from '../services/tb/closed-period.service.js';
 import * as aiTaxAssign from '../services/tb/ai-tax-assign.service.js';
 import * as groupingsService from '../services/tb/groupings.service.js';
 import * as taxEntriesService from '../services/tb/tax-entries.service.js';
@@ -38,14 +39,15 @@ import * as exportsService from '../services/tb/exports.service.js';
 import * as rowAttachmentsService from '../services/tb/row-attachments.service.js';
 import { periodEndSchema, resolvePeriodScope } from '../services/tb/period-scope.js';
 import { db } from '../db/index.js';
-import { companies, companyTaxProfiles, tbStatus } from '../db/schema/index.js';
-import { and, eq, sql } from 'drizzle-orm';
+import { companies, companyTaxProfiles } from '../db/schema/index.js';
+import { and, eq } from 'drizzle-orm';
 import { auditLog as auditLogFn } from '../middleware/audit.js';
 import { closingPasswordLimiter } from '../middleware/closing-password-limiter.js';
 import { takeClosingPassword, lockContextMiddleware } from '../services/lock-context.js';
-import { authorizeLockDateChange } from '../services/closing-password.service.js';
+import { authorizeLockDateChange, canChangeClosingDate, resetNeedsAccountPassword } from '../services/closing-password.service.js';
 import { fsRouter } from './tb-fs.routes.js';
 import { agentNotAllowed, isAgentPrincipal } from '../services/principal-context.js';
+import { ownerOnlyGates } from '../services/owner-only-gates.js';
 
 // Trial Balance module router (docs/tb/BUILD_PLAN.md). Firm-side only:
 // client-type users get a 404 (surface hidden, same pattern as
@@ -97,6 +99,36 @@ export function requireTenantOwnerForTb(req: Request, _res: Response, next: Next
     return;
   }
   next(AppError.forbidden('Firm administrator access required', 'TB_FIRM_ADMIN_REQUIRED'));
+}
+
+// Closing-date gate (closing-date-editors-v1): the same rule as the lock
+// date in company settings (closing-password.service canChangeClosingDate):
+// owner or super admin; in server mode also the accountant role and a firm
+// admin of the managing firm. Bookkeepers and below are refused. Desktop
+// mode keeps the owner-only rule this route always had.
+export async function requireClosingDateEditor(req: Request, _res: Response, next: NextFunction) {
+  try {
+    // U-297 / Q-332: an AI connection never moves the closing date.
+    if (isAgentPrincipal(req)) {
+      next(agentNotAllowed());
+      return;
+    }
+    const allowed = await canChangeClosingDate(req.tenantId, {
+      userId: req.userId, userRole: req.userRole, isSuperAdmin: req.isSuperAdmin, principalKind: req.principalKind,
+    });
+    if (!allowed) {
+      next(AppError.forbidden(
+        ownerOnlyGates()
+          ? 'Firm administrator access required'
+          : 'Only the owner, an accountant or a firm administrator can change the closing date.',
+        'TB_FIRM_ADMIN_REQUIRED',
+      ));
+      return;
+    }
+    next();
+  } catch (err) {
+    next(err);
+  }
 }
 
 // ── Firm custom tax codes (Phase 2.4, rule TB8) ────────────────────
@@ -169,6 +201,8 @@ tbRouter.post('/ajes/:id/void', closingPasswordLimiter, lockContextMiddleware, a
   res.json({ aje });
 });
 
+// One live reversal per AJE: 409 AJE_ALREADY_REVERSED (details.reversalId,
+// reversalNumber, reversalDate) while a reversal of this entry is not void.
 tbRouter.post('/ajes/:id/reverse', closingPasswordLimiter, lockContextMiddleware, async (req, res) => {
   const aje = await ajeService.reverseAje(req.tenantId, req.companyId!, String(req.params['id']), req.userId);
   res.status(201).json({ aje });
@@ -292,10 +326,7 @@ tbRouter.get('/diagnostics', expensiveOpLimiter, async (req, res) => {
 
 tbRouter.get('/status', async (req, res) => {
   const taxYear = Number(req.query['taxYear']) || new Date().getUTCFullYear();
-  const [status] = await db.select().from(tbStatus)
-    .where(and(eq(tbStatus.tenantId, req.tenantId), eq(tbStatus.companyId, req.companyId!), eq(tbStatus.taxYear, taxYear)))
-    .limit(1);
-  res.json({ status: status ?? { workflowState: 'open', taxYear } });
+  res.json({ status: await signoffsService.getWorkflowStatus(req.tenantId, req.companyId!, taxYear) });
 });
 
 const statusSchema = z.object({
@@ -323,21 +354,9 @@ tbRouter.put('/status', validate(statusSchema), async (req, res) => {
         { missing: gate.missing }, { taxYear, workflowState }, req.userId);
     }
   }
-  // Atomic upsert on (company, taxYear) — the select-then-insert form
-  // raced to a unique-violation 500.
-  const upsert = await db.execute(sql`
-    INSERT INTO tb_status (tenant_id, company_id, tax_year, workflow_state, completed_by, completed_at, updated_at)
-    VALUES (${req.tenantId}, ${req.companyId}, ${taxYear}, ${workflowState},
-      ${workflowState === 'complete' ? req.userId ?? null : null},
-      ${workflowState === 'complete' ? new Date() : null}, now())
-    ON CONFLICT (company_id, tax_year)
-    DO UPDATE SET workflow_state = EXCLUDED.workflow_state,
-      completed_by = EXCLUDED.completed_by,
-      completed_at = EXCLUDED.completed_at,
-      updated_at = now()
-    RETURNING *
-  `);
-  res.json({ status: upsert.rows[0] });
+  // The upsert and its audit entry live in the service.
+  const status = await signoffsService.setWorkflowState(req.tenantId, req.companyId!, taxYear, workflowState, req.userId);
+  res.json({ status });
 });
 
 // ── Live change stream (Phase 6B.4, ADR-TB-06) ─────────────────────
@@ -505,12 +524,23 @@ tbRouter.get('/closing-date', async (req, res) => {
     .where(and(eq(companies.tenantId, req.tenantId), eq(companies.id, req.companyId!)))
     .limit(1);
   if (!row) throw AppError.notFound('Company not found');
-  res.json({ closingDate: row.lockDate, setBy: row.setBy, setAt: row.setAt, closingPasswordSet: !!row.passwordHash });
+  res.json({
+    closingDate: row.lockDate, setBy: row.setBy, setAt: row.setAt, closingPasswordSet: !!row.passwordHash,
+    // closing-date-editors-v1: whether this caller may set or move the date.
+    canChangeClosingDate: await canChangeClosingDate(req.tenantId, {
+      userId: req.userId, userRole: req.userRole, isSuperAdmin: req.isSuperAdmin, principalKind: req.principalKind,
+    }),
+    // closing-password-reset-sso-v1: as GET /company/closing-password.
+    resetNeedsAccountPassword: await resetNeedsAccountPassword({
+      userId: req.userId, userRole: req.userRole, isSuperAdmin: req.isSuperAdmin, principalKind: req.principalKind,
+      sessionChainId: req.sessionChainId,
+    }),
+  });
 });
 
 // With a closing-date password set (U-15), a change needs `closingPassword`
 // in the body; it is taken out before validation and never stored.
-tbRouter.put('/closing-date', requireTenantOwnerForTb, closingPasswordLimiter, (req, res, next) => {
+tbRouter.put('/closing-date', requireClosingDateEditor, closingPasswordLimiter, (req, res, next) => {
   res.locals['closingPassword'] = takeClosingPassword(req);
   next();
 }, validate(z.object({
@@ -554,39 +584,7 @@ tbRouter.put('/closing-date', requireTenantOwnerForTb, closingPasswordLimiter, (
 // 10.5: transactions dated inside the closed period but created/changed
 // after it was closed — the "closed period modified since close" list.
 tbRouter.get('/closed-period-changes', async (req, res) => {
-  const [company] = await db.select({
-    lockDate: companies.lockDate,
-    setAt: companies.lockDateSetAt,
-  }).from(companies)
-    .where(and(eq(companies.tenantId, req.tenantId), eq(companies.id, req.companyId!)))
-    .limit(1);
-  if (!company?.lockDate || !company.setAt) {
-    res.json({ closingDate: company?.lockDate ?? null, changes: [], total: 0 });
-    return;
-  }
-  const rows = await db.execute(sql`
-    SELECT id, txn_type, txn_date, memo, total, updated_at, created_at
-    FROM transactions
-    WHERE tenant_id = ${req.tenantId}
-      AND (company_id = ${req.companyId} OR company_id IS NULL)
-      AND txn_date <= ${company.lockDate}
-      AND GREATEST(created_at, COALESCE(updated_at, created_at)) > ${company.setAt}
-    ORDER BY txn_date DESC
-    LIMIT 50
-  `);
-  const countRes = await db.execute(sql`
-    SELECT COUNT(*)::int AS n FROM transactions
-    WHERE tenant_id = ${req.tenantId}
-      AND (company_id = ${req.companyId} OR company_id IS NULL)
-      AND txn_date <= ${company.lockDate}
-      AND GREATEST(created_at, COALESCE(updated_at, created_at)) > ${company.setAt}
-  `);
-  res.json({
-    closingDate: company.lockDate,
-    closedAt: company.setAt,
-    changes: rows.rows,
-    total: (countRes.rows as Array<{ n: number }>)[0]?.n ?? 0,
-  });
+  res.json(await listClosedPeriodChanges(req.tenantId, req.companyId!));
 });
 
 // ── Schedule M-1 / M-2 previews (Phase 9) ──────────────────────────

@@ -98,7 +98,7 @@ async function listAccessibleTenants(
   };
 }
 
-async function isExcluded(tenantId: string): Promise<boolean> {
+export async function isExcluded(tenantId: string): Promise<boolean> {
   const row = await db.query.tenants.findFirst({
     where: eq(tenants.id, tenantId),
     columns: { practiceSettings: true },
@@ -175,13 +175,18 @@ async function mapWithConcurrency<T, R>(items: T[], limit: number, fn: (item: T)
 
 type PendingItem = typeof bankFeedItems.$inferSelect;
 
-/** Keyset-walks a tenant's pending feed items, up to `max`. */
-async function* pendingItems(tenantId: string, max: number): AsyncGenerator<PendingItem[]> {
+/** Keyset-walks a tenant's pending feed items, up to `max`; with `companyScope`, that company's lines and lines of no company. */
+async function* pendingItems(tenantId: string, max: number, companyScope?: string): AsyncGenerator<PendingItem[]> {
   let lastId: string | null = null;
   let fetched = 0;
   while (fetched < max) {
     const conds = [eq(bankFeedItems.tenantId, tenantId), eq(bankFeedItems.status, 'pending')];
     if (lastId) conds.push(sql`${bankFeedItems.id} > ${lastId}`);
+    if (companyScope) {
+      conds.push(sql`COALESCE(${bankFeedItems.companyId}, (
+        SELECT bcs.company_id FROM bank_connections bcs WHERE bcs.id = ${bankFeedItems.bankConnectionId}
+      ), ${companyScope}::uuid) = ${companyScope}::uuid`);
+    }
     const batch: PendingItem[] = await db.select().from(bankFeedItems)
       .where(and(...conds))
       .orderBy(bankFeedItems.id)
@@ -270,7 +275,8 @@ async function portalCounts(tenantIds: string[]): Promise<Map<string, PortalCoun
 type RuleCounts = Pick<ClientRulesOverviewRow,
   'tieredRules' | 'pendingItems' | 'truncated' | 'rulesMatched' | 'matched' | 'ready' | 'needsMapping' | 'needsReview' | 'rules' | 'unmappedAccounts'>;
 
-async function ruleCountsForTenant(tenantId: string, userId: string): Promise<RuleCounts> {
+/** One client's counts. The caller checks access; `companyScope` limits the lines counted to one company. */
+export async function ruleCountsForTenant(tenantId: string, userId: string, companyScope?: string): Promise<RuleCounts> {
   const ruleSet = await rulesApply.loadRuleSet(tenantId, userId);
   const connAccounts = await connectionAccounts(tenantId);
   const caches = symbolResolution.newCaches();
@@ -278,7 +284,7 @@ async function ruleCountsForTenant(tenantId: string, userId: string): Promise<Ru
   const unmapped = new Map<string, number>();
   let pending = 0;
 
-  for await (const batch of pendingItems(tenantId, SCAN_LIMIT + 1)) {
+  for await (const batch of pendingItems(tenantId, SCAN_LIMIT + 1, companyScope)) {
     for (const item of batch) {
       if (pending === SCAN_LIMIT) { pending++; break; }
       pending++;

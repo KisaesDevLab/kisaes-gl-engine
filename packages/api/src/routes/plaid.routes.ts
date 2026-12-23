@@ -61,6 +61,18 @@ plaidRouter.use(requireResource('banking'));
 // Email/SMS a client a tokenized public link (/connect/:token) that runs
 // Plaid Link with no login. Gated on BANK_CONNECT_INVITES_V1; hidden from
 // client-type users entirely; readonly staff can list but not send.
+//
+// bank-invite-link-v1 (owner decision 2026-12-22): when no mail server /
+// text provider is set up for any channel of the invite, the three staff
+// routes below (create, resend, send-repair-invite) still create or renew
+// the invite and answer {channels: [], notConfigured, delivered: false,
+// link}. `link` is the client's connect link, returned ONCE so the person
+// inviting can pass it on by hand; it is not stored, never listed by
+// GET /invites and never audited (the audit row says linkShown: true).
+// It is present only in that case: when anything was delivered the answer
+// carries no link. Every answer now also carries `delivered` (boolean).
+// These routes sit behind requireResource('banking') (update) and
+// inviteGuard, so only someone allowed to invite ever receives a link.
 
 const createInviteSchema = z.object({
   recipientName: z.string().min(1).max(255),
@@ -96,6 +108,7 @@ plaidRouter.post('/invites', inviteGuard, validate(createInviteSchema), async (r
     phone: req.body.phone,
     message: req.body.message,
     baseUrl: baseUrlFor(req),
+    linkIfNotDelivered: true,
   });
   res.status(201).json(result);
 });
@@ -118,7 +131,9 @@ plaidRouter.get('/invites', inviteGuard, async (req, res) => {
 plaidRouter.post('/invites/:id/resend', inviteGuard, async (req, res) => {
   const bankConnectInvite = await import('../services/bank-connect-invite.service.js');
   const { baseUrlFor } = await import('../utils/base-url.js');
-  res.json(await bankConnectInvite.resendInvite(req.tenantId, req.params['id']!, req.userId, baseUrlFor(req)));
+  res.json(await bankConnectInvite.resendInvite(
+    req.tenantId, req.params['id']!, req.userId, baseUrlFor(req), { linkIfNotDelivered: true },
+  ));
 });
 
 plaidRouter.post('/invites/:id/revoke', inviteGuard, async (req, res) => {
@@ -149,6 +164,7 @@ plaidRouter.post('/items/:id/send-repair-invite', inviteGuard, validate(sendRepa
       : undefined,
     message: req.body.message,
     baseUrl: baseUrlFor(req),
+    linkIfNotDelivered: true,
   });
   res.status(201).json(result);
 });

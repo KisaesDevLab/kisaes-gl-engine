@@ -16,6 +16,7 @@ import type {
 } from '@kis-books/shared';
 import { db } from '../db/index.js';
 import {
+  accounts,
   bankConnections,
   companies,
   documentRequests,
@@ -366,6 +367,22 @@ export async function createRule(
   return { id: row.id, nextIssueAt: nextIssueAt.toISOString() };
 }
 
+/**
+ * Where a resumed rule goes on: its own cadence, moved on to the first date
+ * after `now`. Nothing is sent for the periods it was paused for. Undefined
+ * when its date is still ahead.
+ */
+function nextIssueAfterPause(rule: typeof recurringDocumentRequests.$inferSelect, now: Date): Date | undefined {
+  if (rule.nextIssueAt > now) return undefined;
+  if (rule.cadenceKind === 'cron' && rule.cronExpression) return cronNext(rule.cronExpression, rule.cronTimezone, now);
+  let next = rule.nextIssueAt;
+  // Bounded; each step is at least one period.
+  for (let i = 0; i < 10_000 && next <= now; i++) {
+    next = computeNextIssueAt(next, rule.frequency as RecurringFrequency, rule.intervalValue, rule.dayOfMonth);
+  }
+  return next;
+}
+
 export async function updateRule(
   tenantId: string,
   bookkeeperUserId: string,
@@ -404,6 +421,8 @@ export async function updateRule(
     } else {
       nextIssueAt = computeFirstIssueAt(new Date(), freq, interval, dom, undefined);
     }
+  } else if (input.active === true && !before.active) {
+    nextIssueAt = nextIssueAfterPause(before, new Date());
   }
 
   const patch: Partial<typeof recurringDocumentRequests.$inferInsert> = {
@@ -491,6 +510,8 @@ export async function createOneOffRequest(
   bookkeeperUserId: string,
   input: OneOffDocRequestCreateInput,
   now: Date = new Date(),
+  /** The company the request is for. The app's own form does not say, and stores none. */
+  opts: { companyId?: string } = {},
 ): Promise<{ id: string }> {
   await assertContactInTenant(tenantId, input.contactId, 'a request');
   const notifyUserIds = await assertNotifyUsersInTenant(tenantId, input.notifyUserIds ?? []);
@@ -516,7 +537,7 @@ export async function createOneOffRequest(
     .insert(documentRequests)
     .values({
       tenantId,
-      companyId: null,
+      companyId: opts.companyId ?? null,
       recurringId: null,
       contactId: input.contactId,
       documentType: input.documentType,
@@ -618,7 +639,25 @@ export async function issueNow(
   return { outcome: 'already_closed', requestId: existing.id, periodLabel: period, status: existing.status };
 }
 
-export async function listRules(tenantId: string): Promise<RecurringDocRequestSummary[]> {
+/**
+ * Rows of one company in a client file that holds several: stamped with it,
+ * or stamped with none and addressed to a contact of that company and of no
+ * other. When the contact has more companies nothing says which one it is for.
+ */
+function inCompany(
+  table: typeof documentRequests | typeof recurringDocumentRequests, companyId: string,
+): SQL {
+  return sql`(${table.companyId} = ${companyId} OR (${table.companyId} IS NULL AND EXISTS (
+    SELECT 1 FROM portal_contact_companies pcc WHERE pcc.contact_id = ${table.contactId} AND pcc.company_id = ${companyId})
+    AND NOT EXISTS (
+    SELECT 1 FROM portal_contact_companies pcc WHERE pcc.contact_id = ${table.contactId} AND pcc.company_id <> ${companyId})))`;
+}
+
+export async function listRules(
+  tenantId: string,
+  /** Only this company's rules (see inCompany). Omitted = the whole client file. */
+  companyId?: string,
+): Promise<RecurringDocRequestSummary[]> {
   const rows = await db
     .select({
       r: recurringDocumentRequests,
@@ -628,7 +667,10 @@ export async function listRules(tenantId: string): Promise<RecurringDocRequestSu
     })
     .from(recurringDocumentRequests)
     .innerJoin(portalContacts, eq(recurringDocumentRequests.contactId, portalContacts.id))
-    .where(eq(recurringDocumentRequests.tenantId, tenantId))
+    .where(and(
+      eq(recurringDocumentRequests.tenantId, tenantId),
+      ...(companyId ? [inCompany(recurringDocumentRequests, companyId)] : []),
+    ))
     .orderBy(asc(recurringDocumentRequests.nextIssueAt));
 
   if (rows.length === 0) return [];
@@ -856,8 +898,12 @@ function docRequestOrder(filters: DocumentRequestListFilters): SQL[] {
 export async function listOpenRequests(
   tenantId: string,
   filters: DocumentRequestListFilters,
+  /** `companyId`: only this company's requests (see inCompany). `requestId`: only this one. */
+  scope: { companyId?: string; requestId?: string } = {},
 ): Promise<{ items: DocumentRequestSummary[]; total: number }> {
   const conditions: SQL<unknown>[] = [eq(documentRequests.tenantId, tenantId)];
+  if (scope.companyId) conditions.push(inCompany(documentRequests, scope.companyId));
+  if (scope.requestId) conditions.push(eq(documentRequests.id, scope.requestId));
   if (filters.status) conditions.push(eq(documentRequests.status, filters.status));
   if (filters.contactId) conditions.push(eq(documentRequests.contactId, filters.contactId));
   if (filters.recurringId) conditions.push(eq(documentRequests.recurringId, filters.recurringId));
@@ -1171,22 +1217,23 @@ export async function markFulfilledByReceipt(
 }
 
 // KPI rollups for the RemindersPage tile row.
-export async function dashboardCounts(tenantId: string): Promise<{
+export async function dashboardCounts(tenantId: string, companyId?: string): Promise<{
   openRequests: number;
   overdue: number;
   unreadSubmissions: number;
   avgFulfilDays: number | null;
 }> {
+  const mine = and(eq(documentRequests.tenantId, tenantId), ...(companyId ? [inCompany(documentRequests, companyId)] : []));
   const open = await db
     .select({ n: sql<number>`COUNT(*)::int` })
     .from(documentRequests)
-    .where(and(eq(documentRequests.tenantId, tenantId), eq(documentRequests.status, 'pending')));
+    .where(and(mine, eq(documentRequests.status, 'pending')));
   const overdue = await db
     .select({ n: sql<number>`COUNT(*)::int` })
     .from(documentRequests)
     .where(
       and(
-        eq(documentRequests.tenantId, tenantId),
+        mine,
         eq(documentRequests.status, 'pending'),
         sql`${documentRequests.dueDate} IS NOT NULL AND ${documentRequests.dueDate} < NOW()`,
       ),
@@ -1198,7 +1245,7 @@ export async function dashboardCounts(tenantId: string): Promise<{
     .from(documentRequests)
     .where(
       and(
-        eq(documentRequests.tenantId, tenantId),
+        mine,
         eq(documentRequests.status, 'submitted'),
         sql`${documentRequests.submittedAt} >= NOW() - INTERVAL '30 days'`,
       ),
@@ -1208,7 +1255,7 @@ export async function dashboardCounts(tenantId: string): Promise<{
     .from(documentRequests)
     .where(
       and(
-        eq(documentRequests.tenantId, tenantId),
+        mine,
         eq(documentRequests.status, 'submitted'),
         isNull(documentRequests.reviewedAt),
       ),
@@ -1220,6 +1267,34 @@ export async function dashboardCounts(tenantId: string): Promise<{
     unreadSubmissions: Number(unread[0]?.n ?? 0),
     avgFulfilDays: avg === null || avg === undefined ? null : Number(avg),
   };
+}
+
+/**
+ * The bank connections a statement rule or receipt can be routed to, with
+ * the account behind each. `companyId`: that company's and unstamped ones.
+ */
+export async function listBankConnections(tenantId: string, companyId?: string) {
+  return db
+    .select({
+      id: bankConnections.id,
+      institutionName: bankConnections.institutionName,
+      mask: bankConnections.mask,
+      companyId: bankConnections.companyId,
+      accountName: accounts.name,
+      accountNumber: accounts.accountNumber,
+      accountType: accounts.accountType,
+      provider: bankConnections.provider,
+      syncStatus: bankConnections.syncStatus,
+      lastSyncAt: bankConnections.lastSyncAt,
+      hasError: sql<boolean>`${bankConnections.errorMessage} IS NOT NULL`,
+    })
+    .from(bankConnections)
+    .leftJoin(accounts, and(eq(accounts.id, bankConnections.accountId), eq(accounts.tenantId, bankConnections.tenantId)))
+    .where(and(
+      eq(bankConnections.tenantId, tenantId),
+      ...(companyId ? [sql`(${bankConnections.companyId} IS NULL OR ${bankConnections.companyId} = ${companyId})`] : []),
+    ))
+    .orderBy(asc(accounts.accountNumber), asc(accounts.name));
 }
 
 // Used by the portal-side dashboard panel — every pending request

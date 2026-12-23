@@ -19,9 +19,12 @@
  *   - reconciliation undo: the banking write permission of the router;
  *   - closing date and password from company settings: the company_settings
  *     update permission, and the closing date password when one is set.
- * Setting the FIRST closing date password, the owner reset of a forgotten
- * one and PUT /tb/closing-date were owner-only before U-229 and stay so in
- * both modes. An AI connection (agent principal) is refused in both modes by
+ * The owner reset of a forgotten closing date password stays owner-only in
+ * both modes. Since closing-date-editors-v1 and closing-password-editors-v1
+ * the server-mode rule for moving the closing date (both routes) and for
+ * setting, changing or clearing its password is canChangeClosingDate
+ * (closing-password.service.ts): owner, super admin, the accountant role or
+ * a firm admin of the managing firm; a bookkeeper may do neither. An AI connection (agent principal) is refused in both modes by
  * the callers' own checks; nothing here opens an act to it.
  */
 

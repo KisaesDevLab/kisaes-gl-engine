@@ -6,6 +6,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
 import { authenticate } from '../middleware/auth.js';
+import { requireResource } from '../middleware/permission.js';
 import { validate } from '../middleware/validate.js';
 import { AppError } from '../utils/errors.js';
 import { parseLimit, parseOffset } from '../utils/pagination.js';
@@ -36,6 +37,10 @@ portalReceiptsRouter.use((req, _res, next) => {
   }
   next();
 });
+// Permission matrix (practice-permission-matrix-v1): this Practice router follows the
+// 'attachments' resource, view for GET and full for everything else. After the gate above,
+// so its answers (404 for client users, flag off) stay as they were.
+portalReceiptsRouter.use(requireResource('attachments'));
 
 portalReceiptsRouter.get('/', async (req, res) => {
   const limit = parseLimit(req.query['limit'], 200);

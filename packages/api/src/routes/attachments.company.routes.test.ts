@@ -152,7 +152,7 @@ beforeAll(async () => {
     tenantId, email: `bk-${suffix()}@example.com`, passwordHash: 'x', displayName: 'Bookkeeper', role: 'bookkeeper',
   }).returning();
   await db.insert(userTenantAccess).values({ userId: u!.id, tenantId, role: 'bookkeeper' });
-  await db.insert(userPermissions).values({ tenantId, userId: u!.id, overrides: { attachments: 'full', transactions: 'full' } as never });
+  await db.insert(userPermissions).values({ tenantId, userId: u!.id, overrides: { attachments: 'full', transactions: 'full', banking: 'full' } as never }); // banking: /ai/parse/statement needs it (ai-statement-permission-v1)
   await db.insert(accountantCompanyExclusions).values({ userId: u!.id, companyId: companyA!.id } as never);
   const acctToken = (await authService.issueSession({ userId: u!.id, tenantId, role: 'bookkeeper', email: u!.email } as never)).accessToken;
   c = {

@@ -255,7 +255,7 @@ async function getAccountMap(tenantId: string, companyId: string | null, overrid
     const acctIds = mappings.map(m => m.accountId);
     if (acctIds.length > 0) {
       const accts = await executor.select({ id: accounts.id, name: accounts.name, accountNumber: accounts.accountNumber })
-        .from(accounts).where(inArray(accounts.id, acctIds));
+        .from(accounts).where(and(eq(accounts.tenantId, tenantId), inArray(accounts.id, acctIds)));
       const acctLookup = new Map(accts.map(a => [a.id, a]));
       for (const m of mappings) {
         const acct = acctLookup.get(m.accountId);
@@ -269,7 +269,7 @@ async function getAccountMap(tenantId: string, companyId: string | null, overrid
     const overrideIds = Object.values(overrides);
     if (overrideIds.length > 0) {
       const accts = await executor.select({ id: accounts.id, name: accounts.name, accountNumber: accounts.accountNumber })
-        .from(accounts).where(inArray(accounts.id, overrideIds));
+        .from(accounts).where(and(eq(accounts.tenantId, tenantId), inArray(accounts.id, overrideIds)));
       const acctLookup = new Map(accts.map(a => [a.id, a]));
       for (const [lineType, accountId] of Object.entries(overrides)) {
         const acct = acctLookup.get(accountId);
@@ -750,6 +750,8 @@ export async function postPayrollSession(
       }
     }
 
+    // The import's own company; the active one only for an import without a company.
+    const companyId = session.companyId ?? o.companyId;
     const tagFor = await resolvePayrollPostTags(tenantId, previews, o.tags);
     await claimIdempotency(tx);
     const postedIds: string[] = [];
@@ -771,8 +773,8 @@ export async function postPayrollSession(
         source: 'payroll_import',
         sourceId: sessionId,
         lines,
-      }, userId, o.companyId, tx);
-      await stampPayrollHeaderTags(tenantId, o.companyId, txn.id, lines.map(l => l.tagId), tx);
+      }, userId, companyId, tx);
+      await stampPayrollHeaderTags(tenantId, companyId, txn.id, lines.map(l => l.tagId), tx);
       postedIds.push(txn.id);
     }
 

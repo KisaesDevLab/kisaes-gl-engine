@@ -398,7 +398,8 @@ export async function importStatementFromOfx(
   });
   if (existing) {
     throw AppError.badRequest(
-      `A statement for this account ending ${periodEnd} is already on file — reconcile that one, or delete it first.`,
+      // There is no "delete statement" action, so the message does not offer one.
+      `A statement for this account ending ${periodEnd} is already on file. Reconcile that one from Banking > Reconcile.`,
     );
   }
 
@@ -876,8 +877,11 @@ export async function importReconcileOnly(
   const capture = await captureStatementOnImport(tenantId, opts);
   if (!capture) {
     throw AppError.unprocessableEntity(
-      'A reconciliation record could not be created from this parse — the statement period end, closing balance, ' +
-        'or target account is missing. Re-parse the statement or import it into the bank feed instead.',
+      // The screen has no "Re-parse": the action is Re-process, on
+      // Banking > Statement Processing; the other way out is the import
+      // destination on this screen.
+      'The statement could not be saved for reconciliation: its period end date, closing balance or bank account is missing. ' +
+        'Re-process it from Banking > Statement Processing, or choose "Import transactions to the bank feed" instead.',
       'STATEMENT_CAPTURE_INCOMPLETE',
     );
   }

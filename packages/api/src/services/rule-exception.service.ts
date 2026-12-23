@@ -126,12 +126,12 @@ export async function listRuleExceptions(
     const setAccounts = applied.filter((a): a is Extract<Action, { type: 'set_account' }> => a.type === 'set_account');
     const target = setAccounts.at(-1);
     if (!target) return null;
-    if (rule.scope !== 'global_firm') return target.accountId; // already tenant-local
-    const cached = globalAccountCache.get(target.accountId);
+    const cacheKey = `${rule.scope}|${target.accountId}`;
+    const cached = globalAccountCache.get(cacheKey);
     if (cached !== undefined) return cached;
-    const resolved = await resolveActionsForTenant(tenantId, [target], { scope: 'global_firm' });
+    const resolved = await resolveActionsForTenant(tenantId, [target], { scope: rule.scope });
     const id = resolved.find((a) => a.type === 'set_account')?.accountId ?? null;
-    globalAccountCache.set(target.accountId, id);
+    globalAccountCache.set(cacheKey, id);
     return id;
   };
 
@@ -223,6 +223,8 @@ export async function acceptRuleException(
   userId: string,
   firmId: string | null,
   transactionId: string,
+  /** The rule's account as shown to the person; another one by now is RULE_EXCEPTION_GONE. */
+  shownRuleAccountId?: string,
 ): Promise<{ ruleAccountId: string; ruleAccountName: string }> {
   const rows = await listRuleExceptions(tenantId, companyId, {
     // Wide window — accept targets a specific transaction regardless of period.
@@ -233,7 +235,7 @@ export async function acceptRuleException(
     transactionId,
   });
   const exc = rows[0];
-  if (!exc) {
+  if (!exc || (shownRuleAccountId && exc.ruleAccountId !== shownRuleAccountId)) {
     throw AppError.conflict(
       'This transaction is no longer flagged by a rule (it may have changed).',
       'RULE_EXCEPTION_GONE',

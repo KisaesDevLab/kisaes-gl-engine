@@ -15,7 +15,7 @@ import { loadEngineSpec } from '../../openapi/engine-spec.js';
 import { isNeutralWrite, simpleModeDoorFor, simpleModeDoorsFor, SIMPLE_MODE_DOORS, SIMPLE_MODE_NEUTRAL } from './routes.js';
 import { MCP_SIMPLE_MODE } from './mcp.js';
 import { reportOfPath } from './guard.js';
-import { listTools } from '../../mcp/registry.js';
+import { listTools, type CompanyTool } from '../../mcp/registry.js';
 import '../../mcp/tools.js';
 
 const WRITES = new Set(['post', 'put', 'patch', 'delete']);
@@ -111,8 +111,11 @@ describe('reports', () => {
 
 describe('MCP tools', () => {
   it('every company write tool is classified, and only real tools are', () => {
-    const companyWrites = listTools().filter((t) => t.kind === 'company' && t.access.action !== 'read').map((t) => t.name).sort();
-    expect(Object.keys(MCP_SIMPLE_MODE).sort()).toEqual(companyWrites);
+    const companyTools = listTools().filter((t): t is CompanyTool => t.kind === 'company');
+    const companyWrites = companyTools.filter((t) => t.access.action !== 'read').map((t) => t.name).sort();
+    // In the table or on the tool itself, never both (a duplicate would fail here).
+    const declared = companyTools.filter((t) => t.simpleMode !== undefined).map((t) => t.name);
+    expect([...Object.keys(MCP_SIMPLE_MODE), ...declared].sort()).toEqual(companyWrites);
   });
 });
 

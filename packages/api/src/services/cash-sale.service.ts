@@ -5,13 +5,14 @@
 import { eq, and } from 'drizzle-orm';
 import DecimalLib from 'decimal.js';
 const Decimal = DecimalLib.default || DecimalLib;
-import type { CreateCashSaleInput } from '@kis-books/shared';
+import { PAYMENT_METHODS, type CreateCashSaleInput, type JournalLineInput, type PaymentMethod } from '@kis-books/shared';
 import { db } from '../db/index.js';
-import { accounts } from '../db/schema/index.js';
+import { accounts, transactions } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import * as ledger from './ledger.service.js';
 import * as documentNumbers from './document-number.service.js';
 import * as formsPrint from './forms-print.service.js';
+import * as invoiceTemplates from './invoice-template.service.js';
 import { claimIdempotency } from './idempotency.service.js';
 import { getDefaultTaxRate } from './invoice.service.js';
 import { computeSalesDocument } from '../utils/sales-compute.js';
@@ -110,6 +111,74 @@ export async function createCashSaleWithWarnings(
       ...payload, txnNumber, printLater: input.printLater === true,
     }, userId, companyId, tx);
     return { transaction, warnings };
+  });
+}
+
+/** The header of a stored cash sale that its copy keeps (duplicateCashSale). */
+export interface CashSaleCopySource {
+  id: string;
+  companyId: string | null;
+  contactId: string | null;
+  memo: string | null;
+  subtotal: string | null;
+  taxAmount: string | null;
+  total: string | null;
+  salesTaxId: string | null;
+  paymentMethod: string | null;
+  projectId: string | null;
+  customerMessage: string | null;
+  hideZeroLines: boolean | null;
+  layoutId: string | null;
+}
+
+/**
+ * The copy of a cash sale (sales receipt) that POST /transactions/:id/duplicate
+ * posts. `lines` are the original's journal lines as that route copies them.
+ *
+ * The copy is a receipt of its own: it takes the next number of the company's
+ * cash_sale counter, claimed in the same database transaction as the post (a
+ * refused copy takes no number), the way a new receipt does (numberForNew).
+ * It keeps the stored subtotal, tax and total, the sales tax, payment method,
+ * project, memo, customer message, hide-zero-lines and the layout (unless the
+ * layout is archived). It does not keep what belongs to the original alone:
+ * its payment reference (a check or confirmation number), its print-later
+ * mark, send history and header tags.
+ */
+export async function duplicateCashSale(
+  tenantId: string, original: CashSaleCopySource, lines: JournalLineInput[],
+  opts: { txnDate: string; userId?: string; companyId?: string },
+) {
+  const numberScope = opts.companyId ?? original.companyId ?? undefined;
+  const paymentMethod = (PAYMENT_METHODS as readonly string[]).includes(original.paymentMethod ?? '')
+    ? original.paymentMethod as PaymentMethod : undefined;
+  return db.transaction(async (tx) => {
+    const { txnNumber } = await documentNumbers.numberForNew(tenantId, 'cash_sale', undefined, {
+      companyId: numberScope, executor: tx,
+    });
+    const copy = await ledger.postTransaction(tenantId, {
+      txnType: 'cash_sale',
+      txnNumber,
+      txnDate: opts.txnDate,
+      contactId: original.contactId || undefined,
+      memo: original.memo || undefined,
+      paymentMethod,
+      subtotal: original.subtotal || undefined,
+      taxAmount: original.taxAmount || undefined,
+      total: original.total || undefined,
+      // The copy keeps the original's sales tax (U-147), as an invoice copy does.
+      salesTaxId: original.salesTaxId ?? null,
+      // projects-v1 (RS3): an inactive project posts with a warning (Q-P47af).
+      projectId: original.projectId ?? null,
+      lines,
+    }, opts.userId, opts.companyId, tx, { copy: true });
+    const layoutId = await invoiceTemplates.clientDefaultLayoutId(tx, tenantId, { defaultInvoiceLayoutId: original.layoutId }, copy.companyId);
+    const header = {
+      customerMessage: original.customerMessage ?? null,
+      hideZeroLines: original.hideZeroLines === true,
+      ...(layoutId ? { layoutId } : {}),
+    };
+    await tx.update(transactions).set(header).where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, copy.id)));
+    return { ...copy, ...header };
   });
 }
 

@@ -6,7 +6,7 @@ import { requireMaintenanceInLan } from '../desktop/maintenance.js';
 import { Router, type Request } from 'express';
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { transactions } from '../db/schema/index.js';
+import { transactions, payrollImportSessions } from '../db/schema/index.js';
 import { idempotent } from '../middleware/idempotent.js';
 import { closingPasswordLimiter } from '../middleware/closing-password-limiter.js';
 import { lockContextMiddleware } from '../services/lock-context.js';
@@ -15,7 +15,7 @@ import { z } from 'zod';
 import multer from 'multer';
 import { authenticate } from '../middleware/auth.js';
 import { requireResource } from '../middleware/permission.js';
-import { companyContext } from '../middleware/company.js';
+import { companyContext, assertCompanyAccess, excludedCompanyIds } from '../middleware/company.js';
 import { validate } from '../middleware/validate.js';
 import { AppError } from '../utils/errors.js';
 import {
@@ -118,6 +118,26 @@ payrollImportRouter.use(authenticate);
 payrollImportRouter.use(companyContext);
 payrollImportRouter.use(requireResource('payroll_import'));
 
+// Sessions span the tenant's companies. One of a company the user is
+// excluded from (accountant_company_exclusions, the rule companyContext
+// applies to X-Company-Id) does not exist for that user: every
+// /sessions/:id route (read, map, validate, post, reverse, checks, delete)
+// answers 404 "Import session not found", the answer for an unknown id.
+// Mounted before the handlers, so it also runs before `idempotent`, whose
+// replay reads the session. A session with no company is not restricted.
+payrollImportRouter.use('/sessions/:id', async (req, _res, next) => {
+  const parsed = uuidParam.safeParse(req.params['id']);
+  // Not a uuid: left to the route (400 from its own parse, or no route).
+  if (!parsed.success) { next(); return; }
+  const excluded = await excludedCompanyIds(req);
+  if (excluded.size === 0) { next(); return; }
+  const [row] = await db.select({ companyId: payrollImportSessions.companyId }).from(payrollImportSessions)
+    .where(and(eq(payrollImportSessions.tenantId, req.tenantId), eq(payrollImportSessions.id, parsed.data)))
+    .limit(1);
+  if (row?.companyId && excluded.has(row.companyId)) throw AppError.notFound('Import session not found');
+  next();
+});
+
 // ── Upload ──
 payrollImportRouter.post('/upload',
   upload.fields([
@@ -141,6 +161,9 @@ payrollImportRouter.post('/upload',
 
     // Validate body fields
     const opts = payrollUploadSchema.parse(req.body);
+    // A company named in the form gets the same test as X-Company-Id: of
+    // this tenant, and not one the user is excluded from (403 otherwise).
+    if (opts.companyId) await assertCompanyAccess(req, opts.companyId);
 
     const companionFile = files['companionFile']?.[0];
     if (companionFile) {
@@ -362,7 +385,8 @@ payrollImportRouter.delete('/templates/:id', async (req, res) => {
 // ── Sessions List / Detail / Delete ──
 payrollImportRouter.get('/sessions', async (req, res) => {
   const filters = payrollSessionFiltersSchema.parse(req.query);
-  const result = await importService.listSessions(req.tenantId, filters);
+  // Sessions of companies the user is excluded from are left out (rows and total).
+  const result = await importService.listSessions(req.tenantId, filters, { excludeCompanyIds: await excludedCompanyIds(req) });
   res.json(result);
 });
 
@@ -379,20 +403,22 @@ payrollImportRouter.delete('/sessions/:id', async (req, res) => {
 });
 
 // ── Account Mappings ──
+// The company comes from the path, so it is tested as X-Company-Id is
+// (assertCompanyAccess): of this tenant, user not excluded, else 403.
 payrollImportRouter.get('/account-mappings/:companyId', async (req, res) => {
-  const companyId = uuidParam.parse(req.params['companyId']);
+  const companyId = await assertCompanyAccess(req, uuidParam.parse(req.params['companyId']));
   const mappings = await importService.getAccountMappings(req.tenantId, companyId);
   res.json({ mappings });
 });
 
 payrollImportRouter.put('/account-mappings/:companyId', validate(accountMappingSaveSchema), async (req, res) => {
-  const companyId = uuidParam.parse(req.params['companyId']);
+  const companyId = await assertCompanyAccess(req, uuidParam.parse(req.params['companyId']));
   await importService.saveAccountMappings(req.tenantId, companyId, req.body.mappings);
   res.json({ success: true });
 });
 
 payrollImportRouter.post('/account-mappings/:companyId/auto-map', async (req, res) => {
-  const companyId = uuidParam.parse(req.params['companyId']);
+  const companyId = await assertCompanyAccess(req, uuidParam.parse(req.params['companyId']));
   const suggestions = await importService.autoMapAccounts(req.tenantId, companyId);
   res.json({ suggestions });
 });

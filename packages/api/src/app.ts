@@ -74,6 +74,7 @@ import { auditRouter } from './routes/audit.routes.js';
 import { adminRouter } from './routes/admin.routes.js';
 import { apiKeysRouter } from './routes/api-keys.routes.js';
 import { mcpConnectionsRouter } from './routes/mcp-connections.routes.js';
+import { mcpConnectionRouter } from './routes/mcp-connection.routes.js';
 import { mcpActionsRouter, mcpSettingsRouter } from './routes/mcp-actions.routes.js';
 import { mcpRawBodyVerify } from './services/mcp-step-ledger.js';
 import { tenantSettingsRouter } from './routes/tenant-settings.routes.js';
@@ -705,6 +706,8 @@ app.use('/api/v1/mcp-settings', mcpSettingsRouter);
 app.use('/api/v1/mcp-actions', mcpActionsRouter);
 app.use('/api/v1/tenant-settings', tenantSettingsRouter);
 app.use('/api/v1/users/me/tfa', tfaRouter);
+// The signed-in person's own way in to /mcp (server only, like /mcp).
+serverOnly.use('/api/v1/users/me/mcp-connection', mcpConnectionRouter);
 app.use('/api/v1/auth/passkeys', passkeyRouter);
 
 // User login preference (authenticated). Validates the values explicitly —

@@ -4,7 +4,7 @@
 
 import { Router } from 'express';
 import { z } from 'zod';
-import { createVendorCreditSchema, voidTransactionSchema } from '@kis-books/shared';
+import { createVendorCreditSchema, voidTransactionSchema, csvEnumSet, recordStatusFilterValues, billDuplicateCheckQuerySchema } from '@kis-books/shared';
 import { authenticate } from '../middleware/auth.js';
 import { requireResource } from '../middleware/permission.js';
 import { companyContext } from '../middleware/company.js';
@@ -14,7 +14,9 @@ import { closingPasswordLimiter } from '../middleware/closing-password-limiter.j
 import { lockContextMiddleware } from '../services/lock-context.js';
 import { idempotent } from '../middleware/idempotent.js';
 import * as vendorCreditService from '../services/vendor-credit.service.js';
+import { findDuplicateBill } from '../services/bill-capture.service.js';
 import { pickEnum } from '../utils/list-query.js';
+import { AppError } from '../utils/errors.js';
 import { INVENTORY_ROUTE_NOTE } from '../services/inventory-costing.service.js';
 import { inventoryWarningsContext } from '../services/inventory-warnings-context.js';
 import { HISTORICAL_EDIT_NOTE, SOURCE_NOTE, recordResponseDoc } from '../services/imports/historical-lock.js';
@@ -35,6 +37,8 @@ const lineRules = 'Lines take itemId, quantity, unitPrice, tagId and contactId a
 const creditBodyDoc = createVendorCreditSchema.extend({ closingPassword: closingPasswordDoc, overrideConfirmed: z.boolean().optional() });
 const voidBodyDoc = voidTransactionSchema.extend({ closingPassword: closingPasswordDoc, overrideConfirmed: z.boolean().optional() });
 const idParams = z.object({ id: z.string().uuid() });
+// GET / status filter (bill-list-status-v1).
+const creditStatusQuery = csvEnumSet(recordStatusFilterValues);
 
 // Idempotency-Key on create, edit and void (idempotency-ap-v1; after the
 // closed-period middleware, before validation). Refusals (409 STALE,
@@ -50,10 +54,26 @@ const keyedCreditById = idempotent({
 
 vendorCreditsRouter.get('/', describe({
   summary: 'List vendor credits',
-  description: 'Rows carry vendorInvoiceNumber and updatedAt; search also matches vendorInvoiceNumber.',
+  description: 'Rows carry vendorInvoiceNumber, status and updatedAt; search also matches vendorInvoiceNumber. '
+    + 'status (bill-list-status-v1): posted, void or both comma-joined, omitted = every credit; an unknown value is 400 VALIDATION_ERROR. '
+    + 'A void credit keeps its old balanceDue.',
+  query: z.object({
+    contactId: z.string().uuid().optional(),
+    startDate: z.string().optional(),
+    endDate: z.string().optional(),
+    search: z.string().optional(),
+    status: creditStatusQuery,
+    sortBy: z.enum(vendorCreditService.VENDOR_CREDIT_SORT_KEYS).optional(),
+    sortDir: z.enum(['asc', 'desc']).optional(),
+    limit: z.coerce.number().int().optional(),
+    offset: z.coerce.number().int().optional(),
+  }),
 }), async (req, res) => {
+  const status = creditStatusQuery.safeParse(req.query['status']);
+  if (!status.success) throw AppError.badRequest('status must be posted, void or both', 'VALIDATION_ERROR');
   const result = await vendorCreditService.listVendorCredits(req.tenantId, {
     contactId: req.query['contactId'] as string | undefined,
+    status: status.data,
     startDate: req.query['startDate'] as string | undefined,
     endDate: req.query['endDate'] as string | undefined,
     search: req.query['search'] as string | undefined,
@@ -68,6 +88,38 @@ vendorCreditsRouter.get('/', describe({
 vendorCreditsRouter.get('/available/:vendorId', async (req, res) => {
   const credits = await vendorCreditService.getAvailableCredits(req.tenantId, req.params['vendorId']!, req.companyId);
   res.json({ credits });
+});
+
+// A warning for Enter Vendor Credit (training pass 2026-12-22, no migration),
+// read-only, the same as GET /bills/duplicate-check (same query, same
+// response): the vendor already has a credit with this credit memo number
+// (vendorInvoiceNumber). Void and deleted credits never match, and bills are
+// not looked at. POST /vendor-credits does not refuse a duplicate. Static
+// path, declared before '/:id'.
+vendorCreditsRouter.get('/duplicate-check', describe({
+  summary: 'Is there already a vendor credit of this vendor with this credit memo number? (read-only)',
+  description: 'Response {duplicate: {transactionId, txnNumber, matchedOn: "invoice_number"} | null}. The match is on the vendor and the credit memo number '
+    + '(vendorInvoiceNumber; trimmed, case-insensitive) among the request company\'s vendor credits that are not void or deleted. Bills are not looked at '
+    + '(GET /bills/duplicate-check). excludeId: a credit being edited, which never matches itself.',
+  query: billDuplicateCheckQuerySchema,
+  response: z.object({
+    duplicate: z.object({
+      transactionId: z.string().uuid(),
+      txnNumber: z.string().nullable(),
+      matchedOn: z.literal('invoice_number'),
+    }).nullable(),
+  }),
+}), async (req, res) => {
+  const parsed = billDuplicateCheckQuerySchema.safeParse(req.query);
+  if (!parsed.success) throw AppError.badRequest(parsed.error.issues[0]?.message ?? 'Invalid query', 'VALIDATION_ERROR');
+  const { contactId, vendorInvoiceNumber, excludeId } = parsed.data;
+  // The number only: no total or date is passed, so the looser
+  // total-and-date match of Bill Capture never applies here.
+  const duplicate = req.companyId
+    ? await findDuplicateBill(req.tenantId, req.companyId, contactId, { vendorInvoiceNumber, total: null, billDate: null },
+      { excludeTransactionId: excludeId, txnType: 'vendor_credit' })
+    : null;
+  res.json({ duplicate });
 });
 
 vendorCreditsRouter.post('/', closingPasswordLimiter, lockContextMiddleware, keyedCreditCreate, validate(createVendorCreditSchema), describe({

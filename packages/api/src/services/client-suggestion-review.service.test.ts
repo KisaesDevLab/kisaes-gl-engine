@@ -176,6 +176,18 @@ describe('approving a suggestion on an UNPOSTED bank line', () => {
     expect((await ledger.validateBalance(tenantId)).valid).toBe(true);
   });
 
+  it('posts to the account on the screen, not to a split a bank rule staged on the line', async () => {
+    const split = { kind: 'fixed' as const, splits: [{ accountId: travelAccountId, amount: '42.50', tagId: null, memo: null }] };
+    for (const opts of [{}, { overrideAccountId: rentAccountId }]) {
+      const feedItemId = await mkFeedItem('42.5000');
+      await db.update(bankFeedItems).set({ splitsConfig: split }).where(eq(bankFeedItems.id, feedItemId));
+      const sid = await mkSuggestion({ targetKind: 'bank_feed_item', targetId: feedItemId, accountId: rentAccountId, amount: '42.50' });
+      expect((await review.approveSuggestions(tenantId, [sid], opts, userId)).approved).toEqual([sid]);
+    }
+    expect(await balanceOf(rentAccountId)).toBe(85);
+    expect(await balanceOf(travelAccountId)).toBe(0);
+  });
+
   it('records an override when staff pick a different account', async () => {
     const feedItemId = await mkFeedItem();
     const sid = await mkSuggestion({ targetKind: 'bank_feed_item', targetId: feedItemId, accountId: rentAccountId, amount: '42.50' });

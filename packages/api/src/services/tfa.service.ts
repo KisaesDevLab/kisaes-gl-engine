@@ -22,7 +22,13 @@ function generateCode(length: number = 6): string {
   return String(code).padStart(length, '0');
 }
 
-export async function checkTfaRequired(userId: string, deviceFingerprint?: string): Promise<{
+/**
+ * Whether sign-in needs the second step. `_deviceFingerprint` is accepted for
+ * older callers and ignored: "trusted devices" were removed (0.9.247). The
+ * fingerprint was browser, screen size and time zone text, so anyone holding
+ * the password could send it and skip the second step.
+ */
+export async function checkTfaRequired(userId: string, _deviceFingerprint?: string): Promise<{
   required: boolean;
   methods?: string[];
   preferredMethod?: string;
@@ -34,22 +40,6 @@ export async function checkTfaRequired(userId: string, deviceFingerprint?: strin
 
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user || !user.tfaEnabled) return { required: false };
-
-  // Check trusted device
-  if (deviceFingerprint && config.trustDeviceEnabled) {
-    const fpHash = crypto.createHash('sha256').update(deviceFingerprint).digest('hex');
-    const trusted = await db.query.tfaTrustedDevices.findFirst({
-      where: and(
-        eq(tfaTrustedDevices.userId, userId),
-        eq(tfaTrustedDevices.deviceFingerprintHash, fpHash),
-        eq(tfaTrustedDevices.isActive, true),
-      ),
-    });
-    if (trusted && new Date() < trusted.expiresAt) {
-      await db.update(tfaTrustedDevices).set({ lastUsedAt: new Date() }).where(eq(tfaTrustedDevices.id, trusted.id));
-      return { required: false };
-    }
-  }
 
   let methods = (user.tfaMethods || '').split(',').filter(Boolean);
   if (methods.length === 0) {
@@ -357,22 +347,13 @@ export async function assertLoginTfaMethodAllowed(userId: string, method: string
 
 // ─── Device Trust ───────────────────────────────────────────────
 
-export async function trustDevice(userId: string, fingerprint: string, userAgent: string, ipAddress: string) {
-  const config = await tfaConfigService.getConfig();
-  if (!config.trustDeviceEnabled) return;
-
-  const fpHash = crypto.createHash('sha256').update(fingerprint).digest('hex');
-  const expiresAt = new Date(Date.now() + config.trustDeviceDurationDays * 24 * 60 * 60 * 1000);
-
-  // Parse device name from user agent
-  const deviceName = userAgent.length > 100 ? userAgent.slice(0, 100) : userAgent;
-
-  await db.insert(tfaTrustedDevices).values({
-    userId, deviceFingerprintHash: fpHash, deviceName, ipAddress, expiresAt,
-  }).onConflictDoUpdate({
-    target: [tfaTrustedDevices.userId, tfaTrustedDevices.deviceFingerprintHash],
-    set: { expiresAt, lastUsedAt: new Date(), isActive: true, ipAddress },
-  });
+/**
+ * Removed (0.9.247): nothing is stored any more, and a stored device no
+ * longer skips the second step (see checkTfaRequired). Kept so older callers
+ * still compile. Devices stored before can be listed and revoked below.
+ */
+export async function trustDevice(_userId: string, _fingerprint: string, _userAgent: string, _ipAddress: string): Promise<void> {
+  // Intentionally empty.
 }
 
 export async function listTrustedDevices(userId: string) {

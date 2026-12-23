@@ -186,14 +186,22 @@ export async function findDuplicateBill(
   companyId: string,
   contactId: string | null,
   ext: { vendorInvoiceNumber: string | null; total: string | null; billDate: string | null },
+  // excludeTransactionId: the bill being edited, so it never matches itself
+  // (GET /bills/duplicate-check). txnType: the kind of document looked for;
+  // omitted = bills, as before. 'vendor_credit' is the same test among the
+  // vendor's credits (GET /vendor-credits/duplicate-check), where
+  // vendorInvoiceNumber is the credit memo number. A bill never matches a
+  // credit and a credit never matches a bill.
+  opts: { excludeTransactionId?: string; txnType?: 'bill' | 'vendor_credit' } = {},
 ): Promise<DuplicateHit | null> {
   if (!contactId) return null;
   const base = [
     eq(transactions.tenantId, tenantId),
     eq(transactions.companyId, companyId),
-    eq(transactions.txnType, 'bill'),
+    eq(transactions.txnType, opts.txnType ?? 'bill'),
     eq(transactions.contactId, contactId),
     notInArray(transactions.status, ['void', 'deleted']),
+    ...(opts.excludeTransactionId ? [ne(transactions.id, opts.excludeTransactionId)] : []),
   ];
   const inv = ext.vendorInvoiceNumber?.trim();
   if (inv) {

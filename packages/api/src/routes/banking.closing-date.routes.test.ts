@@ -182,6 +182,9 @@ describe('Bank Feed closed period (U-165)', () => {
     expect(first.status).toBe(200);
     expect(first.json.categorized).toBe(1);
     expect(first.json.failures).toEqual([expect.objectContaining({ id: closed, code: 'TB_PERIOD_LOCKED' })]);
+    // feed-bulk-closed-details-v1: the failure says what would open it, as a
+    // single request's 423 does (a screen asks for the password and resends).
+    expect(first.json.failures[0].details).toEqual({ lockDate: '2026-06-30', canOverride: false, closingPasswordRequired: true });
 
     const open2 = await feedItem('2026-07-11', '30.0000');
     const wrong = await call('POST', '/api/v1/banking/feed/bulk-categorize', {
@@ -213,11 +216,67 @@ describe('Bank Feed closed period (U-165)', () => {
     const sLocked = await call('POST', '/api/v1/banking/feed/bulk-post-to-suspense', { feedItemIds: [s] });
     expect(sLocked.status).toBe(200);
     expect(sLocked.json.failures).toEqual([expect.objectContaining({ id: s, code: 'TB_PERIOD_LOCKED' })]);
+    expect(locked.json.failures[0].details).toMatchObject({ closingPasswordRequired: true, canOverride: false });
+    expect(sLocked.json.failures[0].details).toMatchObject({ closingPasswordRequired: true, canOverride: false });
     const sWrong = await call('POST', '/api/v1/banking/feed/bulk-post-to-suspense', { feedItemIds: [s], closingPassword: 'x-wrong-x-wrong' });
     expect(sWrong.status).toBe(403);
     const sOk = await call('POST', '/api/v1/banking/feed/bulk-post-to-suspense', { feedItemIds: [s], closingPassword: PASSWORD });
     expect(sOk.status).toBe(200);
     expect(sOk.json.posted).toBe(1);
+  });
+
+  it('bulk: with no closing date password, the failure offers the staff override, and overrideConfirmed posts', async () => {
+    await db.update(companies).set({ closingPasswordHash: null }).where(eq(companies.id, companyId));
+    const closed = await feedItem('2026-06-14', '15.0000');
+    const first = await call('POST', '/api/v1/banking/feed/bulk-categorize', { feedItemIds: [closed], accountId: expenseId });
+    expect(first.json.failures).toEqual([expect.objectContaining({
+      id: closed, code: 'TB_PERIOD_LOCKED',
+      details: { lockDate: '2026-06-30', canOverride: true, closingPasswordRequired: false },
+    })]);
+    // A password is refused when none is set: a screen must never send one here.
+    const withPassword = await call('POST', '/api/v1/banking/feed/bulk-categorize', {
+      feedItemIds: [closed], accountId: expenseId, closingPassword: PASSWORD,
+    });
+    expect(withPassword.status).toBe(403);
+    expect(await status(closed)).toBe('pending');
+    const ok = await call('POST', '/api/v1/banking/feed/bulk-categorize', {
+      feedItemIds: [closed], accountId: expenseId, overrideConfirmed: true,
+    });
+    expect([ok.status, ok.json.categorized]).toEqual([200, 1]);
+  });
+
+  // The Bank Feed's Bulk Approve now sends these answers (owner decision
+  // 2026-12-22, fourth Q&A); the route already took them.
+  it('bulk-approve: a wrong password posts nothing; with no password set staff confirm and a password is refused', async () => {
+    const a = await feedItem('2026-06-15', '17.0000', { suggestedAccountId: expenseId });
+    const wrong = await call('POST', '/api/v1/banking/feed/bulk-approve', { feedItemIds: [a], closingPassword: 'wrong-wrong-wrong' });
+    expect(wrong.status).toBe(403);
+    expect(wrong.json.error.code).toBe('CLOSING_PASSWORD_INVALID');
+    expect(await status(a)).toBe('pending');
+
+    await db.update(companies).set({ closingPasswordHash: null }).where(eq(companies.id, companyId));
+    const first = await call('POST', '/api/v1/banking/feed/bulk-approve', { feedItemIds: [a] });
+    expect(first.json.approved).toBe(0);
+    expect(first.json.failures).toEqual([expect.objectContaining({
+      id: a, code: 'TB_PERIOD_LOCKED',
+      details: { lockDate: '2026-06-30', canOverride: true, closingPasswordRequired: false },
+    })]);
+    const withPassword = await call('POST', '/api/v1/banking/feed/bulk-approve', { feedItemIds: [a], closingPassword: PASSWORD });
+    expect(withPassword.status).toBe(403);
+    expect(await status(a)).toBe('pending');
+    const ok = await call('POST', '/api/v1/banking/feed/bulk-approve', { feedItemIds: [a], overrideConfirmed: true });
+    expect([ok.status, ok.json.approved]).toEqual([200, 1]);
+    expect(await status(a)).toBe('categorized');
+  });
+
+  it('bulk: a failure that is not a closed period carries no details', async () => {
+    const open = await feedItem('2026-07-15', '16.0000');
+    const r = await call('POST', '/api/v1/banking/feed/bulk-categorize', {
+      feedItemIds: [open], accountId: '0b6c2a4e-6f6e-4c1d-8a37-6c1f4d8e9a01',
+    });
+    expect(r.status).toBe(200);
+    expect(r.json.failures).toHaveLength(1);
+    expect(r.json.failures[0].details).toBeUndefined();
   });
 
   it('bulk: wrong passwords are rate limited per user (429 CLOSING_PASSWORD_RATE_LIMIT after 10), nothing posts', async () => {

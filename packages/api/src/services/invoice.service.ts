@@ -1158,9 +1158,47 @@ export async function duplicateInvoice(tenantId: string, invoiceId: string, user
   return (await duplicateInvoiceWithWarnings(tenantId, invoiceId, userId, companyId)).invoice;
 }
 
-export async function duplicateInvoiceWithWarnings(tenantId: string, invoiceId: string, userId?: string, companyId?: string) {
+/**
+ * The terms and due date of an invoice copy dated `txnDate`. A due date the
+ * original had typed over its terms (or one with no terms code behind it)
+ * keeps its distance in days from the invoice date; otherwise the original's
+ * terms are applied to the copy's date, as createInvoice applies them.
+ */
+function copyTerms(
+  original: { txnDate: string | null; dueDate: string | null; paymentTerms: string | null; termsDays: number | null; dueDateOverridden?: boolean | null },
+  txnDate: string,
+) {
+  const from = original.txnDate ? String(original.txnDate).slice(0, 10) : '';
+  const due = original.dueDate ? String(original.dueDate).slice(0, 10) : '';
+  let typedDue: string | undefined;
+  if (due && isCalendarDate(from) && isCalendarDate(due) && isCalendarDate(txnDate)
+    && (original.dueDateOverridden === true || !original.paymentTerms)) {
+    const gap = Math.round((Date.parse(`${due}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+    typedDue = addCalendarDays(txnDate, Math.max(0, gap));
+  }
+  return resolveInvoiceTerms({
+    txnDate,
+    paymentTerms: original.paymentTerms || undefined,
+    termsDays: original.termsDays ?? undefined,
+    dueDate: typedDue,
+  }, null, null);
+}
+
+/**
+ * A copy of an invoice: a draft with the full balance due, the next invoice
+ * number (claimed in the same database transaction as the post, so a refused
+ * copy takes no number) and a due date from the original's terms counted
+ * from the copy's date. `opts.txnDate` (YYYY-MM-DD) dates the copy; default
+ * today (UTC).
+ */
+export async function duplicateInvoiceWithWarnings(
+  tenantId: string, invoiceId: string, userId?: string, companyId?: string, opts: { txnDate?: string } = {},
+) {
   const original = await getInvoice(tenantId, invoiceId, companyId);
   const warnings = billableCopyWarnings(original.lines);
+  const txnDate = opts.txnDate ?? new Date().toISOString().split('T')[0]!;
+  const terms = copyTerms(original, txnDate);
+  const numberScope = companyId ?? original.companyId ?? undefined;
 
   const lines = original.lines.map((line) => ({
     accountId: line.accountId,
@@ -1177,6 +1215,8 @@ export async function duplicateInvoiceWithWarnings(tenantId: string, invoiceId: 
     taxAmount: line.taxAmount || undefined,
     serviceDate: line.serviceDate || undefined,
     discountPercent: line.discountPercent ?? null,
+    // The line's tag comes along, as on the generic transaction copy.
+    tagId: line.tagId ?? null,
     // A billed cost's copy is a plain line: no lineRole, no billableSourceLineId (U-128 S4).
     unitPriceSource: line.unitPriceSource === 'billable_cost' ? 'input' : line.unitPriceSource ?? null,
     // Group items (U-339): key, role and the header's quantity and print snapshot survive the copy.
@@ -1185,12 +1225,24 @@ export async function duplicateInvoiceWithWarnings(tenantId: string, invoiceId: 
     customValues: (line as { customValues?: Record<string, string | boolean> | null }).customValues ?? null,
   }));
 
-  const invoice = await ledger.postTransaction(tenantId, {
+  const invoice = await db.transaction(async (tx) => {
+    const { txnNumber } = await documentNumbers.numberForNew(tenantId, 'invoice', undefined, {
+      companyId: numberScope, executor: tx,
+    });
+    return ledger.postTransaction(tenantId, {
     txnType: 'invoice',
-    txnDate: new Date().toISOString().split('T')[0]!,
+    txnNumber,
+    txnDate,
+    dueDate: terms.dueDate ?? undefined,
     contactId: original.contactId || undefined,
     memo: original.memo || undefined,
-    paymentTerms: original.paymentTerms || undefined,
+    paymentTerms: terms.paymentTerms ?? undefined,
+    termsDays: terms.termsDays ?? undefined,
+    discountPercent: terms.discountPercent,
+    discountDays: terms.discountDays,
+    discountDate: terms.discountDate,
+    dueDateOverridden: terms.dueDateOverridden,
+    discountDateOverridden: terms.discountDateOverridden,
     subtotal: original.subtotal || undefined,
     taxAmount: original.taxAmount || undefined,
     total: original.total || undefined,
@@ -1202,7 +1254,8 @@ export async function duplicateInvoiceWithWarnings(tenantId: string, invoiceId: 
     // projects-v1 (RS3): the copy keeps the project; an inactive one posts with a warning (Q-P47af).
     projectId: original.projectId ?? null,
     lines,
-  }, userId, companyId, undefined, { copy: true });
+    }, userId, companyId, tx, { copy: true });
+  });
   // The copy prints with the original's layout (U-130), unless it is archived.
   const copyLayoutId = await invoiceTemplates.clientDefaultLayoutId(db, tenantId, { defaultInvoiceLayoutId: original.layoutId }, invoice.companyId);
   if (copyLayoutId) {

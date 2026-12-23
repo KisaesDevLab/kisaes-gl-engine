@@ -1,0 +1,21 @@
+-- Copyright 2026 Kisaes LLC
+-- Licensed under the PolyForm Internal Use License 1.0.0.
+-- See LICENSE and NOTICE.md for terms.
+--
+-- Tax1099 e-file resubmit guard (training bug-fix pass 0.9.247). A second
+-- "Submit to Tax1099" for the same year and vendors filed them with the IRS
+-- twice: nothing looked at earlier filings. The submit now refuses when a
+-- vendor is already in a live earlier filing (409 TAX1099_ALREADY_SUBMITTED)
+-- unless the caller sends allowResubmit.
+--
+-- The guard must not let a sandbox test submission block the real filing, so
+-- each e-filed row now records which Tax1099 environment it went to
+-- ('sandbox' | 'production'). Until now only the audit row had it.
+--
+-- Nullable, no default, no backfill: rows written before this migration (and
+-- CSV exports, which are never submitted) stay NULL. The guard reads NULL on
+-- an e-filed row as production, the safe reading: an old filing whose
+-- environment is unknown still asks for a confirmation before a second
+-- production submission. Additive.
+
+ALTER TABLE annual_1099_filings ADD COLUMN IF NOT EXISTS environment varchar(20);

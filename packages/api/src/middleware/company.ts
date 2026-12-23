@@ -101,20 +101,39 @@ export async function resolveRequestCompanyId(req: Request): Promise<string> {
   );
 }
 
+/**
+ * A company named somewhere other than the X-Company-Id header (a path
+ * parameter or a form field) gets the header's test: it must belong to the
+ * request's tenant and the user must not be excluded from it, else 403
+ * "Company not found or access denied". Not cached: these are rare calls.
+ */
+export async function assertCompanyAccess(req: Request, companyId: string): Promise<string> {
+  return lookUpCompanyId(req, companyId);
+}
+
+/**
+ * The companies the request's user is excluded from
+ * (accountant_company_exclusions); empty for a super admin. For lists and
+ * records that span the tenant's companies (payroll import sessions): rows
+ * of these companies are left out, or answered as not found.
+ */
+export async function excludedCompanyIds(req: Request): Promise<Set<string>> {
+  if (req.isSuperAdmin || !req.userId) return new Set<string>();
+  return new Set(
+    (await db.select({ companyId: accountantCompanyExclusions.companyId })
+      .from(accountantCompanyExclusions)
+      .where(eq(accountantCompanyExclusions.userId, req.userId))
+    ).map((e) => e.companyId),
+  );
+}
+
 async function lookUpCompanyId(req: Request, headerCompanyId: string | undefined): Promise<string> {
   // Admin → "exclude this accountant from company X" (accountant_company_
   // exclusions). Historically this only filtered GET /company/list, so an
   // excluded user could still send X-Company-Id and work in the company.
   // Enforce it here, the one choke point every company-scoped router
   // passes through. Super-admins are never excluded.
-  const excluded = req.isSuperAdmin || !req.userId
-    ? new Set<string>()
-    : new Set(
-        (await db.select({ companyId: accountantCompanyExclusions.companyId })
-          .from(accountantCompanyExclusions)
-          .where(eq(accountantCompanyExclusions.userId, req.userId))
-        ).map((e) => e.companyId),
-      );
+  const excluded = await excludedCompanyIds(req);
 
   if (headerCompanyId) {
     // Validate it belongs to this tenant

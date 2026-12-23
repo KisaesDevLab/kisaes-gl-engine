@@ -2,7 +2,11 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
-export type McpScope = 'all' | 'read' | 'write' | 'reports' | 'banking' | 'invoicing';
+/**
+ * `practice_read` views Practice information; `practice` also makes Practice
+ * changes and contacts clients, and includes `practice_read` (mcp/auth.ts).
+ */
+export type McpScope = 'all' | 'read' | 'write' | 'reports' | 'banking' | 'invoicing' | 'practice_read' | 'practice';
 export type McpAuthMethod = 'api_key' | 'oauth';
 
 export interface McpSystemConfig {

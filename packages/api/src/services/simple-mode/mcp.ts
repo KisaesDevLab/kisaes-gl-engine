@@ -9,7 +9,9 @@ import type { SimpleModeKind } from '@kis-books/shared';
  * services directly, so the route doors never see them: mcp/server.ts runs
  * the same check with the person behind the connection (an MCP caller is
  * judged as its user, MODULE.md D9 / ClientLedger Q-ADD13q). Every company
- * write tool is listed (simple-mode.routes.test.ts): null for one that
+ * write tool is classified once (simple-mode.routes.test.ts): in this table,
+ * or, for the Practice tool families, in the tool's own `simpleMode` field
+ * (mcp/registry.ts), so families never edit one shared list. null: the tool
  * makes nothing Simple Mode hides.
  *
  * `kind` is a kind or a resolver over the tool's arguments:

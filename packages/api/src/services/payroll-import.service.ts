@@ -6,7 +6,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import path from 'path';
 import { resolveInside } from '../utils/contained-path.js';
-import { eq, and, ne, sql, count, desc, inArray, notInArray } from 'drizzle-orm';
+import { eq, and, or, ne, sql, count, desc, inArray, notInArray, isNull, type SQL } from 'drizzle-orm';
 import type { ColumnMapConfig, PayrollSessionFilters } from '@kis-books/shared';
 import {
   PAYROLL_RELIEF_DESCRIPTION_SUGGESTIONS,
@@ -33,6 +33,7 @@ import {
   transactions,
 } from '../db/schema/index.js';
 import { assertTagsInTenant } from './tags.service.js';
+import { accountIdsInScope, assertAccountIdsInScope } from './account-scope.js';
 import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
 import {
@@ -329,8 +330,38 @@ export async function getPreview(tenantId: string, sessionId: string) {
 
 // ── Apply Column Mapping (Mode A) ──
 
+/**
+ * 409 for an import that is already in the books, or was reversed or cancelled: mapping or
+ * validating it again would replace the status Reverse and the duplicate
+ * check read.
+ */
+export function assertSessionOpen(session: { status: string }): void {
+  if (session.status === 'posted') {
+    throw AppError.conflict('This payroll import is already posted. Reverse it first, then upload the file again.', 'PAYROLL_ALREADY_POSTED');
+  }
+  if (session.status === 'cancelled') {
+    throw AppError.conflict('This payroll import was reversed or cancelled. Upload the file again to start a new import.', 'PAYROLL_CANCELLED');
+  }
+}
+
+/** Updates a session that is still open; 409 when it was posted or cancelled since it was read. */
+export async function updateOpenSession(
+  tenantId: string, sessionId: string, set: Partial<typeof payrollImportSessions.$inferInsert>,
+): Promise<void> {
+  const changed = await db.update(payrollImportSessions)
+    .set({ ...set, updatedAt: new Date() })
+    .where(and(
+      eq(payrollImportSessions.tenantId, tenantId),
+      eq(payrollImportSessions.id, sessionId),
+      sql`${payrollImportSessions.status} NOT IN ('posted', 'cancelled')`,
+    ))
+    .returning({ id: payrollImportSessions.id });
+  if (changed.length === 0) assertSessionOpen(await getSession(tenantId, sessionId));
+}
+
 export async function applyMapping(tenantId: string, sessionId: string, config: ColumnMapConfig & { rowFormat?: string; pivotConfig?: any }) {
   const session = await getSession(tenantId, sessionId);
+  assertSessionOpen(session);
   const metadata = session.metadata as any;
   const headers: string[] = metadata?.headers || [];
 
@@ -359,9 +390,7 @@ export async function applyMapping(tenantId: string, sessionId: string, config: 
       }
     }
 
-    await db.update(payrollImportSessions)
-      .set({ status: 'mapped', rowCount: pivoted.length, updatedAt: new Date() })
-      .where(eq(payrollImportSessions.id, sessionId));
+    await updateOpenSession(tenantId, sessionId, { status: 'mapped', rowCount: pivoted.length });
 
     return { mappedCount: pivoted.length, skippedCount: rawRows.length - pivoted.length };
   }
@@ -422,18 +451,15 @@ export async function applyMapping(tenantId: string, sessionId: string, config: 
   const payPeriodStart = pickDate('payPeriodStart');
   const payPeriodEnd = pickDate('payPeriodEnd');
   const checkDate = pickDate('checkDate');
-  await db.update(payrollImportSessions)
-    .set({
-      status: 'mapped',
-      columnMapSnapshot: config,
-      rowCount: mappedRows.length,
-      payPeriodStart,
-      payPeriodEnd,
-      checkDate,
-      metadata: { ...meta, payDatesFromRows: [...rowDerived] },
-      updatedAt: new Date(),
-    })
-    .where(eq(payrollImportSessions.id, sessionId));
+  await updateOpenSession(tenantId, sessionId, {
+    status: 'mapped',
+    columnMapSnapshot: config,
+    rowCount: mappedRows.length,
+    payPeriodStart,
+    payPeriodEnd,
+    checkDate,
+    metadata: { ...meta, payDatesFromRows: [...rowDerived] },
+  });
 
   return { mappedCount: mappedRows.length, skippedCount };
 }
@@ -477,9 +503,23 @@ function sessionOrderExpr(key: NonNullable<PayrollSessionFilters['sortBy']>) {
   }
 }
 
-export async function listSessions(tenantId: string, filters: PayrollSessionFilters) {
+/**
+ * `opts.excludeCompanyIds`: companies the caller may not open
+ * (accountant_company_exclusions); their sessions are left out of the rows
+ * and of `total`. Sessions with no company stay listed.
+ */
+export async function listSessions(
+  tenantId: string,
+  filters: PayrollSessionFilters,
+  opts: { excludeCompanyIds?: ReadonlySet<string> } = {},
+) {
   const { limit = 50, offset = 0 } = filters;
-  const conditions = [eq(payrollImportSessions.tenantId, tenantId)];
+  const conditions: SQL[] = [eq(payrollImportSessions.tenantId, tenantId)];
+  const excluded = [...(opts.excludeCompanyIds ?? [])];
+  if (excluded.length > 0) {
+    // Not a bare NOT IN: that would also drop the sessions with a NULL company.
+    conditions.push(or(isNull(payrollImportSessions.companyId), notInArray(payrollImportSessions.companyId, excluded))!);
+  }
 
   if (filters.companyId) conditions.push(eq(payrollImportSessions.companyId, filters.companyId));
   if (filters.status) conditions.push(eq(payrollImportSessions.status, filters.status));
@@ -674,7 +714,10 @@ export async function getDescriptionMap(tenantId: string, sessionId: string) {
       eq(payrollDescriptionAccountMap.companyId, companyId),
     )) : [];
 
-  const existingMap = new Map(existingMappings.map(m => [m.sourceDescription, m]));
+  // A row that names an account of another client (stored before saves were
+  // checked) reads as not mapped, so its id and name never leave the server.
+  const ownIds = await accountIdsInScope(db, tenantId, null, existingMappings.map(m => m.accountId));
+  const existingMap = new Map(existingMappings.filter(m => ownIds.has(m.accountId)).map(m => [m.sourceDescription, m]));
 
   // Get accounts for name resolution
   const accts = await db.select({
@@ -759,9 +802,11 @@ export async function saveDescriptionMap(
   mappings: Array<{ sourceDescription: string; accountId: string; lineCategory?: string; tagId?: string | null }>,
 ) {
   const session = await getSession(tenantId, sessionId);
+  assertSessionOpen(session);
   const companyId = session.companyId;
   if (!companyId) throw AppError.badRequest('Session must have a company to save description mappings');
   await assertTagsInTenant(tenantId, mappings.flatMap(m => (m.tagId ? [m.tagId] : [])));
+  await assertAccountIdsInScope(db, tenantId, null, mappings.map(m => m.accountId));
 
   // Batch upsert using ON CONFLICT
   for (const mapping of mappings) {
@@ -790,9 +835,7 @@ export async function saveDescriptionMap(
   }
 
   // Update session status
-  await db.update(payrollImportSessions)
-    .set({ status: 'mapped', updatedAt: new Date() })
-    .where(eq(payrollImportSessions.id, sessionId));
+  await updateOpenSession(tenantId, sessionId, { status: 'mapped' });
 
   await auditLog(tenantId, 'update', 'payroll_description_map', sessionId, null,
     { providerKey, count: mappings.length });
@@ -812,12 +855,14 @@ export async function getAccountMappings(tenantId: string, companyId: string) {
   const accts = accountIds.length > 0
     ? await db.select({ id: accounts.id, name: accounts.name, accountNumber: accounts.accountNumber })
         .from(accounts)
-        .where(inArray(accounts.id, accountIds))
+        .where(and(eq(accounts.tenantId, tenantId), inArray(accounts.id, accountIds)))
     : [];
 
   const acctMap = new Map(accts.map(a => [a.id, a]));
 
-  return mappings.map(m => {
+  // A row that names an account of another client (stored before saves were
+  // checked) is left out: the line reads as not mapped and can be set again.
+  return mappings.filter(m => acctMap.has(m.accountId)).map(m => {
     const acct = acctMap.get(m.accountId);
     return {
       lineType: m.lineType,
@@ -833,7 +878,10 @@ export async function saveAccountMappings(
   tenantId: string,
   companyId: string,
   mappings: Record<string, string>,
+  /** Named in the audit row when given. */
+  userId?: string,
 ) {
+  await assertAccountIdsInScope(db, tenantId, null, Object.values(mappings));
   for (const [lineType, accountId] of Object.entries(mappings)) {
     await db.insert(payrollAccountMapping).values({
       tenantId,
@@ -854,7 +902,7 @@ export async function saveAccountMappings(
   }
 
   await auditLog(tenantId, 'update', 'payroll_account_mapping', companyId, null,
-    { count: Object.keys(mappings).length });
+    { count: Object.keys(mappings).length }, userId);
 }
 
 export async function autoMapAccounts(tenantId: string, companyId: string) {
