@@ -12,7 +12,7 @@
 
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '../../db/index.js';
-import { tbGroupings, tbLeadsheetSignoffs, users } from '../../db/schema/index.js';
+import { tbGroupings, tbLeadsheetSignoffs, tbStatus, users } from '../../db/schema/index.js';
 import { AppError } from '../../utils/errors.js';
 import { auditLog } from '../../middleware/audit.js';
 import { getGlVersionStamp } from './balance-engine.service.js';
@@ -47,6 +47,46 @@ export async function checkCompletionGate(tenantId: string, companyId: string, p
     return { ok: false, reason: `Reviewer sign-off (period end ${periodEnd}) missing on: ${missing.slice(0, 5).join(', ')}${missing.length > 5 ? '…' : ''}`, missing };
   }
   return { ok: true, missing: [] };
+}
+
+export type TbWorkflowStateValue = 'open' | 'in_review' | 'complete';
+
+// Set a tax year's workflow status (open | in_review | complete) and record
+// the change in the audit log: who moved it, from what, to what. The status
+// is a label; it locks nothing. The caller applies the completion gate.
+// Setting the status it already has writes the row (timestamps move, as
+// before) but no audit entry.
+export async function setWorkflowState(
+  tenantId: string, companyId: string, taxYear: number, workflowState: TbWorkflowStateValue, userId?: string,
+) {
+  return db.transaction(async (tx) => {
+    const [prior] = await tx.select({ workflowState: tbStatus.workflowState }).from(tbStatus)
+      .where(and(eq(tbStatus.tenantId, tenantId), eq(tbStatus.companyId, companyId), eq(tbStatus.taxYear, taxYear)))
+      .limit(1);
+    // Atomic upsert on (company, taxYear) — the select-then-insert form
+    // raced to a unique-violation 500.
+    const upsert = await tx.execute(sql`
+      INSERT INTO tb_status (tenant_id, company_id, tax_year, workflow_state, completed_by, completed_at, updated_at)
+      VALUES (${tenantId}, ${companyId}, ${taxYear}, ${workflowState},
+        ${workflowState === 'complete' ? userId ?? null : null},
+        ${workflowState === 'complete' ? new Date() : null}, now())
+      ON CONFLICT (company_id, tax_year)
+      DO UPDATE SET workflow_state = EXCLUDED.workflow_state,
+        completed_by = EXCLUDED.completed_by,
+        completed_at = EXCLUDED.completed_at,
+        updated_at = now()
+      WHERE tb_status.tenant_id = ${tenantId}
+      RETURNING *
+    `);
+    const row = upsert.rows[0];
+    if (!row) throw AppError.notFound('Company not found');
+    const before = prior?.workflowState ?? 'open';
+    if (before !== workflowState) {
+      await auditLog(tenantId, 'update', 'tb_status', companyId,
+        { taxYear, workflowState: before }, { taxYear, workflowState }, userId, tx);
+    }
+    return row;
+  });
 }
 
 // Live sign-offs for a period end with staleness computed against the

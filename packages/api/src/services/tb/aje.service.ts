@@ -14,7 +14,7 @@
 // an upsert bump — concurrent posts serialize on the sequence row, and
 // a rolled-back post at worst burns a gap (uniqueness is what matters).
 
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, notInArray, sql } from 'drizzle-orm';
 import { db, type Tx } from '../../db/index.js';
 import { companies, journalLines, transactions } from '../../db/schema/index.js';
 import type { z } from 'zod';
@@ -51,21 +51,28 @@ async function claimAjeNumber(tx: Tx, tenantId: string, companyId: string, fisca
 }
 
 // copy (projects-v1, Q-P47af): a duplicate or reversal keeps its lines' projects even when one is now inactive.
-export async function createAje(tenantId: string, companyId: string, input: AjeInput, userId?: string, opts: { copy?: boolean } = {}) {
+// reversesTransactionId: the AJE this one reverses (reverseAje only). executor: post inside the caller's
+// database transaction instead of a new one.
+export async function createAje(
+  tenantId: string, companyId: string, input: AjeInput, userId?: string,
+  opts: { copy?: boolean; reversesTransactionId?: string; executor?: Tx } = {},
+) {
   const fiscalYear = await fiscalYearFor(tenantId, companyId, input.txnDate);
-  return db.transaction(async (tx) => {
+  const post = async (tx: Tx) => {
     const ajeNumber = await claimAjeNumber(tx, tenantId, companyId, fiscalYear);
     const txn = await ledger.postTransaction(tenantId, {
       txnType: 'aje',
       txnDate: input.txnDate,
       memo: input.memo,
       basis: input.basis ?? 'both',
+      ...(opts.reversesTransactionId ? { reversesTransactionId: opts.reversesTransactionId } : {}),
       lines: input.lines,
     }, userId, companyId, tx, { copy: opts.copy === true });
     await tx.update(transactions).set({ ajeNumber })
       .where(eq(transactions.id, txn.id));
     return { ...txn, ajeNumber, ajeNumberLabel: formatAjeNumber(ajeNumber) };
-  });
+  };
+  return opts.executor ? post(opts.executor) : db.transaction(post);
 }
 
 export async function updateAje(tenantId: string, companyId: string, txnId: string, input: AjeInput, userId?: string) {
@@ -117,11 +124,61 @@ export function firstOfNextMonth(dateIso: string): string {
   return next.toISOString().slice(0, 10);
 }
 
+/**
+ * Post the reversing entry of an AJE. One live reversal per AJE: the reversal
+ * is linked to its original (transactions.reverses_transaction_id), and while
+ * a reversal that is not void exists a second one is refused with 409
+ * AJE_ALREADY_REVERSED (details: reversalId, reversalNumber, reversalDate).
+ * Void the reversal and the AJE can be reversed again. The original's row is
+ * locked first, so two requests at the same moment post one entry.
+ *
+ * The link is only this guard. The automatic-reversal life cycle of journal
+ * entries (ledger.service: void / edit of the original follows through to its
+ * reversal) reads the same column but only for txn_type 'journal_entry', so
+ * an AJE and its reversal are still edited and voided on their own.
+ * Reversals posted before this guard carry no link and are not counted.
+ */
 export async function reverseAje(tenantId: string, companyId: string, txnId: string, userId?: string) {
-  const original = await loadAje(tenantId, companyId, txnId);
+  await loadAje(tenantId, companyId, txnId);
+  return db.transaction((tx) => reverseAjeIn(tx, tenantId, companyId, txnId, userId));
+}
+
+async function reverseAjeIn(tx: Tx, tenantId: string, companyId: string, txnId: string, userId?: string) {
+  const [original] = await tx.select().from(transactions)
+    .where(and(eq(transactions.tenantId, tenantId), eq(transactions.id, txnId)))
+    .for('update')
+    .limit(1);
+  if (!original || original.txnType !== 'aje' || original.companyId !== companyId) {
+    throw AppError.notFound('AJE not found');
+  }
   if (original.status === 'void') throw AppError.badRequest('Cannot reverse a void AJE');
-  const lines = await loadLines(tenantId, txnId);
   const label = original.ajeNumber ? formatAjeNumber(original.ajeNumber) : 'AJE';
+  const [live] = await tx.select({ id: transactions.id, ajeNumber: transactions.ajeNumber, txnDate: transactions.txnDate })
+    .from(transactions)
+    .where(and(
+      eq(transactions.tenantId, tenantId),
+      eq(transactions.txnType, 'aje'),
+      eq(transactions.reversesTransactionId, original.id),
+      notInArray(transactions.status, ['void', 'deleted']),
+    ))
+    .orderBy(transactions.createdAt, transactions.id)
+    .limit(1);
+  if (live) {
+    const reversalNumber = live.ajeNumber ? formatAjeNumber(live.ajeNumber) : null;
+    const name = reversalNumber ?? 'an entry';
+    throw AppError.conflict(
+      `${label} is already reversed by ${name}, dated ${live.txnDate}. Void ${reversalNumber ?? 'that entry'} first if you need to reverse ${label} again.`,
+      'AJE_ALREADY_REVERSED',
+      { reversalId: live.id, reversalNumber, reversalDate: live.txnDate },
+    );
+  }
+  const lines = await tx.select().from(journalLines)
+    .where(and(
+      eq(journalLines.tenantId, tenantId),
+      eq(journalLines.transactionId, txnId),
+      eq(journalLines.isVoidReversal, false),
+    ))
+    .orderBy(journalLines.lineOrder);
   return createAje(tenantId, companyId, {
     txnDate: firstOfNextMonth(original.txnDate),
     memo: `Reversal of ${label}${original.memo ? ` — ${original.memo}` : ''}`,
@@ -138,7 +195,7 @@ export async function reverseAje(tenantId: string, companyId: string, txnId: str
       taxRate: '0',
       taxAmount: '0',
     })),
-  }, userId, { copy: true });
+  }, userId, { copy: true, reversesTransactionId: original.id, executor: tx });
 }
 
 export async function duplicateAje(tenantId: string, companyId: string, txnId: string, userId?: string) {

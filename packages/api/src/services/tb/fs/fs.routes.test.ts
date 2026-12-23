@@ -15,12 +15,12 @@ import type { AddressInfo } from 'net';
 import type { Server } from 'http';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { PDFDocument } from 'pdf-lib';
 import ExcelJS from 'exceljs';
 import { db, pool } from '../../../db/index.js';
 import {
-  accounts, companies, journalLines, reportInstances, tenantFeatureFlags, tenants, transactions, users,
+  accounts, companies, fsReportVersions, journalLines, reportInstances, tenantFeatureFlags, tenants, transactions, users,
 } from '../../../db/schema/index.js';
 import { errorHandler } from '../../../middleware/error-handler.js';
 
@@ -287,6 +287,42 @@ describe('financial statements API', () => {
     expect(fin.json.versionNo).toBe(2);
     const versions = await call('GET', `/reports/${reportId}/versions`);
     expect(versions.json.versions.map((v: any) => [v.versionNo, v.status])).toEqual([[2, 'final'], [1, 'superseded']]);
+  });
+
+  // Training bug-fix pass 0.9.247 (tb-tax item 6): publishing v2 archives
+  // v1's portal copy, but v1 kept its date and read "On the client portal since".
+  it('an older version stops being "on the portal" once a newer one is published over it', async () => {
+    const [v1Before] = await db.select().from(fsReportVersions)
+      .where(and(eq(fsReportVersions.reportId, reportId), eq(fsReportVersions.versionNo, 1)));
+    expect(v1Before!.publishedAt).not.toBeNull();
+    const v1Instance = v1Before!.publishedInstanceId!;
+
+    const pub = await call('POST', `/reports/${reportId}/versions/2/publish`, { body: {} });
+    expect(pub.status).toBe(200);
+    const [oldInst] = await db.select().from(reportInstances).where(eq(reportInstances.id, v1Instance));
+    expect(oldInst!.status).toBe('archived');
+
+    const published = async () => {
+      const versions = await call('GET', `/reports/${reportId}/versions`);
+      const detail = await call('GET', `/reports/${reportId}`);
+      return {
+        list: versions.json.versions.map((v: any) => [v.versionNo, v.publishedAt !== null]),
+        detail: detail.json.versions.map((v: any) => [v.versionNo, v.publishedAt !== null]),
+      };
+    };
+    expect(await published()).toEqual({ list: [[2, true], [1, false]], detail: [[2, true], [1, false]] });
+    const [v1After] = await db.select().from(fsReportVersions).where(eq(fsReportVersions.id, v1Before!.id));
+    expect(v1After!.publishedAt).toBeNull();
+    expect(v1After!.publishedInstanceId).toBeNull();
+
+    // A row left wrong by an earlier release (date kept, copy archived) reads as not published too.
+    await db.update(fsReportVersions).set({ publishedAt: new Date(), publishedInstanceId: v1Instance }).where(eq(fsReportVersions.id, v1Before!.id));
+    expect(await published()).toEqual({ list: [[2, true], [1, false]], detail: [[2, true], [1, false]] });
+    await db.update(fsReportVersions).set({ publishedAt: null, publishedInstanceId: null }).where(eq(fsReportVersions.id, v1Before!.id));
+
+    // Removing the current version from the portal still works.
+    expect((await call('POST', `/reports/${reportId}/versions/2/unpublish`)).status).toBeLessThan(300);
+    expect((await published()).list).toEqual([[2, false], [1, false]]);
   });
 
   it('blocks finalize on validation errors unless overridden with a reason', async () => {

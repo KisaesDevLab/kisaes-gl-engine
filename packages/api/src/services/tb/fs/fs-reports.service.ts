@@ -6,7 +6,7 @@
 // at a company layout (reused year to year); drafts compute live off the
 // GL; finals are frozen in fs_report_versions (fs-issuance.service.ts).
 
-import { and, asc, count, desc, eq, isNull } from 'drizzle-orm';
+import { and, asc, count, desc, eq, isNull, sql } from 'drizzle-orm';
 import {
   bindLayout, buildDefaultLayout, computeFsReport, fsClientLayoutSchema, fsCompanyEntityKind, fsFrontMatterSchema,
   fsIncludedTitlesPhrase, fsNextPeriod, fsReportSettingsSchema, fsStyleSchema, normalizeFsSettings, fsTemplateLayoutSchema, renderLetterBody,
@@ -150,6 +150,18 @@ export function frontMatterOf(r: ReportRow): FsFrontMatter {
   return parsed.success ? parsed.data : FS_DEFAULT_FRONT_MATTER;
 }
 
+// A version's "on the portal since" date, only while its portal copy is
+// still published. fs_report_versions.published_at alone is not enough: the
+// copy can be archived from another place (a newer version published over
+// it, before that cleared the older row; the portal report list), and the
+// version row then kept its date and read "On the client portal since".
+export const livePublishedAt = sql<Date | null>`CASE WHEN EXISTS (
+  SELECT 1 FROM report_instances ri
+  WHERE ri.id = ${fsReportVersions.publishedInstanceId}
+    AND ri.tenant_id = ${fsReportVersions.tenantId}
+    AND ri.status = 'published'
+) THEN ${fsReportVersions.publishedAt} END`.mapWith(fsReportVersions.publishedAt);
+
 export async function listReports(tenantId: string, companyId: string, opts: { limit: number; offset: number }) {
   const where = and(eq(fsReports.tenantId, tenantId), eq(fsReports.companyId, companyId), isNull(fsReports.archivedAt));
   const [{ total }] = await db.select({ total: count() }).from(fsReports).where(where) as [{ total: number }];
@@ -158,7 +170,7 @@ export async function listReports(tenantId: string, companyId: string, opts: { l
   const stamp = await getGlVersionStamp(tenantId, companyId);
   const versionIds = rows.map((r) => r.currentVersionId).filter((x): x is string => !!x);
   const versions = versionIds.length
-    ? await db.select({ id: fsReportVersions.id, versionNo: fsReportVersions.versionNo, glVersionStamp: fsReportVersions.glVersionStamp, finalizedAt: fsReportVersions.finalizedAt, publishedAt: fsReportVersions.publishedAt })
+    ? await db.select({ id: fsReportVersions.id, versionNo: fsReportVersions.versionNo, glVersionStamp: fsReportVersions.glVersionStamp, finalizedAt: fsReportVersions.finalizedAt, publishedAt: livePublishedAt })
       .from(fsReportVersions).where(and(eq(fsReportVersions.tenantId, tenantId), eq(fsReportVersions.companyId, companyId)))
     : [];
   const byId = new Map(versions.map((v) => [v.id, v]));
@@ -190,7 +202,7 @@ export async function getReport(tenantId: string, companyId: string, id: string)
     id: fsReportVersions.id, versionNo: fsReportVersions.versionNo, status: fsReportVersions.status,
     glVersionStamp: fsReportVersions.glVersionStamp, finalizedAt: fsReportVersions.finalizedAt, finalizedBy: fsReportVersions.finalizedBy,
     validationOverride: fsReportVersions.validationOverride, overrideReason: fsReportVersions.overrideReason,
-    pageCount: fsReportVersions.pageCount, publishedAt: fsReportVersions.publishedAt, publishedInstanceId: fsReportVersions.publishedInstanceId,
+    pageCount: fsReportVersions.pageCount, publishedAt: livePublishedAt, publishedInstanceId: fsReportVersions.publishedInstanceId,
     supersededAt: fsReportVersions.supersededAt,
   }).from(fsReportVersions).where(eq(fsReportVersions.reportId, id)).orderBy(desc(fsReportVersions.versionNo));
   const stamp = await getGlVersionStamp(tenantId, companyId);

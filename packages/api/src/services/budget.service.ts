@@ -52,7 +52,15 @@ export async function create(tenantId: string, input: CreateBudgetInput, userId?
   const existing = await db.query.budgets.findFirst({
     where: and(eq(budgets.tenantId, tenantId), eq(budgets.fiscalYear, input.fiscalYear)),
   });
-  if (existing) throw AppError.conflict('A budget for this fiscal year already exists');
+  // The message names the budget in the way: it may belong to another
+  // company of the same client file, or be a tag budget, and so not be on
+  // the screen the user is looking at.
+  if (existing) {
+    throw AppError.conflict(
+      `"${existing.name}" is already the budget for ${input.fiscalYear}. `
+      + 'Each client file can have one budget per fiscal year. Open that budget to change it, or pick another year.',
+    );
+  }
 
   // Derive fiscal_year_start from the COMPANY's fiscal year when the
   // caller didn't supply one. The old default (Jan 1 of the integer

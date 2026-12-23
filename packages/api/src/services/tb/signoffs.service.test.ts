@@ -10,11 +10,11 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db, pool } from '../../db/index.js';
 import {
-  accounts, companies, journalLines, tbGroupingAccounts, tbGroupings,
+  accounts, auditLog, companies, journalLines, tbGroupingAccounts, tbGroupings,
   tbLeadsheetSignoffs, tenants, transactions, users,
 } from '../../db/schema/index.js';
 import { seedDefaultGroupings, listGroupings, setAccountGrouping, seedStandardTickmarks, listTickmarks } from './groupings.service.js';
-import { checkCompletionGate, listSignoffs, sign, unsign } from './signoffs.service.js';
+import { checkCompletionGate, listSignoffs, setWorkflowState, sign, unsign } from './signoffs.service.js';
 import { resolvePeriodScope } from './period-scope.js';
 
 let tenantId: string;
@@ -45,6 +45,8 @@ afterAll(async () => {
   await db.delete(tbGroupingAccounts).where(eq(tbGroupingAccounts.tenantId, tenantId));
   await db.delete(tbGroupings).where(eq(tbGroupings.tenantId, tenantId));
   await db.execute(sql`DELETE FROM tb_tickmarks WHERE tenant_id = ${tenantId}`);
+  await db.execute(sql`DELETE FROM tb_status WHERE tenant_id = ${tenantId}`);
+  await db.delete(auditLog).where(eq(auditLog.tenantId, tenantId));
   await db.execute(sql`DELETE FROM gl_version_stamps WHERE tenant_id = ${tenantId}`);
   await db.delete(accounts).where(eq(accounts.tenantId, tenantId));
   await db.delete(users).where(eq(users.tenantId, tenantId));
@@ -150,6 +152,36 @@ describe('sign-off workflow (7.6–7.8)', () => {
     await unsign(tenantId, companyId, reviewerSig.id, userId);
     const after = await listSignoffs(tenantId, companyId, TY);
     expect(after.signoffs.find((s) => s.id === reviewerSig.id)).toBeUndefined();
+  });
+});
+
+// Training bug-fix pass 0.9.247 (tb-tax item 3): a status change left no
+// trace; only the owner's gate override was audited.
+describe('workflow status changes are audited', () => {
+  const statusAudit = () => db.select().from(auditLog)
+    .where(and(eq(auditLog.tenantId, tenantId), eq(auditLog.entityType, 'tb_status')))
+    .orderBy(auditLog.createdAt);
+
+  it('records who moved the status, from what and to what, and skips a no-change save', async () => {
+    const first = await setWorkflowState(tenantId, companyId, 2031, 'in_review', userId);
+    expect(first['workflow_state']).toBe('in_review');
+    expect(first['completed_at']).toBeNull();
+    const done = await setWorkflowState(tenantId, companyId, 2031, 'complete', userId);
+    expect(done['workflow_state']).toBe('complete');
+    expect(done['completed_by']).toBe(userId);
+    await setWorkflowState(tenantId, companyId, 2031, 'complete', userId); // same status again
+    const reopened = await setWorkflowState(tenantId, companyId, 2031, 'open', userId);
+    expect(reopened['completed_by']).toBeNull();
+
+    const rows = await statusAudit();
+    expect(rows.map((r) => r.action)).toEqual(['update', 'update', 'update']);
+    expect(rows.every((r) => r.entityId === companyId && r.userId === userId)).toBe(true);
+    const pairs = rows.map((r) => [
+      (r.beforeData as { workflowState: string; taxYear: number }),
+      (r.afterData as { workflowState: string; taxYear: number }),
+    ]);
+    expect(pairs.map(([b, a]) => `${b!.workflowState}>${a!.workflowState}`)).toEqual(['open>in_review', 'in_review>complete', 'complete>open']);
+    expect(pairs.every(([b, a]) => b!.taxYear === 2031 && a!.taxYear === 2031)).toBe(true);
   });
 });
 

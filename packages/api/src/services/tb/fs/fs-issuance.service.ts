@@ -9,7 +9,7 @@
 // through the existing report_instances path.
 
 import { createHash } from 'node:crypto';
-import { and, desc, eq, inArray, max } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, max } from 'drizzle-orm';
 import {
   computeFsReport, fsClientLayoutSchema, fsFrontMatterSchema, fsReportSettingsSchema, fsStyleSchema,
   type FsDraftOverrides, type FsLetterhead, type FsRenderedReport,
@@ -22,7 +22,7 @@ import { getProviderForTenant } from '../../storage/storage-provider.factory.js'
 import { tenantStorageKey } from '../../storage/storage-keys.js';
 import { getGlVersionStamp } from '../balance-engine.service.js';
 import * as library from './fs-library.service.js';
-import { computeDraft, getReportRow, letterheadOf, resolveLetter } from './fs-reports.service.js';
+import { computeDraft, getReportRow, letterheadOf, livePublishedAt, resolveLetter } from './fs-reports.service.js';
 import { loadFsSource } from './fs-source.service.js';
 import { renderFsPdf } from './fs-render.service.js';
 import { buildFsDocx } from './fs-docx.service.js';
@@ -107,11 +107,13 @@ export async function reopen(tenantId: string, companyId: string, reportId: stri
 export async function versionDetail(tenantId: string, companyId: string, reportId: string, versionNo: number) {
   const v = await getVersion(tenantId, companyId, reportId, versionNo);
   const stamp = await getGlVersionStamp(tenantId, companyId);
+  const [live] = await db.select({ publishedAt: livePublishedAt }).from(fsReportVersions)
+    .where(and(eq(fsReportVersions.tenantId, tenantId), eq(fsReportVersions.id, v.id))).limit(1);
   return {
     versionNo: v.versionNo, status: v.status, finalizedAt: v.finalizedAt, finalizedBy: v.finalizedBy,
     validationOverride: v.validationOverride, overrideReason: v.overrideReason, pageCount: v.pageCount,
     stale: v.glVersionStamp !== stamp, model: v.modelJson as FsRenderedReport,
-    publishedAt: v.publishedAt, publishedInstanceId: v.publishedInstanceId,
+    publishedAt: live?.publishedAt ?? null, publishedInstanceId: v.publishedInstanceId,
   };
 }
 
@@ -191,6 +193,11 @@ export async function publish(
         await tx.update(reportInstances).set({ status: 'archived' })
           .where(and(eq(reportInstances.tenantId, tenantId), eq(reportInstances.source, 'financial_statements'),
             eq(reportInstances.status, 'published'), inArray(reportInstances.fsReportVersionId, priorVersionIds)));
+        // Their portal copies are gone, so the versions are no longer "on
+        // the portal": an older version kept its date and said it still was.
+        await tx.update(fsReportVersions).set({ publishedAt: null, publishedBy: null, publishedInstanceId: null })
+          .where(and(eq(fsReportVersions.tenantId, tenantId), eq(fsReportVersions.companyId, companyId),
+            inArray(fsReportVersions.id, priorVersionIds), isNotNull(fsReportVersions.publishedInstanceId)));
       }
     }
     const [inst] = await tx.insert(reportInstances).values({
@@ -220,7 +227,7 @@ export async function unpublish(tenantId: string, companyId: string, reportId: s
 export async function listVersions(tenantId: string, companyId: string, reportId: string) {
   return db.select({
     versionNo: fsReportVersions.versionNo, status: fsReportVersions.status, finalizedAt: fsReportVersions.finalizedAt,
-    publishedAt: fsReportVersions.publishedAt, pageCount: fsReportVersions.pageCount, validationOverride: fsReportVersions.validationOverride,
+    publishedAt: livePublishedAt, pageCount: fsReportVersions.pageCount, validationOverride: fsReportVersions.validationOverride,
   }).from(fsReportVersions)
     .where(and(eq(fsReportVersions.tenantId, tenantId), eq(fsReportVersions.companyId, companyId), eq(fsReportVersions.reportId, reportId)))
     .orderBy(desc(fsReportVersions.versionNo));
