@@ -27,3 +27,6 @@ fef404e2807d632d8d04c3245ea43a041bf3bcae:packages/api/src/routes/reports-control
 0749fcfe3022a1284100945a02494f79896d2b39:packages/api/src/services/payroll-idempotency-key.test.ts:generic-api-key:30
 0749fcfe3022a1284100945a02494f79896d2b39:packages/api/src/services/payroll-idempotency-key.test.ts:generic-api-key:34
 0749fcfe3022a1284100945a02494f79896d2b39:packages/api/src/services/payroll-idempotency-key.test.ts:generic-api-key:37
+# - closing-password.editors.routes.test.ts: a made-up wrong password the route must refuse.
+bfb4f6f953e3b7513268135bcac3473a305cb082:packages/api/src/routes/closing-password.editors.routes.test.ts:generic-api-key:202
+bfb4f6f953e3b7513268135bcac3473a305cb082:packages/api/src/routes/closing-password.editors.routes.test.ts:generic-api-key:239
