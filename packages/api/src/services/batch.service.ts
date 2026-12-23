@@ -15,9 +15,12 @@ import * as creditMemoService from './credit-memo.service.js';
 import * as journalEntryService from './journal-entry.service.js';
 import * as ledger from './ledger.service.js';
 import * as billService from './bill.service.js';
+import * as paymentService from './payment.service.js';
+import * as documentNumbers from './document-number.service.js';
 import { escapeLike } from '../utils/sql-like.js';
 import DecimalLib from 'decimal.js';
 import { BATCH_MAX_ROWS } from '@kis-books/shared';
+import { ZodError } from 'zod';
 
 const Decimal = DecimalLib.default || DecimalLib;
 type DecimalValue = InstanceType<typeof Decimal>;
@@ -191,7 +194,12 @@ interface RowResult {
   resolvedAccountId: string | null;
   errors: Array<{ field: string; message: string }>;
   newContact?: { displayName: string; contactType: string };
+  /** customer_payment rows: the open invoice the Invoice No. names (the payment is applied to it). */
+  resolvedInvoiceId?: string | null;
 }
+
+/** The longest number the books store on a transaction (transactions.txn_number). */
+const TXN_NUMBER_MAX = 50;
 
 export async function validateBatch(tenantId: string, txnType: string, contextAccountId: string | null, rows: BatchRow[], companyId?: string): Promise<{ validCount: number; invalidCount: number; rows: RowResult[] }> {
   const results: RowResult[] = [];
@@ -207,7 +215,23 @@ export async function validateBatch(tenantId: string, txnType: string, contextAc
       where: and(accountScope(tenantId, companyId), eq(accounts.id, contextAccountId)),
     });
     if (!ctxAccount) throw AppError.badRequest('Context account not found');
+    // Customer payments go through Receive Payment's rules: a bank account or
+    // Payments Clearing, never A/R itself.
+    if (txnType === 'customer_payment' && (ctxAccount.accountType !== 'asset'
+      || ctxAccount.systemTag === 'accounts_receivable' || ctxAccount.systemTag === 'customer_deposits'
+      || ctxAccount.detailType === 'accounts_receivable' || ctxAccount.detailType === 'accounts_payable')) {
+      throw AppError.badRequest('Choose a bank account or Payments Clearing to deposit the payments to.', 'DEPOSIT_ACCOUNT_INVALID', {
+        accountId: contextAccountId,
+      });
+    }
   }
+
+  // Open invoices per customer (customer_payment rows), read once per customer.
+  const openInvoices = new Map<string, {
+    open: Awaited<ReturnType<typeof paymentService.getOpenInvoicesForCustomer>>; error: string | null;
+  }>();
+  // Invoice numbers typed earlier in this batch (invoice rows): the second use is refused.
+  const typedInvoiceNumbers = new Set<string>();
 
   for (const row of rows) {
     const errors: Array<{ field: string; message: string }> = [];
@@ -275,11 +299,65 @@ export async function validateBatch(tenantId: string, txnType: string, contextAc
       errors.push({ field: 'contact_name', message: 'Vendor is required' });
     }
 
+    // Customer payment: the Invoice No. names one open invoice of the
+    // customer, and the payment is applied to it. An empty Invoice No. leaves
+    // the whole amount as a credit for the customer (as Receive Payment does
+    // with nothing ticked).
+    let resolvedInvoiceId: string | null = null;
+    const invoiceNo = row.invoiceNo?.trim() ?? '';
+    if (txnType === 'customer_payment' && resolvedContactId) {
+      // Read for every payment row, with or without an Invoice No.: it also
+      // checks that the name is a customer of this company, as posting will.
+      let known = openInvoices.get(resolvedContactId);
+      if (!known) {
+        try {
+          known = { open: await paymentService.getOpenInvoicesForCustomer(tenantId, resolvedContactId, companyId), error: null };
+        } catch (err) {
+          if (!(err instanceof AppError)) throw err;
+          known = { open: [], error: err.message };
+        }
+        openInvoices.set(resolvedContactId, known);
+      }
+      if (known.error) {
+        errors.push({ field: 'contact_name', message: known.error });
+      } else if (invoiceNo) {
+        const exact = known.open.filter((i) => i.invoiceNumber === invoiceNo);
+        const hits = exact.length > 0 ? exact : known.open.filter((i) => (i.invoiceNumber ?? '').toLowerCase() === invoiceNo.toLowerCase());
+        if (hits.length === 1) {
+          resolvedInvoiceId = hits[0]!.id;
+        } else if (hits.length > 1) {
+          errors.push({ field: 'invoice_no', message: `This customer has more than one open invoice numbered '${invoiceNo}'. Use Receive Payment to choose the invoice.` });
+        } else {
+          errors.push({ field: 'invoice_no', message: `Invoice '${invoiceNo}' is not an open invoice of this customer. Fix the number, or leave it empty to keep the payment as a customer credit.` });
+        }
+      }
+    } else if (txnType === 'customer_payment' && invoiceNo && newContact) {
+      errors.push({ field: 'invoice_no', message: `Customer '${newContact.displayName}' is new and has no invoices. Leave Invoice No. empty, or pick an existing customer.` });
+    }
+
+    // Invoice: a typed Invoice No. becomes the invoice's number, so it must
+    // fit and be free (checked here, so a taken number stops the batch
+    // before anything posts).
+    if (txnType === 'invoice' && invoiceNo) {
+      if (invoiceNo.length > TXN_NUMBER_MAX) {
+        errors.push({ field: 'invoice_no', message: `The invoice number can be at most ${TXN_NUMBER_MAX} characters` });
+      } else if (typedInvoiceNumbers.has(invoiceNo)) {
+        errors.push({ field: 'invoice_no', message: `Invoice number '${invoiceNo}' is used on an earlier row of this batch` });
+      } else {
+        typedInvoiceNumbers.add(invoiceNo);
+        const clash = await documentNumbers.checkDuplicate(tenantId, 'invoice', invoiceNo, { companyId, warnOnly: true });
+        if (clash.length > 0) errors.push({ field: 'invoice_no', message: `Invoice number '${invoiceNo}' is already in use` });
+      }
+    }
+
     const status = errors.length > 0 ? 'invalid' : newContact ? 'warning' : 'valid';
     if (status === 'valid' || status === 'warning') validCount++;
     else invalidCount++;
 
-    results.push({ rowNumber: row.rowNumber, status, resolvedContactId, resolvedAccountId, errors, newContact });
+    results.push({
+      rowNumber: row.rowNumber, status, resolvedContactId, resolvedAccountId, errors, newContact,
+      ...(txnType === 'customer_payment' ? { resolvedInvoiceId } : {}),
+    });
   }
 
   // JE balance validation per ref group: exact decimals, no tolerance
@@ -329,8 +407,57 @@ export async function saveBatch(
     throw AppError.badRequest(`Batch has ${validation.invalidCount} invalid rows. Fix errors or enable skip_invalid.`);
   }
 
+  // A customer payment needs its customer: an unknown name with contact
+  // creation off is refused before anything posts.
+  if (txnType === 'customer_payment' && !options.autoCreateContacts) {
+    const unknown = validation.rows.filter((r) => r.status !== 'invalid' && !r.resolvedContactId && r.newContact);
+    if (unknown.length > 0) {
+      throw AppError.badRequest(
+        `${unknown.length} row(s) name a customer that does not exist; nothing was saved. Turn on creating new contacts, or pick existing customers.`,
+        'BATCH_CONTACT_NOT_FOUND',
+        { rowNumbers: unknown.map((r) => r.rowNumber) },
+      );
+    }
+  }
+
   const savedTxns: Array<{ id: string; txnNumber: string | null; rowNumber: number }> = [];
   const createdContacts: Array<{ displayName: string; id: string }> = [];
+
+  const auditSaved = () => auditLog(tenantId, 'create', 'batch', null, null, {
+    txnType,
+    savedCount: new Set(savedTxns.map((t) => t.id)).size,
+    createdContacts: createdContacts.length,
+  }, userId);
+
+  /**
+   * This shape posts row by row, each in its own database transaction, so a
+   * refusal at row N leaves rows 1..N-1 in the books. The refusal keeps its
+   * status, code and message and gains details saying exactly which rows
+   * were saved, so the caller can take them out of the grid before a retry
+   * (a second Save All must not post them again). The rows saved are
+   * audited as a batch even though the request fails.
+   */
+  const rowFailure = async (err: unknown, failedRowNumbers: number[]): Promise<unknown> => {
+    const saved = {
+      savedRowNumbers: savedTxns.map((t) => t.rowNumber),
+      failedRowNumber: failedRowNumbers[0] ?? null,
+      failedRowNumbers,
+      savedCount: new Set(savedTxns.map((t) => t.id)).size,
+      transactions: savedTxns,
+      createdContacts,
+    };
+    if (savedTxns.length > 0) {
+      try { await auditSaved(); } catch { /* the posting error below matters more */ }
+    }
+    if (err instanceof AppError) {
+      return new AppError(err.statusCode, err.message, err.code, { ...(err.details ?? {}), ...saved });
+    }
+    // Not an AppError (a schema or database error): unchanged when nothing
+    // was saved; otherwise the caller must still learn which rows were.
+    if (savedTxns.length === 0) return err;
+    const message = err instanceof Error && err.message ? err.message : 'The row could not be saved.';
+    return new AppError(err instanceof ZodError ? 400 : 500, message, 'BATCH_ROW_FAILED', saved);
+  };
 
   // Process each valid row
   for (let i = 0; i < rows.length; i++) {
@@ -338,153 +465,170 @@ export async function saveBatch(
     const vr = validation.rows[i]!;
     if (vr.status === 'invalid' && !options.skipInvalid) continue;
     if (vr.status === 'invalid' && options.skipInvalid) continue;
+    try {
 
-    let contactId = vr.resolvedContactId;
-    const accountId = vr.resolvedAccountId;
+      let contactId = vr.resolvedContactId;
+      const accountId = vr.resolvedAccountId;
 
-    // Auto-create contact if needed
-    if (!contactId && vr.newContact && options.autoCreateContacts) {
-      const [newContact] = await db.insert(contacts).values({
-        tenantId,
-        contactType: vr.newContact.contactType as any,
-        displayName: vr.newContact.displayName,
-      }).returning();
-      if (newContact) {
-        contactId = newContact.id;
-        createdContacts.push({ displayName: newContact.displayName, id: newContact.id });
+      // Auto-create contact if needed
+      if (!contactId && vr.newContact && options.autoCreateContacts) {
+        const [newContact] = await db.insert(contacts).values({
+          tenantId,
+          contactType: vr.newContact.contactType as any,
+          displayName: vr.newContact.displayName,
+        }).returning();
+        if (newContact) {
+          contactId = newContact.id;
+          createdContacts.push({ displayName: newContact.displayName, id: newContact.id });
+        }
       }
-    }
 
-    const amount = String(row.amount || '0');
-    // Each service returns a different concrete transaction-record type;
-    // they all share the `id` + `txnNumber` shape we read below. Use
-    // the minimal contract so callers stay loosely coupled to the
-    // service return signatures. `undefined` initial — not all switch
-    // cases below assign, and the post-switch `if (txn)` skips unset
-    // rows.
-    let txn: { id: string; txnNumber: string | null } | undefined;
+      const amount = String(row.amount || '0');
+      // Each service returns a different concrete transaction-record type;
+      // they all share the `id` + `txnNumber` shape we read below. Use
+      // the minimal contract so callers stay loosely coupled to the
+      // service return signatures. `undefined` initial — not all switch
+      // cases below assign, and the post-switch `if (txn)` skips unset
+      // rows.
+      let txn: { id: string; txnNumber: string | null } | undefined;
 
-    switch (txnType) {
-      case 'expense':
-      case 'credit_card_charge':
-        // Use the multi-line `lines[]` form so the per-row tag
-        // round-trips — the single-line shortcut on CreateExpenseInput
-        // does not carry a tagId field.
-        txn = await expenseService.createExpense(tenantId, {
-          txnDate: row.date!,
-          // Ref No. column (check / receipt #) — was silently dropped.
-          txnNumber: row.refNo?.trim() || undefined,
-          contactId: contactId || undefined,
-          payFromAccountId: contextAccountId!,
-          lines: [{
-            expenseAccountId: accountId!,
-            amount,
-            description: row.memo,
-            tagId: row.tagId ?? null,
-          }],
-          memo: row.memo,
-        }, userId, companyId);
-        break;
+      switch (txnType) {
+        case 'expense':
+        case 'credit_card_charge':
+          // Use the multi-line `lines[]` form so the per-row tag
+          // round-trips — the single-line shortcut on CreateExpenseInput
+          // does not carry a tagId field.
+          txn = await expenseService.createExpense(tenantId, {
+            txnDate: row.date!,
+            // Ref No. column (check / receipt #) — was silently dropped.
+            txnNumber: row.refNo?.trim() || undefined,
+            contactId: contactId || undefined,
+            payFromAccountId: contextAccountId!,
+            lines: [{
+              expenseAccountId: accountId!,
+              amount,
+              description: row.memo,
+              tagId: row.tagId ?? null,
+            }],
+            memo: row.memo,
+          }, userId, companyId);
+          break;
 
-      case 'deposit':
-        txn = await depositService.createDeposit(tenantId, {
-          txnDate: row.date!,
-          depositToAccountId: contextAccountId!,
-          // Deposits carry the payer per line; the Received From column
-          // was previously dropped on save.
-          lines: [{ accountId: accountId!, amount, description: row.memo, tagId: row.tagId ?? null, contactId: contactId || null }],
-          memo: row.memo,
-        }, userId, companyId);
-        break;
+        case 'deposit':
+          txn = await depositService.createDeposit(tenantId, {
+            txnDate: row.date!,
+            depositToAccountId: contextAccountId!,
+            // Deposits carry the payer per line; the Received From column
+            // was previously dropped on save.
+            lines: [{ accountId: accountId!, amount, description: row.memo, tagId: row.tagId ?? null, contactId: contactId || null }],
+            memo: row.memo,
+          }, userId, companyId);
+          break;
 
-      case 'credit_card_credit':
-        // DR: CC account, CR: Expense account (reversal)
-        txn = await ledger.postTransaction(tenantId, {
-          txnType: 'customer_refund',
-          txnDate: row.date!,
-          contactId: contactId || undefined,
-          memo: row.memo,
-          total: amount,
-          lines: [
-            { accountId: contextAccountId!, debit: amount, credit: '0', tagId: row.tagId ?? null },
-            { accountId: accountId!, debit: '0', credit: amount, tagId: row.tagId ?? null },
-          ],
-        }, userId, companyId);
-        break;
+        case 'credit_card_credit':
+          // DR: CC account, CR: Expense account (reversal)
+          txn = await ledger.postTransaction(tenantId, {
+            txnType: 'customer_refund',
+            txnDate: row.date!,
+            contactId: contactId || undefined,
+            memo: row.memo,
+            total: amount,
+            lines: [
+              { accountId: contextAccountId!, debit: amount, credit: '0', tagId: row.tagId ?? null },
+              { accountId: accountId!, debit: '0', credit: amount, tagId: row.tagId ?? null },
+            ],
+          }, userId, companyId);
+          break;
 
-      case 'invoice':
-        txn = await invoiceService.createInvoice(tenantId, {
-          txnDate: row.date!,
-          contactId: contactId!,
-          dueDate: row.dueDate,
-          lines: [{
-            accountId: accountId!,
-            description: row.description || row.memo || undefined,
-            quantity: '1',
-            unitPrice: amount,
-            tagId: row.tagId ?? null,
-          }],
-          memo: row.memo,
-        }, userId, companyId);
-        break;
+        case 'invoice':
+          txn = await invoiceService.createInvoice(tenantId, {
+            txnDate: row.date!,
+            contactId: contactId!,
+            dueDate: row.dueDate,
+            // Invoice No. column: a typed number is the invoice's number
+            // (empty = the next automatic number). It was silently dropped.
+            txnNumber: row.invoiceNo?.trim() || undefined,
+            lines: [{
+              accountId: accountId!,
+              description: row.description || row.memo || undefined,
+              quantity: '1',
+              unitPrice: amount,
+              tagId: row.tagId ?? null,
+            }],
+            memo: row.memo,
+          }, userId, companyId);
+          break;
 
-      case 'bill':
-        txn = await billService.createBill(tenantId, {
-          contactId: contactId!,
-          txnDate: row.date!,
-          dueDate: row.dueDate,
-          vendorInvoiceNumber: row.invoiceNo,
-          memo: row.memo,
-          lines: [{
-            accountId: accountId!,
-            description: row.description || row.memo || undefined,
-            amount,
-            tagId: row.tagId ?? null,
-          }],
-        }, userId, companyId);
-        break;
+        case 'bill':
+          txn = await billService.createBill(tenantId, {
+            contactId: contactId!,
+            txnDate: row.date!,
+            dueDate: row.dueDate,
+            vendorInvoiceNumber: row.invoiceNo,
+            memo: row.memo,
+            lines: [{
+              accountId: accountId!,
+              description: row.description || row.memo || undefined,
+              amount,
+              tagId: row.tagId ?? null,
+            }],
+          }, userId, companyId);
+          break;
 
-      case 'credit_memo':
-        txn = await creditMemoService.createCreditMemo(tenantId, {
-          txnDate: row.date!,
-          contactId: contactId!,
-          lines: [{
-            accountId: accountId!,
-            description: row.description || row.memo || undefined,
-            quantity: '1',
-            unitPrice: amount,
-            tagId: row.tagId ?? null,
-          }],
-          memo: row.memo,
-        }, userId, companyId);
-        break;
+        case 'credit_memo':
+          txn = await creditMemoService.createCreditMemo(tenantId, {
+            txnDate: row.date!,
+            contactId: contactId!,
+            lines: [{
+              accountId: accountId!,
+              description: row.description || row.memo || undefined,
+              quantity: '1',
+              unitPrice: amount,
+              tagId: row.tagId ?? null,
+            }],
+            memo: row.memo,
+          }, userId, companyId);
+          break;
 
-      case 'journal_entry':
-        // Group handled separately below
-        break;
+        case 'journal_entry':
+          // Group handled separately below
+          break;
 
-      case 'customer_payment':
-        // Find AR account
-        const arAccount = await db.query.accounts.findFirst({
-          where: and(eq(accounts.tenantId, tenantId), eq(accounts.systemTag, 'accounts_receivable')),
-        });
-        txn = await ledger.postTransaction(tenantId, {
-          txnType: 'customer_payment',
-          txnDate: row.date!,
-          txnNumber: row.refNo?.trim() || undefined,
-          contactId: contactId || undefined,
-          memo: row.memo,
-          total: amount,
-          lines: [
-            { accountId: contextAccountId!, debit: amount, credit: '0', tagId: row.tagId ?? null },
-            { accountId: arAccount?.id || contextAccountId!, debit: '0', credit: amount, tagId: row.tagId ?? null },
-          ],
-        }, userId, companyId);
-        break;
-    }
+        case 'customer_payment': {
+          // Through the receive-payment service, like the Receive Payment
+          // screen: Dr the deposit account, Cr A/R, and the payment applied to
+          // the invoice its Invoice No. names. A bare ledger post left the
+          // invoice open and unpaid.
+          const paid = lenientDecimal(row.amount);
+          const applications: Array<{ invoiceId: string; amount: string; expectedBalanceDue: string }> = [];
+          if (vr.resolvedInvoiceId) {
+            // The balance as it is now: an earlier row of this batch may have
+            // paid part of the invoice. What does not fit stays a credit.
+            const open = await paymentService.getOpenInvoicesForCustomer(tenantId, contactId!, companyId);
+            const inv = open.find((o) => o.id === vr.resolvedInvoiceId);
+            const apply = inv ? Decimal.min(paid, new Decimal(inv.balanceDue)) : new Decimal(0);
+            if (inv && apply.greaterThan(0)) {
+              applications.push({ invoiceId: inv.id, amount: apply.toFixed(2), expectedBalanceDue: inv.balanceDueExact });
+            }
+          }
+          txn = await paymentService.receivePayment(tenantId, {
+            customerId: contactId!,
+            date: row.date!,
+            amount: paid.toFixed(2),
+            depositTo: contextAccountId!,
+            refNo: row.refNo?.trim() || undefined,
+            memo: row.memo,
+            applications,
+          }, userId, companyId);
+          break;
+        }
+      }
 
-    if (txn) {
-      savedTxns.push({ id: txn.id, txnNumber: txn.txnNumber, rowNumber: row.rowNumber });
+      if (txn) {
+        savedTxns.push({ id: txn.id, txnNumber: txn.txnNumber, rowNumber: row.rowNumber });
+      }
+    } catch (err) {
+      throw await rowFailure(err, [row.rowNumber]);
     }
   }
 
@@ -514,11 +658,16 @@ export async function saveBatch(
 
       // The batch JE grid has no name column: the A/R / A/P name rule
       // (U-58) is not applied to it.
-      const txn = await journalEntryService.createJournalEntry(tenantId, {
-        txnDate: groupRows[0]!.date!,
-        memo: groupRows[0]!.memo,
-        lines,
-      }, userId, companyId, { arApNames: false });
+      let txn: { id: string; txnNumber: string | null };
+      try {
+        txn = await journalEntryService.createJournalEntry(tenantId, {
+          txnDate: groupRows[0]!.date!,
+          memo: groupRows[0]!.memo,
+          lines,
+        }, userId, companyId, { arApNames: false });
+      } catch (err) {
+        throw await rowFailure(err, groupRows.map((r) => r.rowNumber));
+      }
 
       for (const row of groupRows) {
         savedTxns.push({ id: txn.id, txnNumber: txn.txnNumber, rowNumber: row.rowNumber });
@@ -527,11 +676,7 @@ export async function saveBatch(
   }
 
   // Audit log for batch
-  await auditLog(tenantId, 'create', 'batch', null, null, {
-    txnType,
-    savedCount: new Set(savedTxns.map((t) => t.id)).size,
-    createdContacts: createdContacts.length,
-  }, userId);
+  await auditSaved();
 
   return {
     // Transactions, not rows: a journal entry's lines share one id.

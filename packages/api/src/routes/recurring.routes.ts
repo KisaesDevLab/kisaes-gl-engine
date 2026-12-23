@@ -111,6 +111,29 @@ recurringRouter.post('/:id/post-now', async (req, res) => {
   res.status(201).json({ transaction: txn });
 });
 
+const resumeScheduleSchema = z.object({
+  expectedUpdatedAt: z.string().datetime({ offset: true }).optional()
+    .describe('updatedAt of the schedule as last read; a mismatch is 409 STALE_SCHEDULE'),
+}).strict();
+
+recurringRouter.post('/:id/resume', describe({
+  summary: 'Restart a stopped recurring schedule',
+  description: 'Sets the schedule active again. Its next date moves forward by its own frequency to the first date on or after today, so dates missed while it was stopped are skipped: nothing is posted for them. '
+    + 'Response 200 {schedule}. An active schedule is answered unchanged. Errors: 400 RECURRING_ARCHIVED (unarchive it first), 400 RECURRING_ENDED (no entries left, or the new next date is after the end date; `details.endDate`, `details.nextOccurrence`), '
+    + '409 STALE_SCHEDULE (expectedUpdatedAt mismatch), 404. The body is optional. Auto runs then post under the user who resumed it.',
+  body: resumeScheduleSchema,
+  params: z.object({ id: z.string().uuid() }),
+}), async (req, res) => {
+  if (!z.string().uuid().safeParse(req.params['id']).success) {
+    res.status(404).json({ error: { message: 'Recurring schedule not found', code: 'NOT_FOUND' } });
+    return;
+  }
+  // Parsed here, not by validate(): the request may have no body at all.
+  const input = resumeScheduleSchema.parse(req.body ?? {});
+  const schedule = await recurringService.resume(req.tenantId, req.params['id']!, input, req.userId);
+  res.json({ schedule });
+});
+
 recurringRouter.post('/:id/archive', async (req, res) => {
   const schedule = await recurringService.archive(req.tenantId, req.params['id']!, req.userId);
   res.json({ schedule });

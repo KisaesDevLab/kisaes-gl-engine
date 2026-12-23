@@ -367,8 +367,25 @@ invoicesRouter.delete('/:id/share-link', async (req, res) => {
   res.json(result);
 });
 
-invoicesRouter.post('/:id/duplicate', async (req, res) => {
-  // warnings: BILLABLE_COPIED_AS_PLAIN when billed costs were copied as plain lines (U-128 S4).
-  const { invoice, warnings } = await invoiceService.duplicateInvoiceWithWarnings(req.tenantId, req.params['id']!, req.userId, req.companyId);
+// Optional body of the duplicate route: the copy's date (the caller's local
+// day). Without it the copy is dated today in UTC, as before.
+const duplicateBody = z.object({
+  txnDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD').optional()
+    .describe('date of the copy (YYYY-MM-DD); default today (UTC)'),
+});
+
+invoicesRouter.post('/:id/duplicate', describe({
+  summary: 'Duplicate an invoice',
+  description: 'Response 201 {invoice, warnings}. The copy is a draft with the full balance due, the next invoice number (the counter advances) and a due date '
+    + 'from the original\'s terms counted from the copy\'s date (a due date typed over the terms keeps its distance in days). '
+    + 'warnings: BILLABLE_COPIED_AS_PLAIN when billed costs were copied as plain lines (U-128 S4). The body is optional.',
+  body: duplicateBody,
+  params: idParams,
+}), async (req, res) => {
+  // Parsed here, not by validate(): the request may have no body at all.
+  const { txnDate } = duplicateBody.parse(req.body ?? {});
+  const { invoice, warnings } = await invoiceService.duplicateInvoiceWithWarnings(
+    req.tenantId, req.params['id']!, req.userId, req.companyId, { txnDate },
+  );
   res.status(201).json({ invoice, warnings });
 });
