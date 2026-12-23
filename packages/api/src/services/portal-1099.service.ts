@@ -1084,6 +1084,24 @@ export async function clearAccountMapping(
 
 // ── 15.1 — W-9 request flow ──────────────────────────────────────
 
+/**
+ * Answer of requestW9. `channels` keeps its old meaning (the channels the
+ * request was attempted on without an error). The other fields are additive
+ * and say what `channels` cannot: whether anything really went out.
+ */
+export interface W9RequestResult {
+  requestId: string;
+  channels: Array<'email' | 'sms'>;
+  /** Channels handed to a real mail / SMS service. Empty = nobody was told. */
+  delivered: Array<'email' | 'sms'>;
+  /** No mail service is set up: the email was only written to the server log. */
+  viaEmailStub: boolean;
+  /** No SMS provider is set up: the text was only written to the server log. */
+  viaSmsStub: boolean;
+  /** The text failed while the email went out. */
+  smsError?: string;
+}
+
 interface MailerHandle {
   send: (to: string, subject: string, html: string, text: string) => Promise<void>;
   isStub: boolean;
@@ -1148,7 +1166,7 @@ export async function requestW9(args: {
   phone?: string;
   message?: string;
   baseUrl: string;
-}): Promise<{ requestId: string; channels: Array<'email' | 'sms'> }> {
+}): Promise<W9RequestResult> {
   const email = args.email?.trim().toLowerCase() || null;
   const phone = args.phone?.trim() || null;
   if (!email && !phone) {
@@ -1184,7 +1202,7 @@ export async function requestW9(args: {
   const link = `${args.baseUrl.replace(/\/$/, '')}/w9/${encodeURIComponent(token)}`;
   const channels: Array<'email' | 'sms'> = [];
   let viaEmailStub = false;
-  let smsResult: { success: boolean; error?: string } | null = null;
+  let smsResult: { success: boolean; error?: string; isStub?: boolean } | null = null;
 
   if (email) {
     const text = `Hello,\n\nWe need a Form W-9 from you for IRS reporting. Click the link below to complete it securely. The link is valid for ${W9_REQUEST_TTL_DAYS} days.\n\n${link}\n\n${args.message ?? ''}`;
@@ -1213,16 +1231,32 @@ export async function requestW9(args: {
     }
   }
 
+  const viaSmsStub = smsResult?.success === true && smsResult.isStub === true;
+  // What really left the building: a channel whose "send" only wrote a
+  // server log line (no mail / SMS service set up) reached nobody.
+  const delivered = channels.filter((ch) => (ch === 'email' ? !viaEmailStub : !viaSmsStub));
+  // The email went out but the text failed: the request still succeeds, and
+  // the caller is told about the text instead of it being hidden.
+  const smsError = smsResult && !smsResult.success ? (smsResult.error ?? 'SMS delivery failed') : undefined;
+
   await auditLog(args.tenantId, 'create', 'w9_request', row.id, null, {
     contactId: args.contactId,
     email,
     phone,
     channels,
     viaEmailStub,
-    smsError: smsResult && !smsResult.success ? smsResult.error : undefined,
+    viaSmsStub,
+    smsError,
   }, args.bookkeeperUserId);
 
-  return { requestId: row.id, channels };
+  return {
+    requestId: row.id,
+    channels,
+    delivered,
+    viaEmailStub,
+    viaSmsStub,
+    ...(smsError !== undefined ? { smsError } : {}),
+  };
 }
 
 /**

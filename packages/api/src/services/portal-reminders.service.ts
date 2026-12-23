@@ -24,6 +24,7 @@ import { buildFrom } from './system-email.service.js';
 import { isEnabled } from './feature-flags.service.js';
 import { auditLog } from '../middleware/audit.js';
 import { escapeHtml } from './report-export.service.js';
+import { createReminderSettingsReader, openTrackingPixelHtml } from './portal-reminder-settings.js';
 
 // VIBE_MYBOOKS_PRACTICE_BUILD_PLAN Phase 13 — automated reminders.
 // Scan job + dispatch + suppression. Email-first; SMS deferred until
@@ -31,6 +32,54 @@ import { escapeHtml } from './report-export.service.js';
 // supports it).
 
 const DEFAULT_DIGEST_SUBJECT = 'You have new questions waiting';
+
+// The built-in EMAIL wording carries no "stop these reminders" line (owner
+// decision 2026-12-22). It used to end "Reply STOP", but nothing reads
+// replies to an email: STOP is only understood on text messages
+// (sms-inbound.routes), whose footer is separate and unchanged.
+
+// Built-in wording of the document-request emails (used when the firm has
+// not saved its own template). Exported for test coverage.
+export function defaultDocRequestEmailBody(isOpener: boolean): string {
+  return isOpener
+    ? 'Hi {first_name},\n\nWe need {description} for {period_label} by {due_date}. Upload it via your portal: {portal_link}'
+    : 'Hi {first_name},\n\nReminder: {description} for {period_label} is still outstanding (due {due_date}). Please upload via {portal_link}.';
+}
+
+// Built-in wording of the open-questions reminder email (used when the firm
+// has not saved its own template). Exported for test coverage.
+export function defaultQuestionDigestEmail(
+  firstName: string, openCount: number, portalLink: string, trackedClick: string,
+): { text: string; htmlBody: string } {
+  const greeting = firstName ? `Hi ${firstName},` : 'Hello,';
+  const text = `${greeting}\n\nYour bookkeeper is waiting on ${openCount} question${openCount === 1 ? '' : 's'}. Sign in to your portal to respond:\n\n${portalLink}`;
+  const safeGreeting = escapeHtml(greeting);
+  const htmlBody = `<p>${safeGreeting}</p><p>Your bookkeeper is waiting on <strong>${openCount}</strong> question${openCount === 1 ? '' : 's'}.</p><p><a href="${trackedClick}" style="display:inline-block;background:#4f46e5;color:#fff;padding:10px 16px;text-decoration:none;border-radius:6px">Open my portal</a></p>`;
+  return { text, htmlBody };
+}
+
+// What a document-request template may use. `document` and `period` are
+// aliases of `description` and `period_label`: the template editor used to
+// suggest {document} and {period}, so firms have saved templates with them.
+// Exported for test coverage.
+export function docRequestTemplateVars(input: {
+  firstName: string;
+  description: string;
+  periodLabel: string;
+  dueDate: string;
+  portalLink: string;
+}): Record<string, string> {
+  return {
+    first_name: input.firstName,
+    description: input.description,
+    document: input.description,
+    document_type: '',
+    period_label: input.periodLabel,
+    period: input.periodLabel,
+    due_date: input.dueDate,
+    portal_link: input.portalLink,
+  };
+}
 
 export interface MailerHandle {
   send: (to: string, subject: string, html: string, text: string) => Promise<void>;
@@ -247,6 +296,8 @@ export async function scanForReminders(tenantId?: string): Promise<ReminderCandi
 
   const candidates: ReminderCandidate[] = [];
   const now = new Date();
+  // "Enable reminders" (practice switch, with a per-company override).
+  const settings = createReminderSettingsReader();
 
   for (const sched of schedules) {
     const cadence = Array.isArray(sched.cadenceDays) ? (sched.cadenceDays as number[]) : [3, 7, 14];
@@ -267,7 +318,7 @@ export async function scanForReminders(tenantId?: string): Promise<ReminderCandi
     // assigned_contact_id meant an unassigned question was never chased.
     const companyClause = sched.companyId ? sql`AND q.company_id = ${sched.companyId}` : sql``;
     const raw = await db.execute(sql`
-      SELECT q.id AS question_id, q.notified_at, pc.id AS contact_id, pc.email, pc.first_name
+      SELECT q.id AS question_id, q.company_id, q.notified_at, pc.id AS contact_id, pc.email, pc.first_name
       FROM portal_questions q
       JOIN portal_contact_companies pcc ON pcc.company_id = q.company_id
       JOIN portal_contacts pc ON pc.id = pcc.contact_id AND pc.tenant_id = q.tenant_id
@@ -282,6 +333,7 @@ export async function scanForReminders(tenantId?: string): Promise<ReminderCandi
     `);
     const rows = (raw.rows as Array<Record<string, unknown>>).map((r) => ({
       questionId: String(r['question_id']),
+      companyId: r['company_id'] ? String(r['company_id']) : null,
       notifiedAt: r['notified_at'] ? new Date(r['notified_at'] as string) : null,
       contactId: String(r['contact_id']),
       contactEmail: String(r['email']),
@@ -294,6 +346,8 @@ export async function scanForReminders(tenantId?: string): Promise<ReminderCandi
     const byContact = new Map<string, ReminderCandidate>();
     for (const row of rows) {
       if (!row.contactId || !row.notifiedAt) continue;
+      // Reminders switched off for the firm, or for this question's company.
+      if (!(await settings.remindersEnabled(sched.tenantId, row.companyId))) continue;
 
       const priorSends = await db
         .select({ n: sql<number>`COUNT(*)::int` })
@@ -374,6 +428,7 @@ export async function dispatch(tenantId?: string): Promise<DispatchResult> {
   const tenantIds = Array.from(new Set(candidates.map((c) => c.tenantId)));
   const templates = await loadTemplatesByTrigger(tenantIds);
   const linkBase = portalLinkBase();
+  const settings = createReminderSettingsReader();
 
   let sent = 0;
   let suppressed = 0;
@@ -403,7 +458,6 @@ export async function dispatch(tenantId?: string): Promise<DispatchResult> {
     if (!sendId) continue;
 
     const portalLink = await portalLoginLink(linkBase, c.tenantId);
-    const trackingPixel = `${linkBase}/api/portal/track/${sendId}/open.gif`;
     const trackedClick = `${linkBase}/api/portal/track/${sendId}/click?to=${encodeURIComponent(portalLink)}`;
     const firstName = c.contactFirstName ?? '';
     const openCount = c.questionIds.length;
@@ -429,12 +483,9 @@ export async function dispatch(tenantId?: string): Promise<DispatchResult> {
       );
       htmlBody = `<div style="font-family:system-ui,sans-serif;line-height:1.5;color:#111">${escaped.replace(/\n/g, '<br>')}</div>`;
     } else {
-      const greeting = firstName ? `Hi ${firstName},` : 'Hello,';
-      text = `${greeting}\n\nYour bookkeeper is waiting on ${openCount} question${openCount === 1 ? '' : 's'}. Sign in to your portal to respond:\n\n${portalLink}\n\nReply STOP at any time to stop these reminders.`;
-      const safeGreeting = escapeHtml(greeting);
-      htmlBody = `<p>${safeGreeting}</p><p>Your bookkeeper is waiting on <strong>${openCount}</strong> question${openCount === 1 ? '' : 's'}.</p><p><a href="${trackedClick}" style="display:inline-block;background:#4f46e5;color:#fff;padding:10px 16px;text-decoration:none;border-radius:6px">Open my portal</a></p><p style="color:#888;font-size:12px">Reply STOP at any time to stop these reminders.</p>`;
+      ({ text, htmlBody } = defaultQuestionDigestEmail(firstName, openCount, portalLink, trackedClick));
     }
-    const html = `${htmlBody}<img src="${trackingPixel}" width="1" height="1" alt="" style="display:none">`;
+    const html = `${htmlBody}${openTrackingPixelHtml(linkBase, sendId, await settings.openTrackingEnabled(c.tenantId))}`;
 
     try {
       await mailer.send(c.contactEmail, subject, html, text);
@@ -571,6 +622,19 @@ export interface ScheduleInput {
   maxPerWeek?: number;
   companyId?: string | null;
   active?: boolean;
+  /** IANA zone the quiet hours are read in. Omitted = UTC, as before. */
+  timezone?: string;
+}
+
+/** True for a zone name Intl accepts (e.g. "America/Chicago", "UTC"). */
+export function isValidTimeZone(zone: string): boolean {
+  if (!zone || zone.length > 64) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function listSchedules(tenantId: string) {
@@ -586,6 +650,9 @@ export async function createSchedule(
   bookkeeperUserId: string,
   input: ScheduleInput,
 ): Promise<{ id: string }> {
+  if (input.timezone !== undefined && !isValidTimeZone(input.timezone)) {
+    throw AppError.badRequest('Unknown time zone');
+  }
   const inserted = await db
     .insert(reminderSchedules)
     .values({
@@ -596,6 +663,8 @@ export async function createSchedule(
       channelStrategy: input.channelStrategy,
       quietHoursStart: input.quietHoursStart ?? 20,
       quietHoursEnd: input.quietHoursEnd ?? 8,
+      // The column default is UTC; only an explicit zone changes it.
+      ...(input.timezone ? { timezone: input.timezone } : {}),
       maxPerWeek: input.maxPerWeek ?? 3,
       active: input.active ?? true,
     })
@@ -852,6 +921,8 @@ export async function scanDocRequestReminders(tenantId?: string): Promise<DocReq
 
   const now = new Date();
   const out: DocRequestCandidate[] = [];
+  // "Enable reminders" (practice switch, with a per-company override).
+  const settings = createReminderSettingsReader();
 
   for (const sched of schedules) {
     const cadence = Array.isArray(sched.cadenceDays) ? (sched.cadenceDays as number[]) : [3, 7, 14];
@@ -865,6 +936,7 @@ export async function scanDocRequestReminders(tenantId?: string): Promise<DocReq
     const rows = await db
       .select({
         documentRequestId: documentRequests.id,
+        companyId: documentRequests.companyId,
         requestedAt: documentRequests.requestedAt,
         description: documentRequests.description,
         periodLabel: documentRequests.periodLabel,
@@ -887,6 +959,8 @@ export async function scanDocRequestReminders(tenantId?: string): Promise<DocReq
       );
 
     for (const row of rows) {
+      // Reminders switched off for the firm, or for this request's company.
+      if (!(await settings.remindersEnabled(sched.tenantId, row.companyId))) continue;
       // Count STEPS, not rows: a 'both'-strategy step inserts two
       // reminder_sends rows (one per channel) within seconds. Counting
       // raw rows made stepIdx jump by 2 per fired step, silently
@@ -1003,23 +1077,13 @@ async function sendEmailLeg(
   portalLink: string,
   linkBase: string,
 ): Promise<'sent' | 'error'> {
-  const trackingPixel = `${linkBase}/api/portal/track/${sendId}/open.gif`;
   const trackedClick = `${linkBase}/api/portal/track/${sendId}/click?to=${encodeURIComponent(portalLink)}`;
 
   const tpl = await loadDocRequestTemplate(tenantId, 'email');
   const subject = tpl?.subject || `Document needed — ${description} (${periodLabel})`;
-  const body = tpl?.body || (
-    isOpener
-      ? `Hi {first_name},\n\nWe need {description} for {period_label} by {due_date}. Upload it via your portal: {portal_link}\n\nReply STOP to opt out of these reminders.`
-      : `Hi {first_name},\n\nReminder: {description} for {period_label} is still outstanding (due {due_date}). Please upload via {portal_link}.\n\nReply STOP to opt out.`
-  );
+  const body = tpl?.body || defaultDocRequestEmailBody(isOpener);
   const rendered = renderTemplate(body, {
-    first_name: firstName,
-    description,
-    document_type: '',
-    period_label: periodLabel,
-    due_date: dueDateStr,
-    portal_link: portalLink,
+    ...docRequestTemplateVars({ firstName, description, periodLabel, dueDate: dueDateStr, portalLink }),
     firm_name: await resolveFirmName(tenantId),
   });
   const text = rendered;
@@ -1028,7 +1092,8 @@ async function sendEmailLeg(
     (m) => `<a href="${m === portalLink ? trackedClick : m}">${m}</a>`,
   );
   const htmlBody = `<div style="font-family:system-ui,sans-serif;line-height:1.5;color:#111">${escaped.replace(/\n/g, '<br>')}</div>`;
-  const html = `${htmlBody}<img src="${trackingPixel}" width="1" height="1" alt="" style="display:none">`;
+  const trackOpens = await createReminderSettingsReader().openTrackingEnabled(tenantId);
+  const html = `${htmlBody}${openTrackingPixelHtml(linkBase, sendId, trackOpens)}`;
 
   const mailer = await getMailer();
   try {
@@ -1075,13 +1140,7 @@ async function sendSmsLeg(
   );
   const rendered = renderSmsBody(
     body,
-    {
-      first_name: firstName,
-      description,
-      period_label: periodLabel,
-      due_date: dueDateStr,
-      portal_link: portalLink,
-    },
+    docRequestTemplateVars({ firstName, description, periodLabel, dueDate: dueDateStr, portalLink }),
     tenantSettings.smsAllowMultiSegment,
   );
 

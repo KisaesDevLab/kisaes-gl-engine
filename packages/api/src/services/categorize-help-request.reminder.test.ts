@@ -21,6 +21,27 @@ import {
   listHelpRecipients, sendHelpRequest, CATEGORIZE_REMINDER_TRIGGER,
 } from './categorize-help-request.service.js';
 
+// A mail server is "set up" here: SMTP_HOST is set and the transport is a
+// fake that logs each message in the shape the old console stub used, so
+// the assertions below read the sent mail from the log as before. With no
+// mail server the email is NOT sent and the outcome is
+// 'email_not_configured' (training pass 0.9.247).
+vi.mock('../utils/mail-transport.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../utils/mail-transport.js')>();
+  return {
+    ...actual,
+    createMailTransport: () => ({
+      sendMail: async (m: { to: string; subject: string; text: string }) => {
+        // eslint-disable-next-line no-console
+        console.log(JSON.stringify({ component: 'reminder-mail-stub', event: 'send', to: m.to, subject: m.subject, preview: m.text.slice(0, 400) }));
+        return {};
+      },
+    }),
+  };
+});
+const PREV_SMTP_HOST = process.env['SMTP_HOST'];
+process.env['SMTP_HOST'] = 'smtp.test.example';
+
 const stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 let tenantId = '';
 let companyId = '';
@@ -44,6 +65,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  if (PREV_SMTP_HOST === undefined) delete process.env['SMTP_HOST']; else process.env['SMTP_HOST'] = PREV_SMTP_HOST;
   if (!tenantId) return;
   await db.delete(auditLog).where(eq(auditLog.tenantId, tenantId));
   await db.delete(reminderTemplates).where(eq(reminderTemplates.tenantId, tenantId));
@@ -113,6 +135,25 @@ describe('categorize help request — reminder mode', () => {
     const logs = await db.select().from(auditLog).where(eq(auditLog.tenantId, tenantId));
     const entry = logs.find((l) => l.entityType === 'categorize_help_request');
     expect((entry?.afterData as { reminder?: boolean })?.reminder).toBe(true);
+  });
+});
+
+describe('categorize help request: no mail server', () => {
+  it('reports email_not_configured, sends nothing and records no send', async () => {
+    delete process.env['SMTP_HOST'];
+    try {
+      const result = await send(false);
+      expect(result.results[0]!.outcomes).toEqual([
+        { channel: 'email', outcome: 'email_not_configured', error: 'Email is not set up on this server' },
+      ]);
+      expect(sentMail).toHaveLength(0);
+      expect(await db.select().from(reminderSends).where(eq(reminderSends.tenantId, tenantId))).toHaveLength(0);
+      // The contact is not shown as asked.
+      const view = await listHelpRecipients(tenantId, companyId);
+      expect(view.contacts.find((c) => c.contactId === contactId)?.lastAskedAt ?? null).toBeNull();
+    } finally {
+      process.env['SMTP_HOST'] = 'smtp.test.example';
+    }
   });
 });
 

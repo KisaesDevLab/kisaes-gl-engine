@@ -352,13 +352,46 @@ export async function requestMagicLink(args: {
 // login page without staff being told.
 const INVITE_TTL_MIN = 7 * 24 * 60;
 
+/**
+ * What became of a portal invitation. `sent` / `viaStub` are as before
+ * (`sent` is true for the console stub when `linkIfNotDelivered` is off).
+ * portal-invite-link-v1 adds, in the shape the bank connection invite uses
+ * (bank-invite-link-v1): `delivered` (a real email went out), `channels`
+ * (only real deliveries), `notConfigured`, and `link`.
+ */
+export interface PortalInviteResult {
+  sent: boolean;
+  viaStub: boolean;
+  rateLimited: boolean;
+  expiresAt: Date | null;
+  delivered: boolean;
+  channels: Array<'email'>;
+  notConfigured?: Array<'email'>;
+  /**
+   * Only with `linkIfNotDelivered`, and only when no mail server is set up:
+   * the contact's invitation link, for the caller to pass on by hand. Shown
+   * once; not stored (the table keeps its SHA-256 hash), not logged, not
+   * audited (the audit row says `linkShown: true`).
+   */
+  link?: string;
+}
+
 export async function sendPortalInvite(args: {
   tenantId: string;
   contactId: string;
   baseUrl: string;
   ipAddress?: string;
   actorUserId?: string;
-}): Promise<{ sent: boolean; viaStub: boolean; rateLimited: boolean; expiresAt: Date | null }> {
+  /**
+   * Owner decision 2026-12-22 (portal-invite-link-v1): with NO mail server
+   * set up, do not pretend to send. Nothing is composed or logged (the
+   * console stub is not called); the invitation link is made as usual and
+   * handed back in `link`. With a mail server set up this option changes
+   * nothing and there is never a `link`, whether or not the send worked.
+   * Only the staff routes pass it.
+   */
+  linkIfNotDelivered?: boolean;
+}): Promise<PortalInviteResult> {
   const contact = await db.query.portalContacts.findFirst({
     where: and(eq(portalContacts.tenantId, args.tenantId), eq(portalContacts.id, args.contactId)),
   });
@@ -376,7 +409,7 @@ export async function sendPortalInvite(args: {
       sql`${portalMagicLinks.createdAt} >= ${oneHourAgo}`,
     ));
   if (Number(recent[0]?.n ?? 0) >= RATE_LIMIT_PER_HOUR) {
-    return { sent: false, viaStub: false, rateLimited: true, expiresAt: null };
+    return { sent: false, viaStub: false, rateLimited: true, expiresAt: null, delivered: false, channels: [] };
   }
 
   await db
@@ -436,6 +469,26 @@ export async function sendPortalInvite(args: {
     `<p style="color:#888;font-size:12px">${escapeHtml(who)}</p>`;
 
   const mailer = await ensureSmtpTransport();
+
+  // No mail server and the caller asked for the link instead: nothing is
+  // sent, composed for sending, or logged. The link goes back to the caller
+  // once; the audit row records that it was shown, never the link.
+  if (mailer.isStub && args.linkIfNotDelivered) {
+    await auditLog(
+      args.tenantId,
+      'create',
+      'portal_invite',
+      contact.id,
+      null,
+      { contactId: contact.id, email: contact.email, sent: false, viaStub: true, expiresAt, delivered: false, linkShown: true },
+      args.actorUserId,
+    );
+    return {
+      sent: false, viaStub: true, rateLimited: false, expiresAt,
+      delivered: false, channels: [], notConfigured: ['email'], link,
+    };
+  }
+
   let sent = true;
   try {
     await mailer.send(
@@ -463,7 +516,12 @@ export async function sendPortalInvite(args: {
     args.actorUserId,
   );
 
-  return { sent, viaStub: mailer.isStub, rateLimited: false, expiresAt };
+  const delivered = sent && !mailer.isStub;
+  return {
+    sent, viaStub: mailer.isStub, rateLimited: false, expiresAt,
+    delivered, channels: delivered ? ['email'] : [],
+    ...(mailer.isStub ? { notConfigured: ['email' as const] } : {}),
+  };
 }
 
 export interface VerifiedSession {

@@ -34,6 +34,7 @@ import {
   renderTemplate,
   resolveFirmName,
 } from './portal-reminders.service.js';
+import { createReminderSettingsReader, openTrackingPixelHtml } from './portal-reminder-settings.js';
 
 export const REPORT_PUBLISHED_TRIGGER = 'report_published';
 
@@ -47,6 +48,12 @@ export type ReportNoticeOutcome = 'sent' | 'suppressed' | 'error';
 
 export interface ReportNoticeResult {
   results: Array<{ contactId: string; name: string; outcome: ReportNoticeOutcome; error?: string }>;
+  /**
+   * True when no mail service is set up: the notice was only written to the
+   * server log and NOBODY was emailed, whatever `outcome` says. Callers must
+   * not report success when this is set. (Same flag as the question release.)
+   */
+  viaStub: boolean;
 }
 
 function displayName(c: { firstName: string | null; lastName: string | null; email: string }): string {
@@ -154,7 +161,10 @@ export async function sendReportPublishedNotice(
   const tpl = tplRows[0] ?? null;
   const linkBase = portalLinkBase();
   const portalLink = await portalLoginLink(linkBase, tenantId);
-  const mailer = contacts.length > 0 ? await getMailer() : null;
+  // Always resolved, so the answer can say whether a mail service exists
+  // even when there was nobody to write to.
+  const mailer = await getMailer();
+  const trackOpens = await createReminderSettingsReader().openTrackingEnabled(tenantId);
 
   const results: ReportNoticeResult['results'] = [];
   for (const c of contacts) {
@@ -181,16 +191,15 @@ export async function sendReportPublishedNotice(
     const subject = renderTemplate(tpl?.subject || DEFAULT_EMAIL_SUBJECT, vars);
     const text = renderTemplate(tpl?.body || DEFAULT_EMAIL_BODY, vars);
     const trackedClick = `${linkBase}/api/portal/track/${sendId}/click?to=${encodeURIComponent(portalLink)}`;
-    const trackingPixel = `${linkBase}/api/portal/track/${sendId}/open.gif`;
     const escaped = escapeHtml(text).replace(
       /(https?:\/\/[^\s<]+)/g,
       (m) => `<a href="${m === portalLink ? trackedClick : m}">${m}</a>`,
     );
     const html =
       `<div style="font-family:system-ui,sans-serif;line-height:1.5;color:#111">${escaped.replace(/\n/g, '<br>')}</div>` +
-      `<img src="${trackingPixel}" width="1" height="1" alt="" style="display:none">`;
+      openTrackingPixelHtml(linkBase, sendId, trackOpens);
     try {
-      await mailer!.send(c.email, subject, html, text);
+      await mailer.send(c.email, subject, html, text);
       results.push({ contactId: c.id, name, outcome: 'sent' });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -205,9 +214,10 @@ export async function sendReportPublishedNotice(
       companyId: inst.companyId,
       version: inst.version,
       contacts: results.map((r) => ({ contactId: r.contactId, outcome: r.outcome })),
+      viaStub: mailer.isStub,
     },
     userId,
   );
 
-  return { results };
+  return { results, viaStub: mailer.isStub };
 }

@@ -17,9 +17,18 @@ import { db } from '../db/index.js';
 import {
   tenants, companies, accounts, portalContacts, portalContactCompanies, tenantFeatureFlags,
   bankConnections, bankFeedItems, clientCategorySuggestions, reminderSends, reminderSchedules,
-  transactionClassificationState, auditLog,
+  transactionClassificationState, auditLog, portalSettingsPerPractice, portalSettingsPerCompany,
 } from '../db/schema/index.js';
 import { scanCategorizeReminders, dispatchCategorizeReminders } from './categorize-help-request.service.js';
+
+// A mail server is "set up" for this file (SMTP_HOST plus a fake transport):
+// with none, the email is not sent and the outcome is 'email_not_configured'
+// instead of 'sent' (training pass 0.9.247).
+vi.mock('../utils/mail-transport.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../utils/mail-transport.js')>();
+  return { ...actual, createMailTransport: () => ({ sendMail: async () => ({}) }) };
+});
+process.env['SMTP_HOST'] = process.env['SMTP_HOST'] || 'smtp.test.example';
 
 const stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 let tenantId = '';
@@ -187,6 +196,46 @@ describe('automated categorize reminders', () => {
       expect(sends).toHaveLength(0);
     } finally {
       await db.update(portalContacts).set({ lastSeenAt: null }).where(eq(portalContacts.id, contactId));
+    }
+  });
+
+  // "Enable reminders" in Client Portal settings was stored but never read.
+  it('says nothing when the firm has switched reminders off', async () => {
+    await db.insert(portalSettingsPerPractice).values({ tenantId, remindersEnabled: false });
+    try {
+      expect(await scan()).toHaveLength(0);
+      expect(await dispatchCategorizeReminders(tenantId)).toMatchObject({ attempted: 0, sent: 0 });
+    } finally {
+      await db.delete(portalSettingsPerPractice).where(eq(portalSettingsPerPractice.tenantId, tenantId));
+    }
+    expect(await scan()).toHaveLength(1);
+  });
+
+  it('says nothing for a company whose reminders are switched off', async () => {
+    await db.insert(portalSettingsPerCompany).values({ companyId, remindersEnabled: false });
+    try {
+      expect(await scan()).toHaveLength(0);
+    } finally {
+      await db.delete(portalSettingsPerCompany).where(eq(portalSettingsPerCompany.companyId, companyId));
+    }
+  });
+
+  // With no mail server the email would come back 'email_not_configured'
+  // with no send recorded, so the same candidate would be retried (and
+  // audited) on every cycle. It is not attempted at all.
+  it('attempts nothing, and audits nothing, when the server has no mail server', async () => {
+    const prev = process.env['SMTP_HOST'];
+    delete process.env['SMTP_HOST'];
+    try {
+      await db.delete(auditLog).where(eq(auditLog.tenantId, tenantId));
+      expect(await scan()).toHaveLength(1);
+      expect(await dispatchCategorizeReminders(tenantId)).toMatchObject({ attempted: 0, sent: 0, failed: 0 });
+      expect(await db.select().from(reminderSends).where(eq(reminderSends.tenantId, tenantId))).toHaveLength(0);
+      expect(await db.select().from(auditLog).where(eq(auditLog.tenantId, tenantId))).toHaveLength(0);
+      // Still due once a mail server is set up.
+      expect(await scan()).toHaveLength(1);
+    } finally {
+      if (prev === undefined) delete process.env['SMTP_HOST']; else process.env['SMTP_HOST'] = prev;
     }
   });
 

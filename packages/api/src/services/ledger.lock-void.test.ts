@@ -22,6 +22,8 @@ import * as ledger from './ledger.service.js';
 import * as accountsService from './accounts.service.js';
 import * as billService from './bill.service.js';
 import * as billPaymentService from './bill-payment.service.js';
+import { runWithLockContext } from './lock-context.js';
+import { hashClosingPassword } from './closing-password.service.js';
 
 let tenantId: string;
 
@@ -108,6 +110,53 @@ describe('company-scoped lock date', () => {
     await expect(
       ledger.postTransaction(tenantId, je(cash.id, rev.id, '100.00', '2025-06-15')),
     ).rejects.toThrow(/period was closed/i);
+  });
+});
+
+// The refusal used to end "Proceeding will change closed-period balances",
+// which screens without an override dialog printed as it was: it read as if
+// the change had gone through. Code and details stay as they were.
+describe('closed-period refusal says the change was not saved', () => {
+  async function refusal(lockOpts: { password?: boolean }, userType: 'staff' | 'client' | null) {
+    const co = await mkCompany('Locked Co', '2025-12-31');
+    if (lockOpts.password) {
+      await db.update(companies)
+        .set({ closingPasswordHash: await hashClosingPassword('closing-pass-123') })
+        .where(eq(companies.id, co.id));
+    }
+    const cash = await mkAccount('Cash', 'asset', '1000');
+    const rev = await mkAccount('Sales', 'revenue', '4000');
+    const post = () => ledger.postTransaction(tenantId, je(cash.id, rev.id, '100.00', '2025-06-15'), undefined, co.id);
+    const attempt = userType ? runWithLockContext({ userType, overrideConfirmed: false }, post) : post();
+    return attempt.then(
+      () => { throw new Error('expected a refusal'); },
+      (e: { message: string; code?: string; statusCode?: number; details?: Record<string, unknown> }) => e,
+    );
+  }
+
+  it('staff who can override are told to confirm the override', async () => {
+    const e = await refusal({}, 'staff');
+    expect(e.message).toMatch(/^This change was not saved\. This period was closed on \d{4}-\d{2}-\d{2}\. Confirm the override to post into the closed period\.$/);
+    expect(e.message).not.toMatch(/Proceeding will change/);
+    expect(e).toMatchObject({ statusCode: 423, code: 'TB_PERIOD_LOCKED' });
+    expect(e.details).toMatchObject({ lockDate: '2025-12-31', canOverride: true, closingPasswordRequired: false });
+  });
+
+  it('names the closing date password when one is set', async () => {
+    const e = await refusal({ password: true }, 'staff');
+    expect(e.message).toMatch(/^This change was not saved\. This period was closed on .*\. The closing date password is needed to change it\.$/);
+    expect(e.details).toMatchObject({ canOverride: false, closingPasswordRequired: true });
+  });
+
+  it('a caller who can neither override nor give a password is told to move the closing date', async () => {
+    const e = await refusal({}, null);
+    expect(e.message).toMatch(/^This change was not saved\. This period was closed on .*\. Move the closing date, or ask the owner to, before trying again\.$/);
+    expect(e.details).toMatchObject({ canOverride: false, closingPasswordRequired: false });
+  });
+
+  it('a client user keeps the firm wording', async () => {
+    const e = await refusal({}, 'client');
+    expect(e.message).toMatch(/closed by your accounting firm/);
   });
 });
 

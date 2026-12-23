@@ -245,7 +245,32 @@ async function driftFor(tenantId: string, s: SuggestionDb): Promise<{ fields: st
 
 export interface ApproveResult {
   approved: string[];
-  failed: Array<{ id: string; reason: string }>;
+  /**
+   * `reason` is a short key (drifted, stale, no_category...) or the error
+   * text. A row refused for the closed period also has
+   * `code: 'TB_PERIOD_LOCKED'` and the `details` a single request gets with
+   * its 423 (suspense-closed-period-v1), so the caller can ask for the
+   * closing date password or the staff confirmation and send it again.
+   */
+  failed: Array<{ id: string; reason: string; code?: string; details?: Record<string, unknown> }>;
+}
+
+/** The closed-period refusal inside an approval error, if that is what it is. */
+function closedPeriodRefusal(err: unknown): { code: 'TB_PERIOD_LOCKED'; details?: Record<string, unknown> } | null {
+  if (!(err instanceof AppError)) return null;
+  const withDetails = (d: unknown) => ({
+    code: 'TB_PERIOD_LOCKED' as const,
+    ...(d && typeof d === 'object' ? { details: d as Record<string, unknown> } : {}),
+  });
+  // A feed row: the posting itself answered 423.
+  if (err.code === 'TB_PERIOD_LOCKED') return withDetails(err.details);
+  // An amount in suspense: clearSuspense reports its one transaction as skipped.
+  if (err.code === 'SUSPENSE_CLEAR_SKIPPED') {
+    const skipped = (err.details as { skipped?: Array<{ code?: string; details?: unknown }> } | undefined)?.skipped;
+    const locked = Array.isArray(skipped) ? skipped.find((s) => s.code === 'TB_PERIOD_LOCKED') : undefined;
+    if (locked) return withDetails(locked.details);
+  }
+  return null;
 }
 
 /**
@@ -347,7 +372,7 @@ export async function approveSuggestions(
       await db.update(clientCategorySuggestions)
         .set({ status: reason === 'stale' ? 'stale' : 'pending', updatedAt: new Date() })
         .where(eq(clientCategorySuggestions.id, id));
-      failed.push({ id, reason });
+      failed.push({ id, reason, ...(closedPeriodRefusal(err) ?? {}) });
     }
   }
   return { approved, failed };

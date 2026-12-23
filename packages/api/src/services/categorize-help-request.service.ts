@@ -39,6 +39,7 @@ import { auditLog } from '../middleware/audit.js';
 import { isEnabled } from './feature-flags.service.js';
 import { escapeHtml } from './report-export.service.js';
 import { listPortalQueue } from './portal-categorization.service.js';
+import { createReminderSettingsReader, openTrackingPixelHtml } from './portal-reminder-settings.js';
 import {
   getMailer,
   getTenantSmsSettings,
@@ -218,7 +219,9 @@ export async function listHelpRecipients(tenantId: string, companyId: string): P
   };
 }
 
-export type SendOutcome = 'sent' | 'suppressed' | 'no_phone' | 'sms_disabled' | 'error';
+// 'email_not_configured': this server has no mail server set up, so the
+// email was not sent (it used to go to a console stub and count as 'sent').
+export type SendOutcome = 'sent' | 'suppressed' | 'no_phone' | 'sms_disabled' | 'email_not_configured' | 'error';
 
 export interface HelpSendResult {
   queueCount: number;
@@ -369,6 +372,8 @@ export async function sendHelpRequest(
   const defaultEmailBody = reminder ? DEFAULT_REMINDER_EMAIL_BODY : DEFAULT_EMAIL_BODY;
   const defaultSmsBody = reminder ? DEFAULT_REMINDER_SMS_BODY : DEFAULT_SMS_BODY;
   const mailer = channels.includes('email') ? await getMailer() : null;
+  // "Track when reminders are opened" off = no open pixel in the email.
+  const trackOpens = mailer ? await createReminderSettingsReader().openTrackingEnabled(tenantId) : false;
 
   const results: HelpSendResult['results'] = [];
   for (const c of targets) {
@@ -393,6 +398,12 @@ export async function sendHelpRequest(
         if (!c.phone) { outcomes.push({ channel, outcome: 'no_phone' }); continue; }
         if (!sms.available) { outcomes.push({ channel, outcome: 'sms_disabled', error: sms.reason ?? undefined }); continue; }
       }
+      // No mail server: nothing is sent and no send is recorded, so the
+      // contact is not shown as asked.
+      if (channel === 'email' && mailer?.isStub) {
+        outcomes.push({ channel, outcome: 'email_not_configured', error: 'Email is not set up on this server' });
+        continue;
+      }
 
       const [sendRow] = await db
         .insert(reminderSends)
@@ -412,14 +423,13 @@ export async function sendHelpRequest(
         const subject = renderTemplate(emailTpl?.subject || defaultEmailSubject, vars);
         const text = renderTemplate(emailTpl?.body || defaultEmailBody, vars);
         const trackedClick = `${linkBase}/api/portal/track/${sendId}/click?to=${encodeURIComponent(portalLink)}`;
-        const trackingPixel = `${linkBase}/api/portal/track/${sendId}/open.gif`;
         const escaped = escapeHtml(text).replace(
           /(https?:\/\/[^\s<]+)/g,
           (m) => `<a href="${m === portalLink ? trackedClick : m}">${m}</a>`,
         );
         const html =
           `<div style="font-family:system-ui,sans-serif;line-height:1.5;color:#111">${escaped.replace(/\n/g, '<br>')}</div>` +
-          `<img src="${trackingPixel}" width="1" height="1" alt="" style="display:none">`;
+          openTrackingPixelHtml(linkBase, sendId, trackOpens);
         try {
           await mailer!.send(c.email, subject, html, text);
           outcomes.push({ channel, outcome: 'sent' });
@@ -582,6 +592,8 @@ export async function scanCategorizeReminders(tenantId?: string): Promise<Catego
   const now = new Date();
   const out: CategorizeReminderCandidate[] = [];
   const flagCache = new Map<string, boolean>();
+  // "Enable reminders" (practice switch, with a per-company override).
+  const settings = createReminderSettingsReader();
 
   for (const sched of schedules) {
     if (isInQuietHours(now, sched.quietHoursStart, sched.quietHoursEnd, sched.timezone)) continue;
@@ -605,6 +617,8 @@ export async function scanCategorizeReminders(tenantId?: string): Promise<Catego
       : await db.select({ id: companies.id }).from(companies).where(eq(companies.tenantId, sched.tenantId));
 
     for (const co of companyRows) {
+      // Reminders switched off for the firm, or for this company.
+      if (!(await settings.remindersEnabled(sched.tenantId, co.id))) continue;
       const queue = await listPortalQueue(sched.tenantId, co.id, { limit: 1 });
       // Nothing waiting: the spell is over, whatever the cadence says.
       if (queue.total === 0) continue;
@@ -666,6 +680,8 @@ export async function dispatchCategorizeReminders(tenantId?: string): Promise<Ca
   const candidates = await scanCategorizeReminders(tenantId);
   const result: CategorizeReminderResult = { attempted: 0, sent: 0, capped: 0, failed: 0 };
   const smsCache = new Map<string, boolean>();
+  // Whether this server has a mail server; read once, when first needed.
+  let mailReady: boolean | undefined;
 
   for (const c of candidates) {
     // The cap is per contact across every portal message, not per schedule:
@@ -681,7 +697,12 @@ export async function dispatchCategorizeReminders(tenantId?: string): Promise<Ca
       smsAvailable = (await smsAvailability(c.tenantId)).available;
       smsCache.set(c.tenantId, smsAvailable);
     }
-    const channels = chooseChannelsForCandidate(c.channelStrategy, c.step, !!c.contactPhone, smsAvailable);
+    const chosen = chooseChannelsForCandidate(c.channelStrategy, c.step, !!c.contactPhone, smsAvailable);
+    // No mail server: an email cannot go out, so it is not attempted. (It
+    // would come back 'email_not_configured' with no send recorded, and the
+    // candidate would be tried, and audited, again on every cycle.)
+    if (mailReady === undefined && chosen.includes('email')) mailReady = !(await getMailer()).isStub;
+    const channels = mailReady === false ? chosen.filter((ch) => ch !== 'email') : chosen;
     // sms_only with no usable SMS: the firm chose texts, so falling back to
     // email would be answering a question nobody asked.
     if (channels.length === 0) continue;

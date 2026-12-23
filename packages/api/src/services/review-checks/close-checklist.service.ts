@@ -16,6 +16,18 @@ import { db } from '../../db/index.js';
 import { closeChecklistSignoffs } from '../../db/schema/index.js';
 import { BANK_ACCOUNT_DETAIL_TYPES } from '../report.service.js';
 
+// Every fixed task key getCloseChecklist can emit (per-account tasks use
+// 'reconcile:<accountId>' on top of these). The sign-off routes build their
+// key check from this list, so a task added below can always be signed off:
+// `bank_feed_review` and `accruals` were emitted here but refused there.
+export const FIXED_CHECKLIST_TASK_KEYS = [
+  'bank_feed',
+  'bank_feed_review',
+  'findings',
+  'accruals',
+  'final_review',
+] as const;
+
 export interface CloseChecklistTask {
   key: string;
   section: 'reconciliations' | 'transactions' | 'review' | 'final';
