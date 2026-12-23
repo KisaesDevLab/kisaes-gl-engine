@@ -20,5 +20,9 @@ export type Tax1099SettingsInput = z.infer<typeof tax1099SettingsSchema>;
 export const submit1099FilingSchema = z.object({
   taxYear: z.number().int().min(2015).max(2100),
   formType: z.enum(['1099-NEC', '1099-MISC']),
+  // Resubmit guard: without this, a submission that includes a vendor
+  // already in a live earlier e-filing (same year, form and environment) is
+  // refused with 409 TAX1099_ALREADY_SUBMITTED.
+  allowResubmit: z.boolean().optional(),
 });
 export type Submit1099FilingInput = z.infer<typeof submit1099FilingSchema>;

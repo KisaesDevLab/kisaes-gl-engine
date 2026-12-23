@@ -3,7 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import crypto from 'node:crypto';
-import { and, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
   accounts,
@@ -126,8 +126,9 @@ export async function ytdTotals(
 export async function ytdTotalsByBox(
   tenantId: string,
   taxYear: number,
+  companyId: string | null = null,
 ): Promise<Array<{ contactId: string; formBox: FormBox; total: number }>> {
-  return (await ytdTotalsByBoxExact(tenantId, taxYear))
+  return (await ytdTotalsByBoxExact(tenantId, taxYear, companyId))
     .map((r) => ({ contactId: r.contactId, formBox: r.formBox, total: Number(r.total) }))
     .filter((r) => r.total > 0);
 }
@@ -285,11 +286,13 @@ export async function ytdTotalsByBoxExact(
 // so it's what the 1099 Center displays and thresholds on. Contrast with
 // ytdTotals, which counts EVERY payment to a vendor regardless of account
 // and therefore over-reports (insurance, goods, merchant fees, etc.).
+// A companyId narrows it to one company's payments (the 1099 Center passes none).
 export async function ytdReportableTotals(
   tenantId: string,
   taxYear: number,
+  companyId: string | null = null,
 ): Promise<Map<string, number>> {
-  const byBox = await ytdTotalsByBox(tenantId, taxYear);
+  const byBox = await ytdTotalsByBox(tenantId, taxYear, companyId);
   const parts = new Map<string, number[]>();
   for (const r of byBox) parts.set(r.contactId, [...(parts.get(r.contactId) ?? []), r.total]);
   const map = new Map<string, number>();
@@ -307,11 +310,16 @@ export interface SummaryData {
   excludedCount: number;
 }
 
-export async function summary(tenantId: string, taxYear: number): Promise<SummaryData> {
+/** One company's vendors: its own and the ones the whole client file shares. */
+const vendorsOfCompany = (companyId: string | null) =>
+  (companyId ? or(isNull(contacts.companyId), eq(contacts.companyId, companyId)) : undefined);
+
+/** `companyId`: one company's vendors and payments; the 1099 Center passes none (tenant-wide). */
+export async function summary(tenantId: string, taxYear: number, companyId: string | null = null): Promise<SummaryData> {
   const eligible = await db
     .select({ id: contacts.id })
     .from(contacts)
-    .where(and(eq(contacts.tenantId, tenantId), eq(contacts.is1099Eligible, true)));
+    .where(and(eq(contacts.tenantId, tenantId), eq(contacts.is1099Eligible, true), vendorsOfCompany(companyId)));
   const eligibleIds = new Set(eligible.map((c) => c.id));
 
   // Pull every profile in one shot — we use it both for the
@@ -339,11 +347,11 @@ export async function summary(tenantId: string, taxYear: number): Promise<Summar
   // 1099-reportable (mapped-account) amounts — matches the filing export,
   // not the vendor's total payments. A vendor paid $50k for insurance but
   // $0 to a mapped account contributes $0 here and never trips the tile.
-  const reportable = await ytdReportableTotals(tenantId, taxYear);
+  const reportable = await ytdReportableTotals(tenantId, taxYear, companyId);
   const inScopeTotals = [...inScopeIds].map((id) => reportable.get(id) ?? 0);
   const ytdPaymentTotal = sum1099(inScopeTotals);
   // U-215: the company's NEC-1 threshold when set (tenant-wide: the only company's).
-  const necThreshold = (await threshold1099Resolver(tenantId, null)).general(taxYear);
+  const necThreshold = (await threshold1099Resolver(tenantId, companyId)).general(taxYear);
   const vendorsOverThreshold = inScopeTotals.filter((t) => meets1099Threshold(t, necThreshold)).length;
 
   let w9sMissing = 0;
@@ -386,7 +394,8 @@ export interface VendorRow {
   excludedAt: Date | null;
 }
 
-export async function listVendors(tenantId: string, taxYear: number): Promise<VendorRow[]> {
+/** `companyId`: as in summary. */
+export async function listVendors(tenantId: string, taxYear: number, companyId: string | null = null): Promise<VendorRow[]> {
   const vendors = await db
     .select({
       contactId: contacts.id,
@@ -399,6 +408,7 @@ export async function listVendors(tenantId: string, taxYear: number): Promise<Ve
       and(
         eq(contacts.tenantId, tenantId),
         sql`${contacts.contactType} IN ('vendor', 'both')`,
+        vendorsOfCompany(companyId),
       ),
     );
 
@@ -406,7 +416,7 @@ export async function listVendors(tenantId: string, taxYear: number): Promise<Ve
   // filing export uses. Payments booked to unmapped accounts (insurance,
   // goods, merchant fees) do not count, so the list matches the categories
   // mapped in the 1099 Account Mapping panel.
-  const totalMap = await ytdReportableTotals(tenantId, taxYear);
+  const totalMap = await ytdReportableTotals(tenantId, taxYear, companyId);
 
   const profiles = await db
     .select()
@@ -414,7 +424,7 @@ export async function listVendors(tenantId: string, taxYear: number): Promise<Ve
     .where(eq(vendor1099Profile.tenantId, tenantId));
   const profileMap = new Map(profiles.map((p) => [p.contactId, p]));
   // U-215: the company's NEC-1 threshold when set (tenant-wide: the only company's).
-  const necThreshold = (await threshold1099Resolver(tenantId, null)).general(taxYear);
+  const necThreshold = (await threshold1099Resolver(tenantId, companyId)).general(taxYear);
 
   return vendors
     .map((v) => {
@@ -1158,6 +1168,13 @@ export function buildW9SmsBody(link: string): string {
   return `W-9 request from your accountant: ${link} (expires in ${W9_REQUEST_TTL_DAYS} days)`;
 }
 
+export const W9_EMAIL_SUBJECT = 'Action requested: Complete your W-9';
+
+/** The W-9 email as plain text; also what a preview shows, with a placeholder for the link. */
+export function buildW9EmailText(link: string, message?: string): string {
+  return `Hello,\n\nWe need a Form W-9 from you for IRS reporting. Click the link below to complete it securely. The link is valid for ${W9_REQUEST_TTL_DAYS} days.\n\n${link}\n\n${message ?? ''}`;
+}
+
 export async function requestW9(args: {
   tenantId: string;
   bookkeeperUserId: string;
@@ -1205,10 +1222,10 @@ export async function requestW9(args: {
   let smsResult: { success: boolean; error?: string; isStub?: boolean } | null = null;
 
   if (email) {
-    const text = `Hello,\n\nWe need a Form W-9 from you for IRS reporting. Click the link below to complete it securely. The link is valid for ${W9_REQUEST_TTL_DAYS} days.\n\n${link}\n\n${args.message ?? ''}`;
+    const text = buildW9EmailText(link, args.message);
     const html = `<p>Hello,</p><p>We need a Form W-9 from you for IRS reporting. Click the button below to complete it securely.</p><p><a href="${link}" style="display:inline-block;background:#4f46e5;color:#fff;padding:10px 16px;text-decoration:none;border-radius:6px">Complete W-9</a></p><p style="color:#888;font-size:12px">Link valid for ${W9_REQUEST_TTL_DAYS} days. If you didn't expect this, you can ignore this message.</p>${args.message ? `<hr><p>${escapeHtml(args.message)}</p>` : ''}`;
     const mailer = await getMailer();
-    await mailer.send(email, 'Action requested: Complete your W-9', html, text);
+    await mailer.send(email, W9_EMAIL_SUBJECT, html, text);
     viaEmailStub = mailer.isStub;
     channels.push('email');
   }

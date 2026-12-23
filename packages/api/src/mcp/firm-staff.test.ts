@@ -28,7 +28,7 @@ import { sql, eq, and } from 'drizzle-orm';
 import { db, pool } from '../db/index.js';
 import {
   accounts, apiKeys, auditLog, bankConnections, bankFeedItems, companies, contacts, journalLines, mcpConfig, mcpRequestLog, reconciliations, transactions,
-  userTenantAccess, users,
+  userTenantAccess, users, oauthClients, oauthTokens,
 } from '../db/schema/index.js';
 import * as authService from '../services/auth.service.js';
 import * as expenseService from '../services/expense.service.js';
@@ -410,6 +410,65 @@ describe('MCP for firm staff: one sign-in, the clients they have access to', () 
     } finally {
       await db.update(userTenantAccess).set({ isActive: true })
         .where(and(eq(userTenantAccess.userId, staffId), eq(userTenantAccess.tenantId, full.tenantId)));
+    }
+  });
+
+  // 0.9.247: Team > Deactivate (or Admin > Users) on the person's HOME client.
+  // Before, the home client was always offered, so an API key or a connected
+  // app (OAuth token) kept reading and writing its books after the switch-off.
+  it('the home client switched off is closed to an API key and to a connected app; other clients stay open', async () => {
+    const oauthAccess = 'kis_at_' + crypto.randomBytes(32).toString('hex');
+    const [app] = await db.insert(oauthClients).values({
+      clientId: `app-${Date.now()}`, clientSecretHash: 'x', name: 'Connected App', redirectUris: 'http://127.0.0.1/cb',
+    }).returning();
+    await db.insert(oauthTokens).values({
+      clientId: app!.id, userId: staffId, scopes: 'all',
+      accessTokenHash: crypto.createHash('sha256').update(oauthAccess).digest('hex'),
+      accessTokenExpiresAt: new Date(Date.now() + 3600_000),
+    });
+    await db.update(mcpConfig).set({ oauthEnabled: true });
+    const homeRow = and(eq(userTenantAccess.userId, staffId), eq(userTenantAccess.tenantId, firm.tenantId));
+    const ids = async (key: string) => data(await call('list_companies', {}, {}, key)).map((c: any) => c.id);
+    try {
+      // On (no home row at all, as before): both credentials reach the home client.
+      for (const key of [staffKey, oauthAccess]) {
+        expect(await ids(key)).toContain(firm.companyId);
+        expect(failure(await call('get_company_info', { company_id: firm.companyId }, {}, key))).toBeUndefined();
+      }
+      // A home row with no value still counts as on.
+      await db.insert(userTenantAccess).values({ userId: staffId, tenantId: firm.tenantId, role: 'accountant', isActive: null });
+      expect(await ids(oauthAccess)).toContain(firm.companyId);
+
+      // Switched off.
+      await db.update(userTenantAccess).set({ isActive: false }).where(homeRow);
+      for (const key of [staffKey, oauthAccess]) {
+        const listed = await ids(key);
+        expect(listed).not.toContain(firm.companyId);
+        expect(listed).toContain(full.companyId);
+        expect(failure(await call('get_company_info', { company_id: firm.companyId }, {}, key))).toMatch(/^ACCESS_DENIED/);
+        expect(failure(await call('list_accounts', { company_id: firm.companyId }, {}, key))).toMatch(/^ACCESS_DENIED/);
+        expect(failure(await call('create_contact', { company_id: firm.companyId, display_name: 'Nope', type: 'vendor' }, {}, key)))
+          .toMatch(/^ACCESS_DENIED/);
+        // A client they still have is untouched.
+        expect(failure(await call('get_company_info', { company_id: full.companyId }, {}, key))).toBeUndefined();
+      }
+      expect(await db.select().from(contacts).where(and(eq(contacts.tenantId, firm.tenantId), eq(contacts.displayName, 'Nope')))).toHaveLength(0);
+
+      // A super admin keeps the home client (as at sign-in).
+      await db.update(users).set({ isSuperAdmin: true }).where(eq(users.id, staffId));
+      expect(await ids(oauthAccess)).toContain(firm.companyId);
+      await db.update(users).set({ isSuperAdmin: false }).where(eq(users.id, staffId));
+
+      // Switched back on: open again.
+      await db.update(userTenantAccess).set({ isActive: true }).where(homeRow);
+      expect(await ids(staffKey)).toContain(firm.companyId);
+      expect(await ids(oauthAccess)).toContain(firm.companyId);
+    } finally {
+      await db.update(users).set({ isSuperAdmin: false }).where(eq(users.id, staffId));
+      await db.delete(userTenantAccess).where(homeRow);
+      await db.update(mcpConfig).set({ oauthEnabled: false });
+      await db.delete(oauthTokens).where(eq(oauthTokens.userId, staffId));
+      await db.delete(oauthClients).where(eq(oauthClients.id, app!.id));
     }
   });
 

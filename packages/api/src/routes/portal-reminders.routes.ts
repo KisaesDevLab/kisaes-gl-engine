@@ -5,6 +5,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { authenticate } from '../middleware/auth.js';
+import { requireResource } from '../middleware/permission.js';
 import { validate } from '../middleware/validate.js';
 import { AppError } from '../utils/errors.js';
 import * as svc from '../services/portal-reminders.service.js';
@@ -22,6 +23,10 @@ portalRemindersRouter.use((req, _res, next) => {
   }
   next();
 });
+// Permission matrix (practice-permission-matrix-v1): this Practice router follows the
+// 'contacts' resource, view for GET and full for everything else. After the gate above,
+// so its answers (404 for client users, flag off) stay as they were.
+portalRemindersRouter.use(requireResource('contacts'));
 
 const TRIGGER_TYPES = [
   'unanswered_question',
@@ -44,6 +49,9 @@ const scheduleSchema = z.object({
   channelStrategy: z.enum(['email_only', 'sms_only', 'both', 'escalating']),
   quietHoursStart: z.number().int().min(0).max(23).optional(),
   quietHoursEnd: z.number().int().min(0).max(23).optional(),
+  // IANA zone the quiet hours are read in. Optional: omitted keeps UTC, so
+  // callers that never sent one behave as before.
+  timezone: z.string().min(1).max(64).refine(svc.isValidTimeZone, 'Unknown time zone').optional(),
   maxPerWeek: z.number().int().min(1).max(20).optional(),
   companyId: z.string().uuid().nullable().optional(),
   active: z.boolean().optional(),

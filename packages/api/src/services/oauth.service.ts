@@ -18,6 +18,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { oauthClients, oauthTokens, oauthAuthorizationCodes } from '../db/schema/index.js';
 import { env } from '../config/env.js';
+import { auditLog } from '../middleware/audit.js';
 
 function hash(value: string): string {
   return crypto.createHash('sha256').update(value).digest('hex');
@@ -34,7 +35,14 @@ export class OAuthError extends Error {
 // ─── What this server is ────────────────────────────────────────
 
 /** Scopes a connector may ask for. `all` is for API keys only and is never issued here. */
-export const OAUTH_SCOPES = ['read', 'write', 'reports', 'banking', 'invoicing'] as const;
+export const OAUTH_BASE_SCOPES = ['read', 'write', 'reports', 'banking', 'invoicing'] as const;
+/**
+ * Practice scopes. Never granted because a client asked (or named no scope):
+ * only the person approving can add them, on the consent page
+ * (scopesForApproval). `practice` includes `practice_read`.
+ */
+export const OAUTH_PRACTICE_SCOPES = ['practice_read', 'practice'] as const;
+export const OAUTH_SCOPES = [...OAUTH_BASE_SCOPES, ...OAUTH_PRACTICE_SCOPES] as const;
 
 const ACCESS_TOKEN_SECONDS = 60 * 60;
 const REFRESH_TOKEN_SECONDS = 30 * 24 * 60 * 60;
@@ -99,29 +107,67 @@ export function authorizationServerMetadata(): Record<string, unknown> {
   };
 }
 
+const scopeList = (raw: string | null | undefined): string[] => String(raw ?? '').split(/[\s,]+/).filter(Boolean);
+
 /**
- * The scopes a request gets: the known ones it asked for (space- or
+ * The base scopes a request gets: the known ones it asked for (space- or
  * comma-separated), or all of them when it named none we know. Clients ask
  * for things like `openid profile`, so an unknown scope is dropped, never an
- * error.
+ * error. Practice scopes are never in the answer; a request for those alone
+ * gets no base scope either (it must not widen into "all of them").
  */
 export function grantableScopes(requested: string | undefined | null): string[] {
-  const asked = String(requested ?? '').split(/[\s,]+/).filter(Boolean);
-  const known = OAUTH_SCOPES.filter((s) => asked.includes(s));
-  return known.length > 0 ? known : [...OAUTH_SCOPES];
+  const asked = scopeList(requested);
+  const known = OAUTH_BASE_SCOPES.filter((s) => asked.includes(s));
+  if (known.length > 0) return known;
+  return OAUTH_PRACTICE_SCOPES.some((s) => asked.includes(s)) ? [] : [...OAUTH_BASE_SCOPES];
 }
 
 /**
  * A client an admin created with a narrower scope list never gets more than
- * that, whatever it asks for. 'all' (the default, and every self-registered
- * client) places no limit of its own.
+ * that, whatever it asks for. 'all' (the default) places no limit of its own.
  */
 export function withinClientScopes(granted: string[], clientScopes: string | null | undefined): string[] {
-  const allowed = String(clientScopes ?? 'all').split(/[\s,]+/).filter(Boolean);
+  const allowed = scopeList(clientScopes ?? 'all');
   if (allowed.length === 0 || allowed.includes('all')) return granted;
-  const kept = granted.filter((s) => allowed.includes(s));
-  if (kept.length === 0) throw new OAuthError('invalid_scope', 'This client is not allowed any of the requested scopes');
-  return kept;
+  return granted.filter((s) => allowed.includes(s));
+}
+
+export interface PracticeOffer {
+  view: boolean;
+  changes: boolean;
+}
+
+/**
+ * Which Practice scopes the approving person may add for this client. A
+ * self-registered client may get both: its stored list was written by the
+ * server at registration (before Practice existed, without it), so it limits
+ * nothing. A client an admin created keeps to the list it was given.
+ */
+export function practiceOffer(client: { isDynamic: boolean; scopes: string | null }): PracticeOffer {
+  if (client.isDynamic) return { view: true, changes: true };
+  const allowed = scopeList(client.scopes ?? 'all');
+  const changes = allowed.length === 0 || allowed.includes('all') || allowed.includes('practice');
+  return { view: changes || allowed.includes('practice_read'), changes };
+}
+
+/**
+ * The scopes an approval grants: the request's own, plus the Practice scopes
+ * the person ticked and this client may hold. Only an explicit `true` counts,
+ * and changes need view, so a page that sends neither grants neither.
+ */
+export async function scopesForApproval(
+  request: AuthorizationRequest, choice: { practiceView?: unknown; practiceChanges?: unknown },
+): Promise<string[]> {
+  const client = await activeClient(request.clientId);
+  if (!client) throw new OAuthError('invalid_client', 'Invalid client');
+  const offer = practiceOffer(client);
+  const view = choice.practiceView === true && offer.view;
+  const changes = view && choice.practiceChanges === true && offer.changes;
+  const base = OAUTH_BASE_SCOPES.filter((s) => request.scopes.includes(s));
+  const scopes = [...base, ...(view ? ['practice_read'] : []), ...(changes ? ['practice'] : [])];
+  if (scopes.length === 0) throw new OAuthError('invalid_scope', 'Tick at least one thing this app may do, or choose Deny');
+  return scopes;
 }
 
 // ─── Redirect URIs ──────────────────────────────────────────────
@@ -364,10 +410,16 @@ export async function validateAuthorizationRequest(q: AuthorizationQuery): Promi
     throw fail('invalid_target', `This server issues tokens for ${mcpResourceUrl()} only`);
   }
 
+  const scopes = withinClientScopes(grantableScopes(str(q.scope)), client.scopes);
+  // Nothing to grant, unless the person can still add Practice when approving.
+  if (scopes.length === 0 && !practiceOffer(client).view) {
+    throw new OAuthError('invalid_scope', 'This client is not allowed any of the requested scopes');
+  }
+
   return {
     clientId: client.clientId,
     redirectUri,
-    scopes: withinClientScopes(grantableScopes(str(q.scope)), client.scopes),
+    scopes,
     state,
     codeChallenge,
     resource: resource ? mcpResourceUrl() : null,
@@ -422,6 +474,8 @@ export async function describeAuthorizationRequest(token: unknown) {
     redirectHost: redirect ? redirect.host : request.redirectUri,
     redirectIsThisComputer: !!redirect && isLoopbackRedirect(redirect),
     scopes: request.scopes,
+    /** Which Practice boxes the page may show; the approval sends the choice. */
+    practice: practiceOffer(client),
   };
 }
 
@@ -451,6 +505,9 @@ export async function createAuthorizationCode(
   if (client.tokenEndpointAuthMethod === 'none' && !opts.codeChallenge) {
     throw new OAuthError('invalid_request', 'PKCE is required for this client');
   }
+
+  // An empty grant is refused: a stored '' reads as no limit (mcp/auth.ts).
+  if (scopes.length === 0) throw new OAuthError('invalid_scope', 'No scope was granted');
 
   const code = crypto.randomBytes(32).toString('hex');
   const expiresAt = new Date(Date.now() + CODE_SECONDS * 1000);
@@ -609,20 +666,35 @@ export async function getUserAuthorizedApps(userId: string) {
     clientId: oauthTokens.clientId,
     scopes: oauthTokens.scopes,
     createdAt: oauthTokens.createdAt,
-  }).from(oauthTokens).where(and(eq(oauthTokens.userId, userId), sql`${oauthTokens.revokedAt} IS NULL`));
+    accessExpiresAt: oauthTokens.accessTokenExpiresAt,
+    refreshExpiresAt: oauthTokens.refreshTokenExpiresAt,
+  }).from(oauthTokens).where(and(eq(oauthTokens.userId, userId), sql`${oauthTokens.revokedAt} IS NULL`))
+    .orderBy(sql`${oauthTokens.createdAt} DESC NULLS LAST`);
 
   // Group by client, get client names
-  const byClient = new Map<string, { clientId: string; name: string | undefined; scopes: string; authorizedAt: Date | null }>();
+  // `active`: a call or a renewal can still succeed. The newest sign-in's scopes are shown.
+  const byClient = new Map<string, { clientId: string; name: string | undefined; scopes: string; authorizedAt: Date | null; active: boolean }>();
+  const allowed = new Set<string>();
   for (const t of tokens) {
     if (!byClient.has(t.clientId)) {
       const client = await db.query.oauthClients.findFirst({ where: eq(oauthClients.id, t.clientId) });
-      byClient.set(t.clientId, { clientId: t.clientId, name: client?.name, scopes: t.scopes, authorizedAt: t.createdAt });
+      byClient.set(t.clientId, { clientId: t.clientId, name: client?.name, scopes: t.scopes, authorizedAt: t.createdAt, active: false });
+      if (client?.isActive) allowed.add(t.clientId);
     }
+    const lastUse = Math.max(t.accessExpiresAt.getTime(), t.refreshExpiresAt?.getTime() ?? 0);
+    if (allowed.has(t.clientId) && lastUse > Date.now()) byClient.get(t.clientId)!.active = true;
   }
   return Array.from(byClient.values());
 }
 
-export async function revokeUserApp(userId: string, clientId: string) {
-  await db.update(oauthTokens).set({ revokedAt: new Date() })
-    .where(and(eq(oauthTokens.userId, userId), eq(oauthTokens.clientId, clientId)));
+/** Ends one app's access for one person; one audit row in `tenantId`'s log when there was access to end. */
+export async function revokeUserApp(userId: string, clientId: string, tenantId: string) {
+  await db.transaction(async (tx) => {
+    const ended = await tx.update(oauthTokens).set({ revokedAt: new Date() })
+      .where(and(eq(oauthTokens.userId, userId), eq(oauthTokens.clientId, clientId), sql`${oauthTokens.revokedAt} IS NULL`))
+      .returning({ id: oauthTokens.id });
+    if (ended.length === 0) return;
+    const [client] = await tx.select({ name: oauthClients.name }).from(oauthClients).where(eq(oauthClients.id, clientId));
+    await auditLog(tenantId, 'delete', 'oauth_connection', clientId, { app: client?.name ?? null }, null, userId, tx);
+  });
 }

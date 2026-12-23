@@ -12,6 +12,7 @@ import {
 } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import * as aiConfigService from './ai-config.service.js';
+import { checkCompanyAiOptIn } from './ai-consent.service.js';
 import * as aiPrompt from './ai-prompt.service.js';
 import { MYBOOKS_TASK_CLASSES } from './ai-providers/vibe-router.provider.js';
 import { executeWithFallback, getProvider } from './ai-providers/index.js';
@@ -68,6 +69,12 @@ export interface SendMessageResult {
  * the user is working in a sibling company that hasn't consented. Without
  * a companyId (genuinely company-less surfaces) the historical "any
  * company in the tenant" check applies.
+ *
+ * AI consent: chat sends typed text and screen context to the AI provider,
+ * so the company must also have accepted AI processing with a current
+ * disclosure (`checkCompanyAiOptIn`, the check the other AI features use).
+ * The chat switch alone is an ordinary Preferences field and is not consent.
+ * Without a companyId at least one chat-enabled company must have accepted.
  */
 export async function isChatAvailable(tenantId: string, companyId?: string | null): Promise<{
   enabled: boolean;
@@ -94,8 +101,7 @@ export async function isChatAvailable(tenantId: string, companyId?: string | nul
       eq(companies.tenantId, tenantId),
       eq(companies.chatSupportEnabled, true),
       ...(companyId ? [eq(companies.id, companyId)] : []),
-    ))
-    .limit(1);
+    ));
   const companyEnabled = enabledCompanies.length > 0;
 
   if (!companyEnabled) {
@@ -106,6 +112,19 @@ export async function isChatAvailable(tenantId: string, companyId?: string | nul
       reason: companyId
         ? 'Chat support is not enabled for this company. Enable it in Company Settings.'
         : 'Chat support is not enabled for any company in this tenant. Enable it in Company Settings.',
+    };
+  }
+
+  let consented = false;
+  for (const c of enabledCompanies) {
+    if ((await checkCompanyAiOptIn(tenantId, c.id)).allowed) { consented = true; break; }
+  }
+  if (!consented) {
+    return {
+      enabled: false,
+      systemEnabled: true,
+      companyEnabled: true,
+      reason: 'AI processing has not been accepted for this company. An owner can accept it in Settings > AI Processing.',
     };
   }
 

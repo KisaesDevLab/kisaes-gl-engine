@@ -27,7 +27,7 @@ import { requireSuperAdmin } from '../middleware/auth.js';
 import { companyContext } from '../middleware/company.js';
 import { validate } from '../middleware/validate.js';
 import { describe } from '../middleware/describe.js';
-import { requirePermission } from '../middleware/permission.js';
+import { requirePermission, requireResource } from '../middleware/permission.js';
 import { requireDesktopDocumentTextConsent } from '../middleware/desktop-document-consent.js';
 import * as aiConfigService from '../services/ai-config.service.js';
 import * as aiCategorization from '../services/ai-categorization.service.js';
@@ -296,7 +296,13 @@ aiRouter.delete('/admin/prompts/:id', authenticate, requireSuperAdmin, async (re
 
 // ─── Processing — Categorization ───────────────────────────────
 
-aiRouter.post('/categorize', authenticate, aiProcessingLimiter, validate(aiCategorizeSchema), async (req, res) => {
+// ai-categorize-permission-v1: categorization works on the bank feed, so
+// these four routes need what the bank feed's own write routes need
+// (banking: full). Before the limiter and the body check, so a refused
+// caller gets 403 PERMISSION_DENIED and spends nothing.
+const requireBankingWrite = requirePermission('banking', 'update');
+
+aiRouter.post('/categorize', authenticate, requireBankingWrite, aiProcessingLimiter, validate(aiCategorizeSchema), async (req, res) => {
   // categorize() throws AppError on AI failure; null is reserved for
   // the "no description, nothing to categorize" case. FIX 5: the result now
   // carries a discriminated `status` ('suggested' | 'no_confident_match') so
@@ -310,7 +316,7 @@ aiRouter.post('/categorize', authenticate, aiProcessingLimiter, validate(aiCateg
   res.json({ status: 'no_description', accountId: null, reason: 'no_description' });
 });
 
-aiRouter.post('/categorize/batch', authenticate, aiProcessingLimiter, validate(aiBatchCategorizeSchema), async (req, res) => {
+aiRouter.post('/categorize/batch', authenticate, requireBankingWrite, aiProcessingLimiter, validate(aiBatchCategorizeSchema), async (req, res) => {
   // FIX 4: either an explicit id list OR allPending (optionally scoped to one
   // bank connection), enumerated server-side so the bulk action covers every
   // pending-without-suggestion row, not just the page the client can see.
@@ -328,12 +334,12 @@ aiRouter.post('/categorize/batch', authenticate, aiProcessingLimiter, validate(a
 // per-row suggestions without touching the bank feed. Runs under the same
 // governance as /categorize: consent (scoped to the active company via
 // companyContext), monthly budget, and usage logging.
-aiRouter.post('/categorize/preview', authenticate, companyContext, aiProcessingLimiter, validate(aiCategorizePreviewSchema), async (req, res) => {
+aiRouter.post('/categorize/preview', authenticate, requireBankingWrite, companyContext, aiProcessingLimiter, validate(aiCategorizePreviewSchema), async (req, res) => {
   const rows = await aiCategorization.previewCategorize(req.tenantId, req.body.transactions, req.companyId);
   res.json({ rows });
 });
 
-aiRouter.post('/categorize/accept', authenticate, validate(aiCategorizeAcceptSchema), async (req, res) => {
+aiRouter.post('/categorize/accept', authenticate, requireBankingWrite, validate(aiCategorizeAcceptSchema), async (req, res) => {
   await aiCategorization.recordUserDecision(
     req.tenantId, req.body.feedItemId, req.body.accountId,
     req.body.contactId ?? null, req.body.accepted, req.body.modified ?? false,
@@ -354,7 +360,17 @@ aiRouter.post('/ocr/receipt', authenticate, aiProcessingLimiter, validate(aiOcrS
 // follows /parse/statement/:jobId/progress (SSE) for staged progress and the
 // final result, rather than holding this request open for a slow multi-page
 // OCR. Validation/consent/budget errors still surface synchronously here.
-aiRouter.post('/parse/statement', authenticate, aiProcessingLimiter, validate(aiParseStatementSchema), companyContext, attachmentInCompany, async (req, res) => {
+// ai-statement-permission-v1: the statement routes read and write bank
+// statements and bank feed lines, so they need the Banking permission like
+// every /banking route: view for the GETs, full for everything else (the
+// guard derives it from the method). Before this they needed only a
+// sign-in, so a read-only user or a bookkeeper without Banking could import
+// a statement into the feed, delete a reading job or edit its lines. Right
+// after authenticate, so a refused caller gets 403 PERMISSION_DENIED before
+// the limiter, the body check and any AI work.
+const requireBankingForStatements = requireResource('banking');
+
+aiRouter.post('/parse/statement', authenticate, requireBankingForStatements, aiProcessingLimiter, validate(aiParseStatementSchema), companyContext, attachmentInCompany, async (req, res) => {
   const { jobId } = await aiStatementParser.startStatementParse(req.tenantId, req.body.attachmentId, { forceOcr: req.body.forceOcr === true });
   res.status(202).json({ jobId });
 });
@@ -363,7 +379,7 @@ aiRouter.post('/parse/statement', authenticate, aiProcessingLimiter, validate(ai
 // 1.5s while the job advances through its stages, a heartbeat comment when
 // unchanged, and a final snapshot (with `result`) on completion — then closes.
 // Matches the transaction-converter's /:id/progress design.
-aiRouter.get('/parse/statement/:jobId/progress', authenticate, companyContext, statementJobInCompany, async (req, res) => {
+aiRouter.get('/parse/statement/:jobId/progress', authenticate, requireBankingForStatements, companyContext, statementJobInCompany, async (req, res) => {
   const jobId = String(req.params['jobId']);
   const initial = await aiOrchestrator.getJobForTenant(req.tenantId, jobId);
   if (!initial) {
@@ -424,7 +440,7 @@ aiRouter.get('/parse/statement/:jobId/progress', authenticate, companyContext, s
 // Plain JSON status snapshot for a statement parse job. The browser polls this
 // (proxy-safe everywhere, unlike SSE which a reverse proxy may buffer). Returns
 // the final result on the terminal `complete` snapshot.
-aiRouter.get('/parse/statement/:jobId/status', authenticate, companyContext, statementJobInCompany, async (req, res) => {
+aiRouter.get('/parse/statement/:jobId/status', authenticate, requireBankingForStatements, companyContext, statementJobInCompany, async (req, res) => {
   const job = await aiOrchestrator.getJobForTenant(req.tenantId, String(req.params['jobId']));
   if (!job) {
     res.status(404).json({ error: { message: 'Job not found', code: 'NOT_FOUND' } });
@@ -440,7 +456,7 @@ aiRouter.get('/parse/statement/:jobId/status', authenticate, companyContext, sta
   });
 });
 
-aiRouter.post('/parse/statement/import', authenticate, aiProcessingLimiter, validate(aiImportStatementSchema), companyContext, statementJobInCompany, async (req, res) => {
+aiRouter.post('/parse/statement/import', authenticate, requireBankingForStatements, aiProcessingLimiter, validate(aiImportStatementSchema), companyContext, statementJobInCompany, async (req, res) => {
   // Reconciliation-only mode (Statement Match Engine wave 1): the books are
   // already entered (manual entry / live bank feed), so create the
   // bank_statements record + bank_statement_lines for matching and import
@@ -556,7 +572,7 @@ aiRouter.post('/parse/statement/import', authenticate, aiProcessingLimiter, vali
 // Surfaces persisted statement parses so a user can upload a batch and work the
 // imports over multiple sessions. NOTE: registered with the literal "jobs"
 // segment, distinct from /parse/statement/:jobId/{progress,status}.
-aiRouter.get('/parse/statement/jobs', authenticate, companyContext, async (req, res) => {
+aiRouter.get('/parse/statement/jobs', authenticate, requireBankingForStatements, companyContext, async (req, res) => {
   const limit = req.query['limit'] ? Number(req.query['limit']) : undefined;
   const offset = req.query['offset'] ? Number(req.query['offset']) : undefined;
   const data = await aiStatementParser.listStatementJobs(req.tenantId, {
@@ -569,19 +585,19 @@ aiRouter.get('/parse/statement/jobs', authenticate, companyContext, async (req, 
   res.json(data);
 });
 
-aiRouter.get('/parse/statement/jobs/:jobId', authenticate, companyContext, statementJobInCompany, async (req, res) => {
+aiRouter.get('/parse/statement/jobs/:jobId', authenticate, requireBankingForStatements, companyContext, statementJobInCompany, async (req, res) => {
   const data = await aiStatementParser.getStatementJobResult(req.tenantId, String(req.params['jobId']));
   res.json(data);
 });
 
-aiRouter.delete('/parse/statement/jobs/:jobId', authenticate, companyContext, statementJobInCompany, async (req, res) => {
+aiRouter.delete('/parse/statement/jobs/:jobId', authenticate, requireBankingForStatements, companyContext, statementJobInCompany, async (req, res) => {
   await aiStatementParser.deleteStatementJob(req.tenantId, String(req.params['jobId']));
   res.json({ deleted: true });
 });
 
 // Re-run a failed or pending-review parse from its original attachment. Rides
 // the same limiter as /parse/statement — it starts the identical pipeline.
-aiRouter.post('/parse/statement/jobs/:jobId/reprocess', authenticate, aiProcessingLimiter, companyContext, statementJobInCompany, async (req, res) => {
+aiRouter.post('/parse/statement/jobs/:jobId/reprocess', authenticate, requireBankingForStatements, aiProcessingLimiter, companyContext, statementJobInCompany, async (req, res) => {
   const result = await aiStatementParser.reprocessStatementJob(req.tenantId, String(req.params['jobId']));
   res.status(202).json(result);
 });
@@ -595,14 +611,14 @@ aiRouter.post('/parse/statement/jobs/:jobId/reprocess', authenticate, aiProcessi
 // the parse job so BOTH import paths (feed items and statement lines) use the
 // corrected row. Re-runs the Golden Rule + suspect-row check and returns the
 // new verdict for the review banner. 409 once the statement is saved.
-aiRouter.patch('/parse/statement/jobs/:jobId/transactions', authenticate, validate(aiEditStatementTransactionsSchema), companyContext, statementJobInCompany, async (req, res) => {
+aiRouter.patch('/parse/statement/jobs/:jobId/transactions', authenticate, requireBankingForStatements, validate(aiEditStatementTransactionsSchema), companyContext, statementJobInCompany, async (req, res) => {
   const result = await aiStatementParser.updateStatementJobTransactions(
     req.tenantId, String(req.params['jobId']), req.body.edits, req.userId,
   );
   res.json(result);
 });
 
-aiRouter.post('/parse/statement/jobs/:jobId/reread-checks', authenticate, aiProcessingLimiter, companyContext, statementJobInCompany, async (req, res) => {
+aiRouter.post('/parse/statement/jobs/:jobId/reread-checks', authenticate, requireBankingForStatements, aiProcessingLimiter, companyContext, statementJobInCompany, async (req, res) => {
   const result = await aiStatementParser.rereadCheckImages(req.tenantId, String(req.params['jobId']));
   res.json(result);
 });

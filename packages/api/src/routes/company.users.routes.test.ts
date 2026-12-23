@@ -221,3 +221,24 @@ describe('POST /company/users/:userId/unlock', () => {
     }
   });
 });
+
+describe('GET /company/users (tenantActive)', () => {
+  it('tells access to this client apart from the account itself being switched off', async () => {
+    const { reg, invited } = await setup();
+    const row = async () => {
+      const res = await request('GET', '/api/company/users', undefined, reg.tokens.accessToken);
+      expect(res.status).toBe(200);
+      return (res.json['users'] as Array<Record<string, unknown>>).find((u) => u['id'] === invited.user.id)!;
+    };
+    expect(await row()).toMatchObject({ isActive: true, tenantActive: true });
+
+    // Admin > Users switches the account off: the access row stays on.
+    await db.update(users).set({ isActive: false }).where(eq(users.id, invited.user.id));
+    expect(await row()).toMatchObject({ isActive: false, tenantActive: true });
+
+    // Team > Deactivate switches the access row off.
+    await db.update(users).set({ isActive: true }).where(eq(users.id, invited.user.id));
+    await authService.deactivateUser(reg.user.tenantId, invited.user.id, reg.user.id);
+    expect(await row()).toMatchObject({ isActive: false, tenantActive: false });
+  });
+});

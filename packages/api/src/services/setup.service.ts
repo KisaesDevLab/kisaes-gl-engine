@@ -965,8 +965,8 @@ async function deleteTenantScopedRows(tx: SetupTx, tenantId: string): Promise<vo
 }
 
 /**
- * Desktop: remove a company tenant whose provisioning failed part-way (the
- * first company of /api/v1/desktop/initialize). Refuses a workspace tenant and
+ * Remove a company tenant whose provisioning failed part-way (the first
+ * company of /api/v1/desktop/initialize; the MCP create_client tool). Refuses a workspace tenant and
  * a tenant with users homed in it; best-effort like rollbackPartialSetup.
  */
 export async function discardPartialTenant(tenantId: string): Promise<void> {

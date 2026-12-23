@@ -12997,6 +12997,27 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "isActive": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "maxLength": 255,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "default": {
             "description": "Response not yet documented in this specification."
@@ -20428,7 +20449,7 @@
     },
     "/api/v1/batch/save": {
       "post": {
-        "description": "Grouped shape (ClientLedger Bulk Entry, batch-mixed-v1): `{groups: [{txn_type: check|expense|credit_card_charge|credit_card_credit|deposit|journal_entry, context_account_id, rows}]}`, at most 10000 rows in all, rowNumber unique across groups; amount / debit / credit are decimal strings (a JSON number is 400 VALIDATION_ERROR), at most 15 integer digits and 4 places, never rounded; debit and credit are never negative. context_account_id: a bank account (asset; detail type bank, checking, savings, cash or petty_cash) for check and deposit groups, a credit card account (liability, credit_card) for card groups, either for expense groups. Rows other than journal entry rows cannot post to Accounts Receivable / Payable (row error BATCH_ACCOUNT_AR_AP). Permissions: besides batch_entry, each group needs create on the resource of its row type (check: checks; expense, credit_card_charge, journal_entry: transactions; deposit, credit_card_credit: banking) and auto_create_contacts needs create on contacts, else 403 PERMISSION_DENIED with `details.groupIndex` and `details.resource` (contacts: `details.resource` only). The single-type shape `{txn_type, context_account_id, rows}` (numbers or strings, every txn_type) is unchanged. Grouped save: all or nothing. 201 `{batchId, savedCount, createdContacts: [{displayName, id, contactType}], transactions: [{rowNumber, id, txnType, txnNumber, checkNumber?}]}`; every transaction has source 'batch' and source_id = batchId. Errors (nothing posted): 400 BATCH_INVALID / BATCH_CONTACT_NOT_FOUND with `details.rowNumbers` and `details.rows: [{rowNumber, errors}]`; a posting failure keeps its status and code and adds `details.rowNumbers` / `details.rows`; a database refusal at a row is 400 BATCH_ROW_OUT_OF_RANGE / BATCH_ROW_REJECTED or 409 BATCH_ROW_CONFLICT (else 500 BATCH_ROW_FAILED), with the rows; 409 BATCH_BUSY: another batch save of the tenant is running, or a lock was not free within 5 s (retry; with the same Idempotency-Key a finished save replays); 409 BATCH_TIMEOUT: a statement ran over 120 s; 423 TB_PERIOD_LOCKED and 403 CLOSING_PASSWORD_INVALID add `details.rowNumbers` (the rows dated on or before the closing date); 409 IDEMPOTENCY_KEY_REUSED (same Idempotency-Key, different body or another user); 400 IDEMPOTENCY_KEY_INVALID / IDEMPOTENCY_UNSUPPORTED. A replay answers 201 with the stored body and header `Idempotent-Replayed: true`. Check rows: refNo is the check number (unique per bank account, counter advanced; empty = next number), printLater queues it (no number); validate simulates the counter in row order, so a typed number that an earlier empty row would take automatically is a row error (CHECK_NUMBER_DUPLICATE). Card credits post as a deposit into the card account. Journal entry rows with the same `entry` key (else the same date and refNo) form one entry that must balance exactly; an A/R or A/P row needs a name. auto_create_contacts creates unknown vendors (customers on deposit rows); without it an unknown name is 400 BATCH_CONTACT_NOT_FOUND.",
+        "description": "Grouped shape (ClientLedger Bulk Entry, batch-mixed-v1): `{groups: [{txn_type: check|expense|credit_card_charge|credit_card_credit|deposit|journal_entry, context_account_id, rows}]}`, at most 10000 rows in all, rowNumber unique across groups; amount / debit / credit are decimal strings (a JSON number is 400 VALIDATION_ERROR), at most 15 integer digits and 4 places, never rounded; debit and credit are never negative. context_account_id: a bank account (asset; detail type bank, checking, savings, cash or petty_cash) for check and deposit groups, a credit card account (liability, credit_card) for card groups, either for expense groups. Rows other than journal entry rows cannot post to Accounts Receivable / Payable (row error BATCH_ACCOUNT_AR_AP). Permissions: besides batch_entry, each group needs create on the resource of its row type (check: checks; expense, credit_card_charge, journal_entry: transactions; deposit, credit_card_credit: banking) and auto_create_contacts needs create on contacts, else 403 PERMISSION_DENIED with `details.groupIndex` and `details.resource` (contacts: `details.resource` only). The single-type shape `{txn_type, context_account_id, rows}` (numbers or strings, every txn_type) keeps its request and response. It needs create on the resource of its txn_type too (expense, credit_card_charge, journal_entry: transactions; deposit, credit_card_credit: banking; invoice, credit_memo: invoices; bill: bills; customer_payment: receive_payment) and on contacts for auto_create_contacts, else 403 PERMISSION_DENIED with `details.resource`. Single-type rows: an invoice row's invoiceNo is the invoice number (a number in use, or used twice in the batch, is a row error on `invoice_no`); a customer_payment row is received like POST /payments/receive into context_account_id (a bank account or Payments Clearing, else 400 DEPOSIT_ACCOUNT_INVALID) and applied to the customer's open invoice numbered invoiceNo (at most its balance; the rest, or the whole amount when invoiceNo is empty, stays a customer credit); an invoiceNo that is not exactly one open invoice of the customer is a row error on `invoice_no`, and validate answers `resolvedInvoiceId` per row. The single-type save posts row by row, not in one transaction: when a row is refused after others posted, the error keeps its status and code and adds `details.savedRowNumbers`, `details.failedRowNumber`, `details.failedRowNumbers`, `details.savedCount`, `details.transactions` and `details.createdContacts`, so the caller can drop the saved rows before a retry. Grouped save: all or nothing. 201 `{batchId, savedCount, createdContacts: [{displayName, id, contactType}], transactions: [{rowNumber, id, txnType, txnNumber, checkNumber?}]}`; every transaction has source 'batch' and source_id = batchId. Errors (nothing posted): 400 BATCH_INVALID / BATCH_CONTACT_NOT_FOUND with `details.rowNumbers` and `details.rows: [{rowNumber, errors}]`; a posting failure keeps its status and code and adds `details.rowNumbers` / `details.rows`; a database refusal at a row is 400 BATCH_ROW_OUT_OF_RANGE / BATCH_ROW_REJECTED or 409 BATCH_ROW_CONFLICT (else 500 BATCH_ROW_FAILED), with the rows; 409 BATCH_BUSY: another batch save of the tenant is running, or a lock was not free within 5 s (retry; with the same Idempotency-Key a finished save replays); 409 BATCH_TIMEOUT: a statement ran over 120 s; 423 TB_PERIOD_LOCKED and 403 CLOSING_PASSWORD_INVALID add `details.rowNumbers` (the rows dated on or before the closing date); 409 IDEMPOTENCY_KEY_REUSED (same Idempotency-Key, different body or another user); 400 IDEMPOTENCY_KEY_INVALID / IDEMPOTENCY_UNSUPPORTED. A replay answers 201 with the stored body and header `Idempotent-Replayed: true`. Check rows: refNo is the check number (unique per bank account, counter advanced; empty = next number), printLater queues it (no number); validate simulates the counter in row order, so a typed number that an earlier empty row would take automatically is a row error (CHECK_NUMBER_DUPLICATE). Card credits post as a deposit into the card account. Journal entry rows with the same `entry` key (else the same date and refNo) form one entry that must balance exactly; an A/R or A/P row needs a name. auto_create_contacts creates unknown vendors (customers on deposit rows); without it an unknown name is 400 BATCH_CONTACT_NOT_FOUND.",
         "operationId": "post_api_v1_batch_save",
         "requestBody": {
           "content": {
@@ -20779,7 +20800,7 @@
     },
     "/api/v1/batch/validate": {
       "post": {
-        "description": "Grouped shape (ClientLedger Bulk Entry, batch-mixed-v1): `{groups: [{txn_type: check|expense|credit_card_charge|credit_card_credit|deposit|journal_entry, context_account_id, rows}]}`, at most 10000 rows in all, rowNumber unique across groups; amount / debit / credit are decimal strings (a JSON number is 400 VALIDATION_ERROR), at most 15 integer digits and 4 places, never rounded; debit and credit are never negative. context_account_id: a bank account (asset; detail type bank, checking, savings, cash or petty_cash) for check and deposit groups, a credit card account (liability, credit_card) for card groups, either for expense groups. Rows other than journal entry rows cannot post to Accounts Receivable / Payable (row error BATCH_ACCOUNT_AR_AP). Permissions: besides batch_entry, each group needs create on the resource of its row type (check: checks; expense, credit_card_charge, journal_entry: transactions; deposit, credit_card_credit: banking) and auto_create_contacts needs create on contacts, else 403 PERMISSION_DENIED with `details.groupIndex` and `details.resource` (contacts: `details.resource` only). The single-type shape `{txn_type, context_account_id, rows}` (numbers or strings, every txn_type) is unchanged. Grouped response: `{validCount, invalidCount, closingDate, closingPasswordRequired, closedPeriodRowNumbers, rows: [{rowNumber, groupIndex, txnType, status: valid|warning|invalid, resolvedContactId, resolvedAccountId, errors: [{field, message, code?}], newContact?, closedPeriod, entryKey?}]}`; a missing or wrong context account is 400 BATCH_CONTEXT_ACCOUNT_REQUIRED / BATCH_CONTEXT_ACCOUNT_INVALID with `details.groupIndex`.",
+        "description": "Grouped shape (ClientLedger Bulk Entry, batch-mixed-v1): `{groups: [{txn_type: check|expense|credit_card_charge|credit_card_credit|deposit|journal_entry, context_account_id, rows}]}`, at most 10000 rows in all, rowNumber unique across groups; amount / debit / credit are decimal strings (a JSON number is 400 VALIDATION_ERROR), at most 15 integer digits and 4 places, never rounded; debit and credit are never negative. context_account_id: a bank account (asset; detail type bank, checking, savings, cash or petty_cash) for check and deposit groups, a credit card account (liability, credit_card) for card groups, either for expense groups. Rows other than journal entry rows cannot post to Accounts Receivable / Payable (row error BATCH_ACCOUNT_AR_AP). Permissions: besides batch_entry, each group needs create on the resource of its row type (check: checks; expense, credit_card_charge, journal_entry: transactions; deposit, credit_card_credit: banking) and auto_create_contacts needs create on contacts, else 403 PERMISSION_DENIED with `details.groupIndex` and `details.resource` (contacts: `details.resource` only). The single-type shape `{txn_type, context_account_id, rows}` (numbers or strings, every txn_type) keeps its request and response. It needs create on the resource of its txn_type too (expense, credit_card_charge, journal_entry: transactions; deposit, credit_card_credit: banking; invoice, credit_memo: invoices; bill: bills; customer_payment: receive_payment) and on contacts for auto_create_contacts, else 403 PERMISSION_DENIED with `details.resource`. Single-type rows: an invoice row's invoiceNo is the invoice number (a number in use, or used twice in the batch, is a row error on `invoice_no`); a customer_payment row is received like POST /payments/receive into context_account_id (a bank account or Payments Clearing, else 400 DEPOSIT_ACCOUNT_INVALID) and applied to the customer's open invoice numbered invoiceNo (at most its balance; the rest, or the whole amount when invoiceNo is empty, stays a customer credit); an invoiceNo that is not exactly one open invoice of the customer is a row error on `invoice_no`, and validate answers `resolvedInvoiceId` per row. The single-type save posts row by row, not in one transaction: when a row is refused after others posted, the error keeps its status and code and adds `details.savedRowNumbers`, `details.failedRowNumber`, `details.failedRowNumbers`, `details.savedCount`, `details.transactions` and `details.createdContacts`, so the caller can drop the saved rows before a retry. Grouped response: `{validCount, invalidCount, closingDate, closingPasswordRequired, closedPeriodRowNumbers, rows: [{rowNumber, groupIndex, txnType, status: valid|warning|invalid, resolvedContactId, resolvedAccountId, errors: [{field, message, code?}], newContact?, closedPeriod, entryKey?}]}`; a missing or wrong context account is 400 BATCH_CONTEXT_ACCOUNT_REQUIRED / BATCH_CONTEXT_ACCOUNT_INVALID with `details.groupIndex`.",
         "operationId": "post_api_v1_batch_validate",
         "requestBody": {
           "content": {
@@ -28082,6 +28103,10 @@
                 "schema": {
                   "additionalProperties": true,
                   "properties": {
+                    "canChangeClosingDate": {
+                      "description": "whether the caller may set or move the closing date",
+                      "type": "boolean"
+                    },
                     "closingDate": {
                       "type": [
                         "string",
@@ -28089,6 +28114,10 @@
                       ]
                     },
                     "closingPasswordSet": {
+                      "type": "boolean"
+                    },
+                    "resetNeedsAccountPassword": {
+                      "description": "closing-password-reset-sso-v1: whether POST /company/closing-password/reset needs accountPassword from this session; false only for a session that came from single sign-on. It does not say who may reset.",
                       "type": "boolean"
                     },
                     "setAt": {
@@ -28108,7 +28137,9 @@
                     "closingDate",
                     "setBy",
                     "setAt",
-                    "closingPasswordSet"
+                    "closingPasswordSet",
+                    "canChangeClosingDate",
+                    "resetNeedsAccountPassword"
                   ],
                   "type": "object"
                 }
@@ -28135,7 +28166,7 @@
         "x-lan": "workstation"
       },
       "put": {
-        "description": "Desktop mode: owner or super admin only (closing-date-admin-v1). Server mode: changing or clearing an existing password needs company settings update and the current password; setting the first one stays owner or super admin only. 403 CLOSING_DATE_ADMIN_ONLY when a password is set, 403 CLOSING_PASSWORD_OWNER_REQUIRED when none is; 403 CLOSING_PASSWORD_INVALID for a wrong currentPassword.",
+        "description": "closing-password-editors-v1: for the people who may change the closing date. Desktop mode: owner or super admin only (closing-date-admin-v1). Server mode: owner, super admin, the accountant role, or a firm admin of the managing firm, with company settings update; never an AI connection. newPassword null clears it; with a password set, currentPassword is required. Anyone else: 403 CLOSING_DATE_ADMIN_ONLY when a password is set (the current password is not checked), 403 CLOSING_PASSWORD_OWNER_REQUIRED when none is; 403 CLOSING_PASSWORD_INVALID for a wrong currentPassword.",
         "operationId": "put_api_v1_company_closing_password",
         "requestBody": {
           "content": {
@@ -28211,6 +28242,7 @@
     },
     "/api/v1/company/closing-password/reset": {
       "post": {
+        "description": "Owner or super admin only. accountPassword is the caller's own sign-in password. closing-password-reset-sso-v1: it may be left out only when the session came from single sign-on (GET /company/closing-password resetNeedsAccountPassword false); otherwise 400 ACCOUNT_PASSWORD_REQUIRED. A wrong one: 403 ACCOUNT_PASSWORD_INVALID.",
         "operationId": "post_api_v1_company_closing_password_reset",
         "requestBody": {
           "content": {
@@ -28236,7 +28268,6 @@
                   }
                 },
                 "required": [
-                  "accountPassword",
                   "newPassword"
                 ],
                 "type": "object"
@@ -31769,6 +31800,50 @@
         "x-stale": "n-a"
       }
     },
+    "/api/v1/company/mcp-access": {
+      "put": {
+        "description": "Owner or super admin, signed in as themselves. Response {mcpEnabled}. AI consent is not touched.",
+        "operationId": "put_api_v1_company_mcp_access",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "enabled"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Switch MCP on or off for the active company",
+        "tags": [
+          "company"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
     "/api/v1/company/permission-templates": {
       "get": {
         "operationId": "get_api_v1_company_permission_templates",
@@ -32041,7 +32116,7 @@
         "x-lan": "workstation"
       },
       "put": {
-        "description": "Response {settings}. inventoryEnabled (company-inventory-flag-v1, NULL stored = off): true adopts the active other-current-asset account named \"Inventory Asset\", else the one such account named \"Inventory\" or ending in \" Inventory\" (not when two or more match), or creates \"Inventory Asset\", tags it inventory_asset (inventory-account-v1) and makes sure a cost of goods sold account exists; false while any item still has stock or value is 409 INVENTORY_IN_USE. lockDate (closing-date-admin-v1, U-229): in desktop mode a change is for the company owner or a super admin only (in server mode: anyone with company settings update, with the closing date password when one is set; never an AI connection), 403 CLOSING_DATE_ADMIN_ONLY for anyone else (nothing saved); an unchanged lockDate and the other settings still save with company_settings update. simpleMode (simple-mode-v1): true also sets accountingMethod to cash in the same update; false leaves the method.",
+        "description": "Response {settings}. inventoryEnabled (company-inventory-flag-v1, NULL stored = off): true adopts the active other-current-asset account named \"Inventory Asset\", else the one such account named \"Inventory\" or ending in \" Inventory\" (not when two or more match), or creates \"Inventory Asset\", tags it inventory_asset (inventory-account-v1) and makes sure a cost of goods sold account exists; false while any item still has stock or value is 409 INVENTORY_IN_USE. lockDate (closing-date-admin-v1, U-229): in desktop mode a change is for the company owner or a super admin only (in server mode: owner, super admin, the accountant role, or a firm admin of the managing firm, with company settings update and the closing date password when one is set; never an AI connection), 403 CLOSING_DATE_ADMIN_ONLY for anyone else (nothing saved); an unchanged lockDate and the other settings still save with company_settings update. simpleMode (simple-mode-v1): true also sets accountingMethod to cash in the same update; false leaves the method.",
         "operationId": "put_api_v1_company_settings",
         "requestBody": {
           "content": {
@@ -43254,6 +43329,132 @@
             "ApiKeyAuth": []
           }
         ],
+        "tags": [
+          "firms"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/firms/{firmId}/mcp-access": {
+      "get": {
+        "description": "Firm admin or super admin. Response {systemMcpEnabled, clients: [{tenantId, name, mcp: on | off | partly | no_company, companyCount, companies, hiddenCompanies, aiConsentOk, canOpen, blocked}], total, limit, offset}.",
+        "operationId": "get_api_v1_firms_by_firmId_mcp_access",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "firmId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "maxLength": 200,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "MCP and AI consent status of the firm's managed clients",
+        "tags": [
+          "firms"
+        ],
+        "x-lan": "host"
+      },
+      "put": {
+        "description": "Changes every company of each client file; AI consent is not touched. Always 200 with one result per client: {results: [{tenantId, name, status: changed | unchanged | failed, companiesChanged, code?, message?}]}.",
+        "operationId": "put_api_v1_firms_by_firmId_mcp_access",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "firmId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "tenantIds": {
+                    "items": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "maxItems": 100,
+                    "minItems": 1,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "tenantIds",
+                  "enabled"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Switch MCP on or off for several managed clients",
         "tags": [
           "firms"
         ],
@@ -68181,6 +68382,28 @@
         "x-lan": "workstation"
       }
     },
+    "/api/v1/practice/1099/efile/preview": {
+      "get": {
+        "operationId": "get_api_v1_practice_1099_efile_preview",
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "practice"
+        ],
+        "x-lan": "workstation"
+      }
+    },
     "/api/v1/practice/1099/efile/submit": {
       "post": {
         "operationId": "post_api_v1_practice_1099_efile_submit",
@@ -69645,7 +69868,7 @@
                     "type": "string"
                   },
                   "taskKey": {
-                    "pattern": "^(reconcile:[0-9a-f-]{36}|bank_feed|findings|final_review)$",
+                    "pattern": "^(reconcile:[0-9a-f-]{36}|bank_feed|bank_feed_review|findings|accruals|final_review)$",
                     "type": "string"
                   }
                 },
@@ -69704,7 +69927,7 @@
                     "type": "string"
                   },
                   "taskKey": {
-                    "pattern": "^(reconcile:[0-9a-f-]{36}|bank_feed|findings|final_review)$",
+                    "pattern": "^(reconcile:[0-9a-f-]{36}|bank_feed|bank_feed_review|findings|accruals|final_review)$",
                     "type": "string"
                   }
                 },
@@ -75654,6 +75877,11 @@
                     "maximum": 23,
                     "minimum": 0,
                     "type": "integer"
+                  },
+                  "timezone": {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
                   },
                   "triggerType": {
                     "enum": [
@@ -120477,6 +120705,53 @@
         ],
         "x-lan": "workstation",
         "x-stale": "n-a"
+      }
+    },
+    "/api/v1/users/me/mcp-connection": {
+      "get": {
+        "description": "Staff only. Response {address, checks: [{code, severity: blocks | practice | check}], clients: [{id, name, role, reachable, reason, practice, practiceReason}], total, limit, offset}. Holds no token. 403 for a client (portal) user and for a super admin acting as someone else.",
+        "operationId": "get_api_v1_users_me_mcp_connection",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "What stands between the signed-in person and a working MCP connection",
+        "tags": [
+          "users"
+        ],
+        "x-lan": "workstation"
       }
     },
     "/api/v1/users/me/tfa/devices": {

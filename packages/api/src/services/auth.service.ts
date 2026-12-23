@@ -28,6 +28,7 @@ import { currentLanContext } from '../desktop/lan-context.js';
 import { assertMaintenanceAllowsChain, assertMaintenanceAllowsUser, holdChain, followHoldInTx, forgetMaintenanceCache } from '../desktop/maintenance.js';
 import { assertNotWorkspace, auditTenantsForUser, requireWorkspaceTenantId } from '../desktop/workspace.js';
 import { assertTenantNotFenced } from './tenant-portability/tenant-fence.js';
+import { clearAccessCache } from './access-cache.js';
 
 // Cap per CLOUDFLARE_TUNNEL_PLAN Phase 3: env.MAX_SESSIONS_PER_USER (default
 // 3) concurrent sessions per user. Oldest refresh token is revoked when the
@@ -238,7 +239,8 @@ async function provisionTenant(input: { companyName: string; businessType?: stri
 export async function createClientTenant(
   creatorUserId: string,
   input: { companyName: string; industry?: string; entityType?: string; businessType?: string; systemAccountsOnly?: boolean; firmId?: string },
-  ctx: { isSuperAdmin: boolean },
+  // tenantId: a caller-chosen id, so the caller can clean up (createClientTenantOrNothing).
+  ctx: { isSuperAdmin: boolean; tenantId?: string },
 ): Promise<{ tenantId: string; companyId: string; tenantName: string; firmId: string; firmName: string }> {
   // Resolve the managing firm FIRST so a bad firmId can't orphan a tenant.
   // The creator's own firm (chooser when several; appliance firm only as
@@ -246,7 +248,7 @@ export async function createClientTenant(
   // effect any more (that was how migration 0136's cleanup became needed).
   const firm = await resolveFirmForNewClient(creatorUserId, ctx.isSuperAdmin, input.firmId);
 
-  const provisioned = await provisionTenant(input);
+  const provisioned = await provisionTenant({ ...input, tenantId: ctx.tenantId });
   const tenant = { id: provisioned.tenantId, name: provisioned.tenantName };
 
   // Give the creator access to this tenant as accountant
@@ -260,6 +262,40 @@ export async function createClientTenant(
   await tenantFirmAssignmentService.assignTenant(firm.id, { tenantId: tenant.id, force: false }, creatorUserId);
 
   return { ...provisioned, firmId: firm.id, firmName: firm.name };
+}
+
+/**
+ * createClientTenant for the MCP create_client tool: one audit row, and on
+ * any failure every row of the half-built client is removed again.
+ * Provisioning spans services bound to the global db handle, so this is a
+ * cleanup, not one transaction: a process that dies half way still leaves
+ * what the app's own route would leave. The REST routes are unchanged.
+ */
+export async function createClientTenantOrNothing(
+  creatorUserId: string,
+  input: { companyName: string; entityType?: string; businessType?: string; systemAccountsOnly?: boolean; firmId?: string },
+  ctx: { isSuperAdmin: boolean; via: string },
+): Promise<Awaited<ReturnType<typeof createClientTenant>>> {
+  const tenantId = crypto.randomUUID();
+  try {
+    const created = await createClientTenant(creatorUserId, input, { isSuperAdmin: ctx.isSuperAdmin, tenantId });
+    if (!created.companyId) throw new Error('the new client has no company');
+    await auditLog(tenantId, 'create', 'tenant', tenantId, null, {
+      name: created.tenantName, companyId: created.companyId, firmId: created.firmId, entityType: input.entityType,
+      businessType: input.businessType, systemAccountsOnly: !!input.systemAccountsOnly, via: ctx.via,
+    }, creatorUserId);
+    return created;
+  } catch (err) {
+    const { discardPartialTenant } = await import('./setup.service.js');
+    await discardPartialTenant(tenantId);
+    // discardPartialTenant only logs its own failure, so look.
+    const left = await db.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).then((r) => r.length > 0, () => true);
+    if (!left && err instanceof AppError && err.statusCode < 500) throw err;
+    console.error(`[create-client] creating client tenant ${tenantId} failed (left behind: ${left})`, err);
+    throw left
+      ? new AppError(500, `The client could not be created completely, and the unfinished part could not be removed. Do not try again: give your administrator this number: ${tenantId}.`, 'CLIENT_INCOMPLETE')
+      : new AppError(500, 'The client could not be created because something went wrong on the server. Nothing was left behind.', 'CLIENT_NOT_CREATED');
+  }
 }
 
 // ─── Self-service tenant creation (non-firm users) ───────────────
@@ -530,6 +566,68 @@ export async function getAccessibleTenants(userId: string) {
   }));
 }
 
+/** Refusal text for a person whose access has been switched off everywhere. */
+export const NO_ACTIVE_ACCESS_MESSAGE = 'Your access has been removed. Ask your administrator.';
+
+export type SignInContext = { tenantId: string; role: string };
+
+/**
+ * The client and role a new session opens in. Every sign-in path (password,
+ * 2FA code, recovery code, passkey, login link) and the token refresh use
+ * this one rule, so a person whose access to a client was switched off
+ * (Team > Deactivate) can not get back in by another door:
+ *
+ *   1. the home client, when its access row is not off (role: the row's);
+ *   2. else the most recently used client with an active access row;
+ *   3. else the home client with users.role, but ONLY when the person has
+ *      no access row for the home client at all (accounts from before
+ *      access rows, or a creation path that never wrote one). Only an
+ *      explicit "off" row takes the home client away;
+ *   4. else (home row off, nothing else active): a super admin keeps the
+ *      home client; anyone else is refused (403 NO_ACTIVE_ACCESS).
+ *
+ * Desktop mode: unchanged. Everyone is homed in the workspace, so this
+ * returns the home client and users.role, as these callers did before.
+ *
+ * Returns the refusal instead of throwing so the token refresh can commit
+ * its spent-token delete; other callers use `requireSignInContext`.
+ */
+export async function resolveSignInContext(
+  user: { id: string; tenantId: string; role: string; isSuperAdmin?: boolean | null },
+  exec: DbOrTx = db,
+): Promise<SignInContext | AppError> {
+  if (isDesktop()) return { tenantId: user.tenantId, role: user.role };
+
+  const rows = await exec
+    .select({
+      tenantId: userTenantAccess.tenantId,
+      role: userTenantAccess.role,
+      isActive: userTenantAccess.isActive,
+    })
+    .from(userTenantAccess)
+    .innerJoin(tenants, eq(tenants.id, userTenantAccess.tenantId))
+    .where(eq(userTenantAccess.userId, user.id))
+    .orderBy(sql`${userTenantAccess.lastAccessedAt} DESC NULLS LAST`, asc(tenants.name));
+
+  const home = rows.find((r) => r.tenantId === user.tenantId);
+  // "Off" is an explicit false; a row with no value counts as on for home.
+  if (home && home.isActive !== false) return { tenantId: user.tenantId, role: home.role || user.role };
+  const other = rows.find((r) => r.isActive === true);
+  if (other) return { tenantId: other.tenantId, role: other.role || user.role };
+  if (!home || user.isSuperAdmin) return { tenantId: user.tenantId, role: user.role };
+  return new AppError(403, NO_ACTIVE_ACCESS_MESSAGE, 'NO_ACTIVE_ACCESS');
+}
+
+/** `resolveSignInContext`, throwing the refusal. For the sign-in paths. */
+export async function requireSignInContext(
+  user: { id: string; tenantId: string; role: string; isSuperAdmin?: boolean | null },
+  exec: DbOrTx = db,
+): Promise<SignInContext> {
+  const ctx = await resolveSignInContext(user, exec);
+  if (ctx instanceof AppError) throw ctx;
+  return ctx;
+}
+
 // A real bcrypt hash of an empty input. Used to equalize timing when the
 // login path gets an email that isn't registered: we still run bcrypt.compare
 // so the response time matches the user-exists branch. Without this, an
@@ -658,10 +756,19 @@ export async function login(input: LoginInput): Promise<{ user: typeof users.$in
   // Get accessible tenants
   const accessibleTenants = await getAccessibleTenants(user.id);
 
-  // Use the user's home tenant (or first accessible) for the JWT
-  const activeTenant = accessibleTenants.find((t) => t.tenantId === user.tenantId) || accessibleTenants[0];
-  const tenantId = activeTenant?.tenantId || user.tenantId;
-  const role = activeTenant?.role || user.role;
+  // The client and role the session opens in. Server mode: the shared
+  // sign-in rule, which refuses a person whose access was switched off
+  // (403 NO_ACTIVE_ACCESS) instead of falling back to the home client.
+  // Desktop keeps its own rule: the home workspace, or the first company.
+  let tenantId: string;
+  let role: string;
+  if (isDesktop()) {
+    const activeTenant = accessibleTenants.find((t) => t.tenantId === user.tenantId) || accessibleTenants[0];
+    tenantId = activeTenant?.tenantId || user.tenantId;
+    role = activeTenant?.role || user.role;
+  } else {
+    ({ tenantId, role } = await requireSignInContext(user));
+  }
 
   const authTime = new Date();
   const jwtPayload: JwtPayload = { userId: user.id, tenantId, role, isSuperAdmin: user.isSuperAdmin || false, auth_time: authTimeClaim(authTime) };
@@ -929,6 +1036,25 @@ async function refreshWithin(exec: DbOrTx, refreshToken: string): Promise<AuthTo
     }
   }
 
+  // The home client is re-verified too (server mode). Only an explicit
+  // "off" access row takes it away (Team > Deactivate); a person with no
+  // home row keeps it. When it is off the session moves to the most
+  // recently used client that is still on, and with none it ends here
+  // (the spent token's delete still commits). Super admins keep home.
+  if (!isDesktop() && effectiveTenantId === user.tenantId && !user.isSuperAdmin) {
+    const homeAccess = await exec.query.userTenantAccess.findFirst({
+      where: and(eq(userTenantAccess.userId, user.id), eq(userTenantAccess.tenantId, user.tenantId)),
+    });
+    if (homeAccess && homeAccess.isActive === false) {
+      const next = await resolveSignInContext(user, exec);
+      if (next instanceof AppError) {
+        return AppError.unauthorized(NO_ACTIVE_ACCESS_MESSAGE, 'ACCESS_REVOKED');
+      }
+      effectiveTenantId = next.tenantId;
+      effectiveRole = next.role;
+    }
+  }
+
   // Desktop: the home tenant is the workspace, and users.role is the role
   // the user was created with for a company. In the workspace the role is
   // the workspace access row's (readonly for everyone but the owner), as
@@ -1063,8 +1189,28 @@ export async function resetPassword(token: string, newPassword: string): Promise
 
   // Update password
   const passwordHash = await bcrypt.hash(newPassword, env.BCRYPT_ROUNDS);
-  await db.update(users).set({ passwordHash, passwordChangeRequired: false, updatedAt: new Date() })
-    .where(eq(users.id, resetRecord.userId));
+  // A completed reset also clears a sign-in lockout: the person has just
+  // proved they control the mailbox, which a password guesser does not.
+  const [before] = await db
+    .select({ tenantId: users.tenantId, failedAttempts: users.loginFailedAttempts, lockedUntil: users.loginLockedUntil })
+    .from(users).where(eq(users.id, resetRecord.userId)).limit(1);
+  await db.update(users).set({
+    passwordHash, passwordChangeRequired: false, loginFailedAttempts: 0, loginLockedUntil: null, updatedAt: new Date(),
+  }).where(eq(users.id, resetRecord.userId));
+  if (before && ((before.failedAttempts || 0) > 0 || before.lockedUntil)) {
+    // Desktop: the user's companies, not the unreadable workspace.
+    for (const t of await auditTenantsForUser(before.tenantId, resetRecord.userId)) {
+      await auditLog(
+        t,
+        'update',
+        'user_login_unlocked',
+        resetRecord.userId,
+        { failedAttempts: before.failedAttempts || 0, wasLocked: !!before.lockedUntil },
+        { failedAttempts: 0, wasLocked: false, reason: 'password_reset' },
+        resetRecord.userId,
+      );
+    }
+  }
 
   // Mark this token as used and purge any other outstanding reset tokens for
   // the user so a stolen reset link can't race the legitimate one.
@@ -1354,20 +1500,73 @@ export async function setTemporaryPassword(
   return { temporaryPassword };
 }
 
-export async function deactivateUser(tenantId: string, userId: string) {
+/**
+ * What switching a person's access to one client off must also end: their
+ * sessions bound to that client (and, when it is their home client, old
+ * sessions with no stored client, which refresh into home) and the API keys
+ * they made for it. Run inside the transaction that flips the access row.
+ * A revoked key stays revoked if access is later switched back on.
+ */
+export async function endTenantAccessInTx(
+  tx: DbOrTx,
+  tenantId: string,
+  userId: string,
+): Promise<{ sessionsEnded: number; apiKeysRevoked: number }> {
+  const [target] = await tx.select({ homeTenantId: users.tenantId }).from(users).where(eq(users.id, userId)).limit(1);
+  const ended = await tx.delete(sessions)
+    .where(and(
+      eq(sessions.userId, userId),
+      target?.homeTenantId === tenantId
+        ? sql`(${sessions.tenantId} = ${tenantId} OR ${sessions.tenantId} IS NULL)`
+        : eq(sessions.tenantId, tenantId),
+    ))
+    .returning({ id: sessions.id });
+  const revoked = await tx.update(apiKeys)
+    .set({ isActive: false })
+    .where(and(eq(apiKeys.userId, userId), eq(apiKeys.tenantId, tenantId), eq(apiKeys.isActive, true)))
+    .returning({ id: apiKeys.id });
+  return { sessionsEnded: ended.length, apiKeysRevoked: revoked.length };
+}
+
+/**
+ * Team > Deactivate: switches the person's access to this client off, ends
+ * their sessions in it, revokes the API keys they made for it and audits.
+ * Every sign-in path and the token refresh then refuse this client
+ * (`resolveSignInContext`). An access token already issued can still be used
+ * until it expires (JWT_ACCESS_EXPIRY, 15 minutes by default).
+ */
+export async function deactivateUser(tenantId: string, userId: string, actingUserId?: string) {
+  if (actingUserId && actingUserId === userId) {
+    throw AppError.badRequest('You cannot deactivate your own access', 'CANNOT_DEACTIVATE_SELF');
+  }
   const access = await db.query.userTenantAccess.findFirst({
     where: and(eq(userTenantAccess.userId, userId), eq(userTenantAccess.tenantId, tenantId)),
   });
   if (!access) throw AppError.notFound('User access not found');
   if (access.role === 'owner') throw AppError.badRequest('Cannot deactivate the owner');
 
-  await db.update(userTenantAccess).set({ isActive: false })
-    .where(and(eq(userTenantAccess.userId, userId), eq(userTenantAccess.tenantId, tenantId)));
+  const ended = await db.transaction(async (tx) => {
+    await tx.update(userTenantAccess).set({ isActive: false })
+      .where(and(eq(userTenantAccess.userId, userId), eq(userTenantAccess.tenantId, tenantId)));
+    return endTenantAccessInTx(tx, tenantId, userId);
+  });
+  clearAccessCache();
+  await auditLog(tenantId, 'update', 'user_tenant_access', userId,
+    { isActive: access.isActive },
+    { isActive: false, sessionsEnded: ended.sessionsEnded, apiKeysRevoked: ended.apiKeysRevoked },
+    actingUserId);
 }
 
-export async function reactivateUser(tenantId: string, userId: string) {
+export async function reactivateUser(tenantId: string, userId: string, actingUserId?: string) {
+  const access = await db.query.userTenantAccess.findFirst({
+    where: and(eq(userTenantAccess.userId, userId), eq(userTenantAccess.tenantId, tenantId)),
+  });
+  if (!access) throw AppError.notFound('User access not found');
   await db.update(userTenantAccess).set({ isActive: true })
     .where(and(eq(userTenantAccess.userId, userId), eq(userTenantAccess.tenantId, tenantId)));
+  clearAccessCache();
+  await auditLog(tenantId, 'update', 'user_tenant_access', userId,
+    { isActive: access.isActive }, { isActive: true }, actingUserId);
 }
 
 // Edit a team member's display name, login email, and/or tenant role.

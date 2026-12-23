@@ -3059,6 +3059,26 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    */
   'suspense-closed-period-v1',
   /**
+   * MyBooks training pass 2026-12-22 (no migration). Client portal contact invitations when no mail server is set up: POST
+   * /practice/portal/contacts (with sendInvite) and POST /practice/portal/contacts/{id}/invite still make the invitation and
+   * answer {sent: false, viaStub: true, delivered: false, channels: [], notConfigured: ["email"], link} (inside `invite` on
+   * create). `link` is the contact's invitation link, returned once to the caller to pass on by hand; it is not stored, not
+   * listed, not logged and not audited (the audit row has linkShown: true), and nothing is written to the console stub. With a
+   * mail server set up there is never a `link`, whether or not the send worked. Every answer carries delivered: boolean and
+   * `channels` (real deliveries only). Before, both routes answered sent: true, viaStub: true and logged a preview.
+   */
+  'portal-invite-link-v1',
+  /**
+   * MyBooks 2026-12-23 (no migration). Owner reset of a forgotten closing date password from a single sign-on session: POST
+   * /company/closing-password/reset takes `accountPassword` as optional. It may be left out only when the session chain was
+   * started by the host's sign-in extension (AuthExtension.isExtensionSession, the extension's own server-side record; never a
+   * request field); the audit row closing_password_reset then has method "sso_session". Left out on any other session: 400
+   * ACCOUNT_PASSWORD_REQUIRED (audited as closing_password_failed, context reset_account_password_missing). A password that is
+   * sent is checked as before, and the reset stays owner / super admin only. GET /company/closing-password and GET
+   * /tb/closing-date answer resetNeedsAccountPassword: boolean (true with no extension registered and in desktop mode).
+   */
+  'closing-password-reset-sso-v1',
+  /**
    * MyBooks 2026-12-23 (no migration). New route POST /practice/uncategorized/set-payee {transactionIds, contactId | null,
    * closingPassword?, overrideConfirmed?}: the header payee of transactions that have an amount in suspense, answering
    * {updated, skipped[]} like POST /transactions/bulk-update. It takes the closed-period answer of POST
@@ -3069,4 +3089,18 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * /transactions/bulk-update is unchanged.
    */
   'suspense-payee-closed-period-v1',
+  /**
+   * MyBooks 2026-12-23 (migration 0316: mcp_confirmations, mcp_daily_counts). Practice tools on the server's /mcp endpoint
+   * (server only; the desktop has no /mcp route). New token scopes practice_read (view) and practice (changes and client
+   * contact; includes view). API keys: 'all' includes both; an accountant key may hold them, a read-only key never. OAuth:
+   * GET /oauth/authorize/details adds `practice` {view, changes} (what may be offered) and POST /oauth/authorize takes
+   * optional practiceView / practiceChanges booleans; only `true` grants, and a page that sends neither grants no Practice
+   * scope. Existing tools and scopes are unchanged. Practice tools also need the feature flag, a staff role other than
+   * read-only and the company's AI consent; posting and sending tools preview first and run with a one-time confirm_token.
+   * GET and PUT /firms/{firmId}/mcp-access list and switch MCP for managed clients (a result per client); PUT
+   * /company/mcp-access {enabled} is the owner's switch; GET /users/me/mcp-connection says what blocks a connection; GET
+   * /oauth/apps rows add `active`. The general tools (create_expense, void_transaction, categorize_feed_item and the rest)
+   * now answer CLOSE_SIGNED_OFF for a date in a month whose close has both sign-offs, and TB_COMPLETE in a completed year.
+   */
+  'mcp-practice-v1',
 ];

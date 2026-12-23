@@ -24,7 +24,9 @@ import { and, eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
   importSessions, importRows, importBatches, transactions, companies, auditLog, paymentApplications, contacts, accounts,
+  users, userTenantAccess, userPermissions,
 } from '../db/schema/index.js';
+import * as authService from '../services/auth.service.js';
 import { importsRouter } from './imports.routes.js';
 import { paymentsRouter } from './payments.routes.js';
 import * as batchService from '../services/imports/import-batch.service.js';
@@ -283,15 +285,39 @@ describe('rights (U-263)', () => {
     expect((await batchRow(id)).status).toBe('committed');
   });
 
-  it('server mode: staff with the imports right commit and undo, as before U-263', async () => {
+  it('server mode: staff with the imports right commit as before U-263; undo is for an owner or an accountant', async () => {
     const bk = await h.staffToken(c, { bulk_import: 'full' });
+    // An accountant with the same Bulk Import right.
+    const [acct] = await db.insert(users).values({
+      tenantId: c.tenantId, email: `acct-${key()}@example.com`, passwordHash: 'x', displayName: 'Accountant', role: 'accountant',
+    }).returning();
+    await db.insert(userTenantAccess).values({ userId: acct!.id, tenantId: c.tenantId, role: 'accountant' });
+    await db.insert(userPermissions).values({ tenantId: c.tenantId, userId: acct!.id, overrides: { bulk_import: 'full' } as never });
+    const accountant = (await authService.issueSession(
+      { userId: acct!.id, tenantId: c.tenantId, role: 'accountant', email: acct!.email } as never,
+    )).accessToken;
+
     const s = await uploadSet(c);
     const id = await createBatch([s.coa, s.vendors, s.tb, s.gl]);
     await inServerMode(async () => {
       const r = await run(`/batches/${id}/commit`, {}, bk);
       expect(r.status, JSON.stringify(r.json)).toBe(202);
       expect((await batchRow(id)).status).toBe('committed');
-      const u = await run(`/batches/${id}/undo`, {}, bk);
+      // 0.9.247: a bookkeeper holding the Bulk Import right may not undo.
+      const refused = await run(`/batches/${id}/undo`, {}, bk);
+      expect(refused.status, JSON.stringify(refused.json)).toBe(403);
+      expect(refused.json['error'].code).toBe('IMPORT_UNDO_ROLE_REQUIRED');
+      expect((await batchRow(id)).status).toBe('committed');
+      const u = await run(`/batches/${id}/undo`, {}, accountant);
+      expect(u.status, JSON.stringify(u.json)).toBe(202);
+      expect((await batchRow(id)).status).toBe('undone');
+    });
+  });
+
+  it('server mode: the owner undoes', async () => {
+    const { id } = await committedSet();
+    await inServerMode(async () => {
+      const u = await run(`/batches/${id}/undo`, {});
       expect(u.status, JSON.stringify(u.json)).toBe(202);
       expect((await batchRow(id)).status).toBe('undone');
     });

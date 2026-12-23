@@ -14,6 +14,7 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import { closeChecklistSignoffs } from '../../db/schema/index.js';
+import { auditLog } from '../../middleware/audit.js';
 import { BANK_ACCOUNT_DETAIL_TYPES } from '../report.service.js';
 
 // Every fixed task key getCloseChecklist can emit (per-account tasks use
@@ -275,6 +276,22 @@ export async function completeChecklistTask(
     ON CONFLICT (tenant_id, COALESCE(company_id, '00000000-0000-0000-0000-000000000000'::uuid), period_start, task_key)
     DO UPDATE SET note = EXCLUDED.note, completed_by = EXCLUDED.completed_by, completed_at = now()
   `);
+}
+
+/** A person signs a task off: completeChecklistTask plus its audit row. */
+export async function signOffChecklistTask(
+  tenantId: string,
+  companyId: string | null,
+  periodStart: string,
+  taskKey: string,
+  note: string | null,
+  userId?: string,
+): Promise<void> {
+  // Re-signing replaces an existing sign-off — capture the prior state
+  // so the audit trail shows whose acceptance was overwritten.
+  const before = await getSignoff(tenantId, companyId, periodStart, taskKey);
+  await completeChecklistTask(tenantId, companyId, periodStart, taskKey, note, userId);
+  await auditLog(tenantId, 'update', 'close_checklist_task', null, before, { periodStart, taskKey, companyId, done: true, note }, userId);
 }
 
 export async function reopenChecklistTask(

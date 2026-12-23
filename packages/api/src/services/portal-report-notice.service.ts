@@ -129,25 +129,9 @@ const DEFAULT_EMAIL_BODY =
   `Log into your portal and open Financials to view it: {portal_link}\n\n` +
   `Thank you,\n{firm_name}`;
 
-/**
- * Email the notice for a PUBLISHED instance. One reminder_sends row per
- * contact (failures included). Opt-outs (STOP / suppression rows) are
- * honoured; the engagement throttle is skipped — this is a person pressing
- * Publish, announcing something new.
- */
-export async function sendReportPublishedNotice(
-  tenantId: string,
-  instanceId: string,
-  userId: string,
-): Promise<ReportNoticeResult> {
-  const inst = await loadInstance(tenantId, instanceId);
-  if (inst.status !== 'published') {
-    throw AppError.conflict('Only a published report can be announced to the client.', 'REPORT_NOT_PUBLISHED');
-  }
-
-  const [firmName, contacts, tplRows] = await Promise.all([
+async function loadNoticeTemplate(tenantId: string) {
+  const [firmName, tplRows] = await Promise.all([
     resolveFirmName(tenantId),
-    eligibleContacts(tenantId, inst.companyId),
     db
       .select({ subject: reminderTemplates.subject, body: reminderTemplates.body })
       .from(reminderTemplates)
@@ -158,7 +142,69 @@ export async function sendReportPublishedNotice(
       ))
       .limit(1),
   ]);
-  const tpl = tplRows[0] ?? null;
+  return { firmName, tpl: tplRows[0] ?? null };
+}
+
+function composeNotice(
+  { firmName, tpl }: Awaited<ReturnType<typeof loadNoticeTemplate>>,
+  inst: Awaited<ReturnType<typeof loadInstance>>,
+  contact: { firstName: string | null },
+  portalLink: string,
+): { subject: string; text: string } {
+  const vars = {
+    first_name: contact.firstName ?? '',
+    firm_name: firmName,
+    company_name: inst.companyName,
+    report_name: inst.templateName ?? 'a financial report',
+    period: formatReportPeriod(inst.periodStart, inst.periodEnd),
+    portal_link: portalLink,
+  };
+  return {
+    subject: renderTemplate(tpl?.subject || DEFAULT_EMAIL_SUBJECT, vars),
+    text: renderTemplate(tpl?.body || DEFAULT_EMAIL_BODY, vars),
+  };
+}
+
+/**
+ * The notice one contact would get, with a placeholder for the portal link;
+ * null when the contact may not see the report. Sends nothing.
+ */
+export async function previewReportNotice(tenantId: string, instanceId: string, contactId: string): Promise<
+  { name: string; email: string; subject: string; text: string; optedOut: boolean } | null
+> {
+  const inst = await loadInstance(tenantId, instanceId);
+  const contact = (await eligibleContacts(tenantId, inst.companyId)).find((c) => c.id === contactId);
+  if (!contact) return null;
+  return {
+    name: displayName(contact), email: contact.email,
+    ...composeNotice(await loadNoticeTemplate(tenantId), inst, contact, '[link to the client portal]'),
+    optedOut: await isSuppressed(contact.id, 'email', { skipEngagementWindow: true }),
+  };
+}
+
+/**
+ * Email the notice for a PUBLISHED instance. One reminder_sends row per
+ * contact (failures included). Opt-outs (STOP / suppression rows) are
+ * honoured; the engagement throttle is skipped — this is a person pressing
+ * Publish, announcing something new. `onlyContactId` limits it to that one
+ * contact, who must be among the eligible ones; left out, all of them get it.
+ */
+export async function sendReportPublishedNotice(
+  tenantId: string,
+  instanceId: string,
+  userId: string,
+  onlyContactId?: string,
+): Promise<ReportNoticeResult> {
+  const inst = await loadInstance(tenantId, instanceId);
+  if (inst.status !== 'published') {
+    throw AppError.conflict('Only a published report can be announced to the client.', 'REPORT_NOT_PUBLISHED');
+  }
+
+  const [template, eligible] = await Promise.all([
+    loadNoticeTemplate(tenantId),
+    eligibleContacts(tenantId, inst.companyId),
+  ]);
+  const contacts = onlyContactId === undefined ? eligible : eligible.filter((c) => c.id === onlyContactId);
   const linkBase = portalLinkBase();
   const portalLink = await portalLoginLink(linkBase, tenantId);
   // Always resolved, so the answer can say whether a mail service exists
@@ -180,16 +226,7 @@ export async function sendReportPublishedNotice(
     const sendId = sendRow?.id;
     if (!sendId) { results.push({ contactId: c.id, name, outcome: 'error', error: 'could not record the send' }); continue; }
 
-    const vars = {
-      first_name: c.firstName ?? '',
-      firm_name: firmName,
-      company_name: inst.companyName,
-      report_name: inst.templateName ?? 'a financial report',
-      period: formatReportPeriod(inst.periodStart, inst.periodEnd),
-      portal_link: portalLink,
-    };
-    const subject = renderTemplate(tpl?.subject || DEFAULT_EMAIL_SUBJECT, vars);
-    const text = renderTemplate(tpl?.body || DEFAULT_EMAIL_BODY, vars);
+    const { subject, text } = composeNotice(template, inst, c, portalLink);
     const trackedClick = `${linkBase}/api/portal/track/${sendId}/click?to=${encodeURIComponent(portalLink)}`;
     const escaped = escapeHtml(text).replace(
       /(https?:\/\/[^\s<]+)/g,

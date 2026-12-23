@@ -3,6 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import type { RequestHandler } from 'express';
+import { isDesktop } from '../desktop/profile.js';
 
 /**
  * A sign-in extension a host product plugs into the server (MyBooks's Vibe
@@ -36,6 +37,16 @@ export interface AuthExtension {
    * deletes on sign-out still end the session within one access-token life.
    */
   isSessionRevoked?(session: { userId: string; tenantId: string; sid?: string }, issuedAtMs: number): Promise<boolean>;
+  /**
+   * Whether this session chain (the verified access token's `sid`) was
+   * started by the extension's own sign-in (single sign-on) for this user.
+   * Only the extension's server-side records may answer; never anything the
+   * browser sends. Asked where the engine would otherwise make the user type
+   * their sign-in password again (the owner reset of a forgotten closing date
+   * password). Unlike isSessionRevoked an error here means "no": the
+   * password stays required.
+   */
+  isExtensionSession?(session: { userId: string; sid: string }): Promise<boolean>;
   /**
    * Runs once after the app module has loaded, before the server listens.
    * An error is logged and the server starts anyway (the extension must not
@@ -74,6 +85,22 @@ export async function sessionRevokedByExtension(
     return await check(session, issuedAtSec * 1000);
   } catch (err) {
     console.error(`[auth-extension] ${registered?.name ?? '?'}: revocation check failed; token accepted`, err);
+    return false;
+  }
+}
+
+/**
+ * Whether the session came from the registered extension's sign-in (single
+ * sign-on). Fails closed: false with nothing registered, in desktop mode,
+ * without a session chain (an API key, an AI connection), or on any error.
+ */
+export async function sessionSignedInByExtension(session: { userId?: string; sid?: string }): Promise<boolean> {
+  const check = registered?.isExtensionSession;
+  if (!check || isDesktop() || !session.userId || !session.sid) return false;
+  try {
+    return (await check({ userId: session.userId, sid: session.sid })) === true;
+  } catch (err) {
+    console.error(`[auth-extension] ${registered?.name ?? '?'}: sign-in method check failed; treated as not single sign-on`, err);
     return false;
   }
 }

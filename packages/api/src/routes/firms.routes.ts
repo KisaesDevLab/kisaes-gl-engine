@@ -16,7 +16,8 @@ import {
   updateFirmUserSchema,
   upsertTagBindingSchema,
 } from '@kis-books/shared';
-import { authenticate, requireSuperAdmin } from '../middleware/auth.js';
+import { authenticate, requireSessionAuth, requireSuperAdmin } from '../middleware/auth.js';
+import { describe } from '../middleware/describe.js';
 import { validate } from '../middleware/validate.js';
 import { resolveFirmFromPath, requireFirmAdmin, requireFirmStaff } from '../middleware/firm-access.js';
 import { auditLog } from '../middleware/audit.js';
@@ -29,6 +30,7 @@ import * as firmUsersService from '../services/firm-users.service.js';
 import * as firmCapabilitiesService from '../services/firm-capabilities.service.js';
 import * as tenantFirmAssignmentService from '../services/tenant-firm-assignment.service.js';
 import * as tagTemplatesService from '../services/firm-tag-templates.service.js';
+import { listFirmMcpAccess, MCP_ACCESS_MAX_CLIENTS, setFirmMcpAccess } from '../services/mcp-access.service.js';
 
 // 3-tier rules plan, Phase 1 — firms management API.
 // Mount at `/api/v1/firms`. Composes `authenticate` for every
@@ -525,6 +527,47 @@ firmsRouter.put(
 firmsRouter.get('/:firmId/tenants', requireFirmStaff, async (req, res) => {
   const assignments = await tenantFirmAssignmentService.listForFirm(req.firmId!);
   res.json({ assignments });
+});
+
+// ─── MCP access of the managed clients (owner Q&A 2026-12-23) ──
+// Firm admins of this firm and super admins, signed in as themselves. The
+// service checks every client again (active assignment, access, company
+// settings right). AI consent is shown and never changed here: the body is
+// strict, so a request that tries to carry it is refused.
+
+const mcpAccessQuerySchema = z.object({
+  search: z.string().max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+const mcpAccessBodySchema = z.object({
+  tenantIds: z.array(z.string().uuid()).min(1).max(MCP_ACCESS_MAX_CLIENTS),
+  enabled: z.boolean(),
+}).strict();
+
+function requireOwnStaffSession(req: import('express').Request, _res: import('express').Response, next: import('express').NextFunction) {
+  if (req.userType === 'client') throw AppError.forbidden('This page is for firm staff', 'STAFF_ONLY');
+  if (req.impersonating) throw AppError.forbidden('Sign in as yourself to manage MCP access', 'IMPERSONATING');
+  next();
+}
+
+firmsRouter.get('/:firmId/mcp-access', requireSessionAuth, requireOwnStaffSession, requireFirmAdmin, describe({
+  summary: 'MCP and AI consent status of the firm\'s managed clients',
+  description: 'Firm admin or super admin. Response {systemMcpEnabled, clients: [{tenantId, name, mcp: on | off | partly | no_company, '
+    + 'companyCount, companies, hiddenCompanies, aiConsentOk, canOpen, blocked}], total, limit, offset}.',
+  query: mcpAccessQuerySchema,
+}), async (req, res) => {
+  const query = mcpAccessQuerySchema.parse(req.query);
+  res.json(await listFirmMcpAccess(req.firmId!, { userId: req.userId, isSuperAdmin: !!req.isSuperAdmin }, query));
+});
+
+firmsRouter.put('/:firmId/mcp-access', requireSessionAuth, requireOwnStaffSession, requireFirmAdmin, describe({
+  summary: 'Switch MCP on or off for several managed clients',
+  description: 'Changes every company of each client file; AI consent is not touched. Always 200 with one result per client: '
+    + '{results: [{tenantId, name, status: changed | unchanged | failed, companiesChanged, code?, message?}]}.',
+}), validate(mcpAccessBodySchema), async (req, res) => {
+  const { tenantIds, enabled } = req.body as z.infer<typeof mcpAccessBodySchema>;
+  res.json({ results: await setFirmMcpAccess(req.firmId!, { userId: req.userId, isSuperAdmin: !!req.isSuperAdmin }, tenantIds, enabled) });
 });
 
 // Tenants the caller may assign to this firm — powers a searchable picker in

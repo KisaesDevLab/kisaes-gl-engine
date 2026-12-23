@@ -276,11 +276,14 @@ export async function verifyAuthentication(response: AuthenticationResponseJSON)
   // Mint tokens via the shared helper so MAX_SESSIONS_PER_USER is enforced
   // and JWT_ACCESS_EXPIRY is honoured. The previous inline path bypassed
   // both and let passkey logins accumulate unbounded session rows.
-  const { issueSession } = await import('./auth.service.js');
+  const { issueSession, requireSignInContext } = await import('./auth.service.js');
+  // The shared sign-in rule: refuses (403 NO_ACTIVE_ACCESS) a person whose
+  // access was switched off instead of opening their home client.
+  const signIn = await requireSignInContext(user);
   const { accessToken, refreshToken } = await issueSession({
     userId: user.id,
-    tenantId: user.tenantId,
-    role: user.role,
+    tenantId: signIn.tenantId,
+    role: signIn.role,
     isSuperAdmin: user.isSuperAdmin || false,
   });
 

@@ -61,6 +61,7 @@ async function fingerprintFor(tenantId: string, f: typeof findings.$inferSelect)
       FROM journal_lines jl JOIN transactions t ON t.id = jl.transaction_id AND t.status = 'posted'
       WHERE jl.tenant_id = ${tenantId} AND jl.account_id = ${payload['accountId'] as string}
         AND t.txn_date >= ${f.periodStart}::date AND t.txn_date < ${f.periodEnd}::date
+        ${f.companyId ? sql`AND t.company_id = ${f.companyId}` : sql``}
     `);
     facts = r.rows[0] ?? null;
   }
@@ -82,6 +83,7 @@ async function fluxDrivers(tenantId: string, f: typeof findings.$inferSelect): P
       LEFT JOIN contacts c ON c.id = t.contact_id
       WHERE jl.tenant_id = ${tenantId} AND jl.account_id = ${accountId}
         AND t.txn_date >= (${f.periodStart}::date - INTERVAL '12 months') AND t.txn_date < ${f.periodEnd}::date
+        ${f.companyId ? sql`AND t.company_id = ${f.companyId}` : sql``}
     )
     SELECT payee,
       SUM(amt) FILTER (WHERE txn_date >= ${f.periodStart}::date)::text AS cur,

@@ -14,6 +14,7 @@ import { db } from '../db/index.js';
 import { conditionalRules } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import * as crudService from './conditional-rules.service.js';
+import { assertRuleRefs } from './rule-refs.service.js';
 
 // 3-tier rules plan, Phase 3 — tier transitions.
 //
@@ -131,6 +132,11 @@ export async function promote(
         'CONFIRM_ACTION_SHAPES_REQUIRED',
       );
     }
+  }
+  // A global rule's targets are read by name for every client of the firm, so
+  // a stored id of a client outside the firm must not be promoted with it.
+  if (next === 'global_firm') {
+    await assertRuleRefs(before.tenantId ?? ctx.tenantId, before.conditions, before.actions, { firmId: ctx.firmId });
   }
   // Apply the structural move. Owner fields swap per tier.
   const update = await applyTierUpdate(before, next, ctx);

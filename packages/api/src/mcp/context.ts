@@ -13,10 +13,11 @@
 // exactly that through MCP.
 
 import crypto from 'crypto';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { can, type McpAuthContext, type McpClientCompany } from '@kis-books/shared';
 import { env } from '../config/env.js';
 import { db } from '../db/index.js';
+import { isDesktop } from '../desktop/profile.js';
 import { companies, userTenantAccess, users, accountantCompanyExclusions } from '../db/schema/index.js';
 import { getEffectivePermissionsForUser } from '../services/permission.service.js';
 import { sensitiveAccountIds } from '../services/visibility.js';
@@ -52,7 +53,8 @@ const MAX_SESSIONS = 10_000;
 const SESSION_IDLE_MS = 12 * 60 * 60 * 1000;
 const activeSessions = new Map<string, { companyId: string; at: number }>();
 
-function principalOf(auth: McpAuthContext): string {
+/** The credential behind a call: one API key, or one person's sign-in to one connected app. */
+export function principalOf(auth: McpAuthContext): string {
   return auth.keyId ? `key:${auth.keyId}` : `oauth:${auth.oauthClientId ?? '-'}:${auth.userId}`;
 }
 
@@ -126,14 +128,24 @@ export async function getUserCompanies(userId: string): Promise<McpClientCompany
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user || !user.isActive) return [];
 
-  const access = await db.select({ tenantId: userTenantAccess.tenantId, role: userTenantAccess.role })
-    .from(userTenantAccess)
-    .where(and(eq(userTenantAccess.userId, userId), eq(userTenantAccess.isActive, true)));
+  const access = await db.select({
+    tenantId: userTenantAccess.tenantId, role: userTenantAccess.role, isActive: userTenantAccess.isActive,
+  }).from(userTenantAccess).where(eq(userTenantAccess.userId, userId));
   const roleByTenant = new Map<string, string>();
-  for (const a of access) roleByTenant.set(a.tenantId, a.role || user.role);
+  for (const a of access) if (a.isActive === true) roleByTenant.set(a.tenantId, a.role || user.role);
   // The home tenant's role is the user's own (permission.service derives it the same way).
-  roleByTenant.set(user.tenantId, user.role);
+  // The home client is not offered once the person's access to it was
+  // switched off (Team > Deactivate, Admin > Users): the same rule as every
+  // sign-in path (auth.service resolveSignInContext). Only an explicit "off"
+  // row takes it away; no row, or a row with no value, counts as on. A super
+  // admin keeps it, and desktop mode (everyone is homed in the workspace) is
+  // unchanged. Before this an API key or a connected app (OAuth token) kept
+  // working in the home client after a Deactivate.
+  const homeOff = access.some((a) => a.tenantId === user.tenantId && a.isActive === false);
+  if (homeOff && !user.isSuperAdmin && !isDesktop()) roleByTenant.delete(user.tenantId);
+  else roleByTenant.set(user.tenantId, user.role);
   const tenantIds = [...roleByTenant.keys()];
+  if (tenantIds.length === 0) return [];
 
   // A scratch copy made by a test restore can never be opened (auth.service switchTenant).
   const scratch = await db.execute<{ tenant_id: string }>(
@@ -199,9 +211,7 @@ export async function resolveClient(
   const everything = await getUserCompanies(auth.userId);
   // A key limited to some companies sees only those: when choosing a
   // default, and in the list a COMPANY_REQUIRED answer names.
-  const all = auth.allowedCompanies
-    ? everything.filter((c) => auth.allowedCompanies!.includes(c.id))
-    : everything;
+  const all = coveredByKey(auth, everything);
   const find = (companyId: string) => all.find((c) => c.id === companyId);
   const choices = () => ({
     available_companies: all.slice(0, COMPANY_LIST_CAP).map((c) => ({ id: c.id, name: c.name })),
@@ -253,6 +263,23 @@ export async function resolveClient(
     );
   }
 
+  return openClient(company, auth.userId);
+}
+
+/** The companies this credential covers: all of the person's, or a restricted key's own list. */
+export function coveredByKey(auth: McpAuthContext, companiesOfUser: McpClientCompany[]): McpClientCompany[] {
+  return auth.allowedCompanies
+    ? companiesOfUser.filter((c) => auth.allowedCompanies!.includes(c.id))
+    : companiesOfUser;
+}
+
+/**
+ * Opens one of the caller's companies: refuses when MCP is off for it, when
+ * the person's access is gone, or when its books hold accounts hidden from
+ * them. `company` must come from getUserCompanies through coveredByKey.
+ * Shared by resolveClient (one client) and across-clients.ts (each client).
+ */
+export async function openClient(company: McpClientCompany, userId: string): Promise<McpClientContext> {
   if (!company.mcpEnabled && company.mcpOffIn) {
     throw new McpToolError(
       'MCP_DISABLED',
@@ -269,7 +296,7 @@ export async function resolveClient(
 
   // The caller's rights in THIS client, read now: a role changed or an
   // access row revoked since the token was issued applies at once.
-  const permissions = await getEffectivePermissionsForUser(company.tenantId, auth.userId);
+  const permissions = await getEffectivePermissionsForUser(company.tenantId, userId);
   if (!permissions) throw new McpToolError('ACCESS_DENIED', 'You do not have access to this company');
 
   // Sensitive accounts (U-33). The app hides them query by query for a
@@ -283,7 +310,7 @@ export async function resolveClient(
     );
   }
 
-  const user = await db.query.users.findFirst({ where: eq(users.id, auth.userId), columns: { isSuperAdmin: true } });
+  const user = await db.query.users.findFirst({ where: eq(users.id, userId), columns: { isSuperAdmin: true, userType: true } });
   const inFile = await db.select({ id: companies.id }).from(companies).where(eq(companies.tenantId, company.tenantId)).limit(2);
   return {
     companyId: company.id,
@@ -292,17 +319,19 @@ export async function resolveClient(
     tenantId: company.tenantId,
     role: company.role,
     isSuperAdmin: user?.isSuperAdmin === true,
+    userType: user?.userType === 'client' ? 'client' : 'staff',
     permissions,
   };
 }
 
 /** The permission check the REST routers make with requireResource / requirePermission. */
 export function assertAccess(client: McpClientContext, access: ToolAccess): void {
+  const action = access.viewIsEnough ? 'read' : access.action;
   for (const resource of access.resources) {
-    if (!can(client.permissions, resource, access.action)) {
+    if (!can(client.permissions, resource, action)) {
       throw new McpToolError(
         'PERMISSION_DENIED',
-        `Your role in ${client.companyName} does not allow this (${access.action === 'read' ? 'view' : 'full'} access to ${resource} is needed).`,
+        `Your role in ${client.companyName} does not allow this (${action === 'read' ? 'view' : 'full'} access to ${resource} is needed).`,
       );
     }
   }

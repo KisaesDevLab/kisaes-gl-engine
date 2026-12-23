@@ -151,7 +151,7 @@ authRouter.post('/login', authLimiter, loginAccountLimiter, requireTurnstile(), 
 
   // Check if 2FA is required
   const tfaService = await import('../services/tfa.service.js');
-  const tfaCheck = await tfaService.checkTfaRequired(result.user.id, req.body.deviceFingerprint);
+  const tfaCheck = await tfaService.checkTfaRequired(result.user.id);
 
   if (tfaCheck.required) {
     // Don't issue real tokens — return a short-lived tfa_token instead
@@ -189,7 +189,9 @@ authRouter.post('/tfa/verify', authLimiter, async (req, res) => {
     res.status(401).json({ error: { message: 'Invalid or expired TFA token' } }); return;
   }
 
-  const { code, method, trustDevice, deviceFingerprint } = req.body;
+  // `trustDevice` and `deviceFingerprint` from older clients are accepted and
+  // ignored: trusted devices were removed (0.9.247), nothing is stored.
+  const { code, method } = req.body;
 
   await tfaService.assertLoginTfaMethodAllowed(payload.userId, String(method ?? ''), payload.origin);
   const result = await tfaService.verifyCode(payload.userId, code, method);
@@ -216,21 +218,19 @@ authRouter.post('/tfa/verify', authLimiter, async (req, res) => {
     return;
   }
 
-  // Trust device if requested
-  if (trustDevice && deviceFingerprint) {
-    await tfaService.trustDevice(payload.userId, deviceFingerprint, req.headers['user-agent'] || '', req.ip || '');
-  }
-
   // Issue real tokens via the shared helper — this is what enforces
   // MAX_SESSIONS_PER_USER and reads JWT_ACCESS_EXPIRY from env. The
   // prior inline db.insert(sessions) path bypassed both.
   const user = await authService.getMe(payload.userId);
   const accessibleTenants = await authService.getAccessibleTenants(payload.userId);
 
+  // The shared sign-in rule: refuses (403 NO_ACTIVE_ACCESS) a person whose
+  // access was switched off instead of opening their home client.
+  const signIn = await authService.requireSignInContext(user);
   const { accessToken, refreshToken } = await authService.issueSession({
     userId: user.id,
-    tenantId: user.tenantId,
-    role: user.role,
+    tenantId: signIn.tenantId,
+    role: signIn.role,
     isSuperAdmin: user.isSuperAdmin || false,
   });
 
@@ -277,10 +277,13 @@ authRouter.post('/tfa/verify-recovery', authLimiter, async (req, res) => {
   // Issue real tokens via the shared helper (same as tfa/verify success path).
   const user = await authService.getMe(payload.userId);
   const accessibleTenants = await authService.getAccessibleTenants(payload.userId);
+  // The shared sign-in rule: refuses (403 NO_ACTIVE_ACCESS) a person whose
+  // access was switched off instead of opening their home client.
+  const signIn = await authService.requireSignInContext(user);
   const { accessToken, refreshToken } = await authService.issueSession({
     userId: user.id,
-    tenantId: user.tenantId,
-    role: user.role,
+    tenantId: signIn.tenantId,
+    role: signIn.role,
     isSuperAdmin: user.isSuperAdmin || false,
   });
 
@@ -449,21 +452,10 @@ authRouter.post('/create-client', notInDesktop('practice client companies; use /
     res.status(403).json({ error: { message: 'Only accountants and super admins can create client companies' } });
     return;
   }
-  // The new tenant is assigned to the CREATOR'S firm. "accountant" is
-  // only a per-tenant role — any self-signup owner can invite a second
-  // account as accountant — so the role alone must not be the ticket in.
-  // Require the caller to already be practice staff (an active firm
-  // membership) or a super admin, and never let external client-type
-  // users through. resolveFirmForNewClient re-checks membership against
-  // any explicit firmId.
-  if (!req.isSuperAdmin) {
-    if (req.userType === 'client') throw AppError.notFound('Not found');
-    const firmsService = await import('../services/firms.service.js');
-    const memberships = await firmsService.listForUser(req.userId);
-    if (memberships.length === 0) {
-      throw AppError.forbidden('Only practice staff can create client companies. Ask a firm administrator to add you to the firm first.', 'FIRM_MEMBERSHIP_REQUIRED');
-    }
-  }
+  // The new tenant is assigned to the CREATOR'S firm; the caller must
+  // already be practice staff (see the service function).
+  const { assertPracticeStaffForNewClient } = await import('../services/firm-provisioning.service.js');
+  await assertPracticeStaffForNewClient({ userId: req.userId, userType: req.userType, isSuperAdmin: !!req.isSuperAdmin });
   const result = await authService.createClientTenant(req.userId, req.body, { isSuperAdmin: !!req.isSuperAdmin });
   res.status(201).json(result);
 });

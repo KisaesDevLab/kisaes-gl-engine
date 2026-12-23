@@ -16,6 +16,7 @@ import { AppError } from '../utils/errors.js';
 import * as crudService from './conditional-rules.service.js';
 import { neutralizeCsvFormula } from './export.service.js';
 import { assertJsonNamesNoMergedAccount } from './account-merged-guard.js';
+import { assertRuleRefs } from './rule-refs.service.js';
 
 // Phase 5b §5.8 — JSON + CSV import/export.
 //
@@ -153,6 +154,10 @@ export async function importJson(
   // of the route-level authenticate gate.
   if (!createdBy) {
     throw new AppError(400, 'Importing rules requires a logged-in user', 'IMPORT_NO_USER');
+  }
+  // Each rule names this client's accounts, vendors, tags and companies only.
+  for (const rule of bundle.rules) {
+    await assertRuleRefs(tenantId, rule.conditions as ConditionAST, rule.actions as ActionsField, { companyId: rule.companyId });
   }
   // account-merge-guard-v1 (U-356): a rule naming a merged account of this tenant refuses the import.
   await assertJsonNamesNoMergedAccount(db, tenantId, ...bundle.rules.flatMap((r) => [r.conditions, r.actions]));

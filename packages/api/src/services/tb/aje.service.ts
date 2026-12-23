@@ -15,7 +15,7 @@
 // a rolled-back post at worst burns a gap (uniqueness is what matters).
 
 import { and, desc, eq, notInArray, sql } from 'drizzle-orm';
-import { db, type Tx } from '../../db/index.js';
+import { db, type DbOrTx, type Tx } from '../../db/index.js';
 import { companies, journalLines, transactions } from '../../db/schema/index.js';
 import type { z } from 'zod';
 import type { createAjeSchema } from '@kis-books/shared';
@@ -116,6 +116,28 @@ async function loadLines(tenantId: string, txnId: string) {
     .orderBy(journalLines.lineOrder);
 }
 
+/** The posted reversal of an AJE (one at most, see reverseAje), if any. */
+async function liveReversalOf(executor: DbOrTx, tenantId: string, ajeId: string) {
+  const [live] = await executor.select({ id: transactions.id, ajeNumber: transactions.ajeNumber, txnDate: transactions.txnDate })
+    .from(transactions)
+    .where(and(
+      eq(transactions.tenantId, tenantId),
+      eq(transactions.txnType, 'aje'),
+      eq(transactions.reversesTransactionId, ajeId),
+      notInArray(transactions.status, ['void', 'deleted']),
+    ))
+    .orderBy(transactions.createdAt, transactions.id)
+    .limit(1);
+  return live;
+}
+
+/** One AJE of this company with its lines and its live reversal; 404 for any other id. */
+export async function getAje(tenantId: string, companyId: string, txnId: string) {
+  const txn = await loadAje(tenantId, companyId, txnId);
+  const [lines, reversal] = await Promise.all([loadLines(tenantId, txnId), liveReversalOf(db, tenantId, txnId)]);
+  return { ...txn, ajeNumberLabel: txn.ajeNumber ? formatAjeNumber(txn.ajeNumber) : null, lines, reversal: reversal ?? null };
+}
+
 // First day of the month after the AJE's date — the accountant's
 // standard auto-reversing date (plan 5.5).
 export function firstOfNextMonth(dateIso: string): string {
@@ -153,16 +175,7 @@ async function reverseAjeIn(tx: Tx, tenantId: string, companyId: string, txnId: 
   }
   if (original.status === 'void') throw AppError.badRequest('Cannot reverse a void AJE');
   const label = original.ajeNumber ? formatAjeNumber(original.ajeNumber) : 'AJE';
-  const [live] = await tx.select({ id: transactions.id, ajeNumber: transactions.ajeNumber, txnDate: transactions.txnDate })
-    .from(transactions)
-    .where(and(
-      eq(transactions.tenantId, tenantId),
-      eq(transactions.txnType, 'aje'),
-      eq(transactions.reversesTransactionId, original.id),
-      notInArray(transactions.status, ['void', 'deleted']),
-    ))
-    .orderBy(transactions.createdAt, transactions.id)
-    .limit(1);
+  const live = await liveReversalOf(tx, tenantId, original.id);
   if (live) {
     const reversalNumber = live.ajeNumber ? formatAjeNumber(live.ajeNumber) : null;
     const name = reversalNumber ?? 'an entry';

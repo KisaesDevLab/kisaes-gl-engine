@@ -7,7 +7,7 @@ import multer from 'multer';
 import { z } from 'zod';
 import {
   batchValidateSchema, batchSaveSchema, batchParseCsvSchema,
-  batchValidateGroupsSchema, batchSaveGroupsSchema, BATCH_MAX_ROWS,
+  batchValidateGroupsSchema, batchSaveGroupsSchema, BATCH_MAX_ROWS, batchTxnTypeEnum,
   can, type BatchGroupTxnType, type ResourceKey,
 } from '@kis-books/shared';
 import { authenticate } from '../middleware/auth.js';
@@ -49,13 +49,47 @@ const GROUP_RESOURCE: Record<BatchGroupTxnType, ResourceKey> = {
 };
 
 /**
- * Grouped shape (validate and save): 403 PERMISSION_DENIED with
- * `details.groupIndex` for the first group whose row type the user may not
- * create, and with `details.resource: 'contacts'` when auto_create_contacts
- * is set without create on contacts. Runs after the body is validated.
+ * The same rule for the single-type shape `{txn_type, rows}`: the permission
+ * the single form of that type needs. Invoices and credit memos are on the
+ * invoices resource, as their own routers are; a customer payment needs
+ * Receive Payment. Without this a user barred from Invoices could post
+ * invoices through Batch Entry.
+ */
+const SINGLE_RESOURCE: Record<z.infer<typeof batchTxnTypeEnum>, ResourceKey> = {
+  expense: 'transactions',
+  credit_card_charge: 'transactions',
+  journal_entry: 'transactions',
+  deposit: 'banking',
+  credit_card_credit: 'banking',
+  invoice: 'invoices',
+  credit_memo: 'invoices',
+  bill: 'bills',
+  customer_payment: 'receive_payment',
+};
+
+/**
+ * Validate and save, both shapes: 403 PERMISSION_DENIED for a row type the
+ * user may not create (`details.resource`; grouped shape: also
+ * `details.groupIndex` of the first such group), and with
+ * `details.resource: 'contacts'` when auto_create_contacts is set without
+ * create on contacts. Runs after the body is validated.
  */
 async function requireGroupPermissions(req: Request, _res: Response, next: NextFunction) {
-  if (!isGrouped(req)) { next(); return; }
+  if (!isGrouped(req)) {
+    const perms = await resolvePermissionsForRequest(req);
+    const body = req.body as { txn_type: z.infer<typeof batchTxnTypeEnum>; auto_create_contacts?: boolean };
+    const resource = SINGLE_RESOURCE[body.txn_type];
+    if (!can(perms, resource, 'create')) {
+      throw new AppError(403, `You do not have permission to add ${body.txn_type.replace(/_/g, ' ')} transactions`, 'PERMISSION_DENIED', { resource });
+    }
+    if (body.auto_create_contacts === true && !can(perms, 'contacts', 'create')) {
+      throw new AppError(403, 'You do not have permission to add names; turn off creating new names or ask for access', 'PERMISSION_DENIED', {
+        resource: 'contacts',
+      });
+    }
+    next();
+    return;
+  }
   const perms = await resolvePermissionsForRequest(req);
   const groups = (req.body as { groups: Array<{ txn_type: BatchGroupTxnType }> }).groups;
   for (let gi = 0; gi < groups.length; gi++) {
@@ -89,7 +123,14 @@ const groupsDoc = 'Grouped shape (ClientLedger Bulk Entry, batch-mixed-v1): `{gr
   + 'context_account_id: a bank account (asset; detail type bank, checking, savings, cash or petty_cash) for check and deposit groups, a credit card account (liability, credit_card) for card groups, either for expense groups. '
   + 'Rows other than journal entry rows cannot post to Accounts Receivable / Payable (row error BATCH_ACCOUNT_AR_AP). '
   + 'Permissions: besides batch_entry, each group needs create on the resource of its row type (check: checks; expense, credit_card_charge, journal_entry: transactions; deposit, credit_card_credit: banking) and auto_create_contacts needs create on contacts, else 403 PERMISSION_DENIED with `details.groupIndex` and `details.resource` (contacts: `details.resource` only). '
-  + 'The single-type shape `{txn_type, context_account_id, rows}` (numbers or strings, every txn_type) is unchanged.';
+  + 'The single-type shape `{txn_type, context_account_id, rows}` (numbers or strings, every txn_type) keeps its request and response. '
+  + 'It needs create on the resource of its txn_type too (expense, credit_card_charge, journal_entry: transactions; deposit, credit_card_credit: banking; invoice, credit_memo: invoices; bill: bills; customer_payment: receive_payment) '
+  + 'and on contacts for auto_create_contacts, else 403 PERMISSION_DENIED with `details.resource`. '
+  + 'Single-type rows: an invoice row\'s invoiceNo is the invoice number (a number in use, or used twice in the batch, is a row error on `invoice_no`); '
+  + 'a customer_payment row is received like POST /payments/receive into context_account_id (a bank account or Payments Clearing, else 400 DEPOSIT_ACCOUNT_INVALID) and applied to the customer\'s open invoice numbered invoiceNo '
+  + '(at most its balance; the rest, or the whole amount when invoiceNo is empty, stays a customer credit); an invoiceNo that is not exactly one open invoice of the customer is a row error on `invoice_no`, '
+  + 'and validate answers `resolvedInvoiceId` per row. The single-type save posts row by row, not in one transaction: when a row is refused after others posted, the error keeps its status and code and adds '
+  + '`details.savedRowNumbers`, `details.failedRowNumber`, `details.failedRowNumbers`, `details.savedCount`, `details.transactions` and `details.createdContacts`, so the caller can drop the saved rows before a retry.';
 
 batchRouter.post('/validate', describe({
   summary: 'Validate batch rows; saves nothing',

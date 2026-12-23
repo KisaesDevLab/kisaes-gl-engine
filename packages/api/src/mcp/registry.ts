@@ -11,9 +11,11 @@
 import type { McpSession } from './context.js';
 import { z, type ZodRawShape, type ZodTypeAny } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
+import { getResourceDef } from '@kis-books/shared';
 import type {
-  EffectivePermissions, McpAuthContext, McpScope, PermissionAction, ResourceKey,
+  EffectivePermissions, McpAuthContext, McpScope, PermissionAction, PracticeFeatureFlagKey, ResourceKey,
 } from '@kis-books/shared';
+import type { McpSimpleModeDoor } from '../services/simple-mode/mcp.js';
 
 /** A failure the caller can act on. `code` is stable; clients and tests match on it. */
 export class McpToolError extends Error {
@@ -42,6 +44,8 @@ export interface McpClientContext {
   /** The caller's role in this client's tenant. */
   role: string;
   isSuperAdmin: boolean;
+  /** 'client' is a portal (external) user, who never reaches Practice. */
+  userType: 'staff' | 'client';
   permissions: EffectivePermissions;
 }
 
@@ -54,12 +58,66 @@ export interface SessionContext {
   auth: McpAuthContext;
   /** The connection, which keys its remembered client (see context.ts). */
   session: McpSession;
+  /** Where the call came from, for tools that write their own log rows (across-clients.ts). */
+  request?: { ipAddress?: string; userAgent?: string };
 }
+
+/**
+ * What a Practice tool demands besides scope and permission; guards.ts
+ * enforces it. Declaring guards at all means: practice access (no portal
+ * user, no read-only role) and the company's AI consent.
+ */
+export interface ToolGuards {
+  /** Feature flags of the mirrored route; all must be on. [] when the route checks none. */
+  flags: readonly PracticeFeatureFlagKey[];
+  /** The route's role check. `superAdmin`: whether a super admin passes without the role. */
+  roles?: { allow: readonly string[]; superAdmin: boolean };
+  /** Any other rule of the route; throws McpToolError or AppError to refuse. */
+  check?: (client: McpClientContext, userId: string) => Promise<void>;
+}
+
+/** A daily limit per person, counted in the database (daily-cap.ts). */
+export interface DailyCap {
+  /** Keys the count; at most 40 characters. */
+  purpose: string;
+  limit: number;
+  /** Counted per company, or once for the person across everything. */
+  perCompany: boolean;
+  /** Completes "You have reached today's limit of N ..." */
+  what: string;
+}
+
+/** Messages to clients (owner decision 2026-12-23). */
+export const CLIENT_SENDS: DailyCap = { purpose: 'client_send', limit: 25, perCompany: true, what: 'messages to clients of this company through MCP' };
+/** New client files (owner decision 2026-12-23), for the later create_client tool. */
+export const NEW_CLIENTS: DailyCap = { purpose: 'new_client', limit: 10, perCompany: false, what: 'new clients through MCP' };
+
+/** What a two-step tool shows before it runs. */
+export interface ToolPreview {
+  /** Returned to the caller. Leave out values that change by themselves (the time, a view counter). */
+  show: unknown;
+  /** More data that must not change between preview and confirmation, not shown (a row's updated_at). */
+  state?: unknown;
+}
+
+/** Preview, then the same call with a one-time code (confirm.ts). */
+export interface TwoStep<Ctx> {
+  /** Reads only. Runs at the preview and again at the confirmation. */
+  preview: (params: Record<string, unknown>, ctx: Ctx) => Promise<ToolPreview>;
+  cap?: DailyCap;
+  /** The one contact a sending tool reaches. */
+  recipient?: (params: Record<string, unknown>, ctx: Ctx) => Promise<string>;
+}
+
+/** The argument that carries the code. audit.ts redacts it because the name holds "token". */
+export const CONFIRM_ARG = 'confirm_token';
 
 /** The permission a tool needs in the client's books; every listed resource is required. */
 export interface ToolAccess {
   resources: readonly ResourceKey[];
   action: PermissionAction;
+  /** View access is enough although the tool writes; see PracticeSpec. */
+  viewIsEnough?: true;
 }
 
 export interface ToolAnnotations {
@@ -76,12 +134,21 @@ interface ToolBase {
   input: z.ZodObject<ZodRawShape>;
   inputSchema: Record<string, unknown>;
   annotations: ToolAnnotations;
+  /** Refused for API keys: only a person's own sign-in through a connected app (OAuth) may call it. */
+  signedInOnly?: boolean;
 }
 
 export interface CompanyTool extends ToolBase {
   kind: 'company';
   scope: McpScope;
   access: ToolAccess;
+  /** Practice tools only. */
+  guards?: ToolGuards;
+  twoStep?: TwoStep<ToolContext>;
+  /** Refuses dates in a signed-off month before its handler runs (`touches`). */
+  checksSignOff?: true;
+  /** Simple Mode entry of a Practice write tool; the older tools have theirs in simple-mode/mcp.ts. */
+  simpleMode?: McpSimpleModeDoor | null;
   handler: (params: Record<string, unknown>, ctx: ToolContext) => Promise<unknown>;
 }
 
@@ -95,6 +162,7 @@ export interface SessionTool extends ToolBase {
 export interface UserTool extends ToolBase {
   kind: 'user';
   scope: McpScope;
+  twoStep?: TwoStep<SessionContext>;
   handler: (params: Record<string, unknown>, ctx: SessionContext) => Promise<unknown>;
 }
 
@@ -176,11 +244,18 @@ interface CompanyToolSpec<S extends ZodRawShape> {
   idempotent?: boolean;
   /** Reaches outside the books (sends email, calls the bank). */
   openWorld?: boolean;
+  /**
+   * The dates this write touches. It is refused when one is in a month whose
+   * close has both sign-offs or a year whose trial balance is Complete
+   * (close-month.ts). Practice tools check in their own handlers instead.
+   */
+  touches?: (params: z.infer<z.ZodObject<S>>, ctx: ToolContext) => Promise<string[]> | string[];
   handler: (params: z.infer<z.ZodObject<S>>, ctx: ToolContext) => Promise<unknown>;
 }
 
 export function companyTool<S extends ZodRawShape>(name: string, spec: CompanyToolSpec<S>): void {
   const input = z.object({ company_id: COMPANY_ID, ...spec.input }) as unknown as z.ZodObject<ZodRawShape>;
+  const { touches } = spec;
   const readOnly = spec.mode === 'read';
   add({
     kind: 'company',
@@ -199,7 +274,12 @@ export function companyTool<S extends ZodRawShape>(name: string, spec: CompanyTo
       resources: typeof spec.resource === 'string' ? [spec.resource] : spec.resource,
       action: readOnly ? 'read' : 'update',
     },
-    handler: spec.handler as CompanyTool['handler'],
+    ...(touches ? { checksSignOff: true as const } : {}),
+    handler: (touches ? async (params: Parameters<typeof touches>[0], ctx: ToolContext) => {
+      const { assertNotSignedOff } = await import('./close-month.js');
+      await assertNotSignedOff(ctx, await touches(params, ctx));
+      return spec.handler(params, ctx);
+    } : spec.handler) as CompanyTool['handler'],
   });
 }
 
@@ -251,4 +331,106 @@ export function userTool<S extends ZodRawShape>(name: string, spec: UserToolSpec
     scope: spec.scope,
     handler: spec.handler as UserTool['handler'],
   });
+}
+
+// ─── Practice tools ─────────────────────────────────────────────
+//
+// One helper per kind of tool. The scope follows from what the tool does:
+// reading is practice_read, anything else is practice.
+
+type Params<S extends ZodRawShape> = z.infer<z.ZodObject<S>>;
+
+interface PracticeSpec<S extends ZodRawShape>
+  extends Omit<CompanyToolSpec<S>, 'scope' | 'mode'>, ToolGuards {
+  signedInOnly?: boolean;
+  /**
+   * For a change whose route asks only view access because the resource has
+   * no full level (`writable: false`, such as reports: nobody, not even an
+   * owner, holds more than view). Refused at registration for any other
+   * resource. The tool is still a write in every other check.
+   */
+  viewIsEnough?: true;
+}
+
+type PracticeToolSpec<S extends ZodRawShape> = PracticeSpec<S> & (
+  | { mode: 'read'; simpleMode?: undefined }
+  /** `simpleMode`: what Simple Mode hides that this tool makes or edits; null for nothing. */
+  | { mode: 'write'; simpleMode: McpSimpleModeDoor | null }
+);
+
+interface PracticeTwoStepSpec<S extends ZodRawShape> extends PracticeSpec<S> {
+  simpleMode: McpSimpleModeDoor | null;
+  preview: (params: Params<S>, ctx: ToolContext) => Promise<ToolPreview>;
+}
+
+const guardsOf = (spec: ToolGuards): ToolGuards => ({ flags: spec.flags, roles: spec.roles, check: spec.check });
+
+const CONFIRM_INPUT = optText(`Leave out on the first call. The one-time code from this tool's own preview, sent back with the same arguments after the user has agreed.`);
+const TWO_STEP_NOTE = ` Two steps: call it without ${CONFIRM_ARG} first, which changes nothing and returns a preview and a code; `
+  + `show the user the preview and, only if they agree, call it again with the same arguments and ${CONFIRM_ARG}. A code works once, for 10 minutes.`;
+
+function withConfirmInput<S extends ZodRawShape>(name: string, input: S): S {
+  if (CONFIRM_ARG in input) throw new Error(`MCP tool ${name}: ${CONFIRM_ARG} is added by the two-step helper`);
+  return { ...input, [CONFIRM_ARG]: CONFIRM_INPUT };
+}
+
+/** A Practice tool that reads, or makes a change that is easy to undo and reaches nobody. */
+export function practiceTool<S extends ZodRawShape>(name: string, spec: PracticeToolSpec<S>): void {
+  if (spec.viewIsEnough) {
+    const resources = typeof spec.resource === 'string' ? [spec.resource] : spec.resource;
+    if (resources.length === 0 || resources.some((r) => getResourceDef(r)?.writable !== false)) {
+      throw new Error(`MCP tool ${name}: viewIsEnough is only for resources that have no full access level`);
+    }
+  }
+  companyTool(name, { ...spec, scope: spec.mode === 'read' ? 'practice_read' : 'practice' });
+  if (spec.viewIsEnough) (tools.get(name) as CompanyTool).access.viewIsEnough = true;
+  Object.assign(tools.get(name) as CompanyTool, {
+    guards: guardsOf(spec), simpleMode: spec.simpleMode, signedInOnly: spec.signedInOnly,
+  });
+}
+
+function addTwoStepTool<S extends ZodRawShape>(name: string, spec: PracticeTwoStepSpec<S>, extra: Partial<TwoStep<ToolContext>>): void {
+  practiceTool(name, {
+    ...spec, mode: 'write', input: withConfirmInput(name, spec.input), description: spec.description + TWO_STEP_NOTE,
+  });
+  (tools.get(name) as CompanyTool).twoStep = { preview: spec.preview as TwoStep<ToolContext>['preview'], ...extra };
+}
+
+/** A Practice tool that posts to the ledger, or makes any other change to show first. */
+export function practiceTwoStepTool<S extends ZodRawShape>(name: string, spec: PracticeTwoStepSpec<S>): void {
+  addTwoStepTool(name, spec, {});
+}
+
+/**
+ * A Practice tool that contacts a client: two steps, one contact per
+ * confirmed call, 25 a day per person and company. `recipient` returns the
+ * contact's id, checked to belong to ctx's tenant and company.
+ */
+export function practiceSendingTool<S extends ZodRawShape>(
+  name: string, spec: PracticeTwoStepSpec<S> & { recipient: (params: Params<S>, ctx: ToolContext) => Promise<string> },
+): void {
+  addTwoStepTool(name, {
+    ...spec, openWorld: true,
+    description: `${spec.description} One contact per call, at most ${CLIENT_SENDS.limit} a day per person and company.`,
+  }, { cap: CLIENT_SENDS, recipient: spec.recipient as TwoStep<ToolContext>['recipient'] });
+}
+
+/**
+ * A two-step tool that runs in no client (create_client, later). No client
+ * means no permission, Practice guard or AI consent check here: the preview
+ * must refuse whoever may not do it, and it runs again at the confirmation.
+ * Every user tool is listed in scope-enforcement.test.ts (USER_TOOLS).
+ */
+export function userTwoStepTool<S extends ZodRawShape>(
+  name: string, spec: Omit<UserToolSpec<S>, 'readOnly'> & {
+    signedInOnly?: boolean; cap?: DailyCap;
+    preview: (params: Params<S>, ctx: SessionContext) => Promise<ToolPreview>;
+  },
+): void {
+  if (spec.cap?.perCompany) throw new Error(`MCP tool ${name}: a per-company cap needs a client`);
+  userTool(name, { ...spec, readOnly: false, input: withConfirmInput(name, spec.input), description: spec.description + TWO_STEP_NOTE });
+  const tool = tools.get(name) as UserTool;
+  tool.signedInOnly = spec.signedInOnly;
+  tool.annotations.idempotentHint = false;
+  tool.twoStep = { preview: spec.preview as TwoStep<SessionContext>['preview'], cap: spec.cap };
 }

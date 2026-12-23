@@ -94,7 +94,7 @@ export async function getTransactionActivity(
            tcs.created_at AS classified_at
     FROM bank_feed_items f
     JOIN bank_connections bc ON bc.id = f.bank_connection_id
-    LEFT JOIN accounts sa ON sa.id = f.suggested_account_id
+    LEFT JOIN accounts sa ON sa.id = f.suggested_account_id AND sa.tenant_id = f.tenant_id
     LEFT JOIN transaction_classification_state tcs ON tcs.bank_feed_item_id = f.id
     WHERE f.tenant_id = ${tenantId} AND f.matched_transaction_id = ${transactionId}
   `);

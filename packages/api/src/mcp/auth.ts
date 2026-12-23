@@ -7,7 +7,7 @@ import { eq, and } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { apiKeys, oauthClients, oauthTokens, users } from '../db/schema/index.js';
 import type { McpAuthContext } from '@kis-books/shared';
-import { sameResource } from '../services/oauth.service.js';
+import { OAUTH_BASE_SCOPES, sameResource } from '../services/oauth.service.js';
 
 /** The bearer token was missing, unknown, expired or may not be used: HTTP 401 (403 for `forbidden`). */
 export class McpAuthError extends Error {
@@ -103,11 +103,16 @@ export async function resolveMcpAuth(token: string, opts: McpAuthOptions): Promi
     const user = await db.query.users.findFirst({ where: eq(users.id, oauthToken.userId) });
     assertUserUsable(user);
 
+    // 'all' is never issued to a connected app. A token that holds it anyway
+    // (from before scopes were limited) keeps what it could do then; nobody
+    // approved Practice for it.
+    const held = (oauthToken.scopes || 'all').split(',').filter(Boolean);
+
     return {
       userId: user.id,
       tenantId: user.tenantId,
       source: 'oauth',
-      scopes: (oauthToken.scopes || 'all').split(',').filter(Boolean),
+      scopes: held.includes('all') ? [...OAUTH_BASE_SCOPES] : held,
       allowedCompanies: null,
       oauthClientId: client.id,
     };
@@ -117,7 +122,9 @@ export async function resolveMcpAuth(token: string, opts: McpAuthOptions): Promi
 }
 
 export function checkScope(auth: McpAuthContext, requiredScope: string): void {
+  // Full Access keys include Practice (owner decision 2026-12-23).
   if (auth.scopes.includes('all')) return;
+  if (requiredScope === 'practice_read' && auth.scopes.includes('practice')) return;
   if (!auth.scopes.includes(requiredScope)) {
     throw new Error(`SCOPE_DENIED: This action requires the '${requiredScope}' scope`);
   }

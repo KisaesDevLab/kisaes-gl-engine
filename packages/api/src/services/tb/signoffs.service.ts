@@ -49,6 +49,14 @@ export async function checkCompletionGate(tenantId: string, companyId: string, p
   return { ok: true, missing: [] };
 }
 
+/** A tax year's workflow status row; 'open' when none was ever set. */
+export async function getWorkflowStatus(tenantId: string, companyId: string, taxYear: number) {
+  const [status] = await db.select().from(tbStatus)
+    .where(and(eq(tbStatus.tenantId, tenantId), eq(tbStatus.companyId, companyId), eq(tbStatus.taxYear, taxYear)))
+    .limit(1);
+  return status ?? { workflowState: 'open', taxYear };
+}
+
 export type TbWorkflowStateValue = 'open' | 'in_review' | 'complete';
 
 // Set a tax year's workflow status (open | in_review | complete) and record

@@ -199,6 +199,7 @@ A static test (`desktop/users-insert-sites.test.ts`) lists every place that inse
 | `/api/peer/pm` | Vibe Practice Management peer API |
 | `/mcp` | MCP server |
 | `/oauth` | OAuth provider for third-party apps |
+| `/api/v1/users/me/mcp-connection` | MCP server |
 | `/.well-known` | OAuth discovery documents for the MCP server |
 | `/api/v1/share` | Peer screen share (needs Redis) |
 | `/api/v1/admin/tailscale` | Tailscale remote access |

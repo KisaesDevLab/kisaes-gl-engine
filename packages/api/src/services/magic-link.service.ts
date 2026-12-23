@@ -149,10 +149,13 @@ export async function verifyMagicLink(token: string) {
   // step-up flow below.
   if (nonEmailMethods.length === 0) {
     const accessibleTenants = await authService.getAccessibleTenants(user.id);
+    // The shared sign-in rule: refuses (403 NO_ACTIVE_ACCESS) a person whose
+    // access was switched off instead of opening their home client.
+    const signIn = await authService.requireSignInContext(user);
     const { accessToken, refreshToken } = await authService.issueSession({
       userId: user.id,
-      tenantId: user.tenantId,
-      role: user.role,
+      tenantId: signIn.tenantId,
+      role: signIn.role,
       isSuperAdmin: user.isSuperAdmin || false,
     });
     await db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, user.id));

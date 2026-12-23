@@ -333,3 +333,98 @@ describe('U-251 discard employee detail on post', () => {
     expect(rows.length).toBe(1);
   });
 });
+
+describe('a posted or reversed import keeps its status', () => {
+  const MAP_BODY = { header_row: 0, data_start_row: 1, mappings: MAPPING };
+  const tryAll = async (id: string, code: string) => {
+    for (const [method, action, body] of [
+      ['POST', 'validate', {}], ['POST', 'apply-mapping', MAP_BODY],
+      ['PUT', 'description-map', { providerKey: 'sample', mappings: [{ sourceDescription: 'Wages', accountId: fitAcct }] }],
+    ] as const) {
+      const r = await request(method, `/api/v1/payroll-import/sessions/${id}/${action}`, token, body);
+      expect(r.status, `${action}: ${JSON.stringify(r.json)}`).toBe(409);
+      expect(r.json.error.code, action).toBe(code);
+    }
+  };
+
+  it('posted: validate and mapping are refused 409 and Reverse still works', async () => {
+    const id = await validatedSession([['2026-07-10', '1000.00', '100.00', '900.00']]);
+    expect((await post(id)).status).toBe(200);
+    await tryAll(id, 'PAYROLL_ALREADY_POSTED');
+    expect((await statusOf(id)).status).toBe('posted');
+    expect((await reverse(id)).status).toBe(200);
+    await tryAll(id, 'PAYROLL_CANCELLED');
+    expect((await statusOf(id)).status).toBe('cancelled');
+    expect((await post(id)).status).toBe(409);
+  });
+
+  it('posted: a file of finished entries (Mode B) is refused the same way', async () => {
+    const [s] = await db.insert(payrollImportSessions).values({
+      tenantId, companyId, importMode: 'prebuilt_je', originalFilename: 'gl.csv', filePath: '/tmp/gl.csv',
+      fileHash: 'hash-' + crypto.randomUUID(), status: 'posted', rowCount: 0, metadata: {},
+    }).returning();
+    await tryAll(s!.id, 'PAYROLL_ALREADY_POSTED');
+    expect((await statusOf(s!.id)).status).toBe('posted');
+  });
+});
+
+describe('entries belong to the company of the import, not the active one', () => {
+  const companiesOf = async (id: string) =>
+    (await db.execute(sql`SELECT DISTINCT company_id FROM transactions WHERE tenant_id = ${tenantId} AND source_id = ${id}`)).rows.map((r) => r['company_id']);
+  let other = '';
+  beforeEach(async () => {
+    other = (await db.insert(companies).values({ tenantId, businessName: 'Active Co' }).returning())[0]!.id;
+    // Shared accounts: they may be used from either company.
+    await db.update(accounts).set({ companyId: null }).where(eq(accounts.tenantId, tenantId));
+  });
+
+  it('payroll journal entries', async () => {
+    const id = await validatedSession([['2026-07-10', '1000.00', '100.00', '900.00']]);
+    expect((await post(id, {}, { 'X-Company-Id': other })).status).toBe(200);
+    expect(await companiesOf(id)).toEqual([companyId]);
+  });
+
+  it('an import without a company still uses the active one', async () => {
+    const id = await validatedSession([['2026-07-10', '1000.00', '100.00', '900.00']]);
+    const preset = (await db.select().from(payrollImportSessions).where(eq(payrollImportSessions.id, id)))[0]!;
+    expect(preset.companyId).toBe(companyId);
+    const { postCheckRegister } = await import('../services/payroll-check-register.service.js');
+    const [s] = await db.insert(payrollImportSessions).values({
+      tenantId, companyId: null, importMode: 'check_register', originalFilename: 'c.csv', filePath: '/tmp/c.csv',
+      fileHash: 'hash-' + crypto.randomUUID(), status: 'uploaded', rowCount: 1, metadata: {},
+    }).returning();
+    await db.insert(payrollCheckRegisterRows).values({
+      sessionId: s!.id, rowNumber: 1, checkDate: '2026-07-10', payeeName: 'Sample', amount: '900.00', posted: false,
+    });
+    const [u] = (await db.execute(sql`SELECT id FROM users WHERE tenant_id = ${tenantId} LIMIT 1`)).rows as Array<{ id: string }>;
+    const [cash] = await db.select().from(accounts).where(and(eq(accounts.tenantId, tenantId), eq(accounts.accountNumber, '19100')));
+    await postCheckRegister(tenantId, s!.id, { cashSource: 'account', cashAccountId: cash!.id, offsetSource: 'account', offsetAccountId: fitAcct }, u!.id, other);
+    expect(await companiesOf(s!.id)).toEqual([other]);
+  });
+
+  it('check registers and the checks of an entry file', async () => {
+    const [cash] = await db.select().from(accounts).where(and(eq(accounts.tenantId, tenantId), eq(accounts.accountNumber, '19100')));
+    const seed = async (importMode: string) => {
+      const [s] = await db.insert(payrollImportSessions).values({
+        tenantId, companyId, importMode, originalFilename: 'c.csv', filePath: '/tmp/c.csv',
+        fileHash: 'hash-' + crypto.randomUUID(), status: 'uploaded', rowCount: 1, metadata: {},
+      }).returning();
+      const [c] = await db.insert(payrollCheckRegisterRows).values({
+        sessionId: s!.id, rowNumber: 1, checkDate: '2026-07-10', payeeName: 'Sample', amount: '900.00', posted: false,
+      }).returning();
+      return { id: s!.id, checkId: c!.id };
+    };
+    const reg = await seed('check_register');
+    const a = await request('POST', `/api/v1/payroll-import/sessions/${reg.id}/check-register/post`, token, {
+      cashSource: 'account', cashAccountId: cash!.id, offsetSource: 'account', offsetAccountId: fitAcct,
+    }, { 'X-Company-Id': other });
+    expect(a.status, JSON.stringify(a.json)).toBe(200);
+    expect(await companiesOf(reg.id)).toEqual([companyId]);
+    const je = await seed('prebuilt_je');
+    const b = await request('POST', `/api/v1/payroll-import/sessions/${je.id}/checks/post`, token, {
+      bankAccountId: cash!.id, clearingAccountId: fitAcct, checkIds: [je.checkId],
+    }, { 'X-Company-Id': other });
+    expect(b.status, JSON.stringify(b.json)).toBe(200);
+    expect(await companiesOf(je.id)).toEqual([companyId]);
+  });
+});

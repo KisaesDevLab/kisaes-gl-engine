@@ -19,6 +19,9 @@ import {
   contacts,
   accounts,
   transactions,
+  journalLines,
+  userTenantAccess,
+  accountantCompanyExclusions,
   attachments,
   findings,
   checkRuns,
@@ -114,6 +117,8 @@ async function cleanDb() {
   await db.delete(checkParamsOverrides).where(eq(checkParamsOverrides.tenantId, tenantId));
   await db.delete(checkRuns).where(eq(checkRuns.tenantId, tenantId));
   await db.delete(attachments).where(eq(attachments.tenantId, tenantId));
+  await db.delete(journalLines).where(eq(journalLines.tenantId, tenantId));
+  await db.delete(userTenantAccess).where(eq(userTenantAccess.tenantId, tenantId));
   await db.delete(transactions).where(eq(transactions.tenantId, tenantId));
   await db.delete(accounts).where(eq(accounts.tenantId, tenantId));
   await db.delete(contacts).where(eq(contacts.tenantId, tenantId));
@@ -574,6 +579,34 @@ describe('close checklist', () => {
     expect(list3.json.tasks.find((t: { key: string }) => t.key === 'final_review').done).toBe(false);
   });
 
+  // The checklist lists `bank_feed_review` and `accruals` (when those
+  // workflows are on) with a Sign off button, but the routes refused both
+  // keys as "Unknown checklist task".
+  it.each(['bank_feed_review', 'accruals'])('accepts sign-off and reopen for the %s task', async (taskKey) => {
+    const done = await request('POST', '/api/v1/practice/checks/checklist/complete', {
+      periodStart: '2026-06-01', taskKey, note: 'Done outside the app.',
+    }, bookkeeperToken);
+    expect(done.status).toBe(200);
+    expect(done.json.completed).toBe(true);
+    const undo = await request('POST', '/api/v1/practice/checks/checklist/reopen', {
+      periodStart: '2026-06-01', taskKey,
+    }, bookkeeperToken);
+    expect(undo.status).toBe(200);
+  });
+
+  it('still rejects a made-up task key', async () => {
+    for (const path of ['complete', 'reopen']) {
+      const res = await request('POST', `/api/v1/practice/checks/checklist/${path}`, {
+        periodStart: '2026-06-01', taskKey: 'bank_feed_review; drop',
+      }, bookkeeperToken);
+      expect(res.status).toBe(400);
+    }
+    const res = await request('POST', '/api/v1/practice/checks/checklist/complete', {
+      periodStart: '2026-06-01', taskKey: 'made_up_task',
+    }, bookkeeperToken);
+    expect(res.status).toBe(400);
+  });
+
   it('creates a reconciliation task per bank account and reflects backlog counts', async () => {
     const [c] = await db.insert(companies).values({ tenantId, businessName: 'Checklist Co' }).returning();
     const [bank] = await db.insert(accounts).values({
@@ -592,5 +625,106 @@ describe('close checklist', () => {
   it('rejects a checklist request without a period', async () => {
     const { status } = await request('GET', '/api/v1/practice/checks/checklist', undefined, bookkeeperToken);
     expect(status).toBe(400);
+  });
+});
+
+describe('assigning, resolving and ignoring are checked on the server', () => {
+  let companyId = '';
+  const base = '/api/v1/practice/checks/findings';
+  const seed = async (severity: string) => (await db.insert(findings).values({
+    tenantId, companyId, checkKey: 'transaction_above_materiality', severity, status: 'open',
+    periodStart: '2026-04-01', periodEnd: '2026-05-01', payload: {},
+  }).returning())[0]!.id;
+  const move = (id: string, body: unknown) => request('POST', `${base}/${id}/transition`, body, bookkeeperToken);
+  const bulk = (body: unknown) => request('POST', `${base}/bulk-transition`, body, bookkeeperToken);
+  const row = async (id: string) => (await db.select().from(findings).where(eq(findings.id, id)))[0]!;
+  beforeEach(async () => {
+    companyId = (await db.insert(companies).values({ tenantId, businessName: 'Assign Co' }).returning())[0]!.id;
+  });
+
+  it('assigns only to active staff who can open the client and the company', async () => {
+    const id = await seed('low');
+    const staff = await seedUser(tenantId, 'accountant');
+    const off = await seedUser(tenantId, 'accountant');
+    await db.update(users).set({ isActive: false }).where(eq(users.id, off.id));
+    const client = await seedUser(tenantId, 'owner');
+    await db.update(users).set({ userType: 'client' }).where(eq(users.id, client.id));
+    const removed = await seedUser(tenantId, 'accountant');
+    await db.insert(userTenantAccess).values({ userId: removed.id, tenantId, role: 'accountant', isActive: false });
+    const excluded = await seedUser(tenantId, 'accountant');
+    await db.insert(accountantCompanyExclusions).values({ userId: excluded.id, companyId });
+    const [t2] = await db.insert(tenants).values({ name: 'Elsewhere', slug: `else-${Date.now()}-${Math.random().toString(36).slice(2, 6)}` }).returning();
+    const outsider = await seedUser(t2!.id, 'accountant');
+    const guest = await seedUser(t2!.id, 'accountant');
+    await db.insert(userTenantAccess).values({ userId: guest.id, tenantId, role: 'accountant', isActive: true });
+    try {
+      for (const [why, assignedTo] of Object.entries({
+        unknown: '00000000-0000-4000-8000-0000000000aa', off: off.id, client: client.id,
+        removed: removed.id, excluded: excluded.id, outsider: outsider.id,
+      })) {
+        const r = await move(id, { status: 'assigned', assignedTo });
+        expect(r.status, why).toBe(400);
+        expect(r.json.error.code, why).toBe('FINDING_ASSIGNEE_INVALID');
+        const b = await bulk({ ids: [id], status: 'assigned', assignedTo });
+        expect(b.status, `bulk ${why}`).toBe(400);
+      }
+      expect((await row(id)).status).toBe('open');
+      for (const u of [staff, guest]) {
+        const r = await move(id, { status: 'assigned', assignedTo: u.id });
+        expect(r.status, JSON.stringify(r.json)).toBe(200);
+        expect(r.json.assignedTo).toBe(u.id);
+      }
+    } finally {
+      await db.delete(accountantCompanyExclusions).where(eq(accountantCompanyExclusions.userId, excluded.id));
+      await db.delete(userTenantAccess).where(eq(userTenantAccess.userId, guest.id));
+      await db.delete(users).where(eq(users.tenantId, t2!.id));
+      await db.delete(tenants).where(eq(tenants.id, t2!.id));
+    }
+  });
+
+  it('needs a note to resolve or ignore a high or critical finding', async () => {
+    for (const severity of ['high', 'critical']) {
+      const id = await seed(severity);
+      for (const status of ['resolved', 'ignored']) {
+        for (const body of [{ status }, { status, note: '   ', resolutionNote: ' ' }]) {
+          const r = await move(id, body);
+          expect(r.status).toBe(400);
+          expect(r.json.error.code).toBe('FINDING_NOTE_REQUIRED');
+        }
+      }
+      expect((await row(id)).status).toBe('open');
+      expect((await move(id, { status: 'in_review' })).status).toBe(200);
+      expect((await move(id, { status: 'ignored', note: 'Known one-off' })).status).toBe(200);
+      expect((await move(id, { status: 'resolved', resolutionNote: 'Checked the invoice' })).status).toBe(200);
+    }
+    expect((await move(await seed('med'), { status: 'resolved' })).status).toBe(200);
+  });
+
+  it('bulk: one high row without a note refuses the whole batch and changes nothing', async () => {
+    const ids = [await seed('low'), await seed('high')];
+    const r = await bulk({ ids, status: 'ignored' });
+    expect(r.status).toBe(400);
+    expect(r.json.error.code).toBe('FINDING_NOTE_REQUIRED');
+    for (const id of ids) expect((await row(id)).status).toBe('open');
+    const ok = await bulk({ ids, status: 'resolved', note: 'Reviewed', resolutionNote: 'Reviewed' });
+    expect(ok.json.updated).toHaveLength(2);
+  });
+
+  it('payee history counts the finding\'s company only', async () => {
+    const other = (await db.insert(companies).values({ tenantId, businessName: 'Sister Co' }).returning())[0]!.id;
+    const [v] = await db.insert(contacts).values({ tenantId, displayName: 'Shared Vendor', contactType: 'vendor' }).returning();
+    const [a] = await db.insert(accounts).values({ tenantId, name: 'Supplies', accountType: 'expense', accountNumber: '6100', balance: '0' }).returning();
+    for (const [cid, amount] of [[companyId, '10.0000'], [other, '500.0000']] as const) {
+      const [t] = await db.insert(transactions).values({
+        tenantId, companyId: cid, txnType: 'expense', txnDate: '2026-03-10', total: amount, status: 'posted', contactId: v!.id,
+      }).returning();
+      await db.insert(journalLines).values({ tenantId, companyId: cid, transactionId: t!.id, accountId: a!.id, debit: amount, credit: '0' });
+    }
+    const id = await seed('low');
+    await db.update(findings).set({ vendorId: v!.id }).where(eq(findings.id, id));
+    const { payeeCodingHistory } = await import('../services/review-checks/findings.service.js');
+    const h = await payeeCodingHistory(tenantId, id);
+    expect(h.payeeName).toBe('Shared Vendor');
+    expect(h.rows).toEqual([{ accountId: a!.id, accountName: 'Supplies', count: 1, total: '10.0000' }]);
   });
 });

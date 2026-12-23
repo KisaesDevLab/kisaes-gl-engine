@@ -122,11 +122,43 @@ describe('Chat Service', () => {
       await db.update(companies)
         .set({ chatSupportEnabled: true })
         .where(eq(companies.id, companyId));
+      // Chat also needs the company's AI consent (like the other AI features).
+      await aiConsent.acceptCompanyDisclosure(tenantId, companyId, userId);
 
       const status = await chatService.isChatAvailable(tenantId);
       expect(status.enabled).toBe(true);
       expect(status.systemEnabled).toBe(true);
       expect(status.companyEnabled).toBe(true);
+    });
+
+    it('stays off when the company turned chat on but never accepted AI processing', async () => {
+      await aiConfigService.updateConfig({ isEnabled: true, chatSupportEnabled: true });
+      await db.update(companies).set({ chatSupportEnabled: true }).where(eq(companies.id, companyId));
+
+      for (const scoped of [companyId, undefined]) {
+        const status = await chatService.isChatAvailable(tenantId, scoped);
+        expect(status.enabled).toBe(false);
+        expect(status.companyEnabled).toBe(true);
+        expect(status.reason).toMatch(/AI processing has not been accepted/i);
+      }
+      await expect(
+        chatService.sendMessage(tenantId, userId, { message: 'hello' }, companyId),
+      ).rejects.toMatchObject({ statusCode: 403, code: 'CHAT_DISABLED', message: expect.stringMatching(/AI processing has not been accepted/i) });
+
+      await aiConsent.acceptCompanyDisclosure(tenantId, companyId, userId);
+      expect((await chatService.isChatAvailable(tenantId, companyId)).enabled).toBe(true);
+    });
+
+    it('switches off again when the company consent is revoked', async () => {
+      await aiConfigService.updateConfig({ isEnabled: true, chatSupportEnabled: true });
+      await db.update(companies).set({ chatSupportEnabled: true }).where(eq(companies.id, companyId));
+      await aiConsent.acceptCompanyDisclosure(tenantId, companyId, userId);
+      expect((await chatService.isChatAvailable(tenantId, companyId)).enabled).toBe(true);
+
+      await aiConsent.revokeCompanyConsent(tenantId, companyId, userId);
+      const status = await chatService.isChatAvailable(tenantId, companyId);
+      expect(status.enabled).toBe(false);
+      expect(status.reason).toMatch(/AI processing has not been accepted/i);
     });
 
     it('sendMessage rejects with 403 when chat is disabled', async () => {
@@ -150,6 +182,8 @@ describe('Chat Service', () => {
       await db.update(companies)
         .set({ chatSupportEnabled: true })
         .where(eq(companies.id, companyId));
+      // Chat also needs the company's AI consent (like the other AI features).
+      await aiConsent.acceptCompanyDisclosure(tenantId, companyId, userId);
     });
 
     it('creates a conversation, persists user + assistant messages, logs usage', async () => {
@@ -304,6 +338,8 @@ describe('Chat Service', () => {
       await db.update(companies)
         .set({ chatSupportEnabled: true })
         .where(eq(companies.id, companyId));
+      // Chat also needs the company's AI consent (like the other AI features).
+      await aiConsent.acceptCompanyDisclosure(tenantId, companyId, userId);
     });
 
     it('lists only conversations belonging to the requesting user', async () => {

@@ -301,6 +301,58 @@ const DEFAULT_REMINDER_SMS_BODY =
   `{first_name}, a reminder from {firm_name}: {count} transaction(s) for {company_name} are still waiting ` +
   `on your answer. Open "What was this?": {portal_link}`;
 
+/** The wording a send uses: the firm's own template, else the default. */
+async function helpRequestWording(tenantId: string, reminder: boolean): Promise<{ emailSubject: string; emailBody: string; smsBody: string }> {
+  const trigger = reminder ? CATEGORIZE_REMINDER_TRIGGER : CATEGORIZE_REQUEST_TRIGGER;
+  const [emailTpl, smsTpl] = await Promise.all([
+    loadTemplate(tenantId, 'email', trigger),
+    loadTemplate(tenantId, 'sms', trigger),
+  ]);
+  return {
+    emailSubject: emailTpl?.subject || (reminder ? DEFAULT_REMINDER_EMAIL_SUBJECT : DEFAULT_EMAIL_SUBJECT),
+    emailBody: emailTpl?.body || (reminder ? DEFAULT_REMINDER_EMAIL_BODY : DEFAULT_EMAIL_BODY),
+    smsBody: smsTpl?.body || (reminder ? DEFAULT_REMINDER_SMS_BODY : DEFAULT_SMS_BODY),
+  };
+}
+
+export interface HelpRequestPreview {
+  email?: { subject: string; body: string };
+  sms?: { body: string };
+  /** False when this server has no mail server, so an email would not go out. */
+  emailConfigured: boolean;
+}
+
+/** What sendHelpRequest would write to one eligible contact, with the login link left out. Reads only. */
+export async function previewHelpRequest(
+  tenantId: string, companyId: string, contactId: string,
+  input: { channels: HelpChannel[]; note?: string; reminder?: boolean },
+): Promise<HelpRequestPreview> {
+  const [contact] = (await eligibleContacts(tenantId, companyId)).filter((c) => c.id === contactId);
+  if (!contact) throw AppError.badRequest('This contact is not set up to categorize for this company', 'CONTACT_NOT_ELIGIBLE');
+  const [company] = await db.select({ name: companies.businessName }).from(companies)
+    .where(and(eq(companies.id, companyId), eq(companies.tenantId, tenantId))).limit(1);
+  const wording = await helpRequestWording(tenantId, input.reminder === true);
+  const note = (input.note ?? '').trim();
+  const vars = {
+    first_name: contact.firstName ?? '',
+    firm_name: await resolveFirmName(tenantId),
+    company_name: company?.name ?? '',
+    count: (await listPortalQueue(tenantId, companyId, { limit: 1 })).total,
+    portal_link: '[portal login link]',
+    note: note ? `${note}\n\n` : '',
+  };
+  return {
+    ...(input.channels.includes('email')
+      ? { email: { subject: renderTemplate(wording.emailSubject, vars), body: renderTemplate(wording.emailBody, vars) } } : {}),
+    ...(input.channels.includes('sms') ? {
+      sms: {
+        body: renderSmsBody(wording.smsBody, { ...vars, note: note ? ` ${note}` : '' }, (await getTenantSmsSettings(tenantId)).smsAllowMultiSegment),
+      },
+    } : {}),
+    emailConfigured: !(await getMailer()).isStub,
+  };
+}
+
 /**
  * Send the notice. One reminder_sends row per (contact, channel) attempt,
  * including failures, so a misconfigured SMS provider leaves evidence rather
@@ -363,14 +415,7 @@ export async function sendHelpRequest(
   // throttle exists for: a client who was in the portal this week is left
   // alone. Explicit STOP rows are honoured either way.
   const skipEngagementWindow = !input.scheduleId;
-  const trigger = reminder ? CATEGORIZE_REMINDER_TRIGGER : CATEGORIZE_REQUEST_TRIGGER;
-  const [emailTpl, smsTpl] = await Promise.all([
-    loadTemplate(tenantId, 'email', trigger),
-    loadTemplate(tenantId, 'sms', trigger),
-  ]);
-  const defaultEmailSubject = reminder ? DEFAULT_REMINDER_EMAIL_SUBJECT : DEFAULT_EMAIL_SUBJECT;
-  const defaultEmailBody = reminder ? DEFAULT_REMINDER_EMAIL_BODY : DEFAULT_EMAIL_BODY;
-  const defaultSmsBody = reminder ? DEFAULT_REMINDER_SMS_BODY : DEFAULT_SMS_BODY;
+  const wording = await helpRequestWording(tenantId, reminder);
   const mailer = channels.includes('email') ? await getMailer() : null;
   // "Track when reminders are opened" off = no open pixel in the email.
   const trackOpens = mailer ? await createReminderSettingsReader().openTrackingEnabled(tenantId) : false;
@@ -420,8 +465,8 @@ export async function sendHelpRequest(
       };
 
       if (channel === 'email') {
-        const subject = renderTemplate(emailTpl?.subject || defaultEmailSubject, vars);
-        const text = renderTemplate(emailTpl?.body || defaultEmailBody, vars);
+        const subject = renderTemplate(wording.emailSubject, vars);
+        const text = renderTemplate(wording.emailBody, vars);
         const trackedClick = `${linkBase}/api/portal/track/${sendId}/click?to=${encodeURIComponent(portalLink)}`;
         const escaped = escapeHtml(text).replace(
           /(https?:\/\/[^\s<]+)/g,
@@ -446,7 +491,7 @@ export async function sendHelpRequest(
         const provider = smsProviderModule.getSmsProvider(await tfaConfigService.getRawConfig());
         const tenantSms = await getTenantSmsSettings(tenantId);
         const body = renderSmsBody(
-          smsTpl?.body || defaultSmsBody,
+          wording.smsBody,
           { ...vars, note: note ? ` ${note}` : '' },
           tenantSms.smsAllowMultiSegment,
         );

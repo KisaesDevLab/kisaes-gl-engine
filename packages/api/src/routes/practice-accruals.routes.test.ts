@@ -161,6 +161,26 @@ describe('accruals', () => {
     expect(c.unscheduled).toHaveLength(0);
   });
 
+  it('ties out one company at a time: another company on a shared account does not count', async () => {
+    await db.update(accounts).set({ companyId: null }).where(eq(accounts.tenantId, tenantId));
+    const [other] = await db.insert(companies).values({ tenantId, businessName: 'Sister Co' }).returning();
+    const pay = async (cid: string | null, amount: string) => {
+      const [p] = await db.insert(transactions).values({ tenantId, companyId: cid, txnType: 'expense', txnDate: '2026-07-02', total: amount, status: 'posted' }).returning();
+      await db.insert(journalLines).values([
+        { tenantId, companyId: cid, transactionId: p!.id, accountId: acct['prepaid']!, debit: amount, credit: '0' },
+        { tenantId, companyId: cid, transactionId: p!.id, accountId: acct['cash']!, debit: '0', credit: amount },
+      ]);
+    };
+    await pay(companyId, '1200.0000');
+    await pay(other!.id, '777.0000');
+    await request('POST', '/schedules', annualPolicy());
+    const one = (await request('GET', `/tie-out?companyId=${companyId}&periodEnd=2026-07-15`)).json.rows;
+    expect(one[0].ledgerBalance).toBe('1200.00');
+    // Without a company the whole client is still totalled.
+    const all = (await request('GET', '/tie-out?periodEnd=2026-07-15')).json.rows;
+    expect(all[0].ledgerBalance).toBe('1977.00');
+  });
+
   it('flags an unscheduled prepaid debit as a candidate', async () => {
     const [pay] = await db.insert(transactions).values({ tenantId, companyId, txnType: 'expense', txnDate: '2026-07-02', total: '600.0000', status: 'posted', memo: 'Policy' }).returning();
     await db.insert(journalLines).values([
@@ -242,7 +262,9 @@ describe('accruals', () => {
       request('POST', `/entries/${jul[2].id}/post`),
     ]);
     expect(all.status).toBe(200);
-    expect(all.json.posted + all.json.skipped).toBe(3);
+    // The single post may finish before Post all reads its list (then it finds
+    // two rows) or while it runs (three, one of them skipped). Both are right.
+    expect([2, 3]).toContain(all.json.posted + all.json.skipped);
     expect(all.json.posted + (one.status === 200 ? 1 : 0)).toBe(3);
     const after = (await request('GET', `/entries?companyId=${companyId}&periodStart=2026-07-01`)).json.entries;
     expect(after.every((e: { status: string }) => e.status === 'posted')).toBe(true);

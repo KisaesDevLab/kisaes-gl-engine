@@ -13,6 +13,7 @@ import {
 } from '@kis-books/shared';
 import { z } from 'zod';
 import { authenticate } from '../middleware/auth.js';
+import { requireResource } from '../middleware/permission.js';
 import { validate } from '../middleware/validate.js';
 import { auditLog } from '../middleware/audit.js';
 import { requirePracticeAccess } from '../middleware/practice-access.js';
@@ -33,6 +34,10 @@ export const practiceClassificationRouter = Router();
 
 practiceClassificationRouter.use(authenticate);
 practiceClassificationRouter.use(requirePracticeAccess('AI_BUCKET_WORKFLOW_V1'));
+// Permission matrix (practice-permission-matrix-v1): this Practice router follows the
+// 'banking' resource, view for GET and full for everything else. After the gate above,
+// so its answers (404 for client users, flag off) stay as they were.
+practiceClassificationRouter.use(requireResource('banking'));
 
 // GET /summary?companyId&periodStart&periodEnd
 practiceClassificationRouter.get('/summary', async (req, res) => {

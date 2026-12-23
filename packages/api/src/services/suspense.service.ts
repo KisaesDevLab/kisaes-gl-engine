@@ -51,6 +51,8 @@ export async function postFeedItemsToSuspense(
   feedItemIds: string[],
   userId?: string,
   companyId?: string,
+  /** What each line posts besides the account, when the caller showed it first. A line without one is then refused. */
+  postings?: ReadonlyMap<string, Omit<bankFeedService.ExactPosting, 'accountId'>>,
 ): Promise<PostToSuspenseResult> {
   if (feedItemIds.length === 0) throw AppError.badRequest('Select at least one bank line.');
 
@@ -76,6 +78,22 @@ export async function postFeedItemsToSuspense(
 
   if (eligible.length === 0) {
     return { suspenseAccountId, posted: 0, skipped, failures: [] };
+  }
+
+  if (postings) {
+    const failures: PostToSuspenseResult['failures'] = [];
+    let posted = 0;
+    for (const id of eligible) {
+      const posting = postings.get(id);
+      if (!posting) { skipped.push({ id, reason: 'not_shown' }); continue; }
+      try {
+        await bankFeedService.postExactly(tenantId, id, { ...posting, accountId: suspenseAccountId }, userId, companyId);
+        posted++;
+      } catch (err) {
+        failures.push(bankFeedService.bulkPostFailure(id, err));
+      }
+    }
+    return { suspenseAccountId, posted, skipped, failures };
   }
 
   const res = await bankFeedService.bulkCategorize(

@@ -663,14 +663,22 @@ export async function checkTenantTaskConsent(
  */
 export async function checkCompanyAiOptIn(tenantId: string, companyId: string): Promise<ConsentCheckResult> {
   const cfg = await db.query.aiConfig.findFirst();
-  if (!cfg?.isEnabled) return { allowed: false, reason: 'system_disabled' };
-  if (!cfg.adminDisclosureAcceptedAt) return { allowed: false, reason: 'system_disclosure_not_accepted' };
-  const [row] = await db.select({ aiEnabled: companies.aiEnabled, version: companies.aiDisclosureVersion })
+  const [row] = await db.select({ id: companies.id, aiEnabled: companies.aiEnabled, version: companies.aiDisclosureVersion })
     .from(companies)
     .where(and(eq(companies.tenantId, tenantId), eq(companies.id, companyId)));
+  return companyAiOptIn(cfg, row);
+}
+
+/** The decision of checkCompanyAiOptIn on rows already read, for lists of many companies. */
+export function companyAiOptIn(
+  cfg: Pick<typeof aiConfig.$inferSelect, 'isEnabled' | 'adminDisclosureAcceptedAt' | 'disclosureVersion'> | undefined,
+  row: { id: string; aiEnabled: boolean | null; version: number | null } | undefined,
+): ConsentCheckResult {
+  if (!cfg?.isEnabled) return { allowed: false, reason: 'system_disabled' };
+  if (!cfg.adminDisclosureAcceptedAt) return { allowed: false, reason: 'system_disclosure_not_accepted' };
   if (!row?.aiEnabled) return { allowed: false, reason: 'company_not_opted_in' };
   if ((row.version ?? 0) < (cfg.disclosureVersion ?? 1)) return { allowed: false, reason: 'consent_stale' };
-  return { allowed: true, companyId };
+  return { allowed: true, companyId: row.id };
 }
 
 /**

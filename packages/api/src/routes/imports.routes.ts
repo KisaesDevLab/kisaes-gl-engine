@@ -418,6 +418,25 @@ function requireImportAdmin(req: Request, _res: Response, next: NextFunction): v
 }
 
 /**
+ * Undoing a committed import removes everything it wrote, so in server mode
+ * it is for the client's owner, an accountant or a super admin; the Bulk
+ * Import permission alone (a bookkeeper may hold it) is not enough. Desktop
+ * mode is unchanged: requireImportAdmin (owner or super admin) decides there.
+ * After requireBulkImportWrite (a person without the permission is still
+ * answered 403 PERMISSION_DENIED) and ahead of idempotent(), so a replay
+ * needs the right too.
+ */
+function requireImportUndoRole(req: Request, _res: Response, next: NextFunction): void {
+  if (ownerOnlyGates() || req.isSuperAdmin === true || req.userRole === 'owner' || req.userRole === 'accountant') {
+    next();
+    return;
+  }
+  next(AppError.forbidden(
+    'Only an owner or an accountant can undo an import. Ask one of them to do it.', 'IMPORT_UNDO_ROLE_REQUIRED',
+  ));
+}
+
+/**
  * Server mode (MyBooks): the Team page's Bulk Import permission decides who
  * may write imports (stage, commit, undo, verify, delete). Staff with no
  * permission row keep full access by role; only a user restricted on Bulk
@@ -539,7 +558,7 @@ importsRouter.post('/batches/:id/commit', requireMaintenanceInLan(),
   });
 
 importsRouter.post('/batches/:id/undo', requireMaintenanceInLan(), 
-  requireImportAdmin, requireBulkImportWrite, closingPasswordLimiter, lockContextMiddleware,
+  requireImportAdmin, requireBulkImportWrite, requireImportUndoRole, closingPasswordLimiter, lockContextMiddleware,
   idempotent({ successStatus: 202, replay: async (req) => ({ batchId: req.params['id'] }) }),
   validate(importBatchUndoSchema), describe({
     summary: 'Undo a committed import batch in the background (imports-batch-v1)',

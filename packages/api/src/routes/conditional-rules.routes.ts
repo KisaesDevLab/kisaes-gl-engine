@@ -16,6 +16,7 @@ import {
   evaluateConditionalRulesSchema,
 } from '@kis-books/shared';
 import { authenticate } from '../middleware/auth.js';
+import { requireResource } from '../middleware/permission.js';
 import { validate } from '../middleware/validate.js';
 import { describe } from '../middleware/describe.js';
 import { and, eq } from 'drizzle-orm';
@@ -33,9 +34,8 @@ import * as crudService from '../services/conditional-rules.service.js';
 import * as sandboxService from '../services/rule-test-sandbox.service.js';
 import * as suggestionsService from '../services/rule-suggestions.service.js';
 import * as importExportService from '../services/rule-import-export.service.js';
-import * as featureFlagsService from '../services/feature-flags.service.js';
 import * as tenantFirmAssignmentService from '../services/tenant-firm-assignment.service.js';
-import * as firmUsersService from '../services/firm-users.service.js';
+import { assertCanAuthorScope, resolveRuleFirmContext, type RuleFirmContext } from '../services/rule-authoring.service.js';
 import * as tiersService from '../services/conditional-rule-tiers.service.js';
 import * as globalMatchService from '../services/global-rule-match.service.js';
 import { idempotent } from '../middleware/idempotent.js';
@@ -44,6 +44,10 @@ export const conditionalRulesRouter = Router();
 
 conditionalRulesRouter.use(authenticate);
 conditionalRulesRouter.use(requirePracticeAccess('CONDITIONAL_RULES_V1'));
+// Permission matrix (practice-permission-matrix-v1): this Practice router follows the
+// 'banking' resource, view for GET and full for everything else. After the gate above,
+// so its answers (404 for client users, flag off) stay as they were.
+conditionalRulesRouter.use(requireResource('banking'));
 
 // mcp-accept-guard-v2 (security scope 3): a rule stamped with another company of the tenant is 404 on every write by
 // id (edit, delete, promote, demote, fork), for every caller, before any stale-stamp answer; on reads by id, for an AI
@@ -67,56 +71,10 @@ conditionalRulesRouter.use('/:id', async (req, _res, next) => {
 // Solo books and non-firm members can still author tenant_user
 // rules; only tenant_firm / global_firm operations require a
 // non-null firmId.
-async function resolveFirmContext(req: Request): Promise<{
-  firmId: string | null;
-  firmRole: FirmRole | null;
-  tieredEnabled: boolean;
-}> {
-  const tieredEnabled = await featureFlagsService
-    .isEnabled(req.tenantId, 'RULES_TIERED_V1')
-    .catch(() => false);
-  if (!tieredEnabled) {
-    return { firmId: null, firmRole: null, tieredEnabled: false };
-  }
-  const assignment = await tenantFirmAssignmentService.getActiveForTenant(req.tenantId);
-  if (!assignment) {
-    return { firmId: null, firmRole: null, tieredEnabled: true };
-  }
-  if (req.isSuperAdmin) {
-    return { firmId: assignment.firmId, firmRole: 'firm_admin', tieredEnabled: true };
-  }
-  const role = await firmUsersService.getRoleForUser(assignment.firmId, req.userId);
-  return { firmId: assignment.firmId, firmRole: role ?? null, tieredEnabled: true };
-}
-
-// Asserts the caller can author rules at the given scope. The
-// service-layer create() ALSO enforces (CHECK constraint + ctx
-// validation) but the route raises a clean 403 before the insert
-// attempt for a friendlier error.
-function assertCanAuthorScope(
-  scope: RuleScope,
-  ctx: { firmId: string | null; firmRole: FirmRole | null },
-): void {
-  if (scope === 'tenant_user') return; // any practice-access user
-  if (!ctx.firmId) {
-    throw AppError.notFound('This tenant is not managed by a firm');
-  }
-  if (scope === 'tenant_firm') {
-    if (ctx.firmRole !== 'firm_admin' && ctx.firmRole !== 'firm_staff') {
-      throw AppError.forbidden(
-        'Firm staff or admin role required to author tenant_firm rules',
-        'NOT_FIRM_STAFF',
-      );
-    }
-    return;
-  }
-  // global_firm
-  if (ctx.firmRole !== 'firm_admin') {
-    throw AppError.forbidden(
-      'Firm admin role required to author global_firm rules',
-      'NOT_FIRM_ADMIN',
-    );
-  }
+// The rule itself is in services/rule-authoring.service.ts (shared with the
+// MCP Practice tools), with assertCanAuthorScope.
+function resolveFirmContext(req: Request): Promise<RuleFirmContext> {
+  return resolveRuleFirmContext(req.tenantId, req.userId, !!req.isSuperAdmin);
 }
 
 // GET / — list rules. Stats merged in for one-call rendering.

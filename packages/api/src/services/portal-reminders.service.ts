@@ -1065,6 +1065,36 @@ async function sendDocRequestNotice(
   );
 }
 
+type DocRequestWords = Parameters<typeof docRequestTemplateVars>[0];
+
+/** The document-request email's words: the firm's own template, or the built-in one. */
+export async function renderDocRequestEmail(
+  tenantId: string, isOpener: boolean, words: DocRequestWords,
+): Promise<{ subject: string; text: string }> {
+  const tpl = await loadDocRequestTemplate(tenantId, 'email');
+  return {
+    subject: tpl?.subject || `Document needed — ${words.description} (${words.periodLabel})`,
+    text: renderTemplate(tpl?.body || defaultDocRequestEmailBody(isOpener), {
+      ...docRequestTemplateVars(words),
+      firm_name: await resolveFirmName(tenantId),
+    }),
+  };
+}
+
+/** The document-request text message, STOP footer included. */
+export async function renderDocRequestSms(
+  tenantId: string, isOpener: boolean, words: DocRequestWords,
+): Promise<string> {
+  const { smsAllowMultiSegment } = await getTenantSmsSettings(tenantId);
+  const tpl = await loadDocRequestTemplate(tenantId, 'sms');
+  const body = tpl?.body || (
+    isOpener
+      ? `Hi {first_name}, please upload {description} for {period_label} by {due_date}: {portal_link}`
+      : `{first_name}, {description} for {period_label} still outstanding (due {due_date}). Upload: {portal_link}`
+  );
+  return renderSmsBody(body, docRequestTemplateVars(words), smsAllowMultiSegment);
+}
+
 async function sendEmailLeg(
   sendId: string,
   tenantId: string,
@@ -1079,13 +1109,9 @@ async function sendEmailLeg(
 ): Promise<'sent' | 'error'> {
   const trackedClick = `${linkBase}/api/portal/track/${sendId}/click?to=${encodeURIComponent(portalLink)}`;
 
-  const tpl = await loadDocRequestTemplate(tenantId, 'email');
-  const subject = tpl?.subject || `Document needed — ${description} (${periodLabel})`;
-  const body = tpl?.body || defaultDocRequestEmailBody(isOpener);
-  const rendered = renderTemplate(body, {
-    ...docRequestTemplateVars({ firstName, description, periodLabel, dueDate: dueDateStr, portalLink }),
-    firm_name: await resolveFirmName(tenantId),
-  });
+  const { subject, text: rendered } = await renderDocRequestEmail(
+    tenantId, isOpener, { firstName, description, periodLabel, dueDate: dueDateStr, portalLink },
+  );
   const text = rendered;
   const escaped = escapeHtml(rendered).replace(
     /(https?:\/\/[^\s<]+)/g,
@@ -1130,18 +1156,8 @@ async function sendSmsLeg(
       .where(eq(reminderSends.id, sendId));
     return 'sms_disabled';
   }
-  const tenantSettings = await getTenantSmsSettings(tenantId);
-
-  const tpl = await loadDocRequestTemplate(tenantId, 'sms');
-  const body = tpl?.body || (
-    isOpener
-      ? `Hi {first_name}, please upload {description} for {period_label} by {due_date}: {portal_link}`
-      : `{first_name}, {description} for {period_label} still outstanding (due {due_date}). Upload: {portal_link}`
-  );
-  const rendered = renderSmsBody(
-    body,
-    docRequestTemplateVars({ firstName, description, periodLabel, dueDate: dueDateStr, portalLink }),
-    tenantSettings.smsAllowMultiSegment,
+  const rendered = await renderDocRequestSms(
+    tenantId, isOpener, { firstName, description, periodLabel, dueDate: dueDateStr, portalLink },
   );
 
   let provider;
@@ -1297,6 +1313,39 @@ export async function dispatchDocRequests(tenantId?: string): Promise<DispatchRe
   return { attempted, sent, suppressed, capped };
 }
 
+/** The channels an opener is sent on, email fallback included. */
+export async function openerChannels(
+  tenantId: string, reminderChannel: string | null, contactPhone: string | null,
+): Promise<('email' | 'sms')[]> {
+  // DOC_REQUEST_SMS_V1 — the opener honors the rule's per-request
+  // reminder_channel ('email' | 'sms' | 'both'), gated by the feature
+  // flag AND live SMS availability. When SMS is requested but the flag
+  // is off or the contact has no phone / the tenant has SMS disabled,
+  // we fall back to email so the practice's request is never silently
+  // dropped — the whole point of the opener is that it always lands.
+  const wantsSms = reminderChannel === 'sms' || reminderChannel === 'both';
+  const wantsEmail = reminderChannel === 'email' || reminderChannel === 'both';
+  let smsUsable = false;
+  if (wantsSms) {
+    const flagOn = await isEnabled(tenantId, 'DOC_REQUEST_SMS_V1');
+    const tenantSms = flagOn ? await getTenantSmsSettings(tenantId) : { smsOutboundEnabled: false };
+    // Deliberately NO system-provider pre-check here: the SMS leg still
+    // runs on a provider-less box and records its failure row (audit
+    // trail of the attempt), and the email fallback below guarantees
+    // the opener lands anyway. Pre-filtering the channel would lose the
+    // error-row evidence that SMS is misconfigured.
+    smsUsable = flagOn && tenantSms.smsOutboundEnabled && !!contactPhone;
+  }
+  // Channels to actually attempt: requested email, plus SMS when usable,
+  // plus an email fallback when SMS was the only requested channel but
+  // isn't usable.
+  const channels: ('email' | 'sms')[] = [];
+  if (wantsEmail) channels.push('email');
+  if (smsUsable) channels.push('sms');
+  if (channels.length === 0) channels.push('email'); // sms_only but unusable → email fallback
+  return channels;
+}
+
 // Called by the recurring-doc-request scheduler at issuance time.
 // Bypasses cadence + weekly cap so the monthly drumbeat lands. Opener
 // stays email-only — the initial outreach to the contact carries more
@@ -1328,32 +1377,7 @@ export async function sendOpenerForDocRequest(
   if (!r) return 'not_found';
   if (r.contactStatus !== 'active') return 'suppressed';
 
-  // DOC_REQUEST_SMS_V1 — the opener honors the rule's per-request
-  // reminder_channel ('email' | 'sms' | 'both'), gated by the feature
-  // flag AND live SMS availability. When SMS is requested but the flag
-  // is off or the contact has no phone / the tenant has SMS disabled,
-  // we fall back to email so the practice's request is never silently
-  // dropped — the whole point of the opener is that it always lands.
-  const wantsSms = r.d.reminderChannel === 'sms' || r.d.reminderChannel === 'both';
-  const wantsEmail = r.d.reminderChannel === 'email' || r.d.reminderChannel === 'both';
-  let smsUsable = false;
-  if (wantsSms) {
-    const flagOn = await isEnabled(tenantId, 'DOC_REQUEST_SMS_V1');
-    const tenantSms = flagOn ? await getTenantSmsSettings(tenantId) : { smsOutboundEnabled: false };
-    // Deliberately NO system-provider pre-check here: the SMS leg still
-    // runs on a provider-less box and records its failure row (audit
-    // trail of the attempt), and the email fallback below guarantees
-    // the opener lands anyway. Pre-filtering the channel would lose the
-    // error-row evidence that SMS is misconfigured.
-    smsUsable = flagOn && tenantSms.smsOutboundEnabled && !!r.contactPhone;
-  }
-  // Channels to actually attempt: requested email, plus SMS when usable,
-  // plus an email fallback when SMS was the only requested channel but
-  // isn't usable.
-  const channels: ('email' | 'sms')[] = [];
-  if (wantsEmail) channels.push('email');
-  if (smsUsable) channels.push('sms');
-  if (channels.length === 0) channels.push('email'); // sms_only but unusable → email fallback
+  const channels = await openerChannels(tenantId, r.d.reminderChannel, r.contactPhone);
 
   const outcomes: string[] = [];
   for (const channel of channels) {

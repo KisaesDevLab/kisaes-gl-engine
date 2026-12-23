@@ -49,8 +49,16 @@ async function assertConnectionInTenant(tenantId: string, bankConnectionId: stri
 }
 
 /** The scope GET /feed and GET /feed/counts share (connection and dates). */
-function scopeConditions(tenantId: string, filters: Pick<BankFeedFilters, 'bankConnectionId' | 'startDate' | 'endDate'>): SQL[] {
+function scopeConditions(
+  tenantId: string, filters: Pick<BankFeedFilters, 'bankConnectionId' | 'startDate' | 'endDate'> & { companyScope?: string },
+): SQL[] {
   const conditions: SQL[] = [eq(bankFeedItems.tenantId, tenantId)];
+  if (filters.companyScope) {
+    // A line's company is its own, else its bank connection's; a line with neither belongs to the whole client file.
+    conditions.push(sql`COALESCE(${bankFeedItems.companyId}, (
+      SELECT bcs.company_id FROM bank_connections bcs WHERE bcs.id = ${bankFeedItems.bankConnectionId}
+    ), ${filters.companyScope}::uuid) = ${filters.companyScope}::uuid`);
+  }
   if (filters.bankConnectionId) conditions.push(eq(bankFeedItems.bankConnectionId, filters.bankConnectionId));
   if (filters.startDate) conditions.push(sql`${bankFeedItems.feedDate} >= ${filters.startDate}`);
   if (filters.endDate) conditions.push(sql`${bankFeedItems.feedDate} <= ${filters.endDate}`);
@@ -87,7 +95,8 @@ export async function counts(
   return { waiting: r.ready + r.review + r.matches, ...r };
 }
 
-export async function list(tenantId: string, filters: BankFeedFilters) {
+/** `companyScope`: only lines of this company, and lines of no company (MCP Practice tools). */
+export async function list(tenantId: string, filters: BankFeedFilters & { companyScope?: string }) {
   const conditions = scopeConditions(tenantId, filters);
   if (filters.status === 'accepted') {
     // feed-accept-v1 (Q-P26y): every accepted row, paged in SQL like the rest
@@ -354,11 +363,11 @@ export async function list(tenantId: string, filters: BankFeedFilters) {
     }).from(bankFeedItems)
       .leftJoin(bankConnections, eq(bankFeedItems.bankConnectionId, bankConnections.id))
       .leftJoin(accounts, eq(bankConnections.accountId, accounts.id))
-      .leftJoin(suggestedAccount, eq(bankFeedItems.suggestedAccountId, suggestedAccount.id))
-      .leftJoin(suggestedTag, eq(bankFeedItems.suggestedTagId, suggestedTag.id))
+      .leftJoin(suggestedAccount, and(eq(bankFeedItems.suggestedAccountId, suggestedAccount.id), eq(suggestedAccount.tenantId, tenantId)))
+      .leftJoin(suggestedTag, and(eq(bankFeedItems.suggestedTagId, suggestedTag.id), eq(suggestedTag.tenantId, tenantId)))
       .leftJoin(assignedAccount, eq(bankFeedItems.assignedAccountId, assignedAccount.id))
       .leftJoin(assignedTag, eq(bankFeedItems.assignedTagId, assignedTag.id))
-      .leftJoin(suggestedContact, eq(bankFeedItems.suggestedContactId, suggestedContact.id))
+      .leftJoin(suggestedContact, and(eq(bankFeedItems.suggestedContactId, suggestedContact.id), eq(suggestedContact.tenantId, tenantId)))
       .leftJoin(assignedContact, eq(bankFeedItems.assignedContactId, assignedContact.id))
       .where(where)
       .orderBy(orderBy)
@@ -368,7 +377,7 @@ export async function list(tenantId: string, filters: BankFeedFilters) {
     // (assigned/suggested contact display name) resolves here too and the
     // total stays consistent with the returned rows.
     db.select({ count: count() }).from(bankFeedItems)
-      .leftJoin(suggestedContact, eq(bankFeedItems.suggestedContactId, suggestedContact.id))
+      .leftJoin(suggestedContact, and(eq(bankFeedItems.suggestedContactId, suggestedContact.id), eq(suggestedContact.tenantId, tenantId)))
       .leftJoin(assignedContact, eq(bankFeedItems.assignedContactId, assignedContact.id))
       .where(where),
   ]);
@@ -915,6 +924,37 @@ export async function categorize(
       splitsConfig,
       date: input.date,
       checkNumber: feedCheckNumberOf(input.checkNumber),
+    };
+  }, userId, companyId);
+}
+
+/**
+ * Everything that decides what a bank line posts, worked out and shown by the
+ * caller. Nothing is taken from what is staged on the line.
+ */
+export interface ExactPosting {
+  accountId: string;
+  /** null posts with no payee. */
+  contactId: string | null;
+  /** null posts untagged; a split line's own tag wins on that line. */
+  tagId: string | null;
+  memo: string | null;
+  /** Signed cents, as computeSplitLines returns them; empty or omitted = one line on accountId. */
+  splits?: FeedSplitLine[];
+  /** The line as shown; a line that differs by now is refused. */
+  shown: { amount: string; feedDate: string };
+}
+
+/** Posts a PENDING bank line with exactly these values: 409 FEED_ITEM_NOT_PENDING or FEED_ITEM_CHANGED otherwise. */
+export async function postExactly(tenantId: string, feedItemId: string, posting: ExactPosting, userId?: string, companyId?: string) {
+  if (posting.splits && posting.splits.length > 0) await assertSplitRefsInTenant(tenantId, posting.splits);
+  return postFeedItem(tenantId, feedItemId, ['pending'], (item) => {
+    if (item.amount !== posting.shown.amount || item.feedDate !== posting.shown.feedDate) {
+      throw AppError.conflict('This bank line changed after it was shown.', 'FEED_ITEM_CHANGED', { id: item.id });
+    }
+    return {
+      accountId: posting.accountId, contactId: posting.contactId, tagId: posting.tagId, memo: posting.memo,
+      splitsConfig: posting.splits && posting.splits.length > 0 ? manualSplitsConfig(posting.splits) : null,
     };
   }, userId, companyId);
 }
@@ -1536,7 +1576,7 @@ export interface BulkPostFailure {
   details?: Record<string, unknown>;
 }
 
-function bulkPostFailure(id: string, err: unknown): BulkPostFailure {
+export function bulkPostFailure(id: string, err: unknown): BulkPostFailure {
   const e = err as { message?: unknown; code?: unknown; details?: unknown } | null;
   const code = typeof e?.code === 'string' ? e.code : undefined;
   const details = code === 'TB_PERIOD_LOCKED' && e?.details && typeof e.details === 'object'

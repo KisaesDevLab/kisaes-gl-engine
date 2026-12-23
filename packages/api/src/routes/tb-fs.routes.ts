@@ -17,17 +17,18 @@ import {
   fsLetterheadSchema, fsLetterSchema, fsPublishSchema, fsStylePresetSchema, fsUpdateCompanyLayoutSchema, fsUpdateReportSchema,
   FS_ENTITY_KINDS,
 } from '@kis-books/shared';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { validate } from '../middleware/validate.js';
 import { expensiveOpLimiter } from '../middleware/expensive-op-limiter.js';
 import * as featureFlags from '../services/feature-flags.service.js';
 import { AppError } from '../utils/errors.js';
 import { db } from '../db/index.js';
-import { fsCashFlowOverrides } from '../db/schema/index.js';
+import { fsCashFlowOverrides, tbGroupings } from '../db/schema/index.js';
 import { auditLog } from '../middleware/audit.js';
 import * as library from '../services/tb/fs/fs-library.service.js';
 import * as reports from '../services/tb/fs/fs-reports.service.js';
 import * as issuance from '../services/tb/fs/fs-issuance.service.js';
+import { assertAccountIdsInScope } from '../services/account-scope.js';
 import { listFsAccounts } from '../services/tb/fs/fs-source.service.js';
 
 export const fsRouter = Router();
@@ -147,6 +148,15 @@ fsRouter.put('/cash-flow-overrides', validate(fsCashFlowOverridesSchema), async 
   const tenantId = req.tenantId;
   const companyId = req.companyId!;
   const input = req.body as z.infer<typeof fsCashFlowOverridesSchema>;
+  // Accounts and leadsheets of this company only; clearing a choice is always allowed.
+  const set = input.overrides.filter((o) => o.classification);
+  await assertAccountIdsInScope(db, tenantId, companyId, set.flatMap((o) => (o.accountId ? [o.accountId] : [])));
+  const groupingIds = [...new Set(set.flatMap((o) => (o.groupingId ? [o.groupingId.toLowerCase()] : [])))];
+  if (groupingIds.length > 0) {
+    const found = await db.select({ id: tbGroupings.id }).from(tbGroupings)
+      .where(and(eq(tbGroupings.tenantId, tenantId), eq(tbGroupings.companyId, companyId), inArray(tbGroupings.id, groupingIds)));
+    if (found.length !== groupingIds.length) throw AppError.badRequest('One of the leadsheets was not found.', 'GROUPING_NOT_FOUND');
+  }
   await db.transaction(async (tx) => {
     for (const o of input.overrides) {
       const target = o.accountId

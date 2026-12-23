@@ -230,6 +230,7 @@ export function departmentsOfRows(
 
 export async function validateSession(tenantId: string, sessionId: string): Promise<PayrollValidationSummary> {
   const session = await importService.getSession(tenantId, sessionId);
+  importService.assertSessionOpen(session);
   const metadata = session.metadata as any;
   const provider = metadata?.detectedProvider || null;
 
@@ -372,13 +373,7 @@ export async function validateSession(tenantId: string, sessionId: string): Prom
 
   // Update session
   const newStatus = errorRows > 0 ? 'failed' : 'validated';
-  await db.update(payrollImportSessions)
-    .set({
-      status: newStatus,
-      errorCount: errorRows,
-      updatedAt: new Date(),
-    })
-    .where(eq(payrollImportSessions.id, sessionId));
+  await importService.updateOpenSession(tenantId, sessionId, { status: newStatus, errorCount: errorRows });
 
   return {
     // Rows that are data: the rows the mapping dropped are not counted (U-252).
@@ -396,6 +391,7 @@ export async function validateSession(tenantId: string, sessionId: string): Prom
 
 export async function validateModeBSession(tenantId: string, sessionId: string): Promise<PayrollValidationSummary> {
   const session = await importService.getSession(tenantId, sessionId);
+  importService.assertSessionOpen(session);
   const metadata = session.metadata as any;
   const provider = metadata?.detectedProvider || 'payroll_relief_gl';
   const columnConfig = MODE_B_COLUMN_CONFIGS[provider] || MODE_B_COLUMN_CONFIGS['payroll_relief_gl']!;
@@ -568,9 +564,7 @@ export async function validateModeBSession(tenantId: string, sessionId: string):
   }
 
   const status = errorCount > 0 ? 'failed' : 'validated';
-  await db.update(payrollImportSessions)
-    .set({ status, errorCount, updatedAt: new Date() })
-    .where(eq(payrollImportSessions.id, sessionId));
+  await importService.updateOpenSession(tenantId, sessionId, { status, errorCount });
 
   return {
     totalRows: rows.length,

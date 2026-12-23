@@ -496,7 +496,7 @@ describe('ai-categorization.service', () => {
       // ONE provider call for the whole batch (the headline assertion).
       expect(parseMocks.reply).toHaveBeenCalledTimes(1);
       // ONE ai_usage_log row for the batch call.
-      const usage = await db.select().from(aiUsageLog);
+      const usage = await db.select().from(aiUsageLog).where(eq(aiUsageLog.tenantId, tenantId));
       expect(usage).toHaveLength(1);
       // All three mapped + persisted to the same COA account.
       for (const id of ids) {

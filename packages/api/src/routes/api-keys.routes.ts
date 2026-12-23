@@ -10,6 +10,8 @@ import { db } from '../db/index.js';
 import { apiKeys } from '../db/schema/index.js';
 import { auditLog } from '../middleware/audit.js';
 import { AppError } from '../utils/errors.js';
+import { validate } from '../middleware/validate.js';
+import { z } from 'zod';
 
 export const apiKeysRouter = Router();
 apiKeysRouter.use(authenticate);
@@ -59,12 +61,29 @@ apiKeysRouter.get('/', async (req, res) => {
 // scopes are clamped to what the creating role is itself entitled to.
 const SCOPES_FOR_ROLE: Record<string, string[]> = {
   owner: ['all'],
-  accountant: ['read', 'write', 'reports', 'invoicing', 'banking'],
+  accountant: ['read', 'write', 'reports', 'invoicing', 'banking', 'practice_read', 'practice'],
+  // No Practice scopes: Practice refuses the read-only role.
   readonly: ['read', 'reports'],
 };
 
+/**
+ * What a key of this role may be limited to. An owner's full set is the one
+ * word 'all'; the owner may also choose any narrower scopes, which used to be
+ * refused as "No valid scopes", so every owner key had full access.
+ */
+function choosableScopes(role: string): string[] {
+  const full = SCOPES_FOR_ROLE[role] || ['read'];
+  return full.includes('all') ? ['all', ...SCOPES_FOR_ROLE['accountant']!] : full;
+}
+
 // Generate new API key
 apiKeysRouter.post('/', async (req, res) => {
+  // Only the client's owner or a super admin makes a key. Before this any
+  // staff session could mint one at its own level; the role and scope
+  // clamps below still apply to the owner's own requests.
+  if (!req.isSuperAdmin && req.userRole !== 'owner') {
+    throw AppError.forbidden('Only the owner can create an API key. Ask the owner to create one for you.', 'API_KEY_OWNER_ONLY');
+  }
   const { name, role, expiresAt, scopes } = req.body;
   if (!name) {
     res.status(400).json({ error: { message: 'Name is required' } });
@@ -99,7 +118,8 @@ apiKeysRouter.post('/', async (req, res) => {
     : typeof scopes === 'string' && scopes.length > 0
       ? scopes.split(',').map((s) => s.trim()).filter(Boolean)
       : allowedForRole;
-  const scopesToStore = requestedScopes.filter((s) => allowedForRole.includes(s));
+  const choosable = choosableScopes(requestedRole);
+  const scopesToStore = requestedScopes.filter((s) => choosable.includes(s));
   if (scopesToStore.length === 0) {
     res.status(400).json({ error: { message: `No valid scopes for role ${requestedRole}` } });
     return;
@@ -140,16 +160,45 @@ apiKeysRouter.post('/', async (req, res) => {
   });
 });
 
-// Update API key
-apiKeysRouter.put('/:id', async (req, res) => {
-  const { name, isActive } = req.body;
+// Who may rename or revoke a key: the client's owner, a super admin, or the
+// person who created the key. Before this any staff session, read-only
+// included, could rename or revoke every key of the client.
+function assertMayManageKey(
+  req: { userRole: string; isSuperAdmin?: boolean; userId: string },
+  key: { userId: string | null },
+): void {
+  if (req.isSuperAdmin || req.userRole === 'owner' || key.userId === req.userId) return;
+  throw AppError.forbidden(
+    'Only the owner or the person who created this API key can change or revoke it.',
+    'API_KEY_NOT_YOURS',
+  );
+}
+
+// `isActive: false` revokes (same as DELETE). `true` is refused below: a
+// revoked key is never switched back on; a new key must be made instead.
+const updateApiKeySchema = z.object({
+  name: z.string().trim().min(1).max(255).optional(),
+  isActive: z.boolean().optional(),
+});
+
+// Update API key (rename, or revoke with isActive: false)
+apiKeysRouter.put('/:id', validate(updateApiKeySchema), async (req, res) => {
+  const { name, isActive } = req.body as z.infer<typeof updateApiKeySchema>;
   const before = await db.query.apiKeys.findFirst({
     where: and(eq(apiKeys.id, req.params['id']!), eq(apiKeys.tenantId, req.tenantId), notAgentKey),
   });
+  if (!before) {
+    res.status(404).json({ error: { message: 'API key not found' } });
+    return;
+  }
+  assertMayManageKey(req, before);
+  if (isActive === true && !before.isActive) {
+    throw AppError.badRequest('A revoked API key cannot be turned back on. Create a new key instead.', 'API_KEY_REVOKED');
+  }
   const [updated] = await db.update(apiKeys)
     .set({
       ...(name !== undefined ? { name } : {}),
-      ...(isActive !== undefined ? { isActive } : {}),
+      ...(isActive === false ? { isActive: false } : {}),
     })
     .where(and(eq(apiKeys.id, req.params['id']!), eq(apiKeys.tenantId, req.tenantId), notAgentKey))
     .returning();
@@ -159,7 +208,7 @@ apiKeysRouter.put('/:id', async (req, res) => {
     return;
   }
   await auditLog(req.tenantId, 'update', 'api_key', updated.id,
-    before ? { name: before.name, isActive: before.isActive } : null,
+    { name: before.name, isActive: before.isActive },
     { name: updated.name, isActive: updated.isActive }, req.userId);
   res.json({ key: { id: updated.id, name: updated.name, isActive: updated.isActive } });
 });
@@ -169,10 +218,12 @@ apiKeysRouter.delete('/:id', async (req, res) => {
   const before = await db.query.apiKeys.findFirst({
     where: and(eq(apiKeys.id, req.params['id']!), eq(apiKeys.tenantId, req.tenantId), notAgentKey),
   });
-  await db.update(apiKeys)
-    .set({ isActive: false })
-    .where(and(eq(apiKeys.id, req.params['id']!), eq(apiKeys.tenantId, req.tenantId), notAgentKey));
+  // Unknown key: answered as before (nothing to revoke, nothing changed).
   if (before) {
+    assertMayManageKey(req, before);
+    await db.update(apiKeys)
+      .set({ isActive: false })
+      .where(and(eq(apiKeys.id, req.params['id']!), eq(apiKeys.tenantId, req.tenantId), notAgentKey));
     await auditLog(req.tenantId, 'update', 'api_key', req.params['id']!,
       { name: before.name, isActive: before.isActive },
       { name: before.name, isActive: false, action: 'revoke' }, req.userId);

@@ -368,8 +368,13 @@ describe('imports review fixes A (imports-review-fixes-v2)', () => {
       // The bookkeeper with no permission row gets past the gate.
       const v = await post(`/batches/${done}/verify`, {}, {}, bk);
       expect(v.status, JSON.stringify(v.json)).not.toBe(403);
+      // Undo is the exception (0.9.247): an owner or an accountant only,
+      // whatever the Bulk Import permission says.
       const u2 = await post(`/batches/${done}/undo`, {}, { 'Idempotency-Key': key() }, bk);
-      expect(u2.status, JSON.stringify(u2.json)).not.toBe(403);
+      expect([u2.status, u2.json['error']?.code], JSON.stringify(u2.json)).toEqual([403, 'IMPORT_UNDO_ROLE_REQUIRED']);
+      expect((await batchRow(done)).status).toBe('committed');
+      const u3 = await post(`/batches/${done}/undo`, {}, { 'Idempotency-Key': key() });
+      expect(u3.status, JSON.stringify(u3.json)).not.toBe(403);
       await batchService.__batchJobs.last;
       expect((await h.request('DELETE', `/api/v1/imports/batches/${mine}`, bk)).status).toBe(200);
     } finally {

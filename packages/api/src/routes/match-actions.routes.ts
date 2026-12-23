@@ -5,6 +5,7 @@
 import { Router } from 'express';
 import { applyMatchSchema, notAMatchSchema } from '@kis-books/shared';
 import { authenticate, requireSuperAdmin } from '../middleware/auth.js';
+import { requireResource } from '../middleware/permission.js';
 import { validate } from '../middleware/validate.js';
 import { auditLog } from '../middleware/audit.js';
 import { requirePracticeAccess } from '../middleware/practice-access.js';
@@ -20,6 +21,10 @@ export const matchActionsRouter = Router();
 
 matchActionsRouter.use(authenticate);
 matchActionsRouter.use(requirePracticeAccess('AI_BUCKET_WORKFLOW_V1'));
+// Permission matrix (practice-permission-matrix-v1): this Practice router follows the
+// 'banking' resource, view for GET and full for everything else. After the gate above,
+// so its answers (404 for client users, flag off) stay as they were.
+matchActionsRouter.use(requireResource('banking'));
 
 // POST /:stateId/apply
 matchActionsRouter.post(

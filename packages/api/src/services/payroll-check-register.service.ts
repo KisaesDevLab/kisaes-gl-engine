@@ -108,9 +108,11 @@ export async function postCheckRegister(
   sessionId: string,
   input: PostCheckRegisterInput,
   userId: string,
-  companyId?: string,
+  activeCompanyId?: string,
 ) {
   const session = await importService.getSession(tenantId, sessionId);
+  // The import's own company; the active one only for an import without a company.
+  const companyId = session.companyId ?? activeCompanyId;
   if (session.importMode !== 'check_register') throw AppError.badRequest('This import is not a check register');
   if (session.status === 'posted') throw AppError.badRequest('Session already posted');
   const amountErrors = checkAmountErrorsOf(session.metadata);

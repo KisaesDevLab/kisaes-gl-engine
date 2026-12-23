@@ -5,6 +5,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { authenticate } from '../middleware/auth.js';
+import { requireResource } from '../middleware/permission.js';
 import { validate } from '../middleware/validate.js';
 import { AppError } from '../utils/errors.js';
 import { baseUrlFor } from '../utils/base-url.js';
@@ -22,6 +23,10 @@ portal1099Router.use((req, _res, next) => {
   }
   next();
 });
+// Permission matrix (practice-permission-matrix-v1): this Practice router follows the
+// 'contacts' resource, view for GET and full for everything else. After the gate above,
+// so its answers (404 for client users, flag off) stay as they were.
+portal1099Router.use(requireResource('contacts'));
 
 portal1099Router.get('/summary', async (req, res) => {
   const taxYear = parseInt((req.query['taxYear'] as string) ?? `${new Date().getUTCFullYear()}`, 10);
@@ -159,8 +164,14 @@ const exportSchema = z.object({
   formType: z.enum(['1099-NEC', '1099-MISC']),
 });
 
+// One rule for every route that hands out or takes in 1099 filing data
+// with full taxpayer numbers: the client's owner or a super admin.
+function requireFilingOwner(req: { userRole: string; isSuperAdmin?: boolean }, message: string): void {
+  if (req.userRole !== 'owner' && !req.isSuperAdmin) throw AppError.forbidden(message);
+}
+
 portal1099Router.post('/export', validate(exportSchema), async (req, res) => {
-  if (req.userRole !== 'owner' && !req.isSuperAdmin) throw AppError.forbidden('Owner role required to export filings');
+  requireFilingOwner(req, 'Owner role required to export filings');
   const result = await svc.exportFiling(req.tenantId, req.userId, req.body);
   res.set('Content-Type', 'application/json');
   res.json(result);
@@ -177,6 +188,21 @@ portal1099Router.get('/efile/context', async (req, res) => {
   res.json(await getEfileContext(req.tenantId, {
     userId: req.userId, userRole: req.userRole, isSuperAdmin: !!req.isSuperAdmin,
   }));
+});
+
+// What a submit would send right now, and whether any of it was already
+// filed (read-only; same permission as the submit). For the confirmation.
+const efilePreviewQuerySchema = z.object({
+  taxYear: z.coerce.number().int().min(2015).max(2100),
+  formType: z.enum(['1099-NEC', '1099-MISC']),
+});
+
+portal1099Router.get('/efile/preview', async (req, res) => {
+  const query = efilePreviewQuerySchema.parse(req.query);
+  const { previewSubmission } = await import('../services/tax1099.service.js');
+  res.json(await previewSubmission(req.tenantId, {
+    userId: req.userId, userRole: req.userRole, isSuperAdmin: !!req.isSuperAdmin,
+  }, query));
 });
 
 portal1099Router.post('/efile/submit', async (req, res) => {
@@ -219,9 +245,7 @@ const correctionSchema = z.object({
 });
 
 portal1099Router.post('/corrections', validate(correctionSchema), async (req, res) => {
-  if (req.userRole !== 'owner' && !req.isSuperAdmin) {
-    throw AppError.forbidden('Owner role required to file corrections');
-  }
+  requireFilingOwner(req, 'Owner role required to file corrections');
   const result = await svc.exportCorrection(req.tenantId, req.userId, req.body);
   res.status(201).json(result);
 });
@@ -229,7 +253,20 @@ portal1099Router.post('/corrections', validate(correctionSchema), async (req, re
 // 15.5 — IRS Bulk TIN Matching (Pub 2108A). Operator-driven
 // 2-step flow: download .txt → upload to IRS e-Services → upload
 // the IRS result file back here.
+//
+// The export file holds every 1099 vendor's full, decrypted TIN, so both
+// steps follow the filing export's rule (owner or super admin).
+/**
+ * The TIN matching file holds full tax ids. Owner, super admin or the
+ * accountant role (owner decision 2026-12-23); filing itself stays with
+ * requireFilingOwner.
+ */
+function requireTinMatcher(req: { userRole: string; isSuperAdmin?: boolean }, message: string): void {
+  if (req.userRole !== 'accountant') requireFilingOwner(req, message);
+}
+
 portal1099Router.post('/tin-match/export', async (req, res) => {
+  requireTinMatcher(req, 'Owner or accountant role required to export the TIN matching file');
   const result = await svc.exportBulkTinMatch(req.tenantId, req.userId);
   res.set('Content-Type', 'text/plain; charset=utf-8');
   res.set('Content-Disposition', `attachment; filename="${result.fileName}"`);
@@ -255,6 +292,7 @@ const tinImportSchema = z.object({
 });
 
 portal1099Router.post('/tin-match/import', validate(tinImportSchema), async (req, res) => {
+  requireTinMatcher(req, 'Owner or accountant role required to import TIN matching results');
   const result = await svc.importBulkTinMatchResults(
     req.tenantId,
     req.userId,

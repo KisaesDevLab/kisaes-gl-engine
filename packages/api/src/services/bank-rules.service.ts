@@ -5,6 +5,7 @@
 import { eq, and, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { bankRules, accounts } from '../db/schema/index.js';
+import { refOwners } from './rule-refs.service.js';
 // 3-tier rules plan, Phase 4 — vendor find-or-create lives in
 // rule-symbol-resolution.service.ts now so the legacy and the
 // conditional-rules pipeline use ONE implementation.
@@ -106,6 +107,19 @@ export interface LoadedBankRules {
   globalRules: Array<typeof bankRules.$inferSelect>;
 }
 
+/** This client's rules with any account, contact or tag that is another client's taken off (the rest of the rule still applies). */
+async function ownTargetsOf<T extends typeof bankRules.$inferSelect>(tenantId: string, rules: T[]): Promise<T[]> {
+  const ids = (pick: (r: T) => string | null) => [...new Set(rules.map(pick).filter((v): v is string => !!v))];
+  const owners = await refOwners({ accounts: ids((r) => r.assignAccountId), contacts: ids((r) => r.assignContactId), tags: ids((r) => r.assignTagId) });
+  const own = (id: string | null, map: Map<string, string>) => (id && (map.get(id) ?? tenantId) === tenantId ? id : null);
+  return rules.map((r) => ({
+    ...r,
+    assignAccountId: own(r.assignAccountId, owners.accounts),
+    assignContactId: own(r.assignContactId, owners.contacts),
+    assignTagId: own(r.assignTagId, owners.tags),
+  }));
+}
+
 export async function loadActiveRules(tenantId: string): Promise<LoadedBankRules> {
   const [tenantRules, globalRules] = await Promise.all([
     db.select().from(bankRules)
@@ -115,7 +129,7 @@ export async function loadActiveRules(tenantId: string): Promise<LoadedBankRules
       .where(and(eq(bankRules.isGlobal, true), eq(bankRules.isActive, true)))
       .orderBy(sql`${bankRules.priority} DESC`),
   ]);
-  return { tenantRules, globalRules };
+  return { tenantRules: await ownTargetsOf(tenantId, tenantRules), globalRules };
 }
 
 /**
@@ -235,7 +249,7 @@ export async function loadLegacyRules(tenantId: string): Promise<LegacyRuleSet> 
   const global = await db.select().from(bankRules)
     .where(and(eq(bankRules.isGlobal, true), eq(bankRules.isActive, true)))
     .orderBy(sql`${bankRules.priority} DESC`);
-  return { tenant, global };
+  return { tenant: await ownTargetsOf(tenantId, tenant), global };
 }
 
 /** cleanNameViaRules over rules already read (the import batch reads them once). */

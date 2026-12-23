@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { and, eq } from 'drizzle-orm';
 import { ACCRUAL_KINDS, ACCRUAL_METHODS } from '@kis-books/shared';
 import { authenticate } from '../middleware/auth.js';
+import { requireResource } from '../middleware/permission.js';
 import { validate } from '../middleware/validate.js';
 import { requirePracticeAccess } from '../middleware/practice-access.js';
 import { AppError } from '../utils/errors.js';
@@ -18,6 +19,10 @@ import * as accruals from '../services/accruals.service.js';
 export const practiceAccrualsRouter = Router();
 practiceAccrualsRouter.use(authenticate);
 practiceAccrualsRouter.use(requirePracticeAccess('ACCRUALS_V1'));
+// Permission matrix (practice-permission-matrix-v1): this Practice router follows the
+// 'transactions' resource, view for GET and full for everything else. After the gate above,
+// so its answers (404 for client users, flag off) stay as they were.
+practiceAccrualsRouter.use(requireResource('transactions'));
 
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}/, 'Must be a date (YYYY-MM-DD)');
 const money = z.string().regex(/^\d+(\.\d{1,4})?$/, 'Must be an amount like 1200.00');

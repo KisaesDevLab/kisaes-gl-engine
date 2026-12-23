@@ -2,7 +2,10 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
-import { pgTable, uuid, varchar, text, boolean, integer, bigint, timestamp, index, uniqueIndex, jsonb } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, varchar, char, date, text, boolean, integer, bigint, timestamp, index, uniqueIndex, jsonb } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { companies } from './company.js';
+import { tenants, users } from './auth.js';
 
 // OAuth Clients (registered by super admin)
 export const oauthClients = pgTable('oauth_clients', {
@@ -81,6 +84,43 @@ export const mcpRequestLog = pgTable('mcp_request_log', {
   userIdx: index('idx_mrl_user').on(table.userId, table.createdAt),
   keyIdx: index('idx_mrl_key').on(table.apiKeyId, table.createdAt),
   companyIdx: index('idx_mrl_company').on(table.companyId, table.createdAt),
+}));
+
+// The one-time code between a two-step tool's preview and its confirmed call
+// (migration 0316, mcp/confirm.ts). company_id is NULL for a tool that runs
+// in no client. Install-local, 10 minutes, used once.
+export const mcpConfirmations = pgTable('mcp_confirmations', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  /** Hex SHA-256 of the code; the code itself is never stored. */
+  codeHash: char('code_hash', { length: 64 }).notNull().unique(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  tenantId: uuid('tenant_id').references(() => tenants.id, { onDelete: 'cascade' }),
+  companyId: uuid('company_id').references(() => companies.id, { onDelete: 'cascade' }),
+  /** The API key, or the person's sign-in to one connected app (mcp/context.ts principalOf). */
+  principal: varchar('principal', { length: 120 }).notNull(),
+  toolName: varchar('tool_name', { length: 100 }).notNull(),
+  argsHash: char('args_hash', { length: 64 }).notNull(),
+  stateHash: char('state_hash', { length: 64 }).notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  usedAt: timestamp('used_at', { withTimezone: true }),
+}, (table) => ({
+  expiresIdx: index('idx_mcp_confirmations_expires').on(table.expiresAt),
+}));
+
+// Capped things a person did on a UTC day (migration 0316, mcp/daily-cap.ts).
+export const mcpDailyCounts = pgTable('mcp_daily_counts', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  tenantId: uuid('tenant_id').references(() => tenants.id, { onDelete: 'cascade' }),
+  companyId: uuid('company_id').references(() => companies.id, { onDelete: 'cascade' }),
+  purpose: varchar('purpose', { length: 40 }).notNull(),
+  day: date('day').notNull(),
+  count: integer('count').notNull().default(0),
+}, (table) => ({
+  uniq: uniqueIndex('uq_mcp_daily_counts').on(
+    table.userId, table.purpose, table.day, sql`COALESCE(${table.companyId}, '00000000-0000-0000-0000-000000000000'::uuid)`,
+  ),
 }));
 
 // MCP System Configuration (singleton)

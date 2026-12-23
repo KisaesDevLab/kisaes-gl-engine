@@ -1192,9 +1192,18 @@ export async function toggleTenantAccess(userId: string, tenantId: string, actin
   });
   if (!access) throw AppError.notFound('User does not have access to this tenant');
   const newActive = !access.isActive;
-  await db.update(userTenantAccess).set({ isActive: newActive })
-    .where(eq(userTenantAccess.id, access.id));
-  await auditLog(tenantId, 'update', 'user_tenant_access', userId, { isActive: access.isActive }, { isActive: newActive }, actingUserId);
+  // Switching access off also ends the person's sessions in this client and
+  // revokes the API keys they made for it, as Team > Deactivate does.
+  const { endTenantAccessInTx } = await import('./auth.service.js');
+  const ended = await db.transaction(async (tx) => {
+    await tx.update(userTenantAccess).set({ isActive: newActive })
+      .where(eq(userTenantAccess.id, access.id));
+    return newActive ? null : endTenantAccessInTx(tx, tenantId, userId);
+  });
+  clearAccessCache();
+  await auditLog(tenantId, 'update', 'user_tenant_access', userId, { isActive: access.isActive },
+    ended ? { isActive: newActive, sessionsEnded: ended.sessionsEnded, apiKeysRevoked: ended.apiKeysRevoked } : { isActive: newActive },
+    actingUserId);
   return { isActive: newActive };
 }
 

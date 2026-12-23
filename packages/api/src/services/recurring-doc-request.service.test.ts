@@ -20,7 +20,9 @@ import {
   deleteRule,
   isValidCronExpression,
   issueNow,
+  findDueRules,
   issueOne,
+  updateRule,
   listOpenRequests,
   markAllReviewed,
   markFulfilledByReceipt,
@@ -371,6 +373,38 @@ describe('recurring-doc-request — deleteRule / issueNow (db)', () => {
     const again = await issueOne(rule.id, new Date('2026-09-03T09:10:00Z'));
     expect(again!.created).toBe(false);
     expect(again!.rowId).toBe(result!.rowId);
+  });
+
+  it('resuming after a long pause moves to the next due date and sends at most one request', async () => {
+    const rule = await mkRule({ active: false, dayOfMonth: 15, nextIssueAt: new Date('2026-01-15T09:00:00Z') });
+    const cron = await mkRule({ active: false, cadenceKind: 'cron', cronExpression: '0 9 5 * *', cronTimezone: 'UTC', nextIssueAt: new Date('2026-01-05T09:00:00Z') });
+    const read = async (id: string) => (await db.query.recurringDocumentRequests.findFirst({ where: eq(recurringDocumentRequests.id, id) }))!;
+    for (const [id, day] of [[rule.id, 15], [cron.id, 5]] as const) {
+      const now = Date.now();
+      await updateRule(tenantId, actorId, id, { active: true });
+      const after = await read(id);
+      expect(after.active).toBe(true);
+      expect(after.nextIssueAt.getTime()).toBeGreaterThan(now);
+      expect(after.nextIssueAt.getTime()).toBeLessThan(now + 32 * 86_400_000);
+      expect(after.nextIssueAt.getUTCDate()).toBe(day);
+      expect(after.nextIssueAt.getUTCHours()).toBe(9);
+      // The scheduler finds nothing to send for the missed months.
+      expect((await findDueRules()).map((r) => r.id)).not.toContain(id);
+      expect(await db.select().from(documentRequests).where(eq(documentRequests.recurringId, id))).toHaveLength(0);
+    }
+  });
+
+  it('resuming keeps the interval of the rule, and a date still ahead', async () => {
+    const quarterly = await mkRule({ active: false, frequency: 'quarterly', dayOfMonth: 28, nextIssueAt: new Date('2024-01-28T09:00:00Z') });
+    await updateRule(tenantId, actorId, quarterly.id, { active: true });
+    const q = (await db.query.recurringDocumentRequests.findFirst({ where: eq(recurringDocumentRequests.id, quarterly.id) }))!;
+    expect(q.nextIssueAt.getTime()).toBeGreaterThan(Date.now());
+    expect([0, 3, 6, 9]).toContain(q.nextIssueAt.getUTCMonth());
+    const ahead = new Date(Date.now() + 90 * 86_400_000);
+    const future = await mkRule({ active: false, nextIssueAt: ahead });
+    await updateRule(tenantId, actorId, future.id, { active: true });
+    const f = (await db.query.recurringDocumentRequests.findFirst({ where: eq(recurringDocumentRequests.id, future.id) }))!;
+    expect(f.nextIssueAt.getTime()).toBe(ahead.getTime());
   });
 
   it('issueNow reports already_closed when the period request is submitted', async () => {

@@ -18,6 +18,7 @@
 
 import express, { Router, type Request, type Response, type NextFunction } from 'express';
 import rateLimit from 'express-rate-limit';
+import { z } from 'zod';
 import { authenticate } from '../middleware/auth.js';
 import * as oauthService from '../services/oauth.service.js';
 import { OAuthError, AuthorizationRedirectError } from '../services/oauth.service.js';
@@ -143,8 +144,12 @@ oauthRouter.post('/authorize', requireOAuth, authenticate, async (req, res) => {
       });
       return;
     }
+    // Practice is granted only on an explicit choice; an older page sends none.
+    const scopes = await oauthService.scopesForApproval(request, {
+      practiceView: req.body?.practiceView, practiceChanges: req.body?.practiceChanges,
+    });
     const code = await oauthService.createAuthorizationCode(
-      request.clientId, req.userId, request.redirectUri, request.scopes,
+      request.clientId, req.userId, request.redirectUri, scopes,
       { codeChallenge: request.codeChallenge, resource: request.resource },
     );
     res.json({
@@ -217,6 +222,6 @@ oauthRouter.get('/apps', authenticate, async (req, res) => {
 });
 
 oauthRouter.delete('/apps/:clientId', authenticate, async (req, res) => {
-  await oauthService.revokeUserApp(req.userId, req.params['clientId']!);
+  await oauthService.revokeUserApp(req.userId, z.string().uuid().parse(req.params['clientId']), req.tenantId);
   res.json({ revoked: true });
 });

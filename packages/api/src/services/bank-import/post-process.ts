@@ -463,8 +463,9 @@ async function applyConditional(ctx: RunContext, ruleSet: conditionalApply.RuleS
   const fires: Fire[] = [];
   let aggregated: Action[];
   if (!tiered) {
-    aggregated = conditionalApply.aggregateActions(matches.flatMap((m) => m.appliedActions));
-    for (const m of matches) {
+    const own = await conditionalApply.ownActionsOf(ctx.tenantId, matches, ctx.resolveCaches);
+    aggregated = conditionalApply.aggregateActions(own.flatMap((m) => m.appliedActions));
+    for (const m of own) {
       if (m.appliedActions.length > 0) fires.push({ ruleId: m.ruleId, itemId: item.id, actions: m.appliedActions, tier: 'tenant_user', firmId: null });
     }
   } else {

@@ -139,6 +139,22 @@ describe('releasing a portal question', () => {
   });
 });
 
+describe('a closed question', () => {
+  it('is not emailed, alone or with others, and says why', async () => {
+    const closed = await ask('Settled already', answerer);
+    await db.update(portalQuestions).set({ status: 'resolved', resolvedAt: new Date() }).where(eq(portalQuestions.id, closed));
+    const open = await ask('Still open?', answerer);
+    for (const ids of [[closed], [open, closed]]) {
+      await expect(sendQuestionNotices(tenantId, ids, userId)).rejects.toMatchObject({ statusCode: 409, code: 'QUESTION_CLOSED' });
+    }
+    expect(sentMail).toHaveLength(0);
+    const rows = await db.select().from(portalQuestions).where(eq(portalQuestions.tenantId, tenantId));
+    expect(rows.every((q) => q.notifiedAt === null)).toBe(true);
+    // And it is no longer offered for sending.
+    expect((await listPendingBatches(tenantId)).flatMap((b) => b.questionIds)).toEqual([open]);
+  });
+});
+
 describe('pending batches', () => {
   it('lists a draft that has no assigned contact', async () => {
     await ask('Unassigned draft', null);

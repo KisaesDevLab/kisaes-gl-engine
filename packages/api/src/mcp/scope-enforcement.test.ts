@@ -6,6 +6,7 @@ import { describe, it, expect } from 'vitest';
 import { RESOURCE_KEYS } from '@kis-books/shared';
 import './tools.js';
 import { listTools } from './registry.js';
+import { checkScope } from './auth.js';
 
 // Regression guard for MCP tool authorization.
 //
@@ -19,13 +20,13 @@ import { listTools } from './registry.js';
 // Tools that need no scope: they only show or switch the caller's own
 // context and cause nothing the bearer is not already allowed to do.
 const SESSION_TOOLS = ['get_active_company', 'list_companies', 'set_active_company'];
-// Tools that act on the caller's own bank connections, not in one client.
-// None today: the bank connection tools run in a client like every other tool.
-const USER_TOOLS: string[] = [];
+// Tools that run in no single client. They check access themselves:
+// create_client in its preview, the overview per client (across-clients.ts).
+const USER_TOOLS = ['create_client', 'get_clients_overview'];
 // The only tool that needs membership of the client and nothing more.
 const MEMBERSHIP_ONLY = ['get_company_info'];
 
-const SCOPES = ['read', 'write', 'reports', 'banking', 'invoicing'];
+const SCOPES = ['read', 'write', 'reports', 'banking', 'invoicing', 'practice_read', 'practice'];
 
 describe('MCP tool registry', () => {
   const tools = listTools();
@@ -57,9 +58,37 @@ describe('MCP tool registry', () => {
 
   it('a read-scoped token can never reach a tool that writes', () => {
     const writesOnReadScope = tools
-      .filter((t) => t.kind === 'company' && t.access.action !== 'read' && (t.scope === 'read' || t.scope === 'reports'))
+      .filter((t) => t.kind === 'company' && t.access.action !== 'read' && ['read', 'reports', 'practice_read'].includes(t.scope))
       .map((t) => t.name);
     expect(writesOnReadScope).toEqual([]);
+  });
+
+  it('Practice scopes and Practice guards always come together', () => {
+    const offenders: string[] = [];
+    for (const t of tools) {
+      if (t.kind !== 'company') continue;
+      const practice = t.scope === 'practice' || t.scope === 'practice_read';
+      if (practice !== (t.guards !== undefined)) offenders.push(`${t.name}: guards`);
+      if (practice && t.access.action !== 'read' && t.simpleMode === undefined) offenders.push(`${t.name}: simpleMode`);
+      // Reaching a client goes through the sending helper: one contact, counted, confirmed.
+      if (practice && t.annotations.openWorldHint && t.access.action !== 'read' && !(t.twoStep?.cap && t.twoStep.recipient)) offenders.push(`${t.name}: sends without practiceSendingTool`);
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it('every two-step tool takes the code in the argument the request log redacts', () => {
+    for (const t of tools) {
+      if (t.kind === 'session') continue;
+      expect('confirm_token' in t.input.shape, t.name).toBe(t.twoStep !== undefined);
+    }
+  });
+
+  it('Full Access and practice include practice_read; nothing else reaches Practice', () => {
+    const may = (scopes: string[], scope: string) => {
+      try { checkScope({ userId: 'u', tenantId: 't', source: 'api_key', scopes, allowedCompanies: null }, scope); return true; } catch { return false; }
+    };
+    expect([may(['all'], 'practice'), may(['practice'], 'practice_read'), may(['practice_read'], 'practice_read')]).toEqual([true, true, true]);
+    expect([may(['practice_read'], 'practice'), may(['read', 'write', 'reports', 'banking', 'invoicing'], 'practice_read'), may(['practice'], 'write')]).toEqual([false, false, false]);
   });
 
   it('publishes a valid JSON Schema for every tool', () => {

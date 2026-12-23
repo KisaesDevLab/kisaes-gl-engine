@@ -68,7 +68,7 @@ async function register(redirectUris: string[], extra: Record<string, unknown> =
 }
 
 /** GET /oauth/authorize as the browser, then approve as the signed-in user. Returns the callback URL. */
-async function signIn(clientId: string, redirectUri: string, challenge: string, extra: Record<string, string> = {}) {
+async function signIn(clientId: string, redirectUri: string, challenge: string, extra: Record<string, string> = {}, choice: Record<string, unknown> = {}) {
   const query = new URLSearchParams({
     response_type: 'code', client_id: clientId, redirect_uri: redirectUri, state: 'st&te/=1',
     code_challenge: challenge, code_challenge_method: 'S256', scope: 'read write openid', resource: `${PUBLIC}/mcp`, ...extra,
@@ -78,7 +78,7 @@ async function signIn(clientId: string, redirectUri: string, challenge: string, 
   const consent = new URL(start.headers.get('location')!);
   expect(`${consent.origin}${consent.pathname}`).toBe(`${PUBLIC}/oauth/consent`);
   const request = consent.searchParams.get('request')!;
-  const approved = await http('POST', '/oauth/authorize', { json: { request }, headers: { Authorization: `Bearer ${sessionToken}` } });
+  const approved = await http('POST', '/oauth/authorize', { json: { request, ...choice }, headers: { Authorization: `Bearer ${sessionToken}` } });
   expect(approved.status).toBe(200);
   return { request, callback: new URL(approved.json.redirect_to) };
 }
@@ -297,6 +297,92 @@ describe('Connecting an MCP client with OAuth', () => {
     expect(viaKey.json.code).toBeUndefined();
     const codesAfter = (await db.execute(sql`SELECT count(*)::int AS n FROM oauth_authorization_codes`)).rows[0] as { n: number };
     expect(codesAfter.n).toBe(codesBefore.n);
+  });
+
+  describe('Practice is granted only by the person approving', () => {
+    const NARROW = { redirectUris: 'https://app.example/cb', clientSecretHash: crypto.createHash('sha256').update('s3cret').digest('hex') };
+
+    /** Signs in and exchanges the code; returns the token reply. */
+    async function grantFor(clientId: string, scope: string, choice: Record<string, unknown>, over: { redirect?: string; secret?: string } = {}) {
+      const { verifier, challenge } = pkce();
+      const redirect = over.redirect ?? CLAUDE_CALLBACK;
+      const { callback } = await signIn(clientId, redirect, challenge, { scope }, choice);
+      const tokens = await http('POST', '/oauth/token', {
+        form: {
+          grant_type: 'authorization_code', client_id: clientId, code: callback.searchParams.get('code')!, redirect_uri: redirect, code_verifier: verifier,
+          ...(over.secret ? { client_secret: over.secret } : {}),
+        },
+      });
+      expect(tokens.status).toBe(200);
+      return tokens.json as { scope: string; refresh_token: string };
+    }
+    const both = { practiceView: true, practiceChanges: true };
+    const dynamicClient = async () => (await register([CLAUDE_CALLBACK])).json.client_id as string;
+
+    it('adds what was ticked and nothing else; no choice, or anything but true, adds nothing', async () => {
+      const id = await dynamicClient();
+      const all = 'read write reports banking invoicing';
+      for (const [scope, choice, expected] of [
+        ['read write', both, 'read write practice_read practice'],
+        ['read write', { practiceView: true, practiceChanges: false }, 'read write practice_read'],
+        ['read write', { practiceView: false, practiceChanges: true }, 'read write'],
+        ['read write', {}, 'read write'],
+        ['read write', { practiceView: 'true', practiceChanges: 1 }, 'read write'],
+        // The client asking for it is not the person choosing it.
+        ['read practice practice_read', {}, 'read'],
+        ['openid', {}, all],
+        ['openid', both, `${all} practice_read practice`],
+        // Asking for Practice alone does not turn into everything else.
+        ['practice', both, 'practice_read practice'],
+      ] as const) {
+        expect((await grantFor(id, scope, choice)).scope, `${scope} ${JSON.stringify(choice)}`).toBe(expected);
+      }
+    });
+
+    it('a request that ends up with nothing is refused, never stored as an empty (unlimited) grant', async () => {
+      const id = await dynamicClient();
+      const query = new URLSearchParams({
+        response_type: 'code', client_id: id, redirect_uri: CLAUDE_CALLBACK, scope: 'practice', code_challenge: pkce().challenge, code_challenge_method: 'S256',
+      });
+      const start = await http('GET', `/oauth/authorize?${query}`);
+      const request = new URL(start.headers.get('location')!).searchParams.get('request')!;
+      const before = (await db.execute(sql`SELECT count(*)::int AS n FROM oauth_authorization_codes`)).rows[0];
+      const refused = await http('POST', '/oauth/authorize', { json: { request }, headers: { Authorization: `Bearer ${sessionToken}` } });
+      expect(refused.status).toBe(400);
+      expect(refused.json.error).toBe('invalid_scope');
+      expect((await db.execute(sql`SELECT count(*)::int AS n FROM oauth_authorization_codes`)).rows[0]).toEqual(before);
+    });
+
+    it('a refresh keeps exactly what was granted', async () => {
+      const id = await dynamicClient();
+      for (const choice of [{ practiceView: true }, {}]) {
+        let tokens = await grantFor(id, 'read', choice);
+        const granted = tokens.scope;
+        for (let i = 0; i < 2; i += 1) {
+          tokens = (await http('POST', '/oauth/token', { form: { grant_type: 'refresh_token', client_id: id, refresh_token: tokens.refresh_token, scope: 'practice all' } })).json;
+          expect(tokens.scope).toBe(granted);
+        }
+      }
+    });
+
+    it('an app that registered before Practice existed can get it; a narrower admin-made client cannot', async () => {
+      const id = await dynamicClient();
+      await db.update(oauthClients).set({ scopes: 'read,write,reports,banking,invoicing' }).where(eq(oauthClients.clientId, id));
+      expect((await grantFor(id, 'read', both)).scope).toBe('read practice_read practice');
+
+      for (const [scopes, offer, expected] of [
+        ['read,write', { view: false, changes: false }, 'read'],
+        ['read,practice_read', { view: true, changes: false }, 'read practice_read'],
+        ['all', { view: true, changes: true }, 'read practice_read practice'],
+      ] as const) {
+        const clientId = `kis_oauth_${crypto.randomUUID()}`;
+        await db.insert(oauthClients).values({ ...NARROW, clientId, name: 'Admin made', scopes });
+        const { request } = await signIn(clientId, 'https://app.example/cb', pkce().challenge, { scope: 'read' });
+        const details = await http('GET', `/oauth/authorize/details?request=${encodeURIComponent(request)}`);
+        expect(details.json, scopes).toMatchObject({ scopes: ['read'], practice: offer });
+        expect((await grantFor(clientId, 'read', both, { redirect: 'https://app.example/cb', secret: 's3cret' })).scope, scopes).toBe(expected);
+      }
+    });
   });
 
   it('a loopback client (mcp-remote, Claude Code) may come back on any port', async () => {

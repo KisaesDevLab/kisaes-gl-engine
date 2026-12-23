@@ -41,7 +41,7 @@ export function requirePracticeAccess(flag: PracticeFeatureFlagKey) {
     if (req.userRole === 'readonly') {
       throw AppError.forbidden('Insufficient role');
     }
-    if (!(await practiceFlagOn(req, flag))) {
+    if (!(await practiceFlagEnabled(req.tenantId, flag))) {
       throw AppError.notFound('Feature not available');
     }
     next();
@@ -50,14 +50,15 @@ export function requirePracticeAccess(flag: PracticeFeatureFlagKey) {
   return withAcceptCheck(guard, async (req) => practiceAccessAllowed(req, flag));
 }
 
-async function practiceFlagOn(req: Request, flag: PracticeFeatureFlagKey): Promise<boolean> {
-  return (isDesktop() && DESKTOP_ALWAYS_ON.includes(flag)) || featureFlagsService.isEnabled(req.tenantId, flag);
+/** Whether a Practice flag is on for a tenant (also read by mcp/guards.ts). */
+export async function practiceFlagEnabled(tenantId: string, flag: PracticeFeatureFlagKey): Promise<boolean> {
+  return (isDesktop() && DESKTOP_ALWAYS_ON.includes(flag)) || featureFlagsService.isEnabled(tenantId, flag);
 }
 
 /** requirePracticeAccess's rule as a yes/no (not a client, not read-only, the flag on). */
 export async function practiceAccessAllowed(req: Request, flag: PracticeFeatureFlagKey): Promise<boolean> {
   if (req.userType === 'client' || req.userRole === 'readonly') return false;
-  return practiceFlagOn(req, flag);
+  return practiceFlagEnabled(req.tenantId, flag);
 }
 
 // Suggestion REVIEW gate for /practice/uncategorized. Tenant users who are
@@ -67,7 +68,15 @@ export async function practiceAccessAllowed(req: Request, flag: PracticeFeatureF
 // reviewers. Mount after requirePracticeAccess. See
 // services/suggestion-review-mode.service.ts for the rule.
 export async function requireSuggestionReviewer(req: Request, _res: Response, next: NextFunction) {
-  const m = await resolveReviewMode(req.tenantId, req.userId, req.userRole, !!req.isSuperAdmin);
+  await assertSuggestionReviewer(req.tenantId, req.userId, req.userRole, !!req.isSuperAdmin);
+  next();
+}
+
+/** requireSuggestionReviewer's rule without a request (also used by the MCP Practice tools). */
+export async function assertSuggestionReviewer(
+  tenantId: string, userId: string, userRole: string | undefined, isSuperAdmin: boolean,
+): Promise<void> {
+  const m = await resolveReviewMode(tenantId, userId, userRole, isSuperAdmin);
   if (!m.canReview) {
     throw AppError.forbidden(
       m.managedByFirm
@@ -76,5 +85,4 @@ export async function requireSuggestionReviewer(req: Request, _res: Response, ne
       'SUGGEST_ONLY_MODE',
     );
   }
-  next();
 }

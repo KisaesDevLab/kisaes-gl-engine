@@ -6,6 +6,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import 'express-async-errors';
 import express from 'express';
 import http from 'http';
+import { randomUUID } from 'crypto';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
 import bcrypt from 'bcrypt';
@@ -14,6 +15,7 @@ import { eq, sql } from 'drizzle-orm';
 import type { ConditionAST, ActionsField } from '@kis-books/shared';
 import { db } from '../db/index.js';
 import {
+  accounts,
   tenants,
   users,
   conditionalRules,
@@ -127,6 +129,7 @@ async function cleanDb() {
     // is harmless until the next aggressive-truncate sweep).
     await db.delete(tenantFirmAssignments).where(eq(tenantFirmAssignments.tenantId, id));
     await db.delete(tenantFeatureFlags).where(eq(tenantFeatureFlags.tenantId, id));
+    await db.delete(accounts).where(eq(accounts.tenantId, id));
     await db.delete(users).where(eq(users.tenantId, id));
     await db.delete(tenants).where(eq(tenants.id, id));
   }
@@ -159,13 +162,17 @@ const SAMPLE_CONDITION: ConditionAST = {
   value: 'amazon',
 };
 
+// Accounts of the caller's own client: a rule may not name any other.
+const RULE_ACCOUNTS = [randomUUID(), randomUUID(), randomUUID()];
+
 const SAMPLE_ACTIONS: ActionsField = [
-  { type: 'set_account', accountId: '00000000-0000-0000-0000-000000000010' },
+  { type: 'set_account', accountId: RULE_ACCOUNTS[0]! },
 ];
 
 beforeEach(async () => {
   await cleanDb();
   tenantId = await seedTenantWithFlagOn();
+  await db.insert(accounts).values(RULE_ACCOUNTS.map((id, i) => ({ id, tenantId, name: `Rule account ${i}`, accountType: 'expense', accountNumber: `610${i}` })));
   ownerToken = (await seedUser(tenantId, 'owner')).token;
   bookkeeperToken = (await seedUser(tenantId, 'bookkeeper')).token;
   readonlyToken = (await seedUser(tenantId, 'readonly')).token;
@@ -258,8 +265,8 @@ describe('POST /', () => {
           {
             type: 'split_by_percentage',
             splits: [
-              { accountId: '00000000-0000-0000-0000-000000000010', percent: 30 },
-              { accountId: '00000000-0000-0000-0000-000000000011', percent: 40 },
+              { accountId: RULE_ACCOUNTS[0]!, percent: 30 },
+              { accountId: RULE_ACCOUNTS[1]!, percent: 40 },
             ],
           },
         ],
@@ -272,7 +279,7 @@ describe('POST /', () => {
   it('needs exactly 100 percent on create and update (U-164): 33.333 x 3 is refused', async () => {
     const thirds = (p: number[]) => [{
       type: 'split_by_percentage',
-      splits: p.map((percent, i) => ({ accountId: `00000000-0000-0000-0000-00000000001${i}`, percent })),
+      splits: p.map((percent, i) => ({ accountId: RULE_ACCOUNTS[i]!, percent })),
     }];
     const bad = await request('POST', '/api/v1/practice/conditional-rules',
       { name: 'thirds', conditions: SAMPLE_CONDITION, actions: thirds([33.333, 33.333, 33.333]) }, bookkeeperToken);
@@ -284,7 +291,7 @@ describe('POST /', () => {
   });
 
   it('rejects branching depth > MAX_BRANCH_DEPTH', async () => {
-    let actions: ActionsField = [{ type: 'set_account', accountId: '00000000-0000-0000-0000-000000000010' }];
+    let actions: ActionsField = [{ type: 'set_account', accountId: RULE_ACCOUNTS[0]! }];
     for (let i = 0; i < 10; i++) {
       actions = { if: SAMPLE_CONDITION, then: actions };
     }
@@ -327,8 +334,9 @@ describe('GET / + GET /:id', () => {
     otherTenantId = await seedTenantWithFlagOn();
     const otherToken = (await seedUser(otherTenantId, 'bookkeeper')).token;
     const created = await request('POST', '/api/v1/practice/conditional-rules', {
-      name: 'A', conditions: SAMPLE_CONDITION, actions: SAMPLE_ACTIONS,
+      name: 'A', conditions: SAMPLE_CONDITION, actions: [{ type: 'set_memo', memo: 'Theirs' }],
     }, otherToken);
+    expect(created.status).toBe(201);
     const { status } = await request('GET', `/api/v1/practice/conditional-rules/${created.json.id}`, undefined, bookkeeperToken);
     expect(status).toBe(404);
   });

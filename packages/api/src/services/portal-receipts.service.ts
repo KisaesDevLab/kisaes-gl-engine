@@ -3,7 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import crypto from 'node:crypto';
-import { and, count, desc, eq, gte, lte, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import {
   portalReceipts,
@@ -335,9 +335,11 @@ function fuzzy(a: string | null | undefined, b: string | null | undefined): numb
   return overlap / max;
 }
 
+/** `companyId`: only that company's transactions and the ones stamped with no company. */
 export async function suggestMatches(
   tenantId: string,
   receiptId: string,
+  companyId?: string,
 ): Promise<MatchCandidate[]> {
   const receipt = await db.query.portalReceipts.findFirst({
     where: and(eq(portalReceipts.tenantId, tenantId), eq(portalReceipts.id, receiptId)),
@@ -384,6 +386,7 @@ export async function suggestMatches(
         gte(transactions.txnDate, dateMin),
         lte(transactions.txnDate, dateMax),
         sql`${transactions.voidedAt} IS NULL`,
+        companyId ? or(isNull(transactions.companyId), eq(transactions.companyId, companyId)) : undefined,
       ),
     )
     .limit(50);
@@ -400,7 +403,7 @@ export async function suggestMatches(
       .where(
         and(
           eq(contacts.tenantId, tenantId),
-          sql`${contacts.id} = ANY(${contactIds}::uuid[])`,
+          inArray(contacts.id, contactIds),
         ),
       );
     for (const c of cs) contactMap.set(c.id, c.name);

@@ -10,6 +10,7 @@ import {
 } from '@kis-books/shared';
 import { db } from '../../db/index.js';
 import { checkRuns, companies } from '../../db/schema/index.js';
+import { auditLog } from '../../middleware/audit.js';
 import { withSchedulerLock } from '../../utils/scheduler-lock.js';
 import { HANDLERS } from './handlers/index.js';
 import * as registry from './registry.service.js';
@@ -214,6 +215,32 @@ export async function runForTenant(
   for (const c of cos) {
     results.push(await runForCompany(tenantId, c.id, userId, options));
   }
+  return results;
+}
+
+/**
+ * A run a person asked for, in one company or (null) every company of the
+ * tenant, with its audit row. The caller has checked the company is the
+ * tenant's.
+ */
+export async function runOnDemand(
+  tenantId: string,
+  companyId: string | null,
+  userId: string,
+  options: RunOptions & { periodStart: string; periodEnd: string },
+): Promise<RunResult[]> {
+  const results = companyId
+    ? [await runForCompany(tenantId, companyId, userId, options)]
+    : await runForTenant(tenantId, userId, options);
+  await auditLog(
+    tenantId,
+    'create',
+    options.onlyAiHandlers ? 'check_run_ai_judgment' : 'check_run',
+    null,
+    null,
+    { companyId, periodStart: options.periodStart, periodEnd: options.periodEnd, runs: results.length },
+    userId,
+  );
   return results;
 }
 

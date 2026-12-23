@@ -103,6 +103,8 @@ export const LAN_HOST_RULES: readonly string[] = [
   'WRITE /api/v1/chat/admin/**',
   'WRITE /api/v1/company/smtp/**',
   '* /api/v1/company/stripe/**',
+  // The MCP switch belongs to the server's /mcp; desktop mode answers 404 (notInDesktop).
+  '* /api/v1/company/mcp-access',
   // API keys reach the engine without a session.
   '* /api/v1/api-keys/**',
   // AI connections (U-297): minted, listed and removed on the host only.

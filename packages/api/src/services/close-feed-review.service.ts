@@ -198,6 +198,8 @@ export async function list(
   scope: FeedReviewScope & {
     method?: FeedReviewMethod;
     status?: FeedReviewStatus;
+    /** Only these bank lines (still within the period). */
+    feedItemIds?: string[];
     sortBy?: FeedReviewSortKey;
     sortDir?: 'asc' | 'desc';
     limit?: number;
@@ -208,6 +210,7 @@ export async function list(
   const offset = Math.max(scope.offset ?? 0, 0);
   const conds: SQL[] = [sql`true`];
   if (scope.method) conds.push(sql`d.method = ${scope.method}`);
+  if (scope.feedItemIds) conds.push(sql`d.id IN (${sql.join(scope.feedItemIds.map((id) => sql`${id}::uuid`), sql`, `)})`);
   if (scope.status === 'todo') conds.push(sql`d.close_reviewed_at IS NULL`);
   if (scope.status === 'reviewed') conds.push(sql`d.close_reviewed_at IS NOT NULL`);
   const where = sql.join(conds, sql` AND `);
@@ -238,7 +241,7 @@ export async function list(
       COUNT(*) OVER ()::int AS total_count
     FROM done d
     LEFT JOIN accounts ca ON ca.id = d.category_account_id
-    LEFT JOIN accounts sa ON sa.id = d.suggested_account_id
+    LEFT JOIN accounts sa ON sa.id = d.suggested_account_id AND sa.tenant_id = ${tenantId}
     WHERE ${where}
     ORDER BY ${orderBy}
     LIMIT ${limit} OFFSET ${offset}
