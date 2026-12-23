@@ -246,6 +246,20 @@ describe('item-types-v1 (U-39b)', () => {
     expect((await put(`/items/${created.id}`, { name: 'Gadget' })).status).toBe(409);
   });
 
+  // The Items list reactivates with the row's own updatedAt (0.9.247).
+  it('an inactive item is reactivated with the updatedAt its list row carries; an older value is 409 STALE', async () => {
+    const svc = (await post('/items', { name: 'Edging', incomeAccountId: c.roles['income'] })).json['item'];
+    const off = await h.request('DELETE', `/api/v1/items/${svc.id}`, c.token);
+    expect(off.status, JSON.stringify(off.json)).toBeLessThan(300);
+    const list = await get('/items?isActive=false&limit=100');
+    expect(list.status, JSON.stringify(list.json)).toBe(200);
+    const row = (list.json['data'] as Body[]).find((i) => i['id'] === svc.id)!;
+    expect(row['isActive']).toBe(false);
+    expect(err(await put(`/items/${svc.id}`, { isActive: true, expectedUpdatedAt: svc.updatedAt }))).toEqual([409, 'STALE']);
+    const on = await put(`/items/${svc.id}`, { isActive: true, expectedUpdatedAt: row['updatedAt'] });
+    expect([on.status, on.json['item']?.isActive], JSON.stringify(on.json)).toEqual([200, true]);
+  });
+
   it('kind moves to or from inventory_part: 409 ITEM_IN_USE with posted lines; otherwise allowed and part fields cleared', async () => {
     const acc = await turnOn();
     const svc = (await post('/items', { name: 'Labor', incomeAccountId: c.roles['income'] })).json['item'];

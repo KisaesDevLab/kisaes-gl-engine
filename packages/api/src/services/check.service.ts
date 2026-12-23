@@ -757,29 +757,48 @@ export async function listChecks(tenantId: string, filters?: {
   if (filters?.startDate) conds.push(sql`t.txn_date >= ${filters.startDate}`);
   if (filters?.endDate) conds.push(sql`t.txn_date <= ${filters.endDate}`);
 
-  const rows = await db.execute(sql`
-    SELECT DISTINCT t.id, t.txn_date, t.total, t.memo, t.status,
-      t.check_number, t.print_status, t.payee_name_on_check, t.printed_memo,
-      c.display_name as contact_name
-    FROM transactions t
-    LEFT JOIN contacts c ON c.id = t.contact_id
-    WHERE ${sql.join(conds, sql` AND `)}
-    ORDER BY t.txn_date DESC, t.check_number DESC
-    LIMIT ${filters?.limit || 50} OFFSET ${filters?.offset || 0}
-  `);
+  // check-list-fields-v1: printedAt, printBatchId and bankAccountId on each
+  // row (a reprint screen groups by batch and bank account), and the total
+  // count of the filter, so the list can page.
+  const [rows, counted] = await Promise.all([
+    db.execute(sql`
+      SELECT DISTINCT t.id, t.txn_date, t.total, t.memo, t.status,
+        t.check_number, t.print_status, t.payee_name_on_check, t.printed_memo,
+        c.display_name as contact_name, t.printed_at, t.print_batch_id,
+        ${bankAccountSubselect(sql`t`)} AS bank_account_id
+      FROM transactions t
+      LEFT JOIN contacts c ON c.id = t.contact_id
+      WHERE ${sql.join(conds, sql` AND `)}
+      ORDER BY t.txn_date DESC, t.check_number DESC
+      LIMIT ${filters?.limit || 50} OFFSET ${filters?.offset || 0}
+    `),
+    db.execute(sql`SELECT COUNT(*)::int AS total FROM transactions t WHERE ${sql.join(conds, sql` AND `)}`),
+  ]);
 
-  return { data: (rows.rows as any[]).map((r) => ({
-    id: r.id,
-    txnDate: r.txn_date,
-    amount: r.total,
-    memo: r.memo,
-    status: r.status,
-    checkNumber: r.check_number,
-    printStatus: r.print_status,
-    payeeNameOnCheck: r.payee_name_on_check,
-    printedMemo: r.printed_memo,
-    contactName: r.contact_name,
-  }))};
+  type CheckListRow = {
+    id: string; txn_date: Date | string; total: string | null; memo: string | null; status: string;
+    check_number: number | string | null; print_status: string | null; payee_name_on_check: string | null;
+    printed_memo: string | null; contact_name: string | null; printed_at: Date | string | null;
+    print_batch_id: string | null; bank_account_id: string | null;
+  };
+  return {
+    data: (rows.rows as CheckListRow[]).map((r) => ({
+      id: r.id,
+      txnDate: r.txn_date,
+      amount: r.total,
+      memo: r.memo,
+      status: r.status,
+      checkNumber: r.check_number,
+      printStatus: r.print_status,
+      payeeNameOnCheck: r.payee_name_on_check,
+      printedMemo: r.printed_memo,
+      contactName: r.contact_name,
+      printedAt: r.printed_at instanceof Date ? r.printed_at.toISOString() : (r.printed_at ?? null),
+      printBatchId: r.print_batch_id ?? null,
+      bankAccountId: r.bank_account_id ?? null,
+    })),
+    total: (counted.rows[0] as { total: number } | undefined)?.total ?? 0,
+  };
 }
 
 export async function getPrintQueue(tenantId: string, bankAccountId?: string, companyId?: string) {

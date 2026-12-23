@@ -62,7 +62,40 @@ checksRouter.post('/', idempotent({
   res.status(201).json({ check });
 });
 
-checksRouter.get('/', async (req, res) => {
+// check-list-fields-v1: total, and printedAt / printBatchId / bankAccountId
+// on each row. The filters are read as before (an unknown value matches
+// nothing); the schemas below document them.
+checksRouter.get('/', describe({
+  summary: 'List checks (written checks and payments by check), newest first',
+  description: 'Rows of the request\'s company, void checks included, deleted ones left out. print_status: queue, printed or hand_written. '
+    + 'start_date / end_date bound the check date. Response {data, total}: total counts every row of the filter (check-list-fields-v1).',
+  query: z.object({
+    bank_account_id: z.string().uuid().optional(),
+    print_status: z.string().optional(),
+    start_date: z.string().optional().describe('YYYY-MM-DD'),
+    end_date: z.string().optional().describe('YYYY-MM-DD'),
+    limit: z.coerce.number().int().optional(),
+    offset: z.coerce.number().int().optional(),
+  }),
+  response: z.object({
+    data: z.array(z.object({
+      id: z.string().uuid(),
+      txnDate: z.string(),
+      amount: z.string().nullable().describe('decimal string'),
+      memo: z.string().nullable(),
+      status: z.string().describe('posted or void'),
+      checkNumber: z.number().int().nullable(),
+      printStatus: z.string().nullable(),
+      payeeNameOnCheck: z.string().nullable(),
+      printedMemo: z.string().nullable(),
+      contactName: z.string().nullable(),
+      printedAt: z.string().nullable().describe('ISO timestamp of the print, null when never printed here'),
+      printBatchId: z.string().uuid().nullable().describe('the print batch (POST /checks/reprint/:batchId)'),
+      bankAccountId: z.string().uuid().nullable().describe('the bank account the check is drawn on'),
+    })),
+    total: z.number().int(),
+  }),
+}), async (req, res) => {
   const result = await checkService.listChecks(req.tenantId, {
     bankAccountId: req.query['bank_account_id'] as string,
     printStatus: req.query['print_status'] as string,

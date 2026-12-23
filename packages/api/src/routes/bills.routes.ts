@@ -6,6 +6,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import {
   createBillSchema, updateBillSchema, billFiltersSchema, payableBillsQuerySchema, voidTransactionSchema, billTermsDatesQuerySchema,
+  billDuplicateCheckQuerySchema,
 } from '@kis-books/shared';
 import { authenticate } from '../middleware/auth.js';
 import { requireResource } from '../middleware/permission.js';
@@ -18,6 +19,7 @@ import { requireDesktopDocumentTextConsent } from '../middleware/desktop-documen
 import { lockContextMiddleware } from '../services/lock-context.js';
 import * as billService from '../services/bill.service.js';
 import * as billOcrService from '../services/ai-bill-ocr.service.js';
+import { findDuplicateBill } from '../services/bill-capture.service.js';
 import * as attachmentService from '../services/attachment.service.js';
 import { db } from '../db/index.js';
 import { AppError } from '../utils/errors.js';
@@ -54,7 +56,9 @@ const termsRules = 'Terms (bill-terms-v1): paymentTerms is a code from GET /paym
 
 billsRouter.get('/', describe({
   summary: 'List bills',
-  description: 'Rows carry billReceived, discountDate, updatedAt and daysOverdue (from the database date).',
+  description: 'Rows carry billReceived, discountDate, updatedAt, status and daysOverdue (from the database date). '
+    + 'status (bill-list-status-v1): posted, void or both comma-joined; omitted = every bill. A void bill keeps its old billStatus and balanceDue, '
+    + 'so send status=posted with a billStatus filter to leave void bills out.',
   query: billFiltersSchema,
 }), async (req, res) => {
   const filters = billFiltersSchema.parse(req.query);
@@ -98,6 +102,34 @@ billsRouter.get('/terms-dates', describe({
   const parsed = billTermsDatesQuerySchema.safeParse(req.query);
   if (!parsed.success) throw AppError.badRequest(parsed.error.issues[0]?.message ?? 'Invalid query', 'VALIDATION_ERROR');
   res.json(await billService.getTermsDates(req.tenantId, parsed.data, req.companyId));
+});
+
+// bill-duplicate-check-v1: a warning for Enter Bill, read-only. The same
+// vendor + vendor invoice number test Bill Capture applies when it posts
+// (findDuplicateBill; void and deleted bills never match). POST /bills does
+// not refuse a duplicate. Static path, declared before '/:id'.
+billsRouter.get('/duplicate-check', describe({
+  summary: 'Is there already a bill of this vendor with this vendor invoice number? (read-only)',
+  description: 'Response {duplicate: {transactionId, txnNumber, matchedOn: "invoice_number"} | null}. The match is on the vendor and the invoice number '
+    + '(trimmed, case-insensitive) among the request company\'s bills that are not void or deleted. excludeId: the bill being edited, which never matches itself.',
+  query: billDuplicateCheckQuerySchema,
+  response: z.object({
+    duplicate: z.object({
+      transactionId: z.string().uuid(),
+      txnNumber: z.string().nullable(),
+      matchedOn: z.literal('invoice_number'),
+    }).nullable(),
+  }),
+}), async (req, res) => {
+  const parsed = billDuplicateCheckQuerySchema.safeParse(req.query);
+  if (!parsed.success) throw AppError.badRequest(parsed.error.issues[0]?.message ?? 'Invalid query', 'VALIDATION_ERROR');
+  const { contactId, vendorInvoiceNumber, excludeId } = parsed.data;
+  // Invoice number only: no total or date is passed, so the looser
+  // total-and-date match of Bill Capture never applies here.
+  const duplicate = req.companyId
+    ? await findDuplicateBill(req.tenantId, req.companyId, contactId, { vendorInvoiceNumber, total: null, billDate: null }, { excludeTransactionId: excludeId })
+    : null;
+  res.json({ duplicate });
 });
 
 // Idempotency-Key (idempotency-v1, U-18): after the closed-period

@@ -4,7 +4,7 @@
 
 // Accounts Payable types: bills, vendor credits, bill payments
 
-import type { BillStatus, JournalLine } from './transactions.js';
+import type { BillStatus, JournalLine, TxnStatus } from './transactions.js';
 import type { BILL_PAYMENT_METHODS } from '../constants/payment-methods.js';
 
 export type BillPaymentMethod = (typeof BILL_PAYMENT_METHODS)[number];
@@ -131,6 +131,8 @@ export interface BillSummary {
   /** bill-discounts-v1 (GET /bills/payable): discount available on the payment date, 2 places. */
   discountAvailable?: string;
   updatedAt?: string | Date | null;
+  /** The record's status (GET /bills rows): a void bill keeps its old billStatus and balanceDue. */
+  status?: TxnStatus;
 }
 
 export interface PayableBillsResponse {
@@ -147,6 +149,8 @@ export interface VendorCreditSummary {
   total: string | null;
   balanceDue: string | null;
   memo: string | null;
+  /** The record's status (GET /vendor-credits rows): a void credit keeps its old balanceDue. */
+  status?: TxnStatus;
 }
 
 export interface BillPaymentApplicationRow {
@@ -204,6 +208,8 @@ export interface BillFilters {
   endDate?: string;
   dueOnOrBefore?: string;
   overdueOnly?: boolean;
+  /** The record's status: posted, void or both. Omitted = every bill. */
+  status?: Array<'posted' | 'void'>;
   tagId?: string;
   search?: string;
   limit?: number;
