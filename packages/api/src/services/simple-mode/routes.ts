@@ -177,6 +177,7 @@ export const SIMPLE_MODE_DOORS: readonly SimpleModeDoor[] = [
   ['DELETE /api/v1/recurring/{*}', E, 'recurring'],
   ['POST /api/v1/recurring/{*}/archive', E, 'recurring'],
   ['POST /api/v1/recurring/{*}/unarchive', E, 'recurring'],
+  ['POST /api/v1/recurring/{*}/resume', E, 'recurring'],
   ['POST /api/v1/recurring/{*}/post-now', C, 'recurring'],
   ['POST /api/v2/recurring', C, 'recurring'],
   ['PUT /api/v2/recurring/{*}', E, 'recurring'],
