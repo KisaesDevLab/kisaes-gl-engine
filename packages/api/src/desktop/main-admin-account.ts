@@ -10,12 +10,16 @@
  *     Admin set up beforehand. Nothing emailed (a reset link, a sign-in link)
  *     signs a main Admin in or sets their password, and passkeys are not
  *     offered to anyone.
- *   - A new password ends the user's passkeys and sign-ins from before it.
+ *   - A new password ends the user's passkeys and sign-ins from before it,
+ *     also a sign-in or a password change that is under way: whatever was
+ *     checked against the password before it no longer counts.
  *
- * Every function here does nothing on the server.
+ * On the server nothing here changes what the callers do.
  */
 
-import { and, eq, sql } from 'drizzle-orm';
+import crypto from 'node:crypto';
+import { and, eq, sql, type SQL } from 'drizzle-orm';
+import { env } from '../config/env.js';
 import type { DbOrTx } from '../db/index.js';
 import { passkeys, sessions, users } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
@@ -38,6 +42,38 @@ export async function passwordChangedInTx(tx: DbOrTx, userId: string): Promise<{
   await tx.delete(sessions).where(eq(sessions.userId, userId));
   const gone = await tx.delete(passkeys).where(eq(passkeys.userId, userId)).returning({ id: passkeys.id });
   return gone.length > 0 ? { passkeysRemoved: gone.length } : {};
+}
+
+/**
+ * Which password a first step was checked against, for the second step's
+ * token to carry (desktop). Keyed with the signing secret, so the token says
+ * nothing about the password or its stored hash.
+ */
+export function passwordFingerprint(passwordHash: string): string {
+  const key = crypto.createHmac('sha256', env.JWT_SECRET).update('tfa-password').digest();
+  return crypto.createHmac('sha256', key).update(passwordHash).digest('base64url');
+}
+
+/**
+ * Whether the password a sign-in was checked against is still the user's, and
+ * the user still active. First step of the transaction that stores the
+ * sign-in's session, so a password change of the same user is wholly before it
+ * (and the sign-in is refused) or wholly after it (and ends the session). The
+ * lock is the one an update of the row takes: sign-ins of one user go one by
+ * one, and it can be followed by such an update.
+ */
+export async function lockCheckedPassword(tx: DbOrTx, userId: string, fingerprint: string): Promise<boolean> {
+  const [now] = await tx.select({ passwordHash: users.passwordHash, isActive: users.isActive })
+    .from(users).where(eq(users.id, userId)).for('no key update');
+  return now?.isActive === true && passwordFingerprint(now.passwordHash) === fingerprint;
+}
+
+/**
+ * For a write that follows a password check outside its transaction: this user,
+ * and on the desktop only while the password is still the one checked.
+ */
+export function whilePasswordIs(user: { id: string; passwordHash: string }): SQL | undefined {
+  return isDesktop() ? and(eq(users.id, user.id), eq(users.passwordHash, user.passwordHash)) : eq(users.id, user.id);
 }
 
 /**

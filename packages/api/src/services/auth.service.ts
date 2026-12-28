@@ -5,7 +5,7 @@
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
-import { eq, and, sql, asc, inArray } from 'drizzle-orm';
+import { eq, and, sql, asc, inArray, isNull } from 'drizzle-orm';
 import type { RegisterInput, LoginInput, AuthTokens, JwtPayload } from '@kis-books/shared';
 import { entityTypes } from '@kis-books/shared';
 import { db, type DbOrTx } from '../db/index.js';
@@ -24,7 +24,9 @@ import { seedDefaultsForNewTenant as seedFeatureFlags } from './feature-flags.se
 import { assignTenantToApplianceFirm, resolveFirmForNewClient } from './firm-provisioning.service.js';
 import * as tenantFirmAssignmentService from './tenant-firm-assignment.service.js';
 import { isDesktop } from '../desktop/profile.js';
-import { assertSessionLiveInTx, lockUserForSession, noEmailedLinks, passwordChangedInTx } from '../desktop/main-admin-account.js';
+import {
+  assertSessionLiveInTx, lockCheckedPassword, lockUserForSession, noEmailedLinks, passwordChangedInTx, passwordFingerprint, whilePasswordIs,
+} from '../desktop/main-admin-account.js';
 import { currentLanContext } from '../desktop/lan-context.js';
 import { assertMaintenanceAllowsChain, assertMaintenanceAllowsUser, holdChain, followHoldInTx, forgetMaintenanceCache } from '../desktop/maintenance.js';
 import { assertNotWorkspace, auditTenantsForUser, requireWorkspaceTenantId } from '../desktop/workspace.js';
@@ -126,12 +128,23 @@ function sessionFromCurrentSecret(secretFp: string | null | undefined): boolean 
  * operators who tune the access-token lifetime only have to change it
  * in one place.
  */
-export async function issueSession(payload: JwtPayload): Promise<AuthTokens> {
+export async function issueSession(payload: JwtPayload, exec: DbOrTx = db): Promise<AuthTokens> {
   const authTime = payload.auth_time ? new Date(payload.auth_time * 1000) : new Date();
   const refreshToken = generateRefreshToken();
-  const sid = await createSession(payload.userId, refreshToken, { tenantId: payload.tenantId, role: payload.role, authTime });
+  const sid = await createSession(payload.userId, refreshToken, { tenantId: payload.tenantId, role: payload.role, authTime }, exec);
   const accessToken = generateAccessToken({ ...payload, auth_time: Math.floor(authTime.getTime() / 1000), sid });
   return { accessToken, refreshToken };
+}
+
+/**
+ * issueSession for a sign-in: on the desktop null, and no session, when the
+ * password it was checked against (`checked`, its fingerprint) is no longer the
+ * user's or the user is no longer active.
+ */
+export async function issueSignInSession(payload: JwtPayload, checked: string | undefined): Promise<AuthTokens | null> {
+  if (!isDesktop()) return issueSession(payload);
+  return db.transaction(async (tx) =>
+    checked !== undefined && await lockCheckedPassword(tx, payload.userId, checked) ? issueSession(payload, tx) : null);
 }
 
 /** Unix-seconds auth_time for a JWT, defaulting to "now" for a fresh login. */
@@ -697,9 +710,12 @@ export async function login(input: LoginInput): Promise<{ user: typeof users.$in
     const lockUntil = attempts >= MAX_LOGIN_ATTEMPTS
       ? (user.isSuperAdmin ? new Date(now + SUPER_ADMIN_LOCK_MINUTES * 60_000) : new Date())
       : null;
-    await db.update(users)
+    const counted = await db.update(users)
       .set({ loginFailedAttempts: attempts, loginLockedUntil: lockUntil, updatedAt: new Date() })
-      .where(eq(users.id, user.id));
+      .where(whilePasswordIs(user))
+      .returning({ id: users.id });
+    // Desktop: the password was set anew since; the try says nothing about it.
+    if (isDesktop() && counted.length === 0) throw AppError.unauthorized('Invalid email or password', 'INVALID_CREDENTIALS');
     // Audit the failed attempt so the login-events view is complete.
     // The user's own id is carried as both entityId and userId so the
     // row is attributable even when the attempt is from a third party
@@ -743,13 +759,13 @@ export async function login(input: LoginInput): Promise<{ user: typeof users.$in
   if ((user.loginFailedAttempts && user.loginFailedAttempts > 0) || user.loginLockedUntil) {
     await db.update(users)
       .set({ loginFailedAttempts: 0, loginLockedUntil: null, updatedAt: new Date() })
-      .where(eq(users.id, user.id));
+      .where(whilePasswordIs(user));
   }
 
   // Update last login
   await db.update(users)
     .set({ lastLoginAt: new Date() })
-    .where(eq(users.id, user.id));
+    .where(whilePasswordIs(user));
 
   // U-293: during maintenance only the holder's user signs in (503 MAINTENANCE).
   await assertMaintenanceAllowsUser(user.id);
@@ -771,17 +787,15 @@ export async function login(input: LoginInput): Promise<{ user: typeof users.$in
     ({ tenantId, role } = await requireSignInContext(user));
   }
 
-  const authTime = new Date();
-  const jwtPayload: JwtPayload = { userId: user.id, tenantId, role, isSuperAdmin: user.isSuperAdmin || false, auth_time: authTimeClaim(authTime) };
-  const refreshToken = generateRefreshToken();
-  const loginSid = await createSession(user.id, refreshToken, { tenantId, role, authTime });
-  const accessToken = generateAccessToken({ ...jwtPayload, sid: loginSid });
+  const tokens = await issueSignInSession(
+    { userId: user.id, tenantId, role, isSuperAdmin: user.isSuperAdmin || false }, passwordFingerprint(user.passwordHash));
+  if (!tokens) throw AppError.unauthorized('Invalid email or password', 'INVALID_CREDENTIALS');
 
   await auditLog(tenantId, 'login', 'user', user.id, null, null, user.id);
 
   return {
     user,
-    tokens: { accessToken, refreshToken },
+    tokens,
     accessibleTenants,
   };
 }
@@ -1220,6 +1234,13 @@ export async function resetPassword(token: string, newPassword: string): Promise
     await tx.update(users).set({
       passwordHash, passwordChangeRequired: false, loginFailedAttempts: 0, loginLockedUntil: null, updatedAt: new Date(),
     }).where(eq(users.id, resetRecord.userId));
+    // Desktop: the link is used up with the password it sets, so it sets one.
+    if (isDesktop()) {
+      const used = await tx.update(passwordResetTokens).set({ usedAt: new Date() })
+        .where(and(eq(passwordResetTokens.id, resetRecord.id), isNull(passwordResetTokens.usedAt)))
+        .returning({ id: passwordResetTokens.id });
+      if (used.length === 0) throw AppError.badRequest('This reset link has already been used');
+    }
     await passwordChangedInTx(tx, resetRecord.userId);
   });
   if (before && ((before.failedAttempts || 0) > 0 || before.lockedUntil)) {
@@ -1260,6 +1281,12 @@ export async function resetPassword(token: string, newPassword: string): Promise
  * Like resetPassword this is a trust-boundary event: ALL sessions are
  * revoked; the route immediately re-issues one for the current device via
  * issueSession, which also rotates that device's refresh token.
+ *
+ * Desktop: the change holds only while the password is still the one checked
+ * (else 400 INVALID_CURRENT_PASSWORD), and the session that replaces the
+ * caller's (`replacement`) is stored in the same transaction, so whatever sets
+ * the password next ends it too. Its tokens are returned; null on the server
+ * and without a `replacement`.
  */
 export async function changePassword(
   userId: string,
@@ -1267,7 +1294,8 @@ export async function changePassword(
   // The session's tenant. Desktop: the row goes to this company, or to the
   // user's companies from a workspace session (auditTenantsForUser).
   contextTenantId?: string | null,
-): Promise<void> {
+  replacement?: JwtPayload,
+): Promise<AuthTokens | null> {
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user) throw AppError.notFound('User not found');
   const audit = async (entityType: string, after: unknown | null) => {
@@ -1302,14 +1330,19 @@ export async function changePassword(
 
   const passwordHash = await bcrypt.hash(input.newPassword, env.BCRYPT_ROUNDS);
   // Choosing a password clears a temporary password's must-change (U-230).
-  const ended = await db.transaction(async (tx) => {
-    await tx.update(users).set({ passwordHash, passwordChangeRequired: false, updatedAt: new Date() }).where(eq(users.id, userId));
-    return passwordChangedInTx(tx, userId);
+  const { ended, tokens } = await db.transaction(async (tx) => {
+    const changed = await tx.update(users).set({ passwordHash, passwordChangeRequired: false, updatedAt: new Date() })
+      .where(whilePasswordIs(user)).returning({ isActive: users.isActive });
+    if (isDesktop() && !changed[0]?.isActive) throw AppError.badRequest('Current password is incorrect', 'INVALID_CURRENT_PASSWORD');
+    const gone = await passwordChangedInTx(tx, userId);
+    return { ended: gone, tokens: isDesktop() && replacement ? await issueSession(replacement, tx) : null };
   });
 
-  await db.delete(sessions).where(eq(sessions.userId, userId));
+  // Desktop: done above, before the replacement was stored.
+  if (!isDesktop()) await db.delete(sessions).where(eq(sessions.userId, userId));
 
   await audit('user_password_change', { sessionsRevoked: true, ...ended });
+  return tokens;
 }
 
 export async function inviteUser(tenantId: string, input: { email: string; displayName: string; role: string; userType?: 'staff' | 'client' }, inviterUserId?: string): Promise<{ user: typeof users.$inferSelect; temporaryPassword: string | null; existingUser: boolean }> {

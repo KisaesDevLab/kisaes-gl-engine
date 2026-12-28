@@ -13,12 +13,12 @@
  *
  * Every entry must be a key used only for reset codes, never a license
  * signing key: a leaked license key must not be able to reset a password.
- * Their kids look like `r2026a`. Before adding one, compare its public key
- * with the one the signer reports at startup.
+ * Their kids are `r`, the year and one or two small letters (`r2026a`), which
+ * no license key has; the key list's test refuses any other. Before adding
+ * one, compare its public key with the one the signer reports at startup.
  *
- * To add a key: append `{ kid, publicKey }` with the signer's `kid`
- * (letters, digits, `_`, `-`, at most 64) and its raw 32-byte Ed25519 public
- * key as unpadded base64url (43 characters). To replace one, ship both during
+ * To add a key: append `{ kid, publicKey }` with the signer's `kid` and its
+ * raw 32-byte Ed25519 public key as unpadded base64url (43 characters). To replace one, ship both during
  * the change, then remove the old one in a later release. The private key
  * never comes near this repository.
  *

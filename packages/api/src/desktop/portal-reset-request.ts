@@ -9,10 +9,13 @@
  *   - The database row (desktop_portal_reset) holds the SHA-256 of the
  *     request code and when it ends. Using or cancelling a request clears it.
  *   - The code itself is kept only in this process's memory. Without it a
- *     reset code cannot be checked, so a row that comes back with a restored
- *     database (a request that was open, or used since) is never usable again,
+ *     reset code cannot be checked, so a request that comes back with a
+ *     restored database (open then, or used since) is never usable again,
  *     whatever the clock says. An engine restart therefore also ends an open
  *     request; the person makes a new one.
+ *
+ * The link in the same row does come back with a restored database. The first
+ * start after a full restore (CL_REVOKE_SESSIONS_ON_START) removes it.
  *
  * One engine process per database (as desktop/maintenance.ts assumes).
  */

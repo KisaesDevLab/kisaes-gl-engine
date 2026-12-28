@@ -15,7 +15,7 @@ import pg from 'pg';
 import { MemoryStore } from 'express-rate-limit';
 import { startLanEngine, OWNER, type LanEngine } from '../desktop/lan.test-support.js';
 
-const KID = 'test-2026';
+const KID = 'r2026a';
 const signer = crypto.generateKeyPairSync('ed25519');
 const stranger = crypto.generateKeyPairSync('ed25519');
 vi.doMock('../desktop/portal-reset-keys.js', () => ({
@@ -251,7 +251,7 @@ describe('the completion', () => {
     const before = await owner();
     const wrong = [
       sign(requestCode, OTHER_FIRM), sign('RQ-K7MD9-XHTP4-QW8NC-3VRA6-GLCFU'), sign(requestCode, FIRM, stranger),
-      sign(requestCode, FIRM, signer, 'other-kid'),
+      sign(requestCode, FIRM, signer, 'r2026b'),
     ];
     for (const code of wrong) expect(answer(await complete(code))).toEqual(WRONG);
     expect(await owner()).toEqual(before);
@@ -351,8 +351,8 @@ describe('what cancels an open request', () => {
   it('another user\'s changes do not', async () => {
     const other = await addUser('third-owner', 'owner', false);
     const code = sign(await linkedWithRequest());
-    await (await admin()).toggleUserActive(other.id);
     await (await import('../services/auth.service.js')).changePassword(other.id, { currentPassword: other.password, newPassword: 'changed-password-78' });
+    await (await admin()).toggleUserActive(other.id);
     await (await admin()).resetUserPassword(other.id, 'set-by-an-admin-124', ownerId);
     expect((await complete(code)).status).toBe(200);
   });
@@ -490,6 +490,9 @@ describe('a restored database', () => {
 });
 
 describe('races', () => {
+  const waiters = (n: number) => expect.poll(async () => (await e.query(
+    "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")).length, { timeout: 10_000 }).toBe(n);
+
   /** Holds the owner's row, so completions pass every check and then wait at their transaction. */
   async function whileOwnerLocked(start: () => Array<Promise<unknown>>, waiting: number, during?: () => Promise<unknown>): Promise<void> {
     const c = new pg.Client({ connectionString: e.dbUrl });
@@ -498,8 +501,7 @@ describe('races', () => {
       await c.query('BEGIN');
       await c.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [ownerId]);
       const running = start();
-      await expect.poll(async () => (await e.query(
-        "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")).length, { timeout: 10_000 }).toBe(waiting);
+      await waiters(waiting);
       await during?.();
       await c.query('COMMIT');
       await Promise.all(running);
@@ -530,17 +532,22 @@ describe('races', () => {
     expect(await passwordIs(OWNER.password)).toBe(true);
   });
 
-  it('a completion and a password change at once: the changed password stands', async () => {
+  it('a completion and a password change at once: the first one stands', async () => {
     const { changePassword } = await import('../services/auth.service.js');
     for (const resetFirst of [true, false]) {
       await e.query('UPDATE users SET password_hash = $2 WHERE id = $1', [ownerId, await bcrypt.hash(OWNER.password, 4)]);
       const code = sign(await linkedWithRequest());
-      let done: Awaited<ReturnType<typeof complete>> | undefined;
-      const viaCode = async () => { done = await complete(code); };
-      const viaChange = () => changePassword(ownerId, { currentPassword: OWNER.password, newPassword: 'changed-password-79' });
-      await whileOwnerLocked(() => (resetFirst ? [viaCode(), viaChange()] : [viaChange(), viaCode()]), 2);
-      expect([200, 409]).toContain(done!.status);
-      expect(await passwordIs('changed-password-79')).toBe(true);
+      const results: Record<string, unknown> = {};
+      const viaCode = async () => { results['code'] = answer(await complete(code)); };
+      const viaChange = () => changePassword(ownerId, { currentPassword: OWNER.password, newPassword: 'changed-password-79' })
+        .then(() => { results['change'] = 'changed'; }, (err: { code?: string }) => { results['change'] = err.code; });
+      const [first, second] = resetFirst ? [viaCode, viaChange] : [viaChange, viaCode];
+      let after: Promise<unknown> | undefined;
+      await whileOwnerLocked(() => [first()], 1, async () => { after = second(); await waiters(2); });
+      await after;
+      expect(results).toEqual(resetFirst
+        ? { code: [200, undefined], change: 'INVALID_CURRENT_PASSWORD' } : { code: ENDED, change: 'changed' });
+      expect(await passwordIs(resetFirst ? NEW_PASSWORD : 'changed-password-79')).toBe(true);
     }
   });
 

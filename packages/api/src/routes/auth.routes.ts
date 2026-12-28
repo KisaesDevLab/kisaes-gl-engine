@@ -44,6 +44,10 @@ const authLimiter = rateLimit({
 // while hammering the same target account. Keyed by normalized email
 // from the JSON body; requests without an email fall through to the
 // per-IP limiter alone.
+//
+// Prefixed so the email namespace can't collide with the IP-keyed limiters
+// sharing the same in-memory store.
+const loginAccountKey = (email: string) => `account:${email.trim().toLowerCase()}`;
 const loginAccountLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 10,
@@ -54,10 +58,8 @@ const loginAccountLimiter = rateLimit({
     const email = (req.body && typeof req.body === 'object' && 'email' in req.body
       ? String((req.body as { email?: string }).email || '')
       : ''
-    ).trim().toLowerCase();
-    // Prefix so the email namespace can't collide with the IP-keyed
-    // limiters sharing the same in-memory store.
-    return email ? `account:${email}` : limiterClientKey(req);
+    ).trim();
+    return email ? loginAccountKey(email) : limiterClientKey(req);
   },
   message: {
     error: {
@@ -113,6 +115,14 @@ const changePasswordLimiter = rateLimit({
   },
 });
 
+/**
+ * Starts an account's sign-in limit again: for a recovery (recovery key, reset
+ * code) that succeeded, so the new password signs in at once.
+ */
+export function clearLoginAccountLimit(email: string): void {
+  loginAccountLimiter.resetKey(loginAccountKey(email));
+}
+
 export const authRouter = Router();
 
 // Guard public sign-up. When a super-admin has flipped the
@@ -159,7 +169,7 @@ authRouter.post('/login', authLimiter, loginAccountLimiter, requireTurnstile(), 
 
   if (tfaCheck.required) {
     // Don't issue real tokens — return a short-lived tfa_token instead
-    const tfaToken = tfaService.generateTfaToken(result.user.id);
+    const tfaToken = tfaService.generateTfaToken(result.user.id, 'password', result.user.passwordHash);
     res.json({
       tfa_required: true,
       tfa_token: tfaToken,
@@ -188,7 +198,7 @@ authRouter.post('/tfa/verify', authLimiter, async (req, res) => {
     res.status(401).json({ error: { message: 'Missing TFA token' } }); return;
   }
 
-  const payload = tfaService.verifyTfaToken(authHeader.slice(7));
+  const payload = await tfaService.verifySignInTfaToken(authHeader.slice(7));
   if (!payload) {
     res.status(401).json({ error: { message: 'Invalid or expired TFA token' } }); return;
   }
@@ -231,17 +241,20 @@ authRouter.post('/tfa/verify', authLimiter, async (req, res) => {
   // The shared sign-in rule: refuses (403 NO_ACTIVE_ACCESS) a person whose
   // access was switched off instead of opening their home client.
   const signIn = await authService.requireSignInContext(user);
-  const { accessToken, refreshToken } = await authService.issueSession({
+  const tokens = await authService.issueSignInSession({
     userId: user.id,
     tenantId: signIn.tenantId,
     role: signIn.role,
     isSuperAdmin: user.isSuperAdmin || false,
-  });
+  }, payload.pwf);
+  if (!tokens) {
+    res.status(401).json({ error: { message: 'Invalid or expired TFA token' } }); return;
+  }
 
-  setRefreshCookie(res, refreshToken);
+  setRefreshCookie(res, tokens.refreshToken);
   res.json({
     user: sanitizeUser(user),
-    tokens: { accessToken },
+    tokens: { accessToken: tokens.accessToken },
     accessibleTenants,
   });
 });
@@ -252,7 +265,7 @@ authRouter.post('/tfa/send-code', authLimiter, async (req, res) => {
   if (!authHeader?.startsWith('Bearer ')) {
     res.status(401).json({ error: { message: 'Missing TFA token' } }); return;
   }
-  const payload = tfaService.verifyTfaToken(authHeader.slice(7));
+  const payload = await tfaService.verifySignInTfaToken(authHeader.slice(7));
   if (!payload) {
     res.status(401).json({ error: { message: 'Invalid or expired TFA token' } }); return;
   }
@@ -268,7 +281,7 @@ authRouter.post('/tfa/verify-recovery', authLimiter, async (req, res) => {
   if (!authHeader?.startsWith('Bearer ')) {
     res.status(401).json({ error: { message: 'Missing TFA token' } }); return;
   }
-  const payload = tfaService.verifyTfaToken(authHeader.slice(7));
+  const payload = await tfaService.verifySignInTfaToken(authHeader.slice(7));
   if (!payload) {
     res.status(401).json({ error: { message: 'Invalid or expired TFA token' } }); return;
   }
@@ -284,17 +297,20 @@ authRouter.post('/tfa/verify-recovery', authLimiter, async (req, res) => {
   // The shared sign-in rule: refuses (403 NO_ACTIVE_ACCESS) a person whose
   // access was switched off instead of opening their home client.
   const signIn = await authService.requireSignInContext(user);
-  const { accessToken, refreshToken } = await authService.issueSession({
+  const tokens = await authService.issueSignInSession({
     userId: user.id,
     tenantId: signIn.tenantId,
     role: signIn.role,
     isSuperAdmin: user.isSuperAdmin || false,
-  });
+  }, payload.pwf);
+  if (!tokens) {
+    res.status(401).json({ error: { message: 'Invalid or expired TFA token' } }); return;
+  }
 
-  setRefreshCookie(res, refreshToken);
+  setRefreshCookie(res, tokens.refreshToken);
   res.json({
     user: sanitizeUser(user),
-    tokens: { accessToken },
+    tokens: { accessToken: tokens.accessToken },
     accessibleTenants,
   });
 });
@@ -342,16 +358,13 @@ authRouter.post('/reset-password', authLimiter, validate(resetPasswordSchema), d
 });
 
 authRouter.post('/change-password', authenticate, changePasswordLimiter, validate(changePasswordSchema), async (req, res) => {
-  await authService.changePassword(req.userId, req.body, req.tenantId);
+  const session = { userId: req.userId, tenantId: req.tenantId, role: req.userRole, isSuperAdmin: !!req.isSuperAdmin };
   // changePassword revoked every session (trust-boundary event). Keep THIS
   // device signed in by minting a fresh pair under the current operating
-  // tenant/role — which also rotates this device's refresh token.
-  const tokens = await authService.issueSession({
-    userId: req.userId,
-    tenantId: req.tenantId,
-    role: req.userRole,
-    isSuperAdmin: !!req.isSuperAdmin,
-  });
+  // tenant/role — which also rotates this device's refresh token. Desktop:
+  // the change itself stored it.
+  const tokens = await authService.changePassword(req.userId, req.body, req.tenantId, session)
+    ?? await authService.issueSession(session);
   setRefreshCookie(res, tokens.refreshToken);
   res.json({ message: 'Password changed', tokens: { accessToken: tokens.accessToken } });
 });

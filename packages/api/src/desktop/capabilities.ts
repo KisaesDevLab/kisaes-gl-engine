@@ -2724,6 +2724,7 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * secret (the server) nothing changes; a server operator who rotates JWT_SECRET now signs everyone out at their
    * next refresh (before, only access tokens were refused). Switch-tenant treats a prior refresh token from another
    * secret as absent (its chain and auth time are not carried on; the row is still deleted). API keys (agent keys) and MCP OAuth tokens are not sessions: unchanged.
+   * CL_REVOKE_SESSIONS_ON_START also removes the main Admin's link to a firm (portal-reset-v1), in the same transaction.
    */
   'session-secret-generation-v1',
   /**
@@ -3129,7 +3130,12 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * portal reset, admin reset, temporary password, emailed link), deletes the user's passkeys in the same transaction and
    * adds passkeysRemoved: n to its audit row when there were any. It also ends every sign-in from before: POST
    * /auth/switch-tenant and /v2/tenants/switch with the access token of an ended session are 401 SESSION_REVOKED (refresh or
-   * sign in again), as every request already is in LAN mode.
+   * sign in again), as every request already is in LAN mode. What was checked against the old password ends with it, also
+   * when it is under way: a sign-in is 401 INVALID_CREDENTIALS, POST /auth/tfa/verify, /tfa/verify-recovery and
+   * /tfa/send-code with an earlier tfa_token are 401 as for an expired one (no code is used up; also for a user deactivated
+   * since), POST /auth/change-password is 400 INVALID_CURRENT_PASSWORD and changes nothing, and a failed sign-in does not
+   * count toward the lockout. An emailed reset link sets one password, however many requests use it at once. After a recovery
+   * with the recovery key or a reset code the account's sign-in limit (429 ACCOUNT_RATE_LIMIT) starts again.
    */
   'main-admin-account-v1',
 ];
@@ -3148,11 +3154,13 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
  * request, 409 RESET_REQUEST_EXPIRED when no request is open (expired, used, cancelled, or the engine was restarted
  * since). Linking, unlinking, deactivating or demoting the user, any change of their password (their own, or one set by
  * an administrator) and the recovery key cancel an open request. The recovery key also removes the user's link, so the
- * person turns it on again afterwards (GET answers linked: false); a completed reset keeps it. The admin reset, POST
+ * person turns it on again afterwards (GET answers linked: false); a completed reset keeps it. So does the first start
+ * after a full database restore (CL_REVOKE_SESSIONS_ON_START): the link that came back is removed. The admin reset, POST
  * /admin/users/:id/reset-password, refuses the caller's own id on the desktop (403 CANNOT_TARGET_SELF; use Change
  * password). Audit rows (update): user_portal_reset_link {linked, firmId, firmName, reason?},
  * user_portal_reset_link_failed, user_portal_reset_request, and user_password_recovery / user_password_recovery_failed
- * with method "portal_reset"; never a code. A link the recovery key removed has reason "recovery_key". Links, unlinks and
+ * with method "portal_reset"; never a code. A link the recovery key removed has reason "recovery_key", one
+ * removed after a restore "restore". Links, unlinks and
  * completions are written in the same transaction as the change.
  */
 export const PORTAL_RESET_CAPABILITY = 'portal-reset-v1';

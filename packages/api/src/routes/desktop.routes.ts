@@ -47,6 +47,7 @@ import { getCurrentVersion } from '../services/updates.service.js';
 import { authenticate, requireSuperAdmin } from '../middleware/auth.js';
 import { describe } from '../middleware/describe.js';
 import * as sessionSecrets from '../desktop/session-secrets.js';
+import { clearLoginAccountLimit } from './auth.routes.js';
 import * as recoveryKeys from '../services/desktop-recovery-key.service.js';
 import * as portalReset from '../services/desktop-portal-reset.service.js';
 import * as desktopSessions from '../services/desktop-sessions.service.js';
@@ -227,7 +228,9 @@ desktopRouter.post(
     response: recoverReply,
   }),
   async (req, res) => {
-    const { recoveryKey } = await recoveryKeys.recoverPassword(req.body as z.infer<typeof recoverPasswordSchema>);
+    const body = req.body as z.infer<typeof recoverPasswordSchema>;
+    const { recoveryKey } = await recoveryKeys.recoverPassword(body);
+    clearLoginAccountLimit(body.email);
     res.setHeader('Cache-Control', 'no-store');
     res.json({ recovered: true, recoveryKey });
   },
@@ -294,6 +297,7 @@ desktopRouter.post(
   }),
   async (req, res) => {
     const done = await portalReset.completeReset(req.body as z.infer<typeof portalResetCompleteSchema>);
+    clearLoginAccountLimit(done.email);
     res.json({ recovered: true, ...done });
   },
 );

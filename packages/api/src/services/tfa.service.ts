@@ -13,6 +13,8 @@ import { AppError } from '../utils/errors.js';
 import * as tfaConfigService from './tfa-config.service.js';
 import * as systemEmail from './system-email.service.js';
 import { auditLog } from '../middleware/audit.js';
+import { lockCheckedPassword, passwordFingerprint } from '../desktop/main-admin-account.js';
+import { isDesktop } from '../desktop/profile.js';
 
 // ─── Code Generation & Verification ────────────────────────────
 
@@ -312,18 +314,43 @@ export type TfaTokenOrigin = 'password' | 'magic_link';
  * all — and any tfa token minted from a magic link must not be redeemable
  * through the password-login verify routes with method 'email' either.
  */
-export function generateTfaToken(userId: string, origin: TfaTokenOrigin = 'password'): string {
-  return jwt.sign({ userId, tfa_pending: true, origin }, tfaTokenSecret(), { expiresIn: 300 }); // 5 minutes
+export function generateTfaToken(userId: string, origin: TfaTokenOrigin = 'password', checkedPasswordHash?: string): string {
+  // Desktop: the token is good for the password of the first step only.
+  const pwf = isDesktop() && checkedPasswordHash !== undefined ? { pwf: passwordFingerprint(checkedPasswordHash) } : {};
+  return jwt.sign({ userId, tfa_pending: true, origin, ...pwf }, tfaTokenSecret(), { expiresIn: 300 }); // 5 minutes
 }
 
-export function verifyTfaToken(token: string): { userId: string; origin: TfaTokenOrigin } | null {
+export interface TfaTokenPayload {
+  userId: string;
+  origin: TfaTokenOrigin;
+  /** Desktop: fingerprint of the password the first step was checked against. */
+  pwf?: string;
+}
+
+export function verifyTfaToken(token: string): TfaTokenPayload | null {
   try {
     const payload = jwt.verify(token, tfaTokenSecret(), { algorithms: ['HS256'] }) as any;
     if (!payload.tfa_pending) return null;
-    return { userId: payload.userId, origin: payload.origin === 'magic_link' ? 'magic_link' : 'password' };
+    return {
+      userId: payload.userId,
+      origin: payload.origin === 'magic_link' ? 'magic_link' : 'password',
+      ...(typeof payload.pwf === 'string' ? { pwf: payload.pwf } : {}),
+    };
   } catch {
     return null;
   }
+}
+
+/**
+ * verifyTfaToken for the sign-in routes. Desktop: null too when the password
+ * was set anew or the user deactivated since the first step. Looked at before
+ * a code is tried, so none is used up; issueSignInSession looks again.
+ */
+export async function verifySignInTfaToken(token: string): Promise<TfaTokenPayload | null> {
+  const payload = verifyTfaToken(token);
+  if (!payload || !isDesktop()) return payload;
+  const { pwf } = payload;
+  return pwf !== undefined && await db.transaction((tx) => lockCheckedPassword(tx, payload.userId, pwf)) ? payload : null;
 }
 
 /**

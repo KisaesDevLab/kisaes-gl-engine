@@ -120,6 +120,22 @@ export async function unlinkFirm(caller: { userId: string; tenantId: string }): 
   return OFF;
 }
 
+/**
+ * Removes the link a restored database brought back (first start after a full
+ * restore): which firm may help is for the main Admin of today to say, so they
+ * turn it on again. Call it in the transaction that ends the restored sessions.
+ */
+export async function unlinkRestored(tx: DbOrTx): Promise<void> {
+  const [gone] = await tx.delete(desktopPortalReset).returning();
+  if (!gone) return;
+  forgetRequestCodes();
+  const [user] = await tx.select({ tenantId: users.tenantId }).from(users).where(eq(users.id, gone.userId));
+  // Without its user the link was already dead, and there is no company to tell.
+  if (!user) return;
+  await auditUser(user.tenantId, gone.userId, 'user_portal_reset_link',
+    { linked: false, firmId: gone.firmId, firmName: gone.firmName, reason: 'restore' }, null, tx);
+}
+
 /** Opens a request for the linked user and firm; an earlier one stops working. */
 export async function openRequest(): Promise<{ requestCode: string; expiresInMinutes: number; firmName: string }> {
   const off = () => AppError.conflict('Resetting a password through the firm\'s page is not turned on.', 'PORTAL_RESET_OFF');

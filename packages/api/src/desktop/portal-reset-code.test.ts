@@ -64,6 +64,8 @@ describe('the shipped key list', () => {
     for (const key of PORTAL_RESET_KEYS) {
       expect(TEST_KEYS.map(bytes)).not.toContain(bytes(key.publicKey));
       expect(publicKeyOf(key).asymmetricKeyType).toBe('ed25519');
+      // The name of a key used only for reset codes: r, the year, one or two letters.
+      expect(key.kid).toMatch(/^r\d{4}[a-z]{1,2}$/);
     }
     expect(new Set(PORTAL_RESET_KEYS.map((k) => k.kid)).size).toBe(PORTAL_RESET_KEYS.length);
     expect(Object.isFrozen(PORTAL_RESET_KEYS)).toBe(true);
