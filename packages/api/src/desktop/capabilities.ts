@@ -3170,7 +3170,8 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * the right away, ends the person's sessions, turns off their API keys and, in every company, the AI connections with a key,
    * switched off or not, that they made or were the last to confirm, by the audit trail (as DELETE
    * /mcp-connections/{id}), removes their link to a firm with an open request (audit row user_portal_reset_link {linked: false, firmId, firmName, reason: "main_admin_removed"}) and writes the audit
-   * row update user_super_admin {isSuperAdmin: false, sessionsEnded, keysRevoked, aiConnectionsEnded}. They are
+   * row update user_super_admin {isSuperAdmin: false, sessionsEnded, keysRevoked, aiConnectionsEnded}. In a company the first main Admin does
+   * not belong to, the audit rows of all this have no user and name them in after_data.by. They are
    * then an ordinary user with the companies they belong to, readonly in the workspace as everyone but a main Admin is
    * (POST /admin/users/{id}/set-role leaves that). What they have under way is refused or ended; a sign-in that
    * waits for its second step is completed as an ordinary user. For the first main Admin 409 FIRST_MAIN_ADMIN: deactivating

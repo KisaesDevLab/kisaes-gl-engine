@@ -277,7 +277,56 @@ describe('in the desktop app', () => {
       expect(data((await audits('user_super_admin'))[0]!['after_data'])).toMatchObject({ aiConnectionsEnded: 4 });
       const off = (await audits('mcp_connection')).filter((r) => (data(r['after_data']) as { action?: string }).action === 'revoke');
       expect(off.map((r) => [r['tenant_id'], r['entity_id'], r['user_id']]).sort())
-        .toEqual([here, there, confirmedByOwner, confirmedByThem].map((c) => [c === there ? otherId : companyId, c.id, owner.id]).sort());
+        .toEqual([here, there, confirmedByOwner, confirmedByThem].map((c) => (c === there ? [otherId, c.id, null] : [companyId, c.id, owner.id])).sort());
+    });
+
+    it('leaves the companies the first one does not belong to with backups that restore', async () => {
+      const [second, third] = [await addPerson('Second', true), await addPerson('Third', true)];
+      await e.query("UPDATE users SET display_name = 'First Admin' WHERE id = $1", [owner.id]);
+      const made = await post('/api/v1/tenants', { name: 'Theirs' }, await tokenOf(second));
+      expect(made.status, JSON.stringify(made.json)).toBe(201);
+      const theirs = made.json.id as string;
+      const [books] = await e.query<{ id: string }>('SELECT id FROM companies WHERE tenant_id = $1', [theirs]);
+      const connection = async (name: string) => {
+        const r = await e.call('host', '/api/v1/mcp-connections', { method: 'POST', jwt: await inCompany(second, theirs), company: books!.id, body: { name, role: 'readonly' } });
+        expect(r.status, JSON.stringify(r.json)).toBe(201);
+        return r.json.connection.id as string;
+      };
+      const [idle, applying] = [await connection('Idle'), await connection('Applying')];
+      const change = (id: string, status: string, next: number) => e.query(
+        `INSERT INTO mcp_actions (tenant_id, company_id, connection_id, status, classes, summary, steps, payload, payload_sha256, next_step)
+         VALUES ($1, $2, $3, $4, '{create}', 'A change', '[]', '', repeat('a', 64), $5)`, [theirs, books!.id, id, status, next]);
+      await change(idle, 'waiting', 0);
+      await change(idle, 'interrupted', 1);
+      await change(applying, 'applying', 0);
+      await e.query('INSERT INTO desktop_portal_reset (id, user_id, firm_id, firm_name) VALUES (1, $1, $2, $3)', [second.id, FIRM.firmId, FIRM.firmName]);
+
+      expect((await remove(second.id, await inCompany(owner))).status).toBe(200);
+      const rows = (await e.query<Record<string, any>>('SELECT * FROM audit_log WHERE tenant_id = $1 ORDER BY id', [theirs]))
+        .map((r): Record<string, any> => ({ ...r, after: data(r['after_data']) })).filter((r) => r['after']?.by !== undefined);
+      expect(rows.map((r) => [r['entity_type'], r['after'].action ?? r['after'].status ?? null]).sort()).toEqual([
+        ['mcp_action', 'failed'], ['mcp_action', 'rejected'], ['mcp_connection', 'revoke'], ['mcp_connection', 'revoke_pending'],
+        ['user_portal_reset_link', null], ['user_super_admin', null]]);
+      for (const r of rows) expect([r['user_id'], r['after'].by]).toEqual([null, 'First Admin']);
+      const inBoth = (await audits('user_super_admin')).find((r) => r['tenant_id'] === companyId)!;
+      expect(inBoth['user_id']).toBe(owner.id);
+      expect(data(inBoth['after_data'])).not.toHaveProperty('by');
+
+      // Another person's test restore of a backup made since.
+      await e.query("UPDATE mcp_actions SET status = 'done' WHERE status = 'applying'");
+      const jwt = await inCompany(third, theirs);
+      const finished = async (r: Reply) => {
+        expect(r.status, JSON.stringify(r.json)).toBe(202);
+        for (;;) {
+          const job = (await get(`/api/v1/tenant-archives/jobs/${r.json.jobId}`, jwt)).json;
+          if (job.status === 'succeeded' || job.status === 'failed') { expect(job.error).toBeUndefined(); return job.result; }
+          await new Promise((done) => setTimeout(done, 50));
+        }
+      };
+      const passphrase = 'a passphrase for this test';
+      const backup = await finished(await post(`/api/v1/tenants/${theirs}/archives`, { passphrase }, jwt));
+      const { testRestore } = await finished(await post('/api/v1/tenant-archives/test-restore', { passphrase, path: backup.path }, jwt));
+      expect([testRestore.passed, testRestore.failures]).toEqual([true, []]);
     });
 
     it('turns off a switched-off AI connection of theirs too: switched on again, its key does not work', async () => {

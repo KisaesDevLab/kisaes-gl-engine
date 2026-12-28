@@ -112,6 +112,24 @@ export async function auditTenantsForUser(
   return companies.length > 0 ? companies : [homeTenantId];
 }
 
+/** Who an audit row names: a user, or by name one who does not belong to its company. */
+export interface AuditActor { userId?: string; by?: string }
+
+/**
+ * How `person` is named in the audit rows of `tenantId`: by id where they have
+ * an access row (also one that is switched off) and in the workspace, else by
+ * name in the row's data. A company's rows name only users who belong to it,
+ * so that its backups hold everybody they name.
+ */
+export async function auditActorIn(
+  tenantId: string, person: { id: string; displayName: string | null; email: string }, exec: DbOrTx = db,
+): Promise<AuditActor> {
+  if (await isWorkspaceTenant(tenantId)) return { userId: person.id };
+  const [row] = await exec.select({ userId: userTenantAccess.userId }).from(userTenantAccess)
+    .where(and(eq(userTenantAccess.userId, person.id), eq(userTenantAccess.tenantId, tenantId))).limit(1);
+  return row ? { userId: person.id } : { by: person.displayName || person.email };
+}
+
 /** Whether a request path (no query string) may be used from a workspace session. */
 export function isWorkspacePathAllowed(path: string): boolean {
   // Fail closed on dot segments and encoded separators; real clients never

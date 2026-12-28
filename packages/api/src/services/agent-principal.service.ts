@@ -28,7 +28,7 @@ import { auditLog } from '../middleware/audit.js';
 import { AppError } from '../utils/errors.js';
 import { isDesktop } from '../desktop/profile.js';
 import { assertSessionLiveInTx, lockUserForSession } from '../desktop/main-admin-account.js';
-import { assertNotWorkspace, requireWorkspaceTenantId } from '../desktop/workspace.js';
+import { assertNotWorkspace, auditActorIn, requireWorkspaceTenantId, type AuditActor } from '../desktop/workspace.js';
 import { bumpGeneration, revokeConnectionActions } from './mcp-store.service.js';
 
 export const AGENT_ROLES = ['owner', 'accountant', 'bookkeeper', 'readonly'] as const;
@@ -213,11 +213,12 @@ export async function listAgentConnections(tenantId: string): Promise<AgentConne
  * Removes an AI connection: its keys, its access here and the agent user are
  * turned off in one transaction, so its next request is refused (401). Rows
  * stay for the audit trail. Idempotent; 404 for an id that is not an agent of
- * this company.
+ * this company. `actor` is how the audit rows name `revokedBy`.
  */
 export async function revokeAgentConnection(
-  tenantId: string, agentUserId: string, revokedBy: string, exec: DbOrTx = db,
+  tenantId: string, agentUserId: string, revokedBy: string, exec: DbOrTx = db, actor: AuditActor = { userId: revokedBy },
 ): Promise<{ pendingApplying: number }> {
+  const { userId, ...by } = actor;
   return exec.transaction(async (tx) => {
     const [row] = await tx.select({ id: users.id, isActive: users.isActive }).from(users)
       .innerJoin(userTenantAccess, and(eq(userTenantAccess.userId, users.id), eq(userTenantAccess.tenantId, tenantId)))
@@ -227,11 +228,11 @@ export async function revokeAgentConnection(
     if (!row) throw AppError.notFound('AI connection not found');
     // U-300: waiting | claimed | accepted | interrupted -> rejected. A change still applying finishes (or
     // compensates) first; the key turns off when the last one leaves applying (mcp-store.service.ts).
-    const pendingApplying = await revokeConnectionActions(tx, tenantId, agentUserId, revokedBy);
+    const pendingApplying = await revokeConnectionActions(tx, tenantId, agentUserId, actor);
     const [conn] = (await tx.execute<{ company_id: string }>(sql`SELECT company_id FROM mcp_connections WHERE id = ${agentUserId} AND tenant_id = ${tenantId}`)).rows;
     if (conn) await bumpGeneration(tx, tenantId, conn.company_id);
     if (pendingApplying > 0) {
-      await auditLog(tenantId, 'update', 'mcp_connection', agentUserId, { isActive: true }, { action: 'revoke_pending', pendingApplying }, revokedBy, tx);
+      await auditLog(tenantId, 'update', 'mcp_connection', agentUserId, { isActive: true }, { action: 'revoke_pending', pendingApplying, ...by }, userId, tx);
       return { pendingApplying };
     }
     const keys = await tx.update(apiKeys).set({ isActive: false, revokedAt: new Date(), revokedBy })
@@ -240,7 +241,7 @@ export async function revokeAgentConnection(
     await tx.update(userTenantAccess).set({ isActive: false }).where(eq(userTenantAccess.userId, agentUserId));
     await tx.update(users).set({ isActive: false, updatedAt: new Date() }).where(eq(users.id, agentUserId));
     if (row.isActive !== false || keys.length > 0) {
-      await auditLog(tenantId, 'update', 'mcp_connection', agentUserId, { isActive: true }, { isActive: false, action: 'revoke' }, revokedBy, tx);
+      await auditLog(tenantId, 'update', 'mcp_connection', agentUserId, { isActive: true }, { isActive: false, action: 'revoke', ...by }, userId, tx);
     }
     return { pendingApplying: 0 };
   });
@@ -255,7 +256,7 @@ export async function revokeAgentConnection(
  * confirmed one: its after_data is an object, or JSON as text, and is matched
  * as text, since a restored row's may be anything.
  */
-export async function revokeConnectionsOf(tx: DbOrTx, userId: string, revokedBy: string): Promise<number> {
+export async function revokeConnectionsOf(tx: DbOrTx, userId: string, revokedBy: typeof users.$inferSelect): Promise<number> {
   const { rows } = await tx.execute<{ id: string; tenant_id: string }>(sql`
     SELECT u.id, uta.tenant_id
     FROM users u
@@ -270,7 +271,9 @@ export async function revokeConnectionsOf(tx: DbOrTx, userId: string, revokedBy:
         AND (a.after_data #>> '{}') ~ '"action": *"confirm"'
         ORDER BY a.id DESC LIMIT 1))
     ORDER BY u.id, uta.tenant_id`);
-  for (const c of rows) await revokeAgentConnection(c.tenant_id, c.id, revokedBy, tx);
+  for (const c of rows) {
+    await revokeAgentConnection(c.tenant_id, c.id, revokedBy.id, tx, await auditActorIn(c.tenant_id, revokedBy, tx));
+  }
   return rows.length;
 }
 

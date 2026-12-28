@@ -16,7 +16,7 @@ import { db, type DbOrTx } from '../db/index.js';
 import { apiKeys, sessions, tenants, userTenantAccess, users } from '../db/schema/index.js';
 import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
-import { auditTenantsForUser, requireWorkspaceTenantId } from '../desktop/workspace.js';
+import { auditActorIn, auditTenantsForUser, requireWorkspaceTenantId } from '../desktop/workspace.js';
 import { firstMainAdminOnly, mainAdminsInOrder } from '../desktop/main-admin-account.js';
 import { removePortalResetLink } from '../desktop/portal-reset-request.js';
 import { revokeConnectionsOf } from './agent-principal.service.js';
@@ -100,7 +100,7 @@ export async function removeMainAdmin(
     const revoked = await tx.update(apiKeys).set({ isActive: false })
       .where(and(eq(apiKeys.userId, target.id), eq(apiKeys.isActive, true))).returning({ id: apiKeys.id });
     const link = await removePortalResetLink(tx, target.id);
-    const aiConnectionsEnded = await revokeConnectionsOf(tx, target.id, caller.id);
+    const aiConnectionsEnded = await revokeConnectionsOf(tx, target.id, caller);
 
     // For the companies of both: neither need belong to the other's.
     const companies = new Set([
@@ -108,12 +108,13 @@ export async function removeMainAdmin(
       ...await auditTenantsForUser(target.tenantId, target.id, null, tx),
     ]);
     for (const t of companies) {
+      const { userId, ...by } = await auditActorIn(t, caller, tx);
       if (link) {
         await auditLog(t, 'update', 'user_portal_reset_link', target.id, null,
-          { linked: false, ...link, reason: 'main_admin_removed' }, caller.id, tx);
+          { linked: false, ...link, reason: 'main_admin_removed', ...by }, userId, tx);
       }
       await auditLog(t, 'update', 'user_super_admin', target.id, { isSuperAdmin: true },
-        { isSuperAdmin: false, sessionsEnded: ended.length, keysRevoked: revoked.length, aiConnectionsEnded }, caller.id, tx);
+        { isSuperAdmin: false, sessionsEnded: ended.length, keysRevoked: revoked.length, aiConnectionsEnded, ...by }, userId, tx);
     }
   });
   return listMainAdmins(caller.id);
