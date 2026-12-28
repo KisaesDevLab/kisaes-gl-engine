@@ -80,6 +80,15 @@ describe('scrubSecrets', () => {
     for (const k of keys) expect(scrubSecrets(`key=${k} end`), k).toBe('key=[redacted] end');
   });
 
+  it('redacts password-reset codes (portal-reset-v1), and nothing that only looks a little like one', () => {
+    const request = 'RQ-K7MD9-XHTP4-QW8NC-3VRA6-GLCFU';
+    const reset = `VMFC1.k2026a.${'aB3-_'.repeat(17)}x`;
+    for (const code of [request, request.toLowerCase(), request.replace(/-/g, ' '), reset]) {
+      expect(scrubSecrets(`{"code":"${code}"} end`), code).toBe('{"code":"[redacted]"} end');
+    }
+    for (const line of ['RQ-1024 was filed', 'VMFC1 request', 'part RQ-K7MD9-XHTP4']) expect(scrubSecrets(line)).toBe(line);
+  });
+
   it('redacts the JSON-escaped form of a registered secret', () => {
     registerSecret('pa"ss\word-12345');
     const body = JSON.stringify({ smtpPass: 'pa"ss\word-12345' });

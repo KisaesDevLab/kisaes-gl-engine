@@ -239,6 +239,7 @@ export const EXCLUDED_TENANT_ARCHIVE_TABLES: Record<string, ExcludedTable> = {
   plaid_items: { category: 'secret', scope: 'none', reason: 'Plaid item access tokens' },
   oauth_clients: { category: 'secret', scope: 'none', reason: 'OAuth client secrets' },
   oauth_tokens: { category: 'secret', scope: 'none', reason: 'OAuth access and refresh token hashes' },
+  desktop_portal_reset: { category: 'secret', scope: 'none', reason: 'firm link and open password-reset request of this install (0317, portal-reset-v1)' },
   auth_identities: { category: 'job-bookkeeping', scope: 'none', reason: 'single sign-on identity links of this install (0300); a restored company signs in again and is linked anew' },
   auth_settings: { category: 'job-bookkeeping', scope: 'none', reason: 'single sign-on settings of this install (0300; its client secret is wrapped with the install key)' },
   auth_revocations: { category: 'job-bookkeeping', scope: 'none', reason: 'single sign-on sign-out list of this install (0300); entries live minutes' },

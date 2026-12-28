@@ -24,6 +24,7 @@ import { seedDefaultsForNewTenant as seedFeatureFlags } from './feature-flags.se
 import { assignTenantToApplianceFirm, resolveFirmForNewClient } from './firm-provisioning.service.js';
 import * as tenantFirmAssignmentService from './tenant-firm-assignment.service.js';
 import { isDesktop } from '../desktop/profile.js';
+import { assertSessionLiveInTx, lockUserForSession, noEmailedLinks, passwordChangedInTx } from '../desktop/main-admin-account.js';
 import { currentLanContext } from '../desktop/lan-context.js';
 import { assertMaintenanceAllowsChain, assertMaintenanceAllowsUser, holdChain, followHoldInTx, forgetMaintenanceCache } from '../desktop/maintenance.js';
 import { assertNotWorkspace, auditTenantsForUser, requireWorkspaceTenantId } from '../desktop/workspace.js';
@@ -866,6 +867,9 @@ export async function switchTenant(
   // the old refresh token valid — a compromised browser tab under the old
   // tenant context could keep refreshing long after the user switched.
   await db.transaction(async (tx) => {
+    // Desktop: only a live session goes on into another company.
+    await lockUserForSession(tx, user.id);
+    await assertSessionLiveInTx(tx, user.id, callerChainId);
     if (priorRefreshToken) {
       await tx.delete(sessions).where(eq(sessions.refreshTokenHash, hashToken(priorRefreshToken)));
     }
@@ -944,6 +948,12 @@ export async function refresh(refreshToken: string): Promise<AuthTokens> {
 
 async function refreshWithin(exec: DbOrTx, refreshToken: string): Promise<AuthTokens | AppError> {
   const tokenHash = hashToken(refreshToken);
+
+  // Desktop: in turn with a password change of the same user.
+  if (isDesktop()) {
+    const [held] = await exec.select({ userId: sessions.userId }).from(sessions).where(eq(sessions.refreshTokenHash, tokenHash)).limit(1);
+    if (held) await lockUserForSession(exec, held.userId);
+  }
 
   // Atomic delete-and-return: only the caller that wins the race actually
   // gets the session row. A concurrent second call (e.g., two browser tabs
@@ -1087,8 +1097,8 @@ export async function logout(refreshToken: string): Promise<void> {
 // "send password reset" actions (Team page, admin user list).
 async function issuePasswordReset(userId: string, email: string): Promise<void> {
   // U-297: an agent user has no password to reset (forgot-password stays silent).
-  const [target] = await db.select({ userType: users.userType }).from(users).where(eq(users.id, userId)).limit(1);
-  if (target?.userType === 'agent') return;
+  const [target] = await db.select({ userType: users.userType, isSuperAdmin: users.isSuperAdmin }).from(users).where(eq(users.id, userId)).limit(1);
+  if (target?.userType === 'agent' || (target && noEmailedLinks(target))) return;
   const rawToken = crypto.randomBytes(32).toString('hex');
   const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
   const expiresAt = new Date();
@@ -1114,8 +1124,9 @@ export async function forgotPassword(email: string): Promise<void> {
     where: eq(users.email, normalized),
   });
 
-  // Always return success to prevent email enumeration
-  if (!user) return;
+  // Always return success to prevent email enumeration. Desktop: a main Admin
+  // gets no link, and leaves here exactly as an unknown address does.
+  if (!user || noEmailedLinks(user)) return;
 
   await issuePasswordReset(user.id, normalized);
 }
@@ -1146,11 +1157,15 @@ export async function sendPasswordReset(tenantId: string, userId: string, actorU
 
 /**
  * Super-admin variant for the admin user list — no tenant scoping (the
- * admin surface is cross-tenant), same email-only semantics.
+ * admin surface is cross-tenant), same email-only semantics. Desktop: not
+ * for a main Admin, who gets no emailed link.
  */
 export async function sendPasswordResetById(userId: string): Promise<{ email: string }> {
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user) throw AppError.notFound('User not found');
+  if (noEmailedLinks(user)) {
+    throw AppError.forbidden('The main Admin resets their password with the recovery key', 'SUPER_ADMIN_TARGET');
+  }
   await issuePasswordReset(user.id, user.email);
   return { email: user.email };
 }
@@ -1164,6 +1179,13 @@ export async function resetPassword(token: string, newPassword: string): Promise
 
   if (!resetRecord) {
     throw AppError.badRequest('Invalid or expired reset token');
+  }
+
+  // Desktop: no link works for a main Admin, whenever it was made. It is an
+  // unknown one, whatever state it is in.
+  if (isDesktop()) {
+    const target = await db.query.users.findFirst({ where: eq(users.id, resetRecord.userId), columns: { isSuperAdmin: true } });
+    if (target && noEmailedLinks(target)) throw AppError.badRequest('Invalid or expired reset token');
   }
 
   if (resetRecord.usedAt) {
@@ -1194,9 +1216,12 @@ export async function resetPassword(token: string, newPassword: string): Promise
   const [before] = await db
     .select({ tenantId: users.tenantId, failedAttempts: users.loginFailedAttempts, lockedUntil: users.loginLockedUntil })
     .from(users).where(eq(users.id, resetRecord.userId)).limit(1);
-  await db.update(users).set({
-    passwordHash, passwordChangeRequired: false, loginFailedAttempts: 0, loginLockedUntil: null, updatedAt: new Date(),
-  }).where(eq(users.id, resetRecord.userId));
+  await db.transaction(async (tx) => {
+    await tx.update(users).set({
+      passwordHash, passwordChangeRequired: false, loginFailedAttempts: 0, loginLockedUntil: null, updatedAt: new Date(),
+    }).where(eq(users.id, resetRecord.userId));
+    await passwordChangedInTx(tx, resetRecord.userId);
+  });
   if (before && ((before.failedAttempts || 0) > 0 || before.lockedUntil)) {
     // Desktop: the user's companies, not the unreadable workspace.
     for (const t of await auditTenantsForUser(before.tenantId, resetRecord.userId)) {
@@ -1277,11 +1302,14 @@ export async function changePassword(
 
   const passwordHash = await bcrypt.hash(input.newPassword, env.BCRYPT_ROUNDS);
   // Choosing a password clears a temporary password's must-change (U-230).
-  await db.update(users).set({ passwordHash, passwordChangeRequired: false, updatedAt: new Date() }).where(eq(users.id, userId));
+  const ended = await db.transaction(async (tx) => {
+    await tx.update(users).set({ passwordHash, passwordChangeRequired: false, updatedAt: new Date() }).where(eq(users.id, userId));
+    return passwordChangedInTx(tx, userId);
+  });
 
   await db.delete(sessions).where(eq(sessions.userId, userId));
 
-  await audit('user_password_change', { sessionsRevoked: true });
+  await audit('user_password_change', { sessionsRevoked: true, ...ended });
 }
 
 export async function inviteUser(tenantId: string, input: { email: string; displayName: string; role: string; userType?: 'staff' | 'client' }, inviterUserId?: string): Promise<{ user: typeof users.$inferSelect; temporaryPassword: string | null; existingUser: boolean }> {
@@ -1487,16 +1515,18 @@ export async function setTemporaryPassword(
   }
   const temporaryPassword = crypto.randomBytes(8).toString('hex');
   const passwordHash = await bcrypt.hash(temporaryPassword, env.BCRYPT_ROUNDS);
-  await db.transaction(async (tx) => {
+  const ended = await db.transaction(async (tx) => {
     await tx.update(users).set({
       passwordHash, passwordChangeRequired: true, loginFailedAttempts: 0, loginLockedUntil: null, updatedAt: new Date(),
     }).where(eq(users.id, userId));
+    const gone = await passwordChangedInTx(tx, userId);
     await tx.delete(sessions).where(eq(sessions.userId, userId));
     // Security review S3: a reset ends every way in, API keys included.
     await tx.update(apiKeys).set({ isActive: false }).where(and(eq(apiKeys.userId, userId), eq(apiKeys.isActive, true)));
+    return gone;
   });
   await auditLog(tenantId, 'update', 'user_temporary_password', userId, null,
-    { passwordChangeRequired: true, sessionsRevoked: true, apiKeysRevoked: true, lockoutCleared: true }, actingUserId);
+    { passwordChangeRequired: true, sessionsRevoked: true, apiKeysRevoked: true, lockoutCleared: true, ...ended }, actingUserId);
   return { temporaryPassword };
 }
 

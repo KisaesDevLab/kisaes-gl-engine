@@ -9592,6 +9592,7 @@
     },
     "/api/v1/admin/users/{id}/reset-password": {
       "post": {
+        "description": "Super admin. Desktop: 403 CANNOT_TARGET_SELF for the caller's own id, 403 SUPER_ADMIN_TARGET for a main Admin (main-admin-account-v1).",
         "operationId": "post_api_v1_admin_users_by_id_reset_password",
         "parameters": [
           {
@@ -9637,6 +9638,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Set a user's password",
         "tags": [
           "admin"
         ],
@@ -9646,6 +9648,7 @@
     },
     "/api/v1/admin/users/{id}/send-password-reset": {
       "post": {
+        "description": "Desktop: 403 SUPER_ADMIN_TARGET for a main Admin, who gets no emailed link (main-admin-account-v1).",
         "operationId": "post_api_v1_admin_users_by_id_send_password_reset",
         "parameters": [
           {
@@ -9670,6 +9673,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Email a user a password reset link",
         "tags": [
           "admin"
         ],
@@ -9802,6 +9806,7 @@
     },
     "/api/v1/admin/users/{id}/toggle-super-admin": {
       "post": {
+        "description": "Server only: the desktop app sets the main Admin at first run (404 NOT_AVAILABLE_IN_DESKTOP, main-admin-account-v1).",
         "operationId": "post_api_v1_admin_users_by_id_toggle_super_admin",
         "parameters": [
           {
@@ -9826,6 +9831,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Give or take away super admin rights",
         "tags": [
           "admin"
         ],
@@ -13736,6 +13742,7 @@
     },
     "/api/v1/auth/forgot-password": {
       "post": {
+        "description": "The same answer whether or not the address has an account. Desktop: no link is sent to a main Admin (main-admin-account-v1).",
         "operationId": "post_api_v1_auth_forgot_password",
         "requestBody": {
           "content": {
@@ -13762,6 +13769,7 @@
             "description": "Response not yet documented in this specification."
           }
         },
+        "summary": "Email a password reset link",
         "tags": [
           "auth"
         ],
@@ -13982,12 +13990,14 @@
     },
     "/api/v1/auth/passkeys/login/options": {
       "post": {
+        "description": "Server only: the desktop app offers no passkeys (404 NOT_AVAILABLE_IN_DESKTOP, main-admin-account-v1).",
         "operationId": "post_api_v1_auth_passkeys_login_options",
         "responses": {
           "default": {
             "description": "Response not yet documented in this specification."
           }
         },
+        "summary": "Start a sign-in with a passkey",
         "tags": [
           "auth"
         ],
@@ -13997,12 +14007,14 @@
     },
     "/api/v1/auth/passkeys/login/verify": {
       "post": {
+        "description": "Server only: the desktop app offers no passkeys (404 NOT_AVAILABLE_IN_DESKTOP, main-admin-account-v1).",
         "operationId": "post_api_v1_auth_passkeys_login_verify",
         "responses": {
           "default": {
             "description": "Response not yet documented in this specification."
           }
         },
+        "summary": "Finish a sign-in with a passkey",
         "tags": [
           "auth"
         ],
@@ -14098,6 +14110,7 @@
     },
     "/api/v1/auth/passkeys/register/options": {
       "post": {
+        "description": "Server only: the desktop app offers no passkeys (404 NOT_AVAILABLE_IN_DESKTOP, main-admin-account-v1).",
         "operationId": "post_api_v1_auth_passkeys_register_options",
         "responses": {
           "default": {
@@ -14112,6 +14125,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Start adding a passkey",
         "tags": [
           "auth"
         ],
@@ -14121,6 +14135,7 @@
     },
     "/api/v1/auth/passkeys/register/verify": {
       "post": {
+        "description": "Server only: the desktop app offers no passkeys (404 NOT_AVAILABLE_IN_DESKTOP, main-admin-account-v1).",
         "operationId": "post_api_v1_auth_passkeys_register_verify",
         "responses": {
           "default": {
@@ -14135,6 +14150,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Finish adding a passkey",
         "tags": [
           "auth"
         ],
@@ -14142,10 +14158,51 @@
         "x-stale": "n-a"
       }
     },
-    "/api/v1/auth/recovery-key/rotate": {
-      "post": {
-        "operationId": "post_api_v1_auth_recovery_key_rotate",
+    "/api/v1/auth/portal-reset": {
+      "delete": {
+        "description": "Main Admin only; no password. Cancels an open request. Safe to repeat. Audited.",
+        "operationId": "delete_api_v1_auth_portal_reset",
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "firmId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "firmName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "linked": {
+                      "type": "boolean"
+                    },
+                    "linkedAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "linked",
+                    "firmId",
+                    "firmName",
+                    "linkedAt"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
           "default": {
             "description": "Response not yet documented in this specification."
           }
@@ -14158,6 +14215,230 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Turn off password reset through the firm's page (portal-reset-v1, desktop)",
+        "tags": [
+          "auth"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      },
+      "get": {
+        "description": "Main Admin only. Everything but `linked` is null when it is off.",
+        "operationId": "get_api_v1_auth_portal_reset",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "firmId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "firmName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "linked": {
+                      "type": "boolean"
+                    },
+                    "linkedAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "linked",
+                    "firmId",
+                    "firmName",
+                    "linkedAt"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Whether a password reset through the firm's page is on (portal-reset-v1, desktop)",
+        "tags": [
+          "auth"
+        ],
+        "x-lan": "host"
+      },
+      "put": {
+        "description": "Main Admin only (403 OWNER_REQUIRED, MAIN_ADMIN_REQUIRED). `password` is the caller's current one: 400 INVALID_CURRENT_PASSWORD when wrong, 429 RATE_LIMIT after 5 tries in 15 minutes. Replaces an earlier link and cancels an open request. Audited.",
+        "operationId": "put_api_v1_auth_portal_reset",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "firmId": {
+                    "pattern": "^firm_[0-9A-Z]{26}$",
+                    "type": "string"
+                  },
+                  "firmName": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "pattern": "^[^\\p{Cc}]*$",
+                    "type": "string"
+                  },
+                  "password": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "firmId",
+                  "firmName",
+                  "password"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "firmId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "firmName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "linked": {
+                      "type": "boolean"
+                    },
+                    "linkedAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "linked",
+                    "firmId",
+                    "firmName",
+                    "linkedAt"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Turn on password reset through the firm's page (portal-reset-v1, desktop)",
+        "tags": [
+          "auth"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/auth/recovery-key/rotate": {
+      "post": {
+        "description": "Owner or super admin (else 403 OWNER_REQUIRED). `password` is the caller's current one: 400 INVALID_CURRENT_PASSWORD when wrong, 429 RATE_LIMIT after 5 tries in 15 minutes. The old key stops working only when this succeeds. The new key is shown once. Audited.",
+        "operationId": "post_api_v1_auth_recovery_key_rotate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "password": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "password"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "recoveryKey": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "recoveryKey"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Make a new recovery key (recovery-key-v1, recovery-key-password-v1, desktop)",
         "tags": [
           "auth"
         ],
@@ -14238,6 +14519,7 @@
     },
     "/api/v1/auth/reset-password": {
       "post": {
+        "description": "400 for an unknown, used or expired token. Desktop: a main Admin's token is an unknown one (main-admin-account-v1).",
         "operationId": "post_api_v1_auth_reset_password",
         "requestBody": {
           "content": {
@@ -14270,6 +14552,7 @@
             "description": "Response not yet documented in this specification."
           }
         },
+        "summary": "Set a new password with an emailed reset link",
         "tags": [
           "auth"
         ],
@@ -14279,6 +14562,7 @@
     },
     "/api/v1/auth/switch-tenant": {
       "post": {
+        "description": "Desktop: 401 SESSION_REVOKED when the sign-in of the access token has ended (main-admin-account-v1).",
         "operationId": "post_api_v1_auth_switch_tenant",
         "responses": {
           "default": {
@@ -14293,6 +14577,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Open another company",
         "tags": [
           "auth"
         ],

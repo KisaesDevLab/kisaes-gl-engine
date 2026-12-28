@@ -2,6 +2,8 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
+import { PORTAL_RESET_KEYS } from './portal-reset-keys.js';
+
 /**
  * Capabilities the engine advertises on GET /api/v1/desktop/info. A client
  * gates a feature on the presence of its name; a missing array means none.
@@ -1495,8 +1497,10 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * INVALID_CREDENTIALS for a wrong key, an unknown email or a user without a key; 429 RATE_LIMIT after 5 tries per
    * email or 20 in all per 15 minutes. Audit rows update user_password_recovery {sessionsRevoked, lockoutCleared,
    * recoveryKeyRotated} and user_password_recovery_failed {reason: wrong_key | no_key | inactive}; never the key.
-   * POST /auth/recovery-key/rotate (owner or super admin, session only; else 403 OWNER_REQUIRED): {recoveryKey},
-   * the old key stops working; audit row update user_recovery_key {rotated: true}. Desktop only: the server has
+   * It also turns off a password reset through the firm's page set up for the user (portal-reset-v1).
+   * POST /auth/recovery-key/rotate {password} (owner or super admin, session only; else 403 OWNER_REQUIRED):
+   * {recoveryKey}, the old key stops working; audit row update user_recovery_key {rotated: true}. It asks for the
+   * caller's current password since recovery-key-password-v1; before, it took no body. Desktop only: the server has
    * neither route.
    */
   'recovery-key-v1',
@@ -3103,4 +3107,57 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * now answer CLOSE_SIGNED_OFF for a date in a month whose close has both sign-offs, and TB_COMPLETE in a completed year.
    */
   'mcp-practice-v1',
+  /**
+   * A new recovery key needs the password (ClientLedger; no migration). POST /auth/recovery-key/rotate takes a strict
+   * body {password}, the caller's current one, and answers {recoveryKey} as before. A missing password or any other field
+   * is 400 VALIDATION_ERROR; there is no form without a body any more. A wrong one is 400 INVALID_CURRENT_PASSWORD with an
+   * audit row update user_recovery_key_failed {reason: wrong_password}, and the old key keeps working; it does not count
+   * toward the sign-in lockout. 429 RATE_LIMIT after 5 tries per user in 15 minutes, whatever their outcome (was 10). The
+   * new key and its audit row are written in one transaction. An open portal reset request is left alone.
+   */
+  'recovery-key-password-v1',
+  /**
+   * The main Admin's account in the desktop app (ClientLedger; no migration; the server is unchanged). Refused with 404
+   * NOT_AVAILABLE_IN_DESKTOP: POST /admin/users/{id}/toggle-super-admin (the main Admin is set at first run) and, for
+   * everyone, POST /auth/passkeys/register/options, register/verify, login/options and login/verify. GET, PUT and DELETE
+   * /auth/passkeys/me stay, for one from before. GET /auth/methods answers loginMethods {password: true, magicLink: false,
+   * passkey: false} whatever the settings say. No emailed link is made or accepted for a main Admin: POST
+   * /auth/forgot-password answers as for an unknown address and sends nothing, POST /auth/reset-password answers 400 as for
+   * an unknown token (a link made earlier too), and POST /admin/users/{id}/send-password-reset is 403 SUPER_ADMIN_TARGET.
+   * Other people's reset links work as before. POST /admin/users/{id}/reset-password is 403 SUPER_ADMIN_TARGET for a main
+   * Admin (CANNOT_TARGET_SELF stays for the caller's own id). A new password, however it is set (change, recovery key,
+   * portal reset, admin reset, temporary password, emailed link), deletes the user's passkeys in the same transaction and
+   * adds passkeysRemoved: n to its audit row when there were any. It also ends every sign-in from before: POST
+   * /auth/switch-tenant and /v2/tenants/switch with the access token of an ended session are 401 SESSION_REVOKED (refresh or
+   * sign in again), as every request already is in LAN mode.
+   */
+  'main-admin-account-v1',
 ];
+
+/**
+ * ClientLedger password reset through the firm's page (migration 0317 desktop_portal_reset, additive + rollback).
+ * Advertised only while the engine ships a trusted signing key (desktop/portal-reset-keys.ts), so it is not in the
+ * list above; without one every route below is 409 PORTAL_RESET_UNAVAILABLE. Desktop only, host only.
+ * PUT /auth/portal-reset {firmId, firmName, password} (session of the main Admin, i.e. an active super admin; no API
+ * keys): links the install to a firm -> {linked, firmId, firmName, linkedAt}; 403 OWNER_REQUIRED / MAIN_ADMIN_REQUIRED,
+ * 400 INVALID_CURRENT_PASSWORD, 429 RATE_LIMIT after 5 tries per 15 minutes. GET answers the same shape (nulls when
+ * off); DELETE unlinks (no password; safe to repeat). POST /desktop/portal-reset/request {} (launch token, no session)
+ * -> {requestCode, expiresInMinutes: 60, firmName}; 409 PORTAL_RESET_OFF when nothing is linked. A new request replaces
+ * the open one. POST /desktop/portal-reset/complete {resetCode, newPassword} -> {recovered: true, email, recoveryKey},
+ * with the effects of /desktop/recover-password; 401 RESET_CODE_INVALID for a code that is not right for the open
+ * request, 409 RESET_REQUEST_EXPIRED when no request is open (expired, used, cancelled, or the engine was restarted
+ * since). Linking, unlinking, deactivating or demoting the user, any change of their password (their own, or one set by
+ * an administrator) and the recovery key cancel an open request. The recovery key also removes the user's link, so the
+ * person turns it on again afterwards (GET answers linked: false); a completed reset keeps it. The admin reset, POST
+ * /admin/users/:id/reset-password, refuses the caller's own id on the desktop (403 CANNOT_TARGET_SELF; use Change
+ * password). Audit rows (update): user_portal_reset_link {linked, firmId, firmName, reason?},
+ * user_portal_reset_link_failed, user_portal_reset_request, and user_password_recovery / user_password_recovery_failed
+ * with method "portal_reset"; never a code. A link the recovery key removed has reason "recovery_key". Links, unlinks and
+ * completions are written in the same transaction as the change.
+ */
+export const PORTAL_RESET_CAPABILITY = 'portal-reset-v1';
+
+/** What GET /desktop/info advertises. */
+export function advertisedCapabilities(): string[] {
+  return PORTAL_RESET_KEYS.length > 0 ? [...DESKTOP_CAPABILITIES, PORTAL_RESET_CAPABILITY] : [...DESKTOP_CAPABILITIES];
+}

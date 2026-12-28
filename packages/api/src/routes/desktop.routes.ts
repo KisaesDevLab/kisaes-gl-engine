@@ -26,7 +26,7 @@
  *                     returned; GET shows presence and a fingerprint.
  */
 
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import fs from 'node:fs';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
@@ -40,7 +40,7 @@ import * as setupService from '../services/setup.service.js';
 import * as authService from '../services/auth.service.js';
 import * as accountsService from '../services/accounts.service.js';
 import { createWorkspaceWithOwner, getWorkspaceTenantId } from '../desktop/workspace.js';
-import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
+import { advertisedCapabilities } from '../desktop/capabilities.js';
 import { desktopWarning } from '../desktop/fatal.js';
 import { env } from '../config/env.js';
 import { getCurrentVersion } from '../services/updates.service.js';
@@ -48,6 +48,7 @@ import { authenticate, requireSuperAdmin } from '../middleware/auth.js';
 import { describe } from '../middleware/describe.js';
 import * as sessionSecrets from '../desktop/session-secrets.js';
 import * as recoveryKeys from '../services/desktop-recovery-key.service.js';
+import * as portalReset from '../services/desktop-portal-reset.service.js';
 import * as desktopSessions from '../services/desktop-sessions.service.js';
 import * as maintenance from '../desktop/maintenance.js';
 
@@ -169,7 +170,7 @@ desktopRouter.get('/info', async (_req, res) => {
     dbRole,
     initialized,
     workspaceTenantId,
-    capabilities: [...DESKTOP_CAPABILITIES],
+    capabilities: advertisedCapabilities(),
   });
 });
 
@@ -218,7 +219,8 @@ desktopRouter.post(
     summary: 'Reset a password with the recovery key (recovery-key-v1)',
     description: 'Launch-token gated, no session. Body {email, recoveryKey (any case; spaces and hyphens ignored), newPassword}. '
       + 'On success: the new password is set, the lockout and must-change flag are cleared, every session of the user ends, '
-      + 'the key stops working and a fresh one is returned once as recoveryKey. 401 INVALID_CREDENTIALS for a wrong key, an '
+      + 'the key stops working and a fresh one is returned once as recoveryKey, and a password reset through the firm\'s page '
+      + 'set up for the user is turned off. 401 INVALID_CREDENTIALS for a wrong key, an '
       + 'unknown email or a user without a key (one audit row per wrong try, without the key); 429 RATE_LIMIT after 5 tries '
       + 'per email or 20 in all per 15 minutes. Never retried; not keyed (the reply holds a secret).',
     body: recoverPasswordSchema,
@@ -228,6 +230,71 @@ desktopRouter.post(
     const { recoveryKey } = await recoveryKeys.recoverPassword(req.body as z.infer<typeof recoverPasswordSchema>);
     res.setHeader('Cache-Control', 'no-store');
     res.json({ recovered: true, recoveryKey });
+  },
+);
+
+// ─── Password reset through the firm's page (portal-reset-v1) ───
+//
+// The main Admin linked the install to a firm beforehand (PUT
+// /auth/portal-reset). No session here, as for the recovery key above.
+
+const portalResetLimiter = (name: string, max: number) => rateLimit({
+  store: getRateLimitStore(`desktop:portal-reset-${name}`),
+  windowMs: 15 * 60 * 1000,
+  max,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: () => `portal-reset:${name}`,
+  message: { error: { message: 'Too many attempts. Wait 15 minutes and try again.', code: 'RATE_LIMIT' } },
+});
+
+const portalResetAvailable: RequestHandler = (_req, res, next) => {
+  portalReset.assertPortalResetAvailable();
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+};
+
+const portalResetRequestSchema = z.object({}).strict();
+
+desktopRouter.post(
+  '/portal-reset/request',
+  portalResetAvailable,
+  portalResetLimiter('request', 10),
+  validate(portalResetRequestSchema),
+  describe({
+    summary: 'Make a request code for the firm\'s page (portal-reset-v1)',
+    description: 'Launch-token gated, no session. Strict empty body. The code is good for 60 minutes and replaces an earlier one. '
+      + '409 PORTAL_RESET_OFF when nothing is linked, 409 PORTAL_RESET_UNAVAILABLE when this engine has no trusted key, 429 RATE_LIMIT '
+      + 'after 10 in 15 minutes. An engine restart ends an open request.',
+    response: z.object({ requestCode: z.string(), expiresInMinutes: z.number().int(), firmName: z.string() }),
+  }),
+  async (_req, res) => {
+    res.json(await portalReset.openRequest());
+  },
+);
+
+const portalResetCompleteSchema = z.object({
+  resetCode: z.string().min(1).max(500),
+  newPassword: recoverPasswordSchema.shape.newPassword,
+}).strict();
+
+desktopRouter.post(
+  '/portal-reset/complete',
+  portalResetAvailable,
+  // One account can be reset, so the recovery key's limit per email is the whole limit.
+  portalResetLimiter('complete', 5),
+  validate(portalResetCompleteSchema),
+  describe({
+    summary: 'Reset the main Admin\'s password with a code from the firm\'s page (portal-reset-v1)',
+    description: 'Launch-token gated, no session. On success the same as /recover-password: the new password is set, the lockout and '
+      + 'must-change flag are cleared, every session and API key of the user ends, and a fresh recovery key is returned once. 401 '
+      + 'RESET_CODE_INVALID when the code is not right for the open request; 409 RESET_REQUEST_EXPIRED when no request is open, whatever '
+      + 'the code; 429 RATE_LIMIT after 5 tries in 15 minutes. Never retried; not keyed (the reply holds a secret).',
+    response: z.object({ recovered: z.literal(true), email: z.string(), recoveryKey: z.string() }),
+  }),
+  async (req, res) => {
+    const done = await portalReset.completeReset(req.body as z.infer<typeof portalResetCompleteSchema>);
+    res.json({ recovered: true, ...done });
   },
 );
 

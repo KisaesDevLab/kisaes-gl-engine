@@ -1,0 +1,16 @@
+{
+  "description": "a third part",
+  "kind": "reset_code",
+  "trusted_keys": {
+    "ktest": "TidtxsyXHGUirkj2GwCDsk48ynTZgjuPkmmcDCIvN9c"
+  },
+  "input": {
+    "code": "VMFC1.ktest.4bRCk3_GK82RTvZufKWwYlEV3uhPdQQTrcgWmtpq02qGL07S4UjVHitLPOzBwv7WVRuu2TcHFWIJTlKCLjM2CQ.A",
+    "firm_id": "firm_01JABCDEFGHJKMNPQRSTVWXYZ0",
+    "request_code": "RQ-K7MD9-XHTP4-QW8NC-3VRA6-GLCFU"
+  },
+  "expected": {
+    "ok": false,
+    "reason": "bad_format"
+  }
+}

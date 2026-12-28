@@ -22,6 +22,8 @@ import { env } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
 import { clearAccessCache } from './access-cache.js';
 import { isDesktop } from '../desktop/profile.js';
+import { cancelPortalResetRequest } from '../desktop/portal-reset-request.js';
+import { passwordChangedInTx } from '../desktop/main-admin-account.js';
 import { hasSessionSecret } from '../desktop/session-secrets.js';
 import { assertSmtpPasswordNotStoredInDesktop } from './company.service.js';
 import { auditLog } from '../middleware/audit.js';
@@ -1118,8 +1120,14 @@ export async function listAllUsers(options: AdminListOptions = {}) {
  * /admin/users/:id/reset-password. Enforces a minimum length of 12
  * to line up with the register/reset-password flow; longer complexity
  * checks are left to the registration schema to avoid drift.
+ * In the desktop app it is for people who are not a main Admin: the caller's own
+ * password is changed with Change password, which asks for the current one, and
+ * a main Admin's is reset with the recovery key. The server is unchanged.
  */
 export async function resetUserPassword(userId: string, newPassword: string, actingUserId?: string) {
+  if (isDesktop() && actingUserId && actingUserId === userId) {
+    throw AppError.forbidden('Use Change password for your own account', 'CANNOT_TARGET_SELF');
+  }
   if (typeof newPassword !== 'string' || newPassword.length < PASSWORD_MIN_LENGTH) {
     throw AppError.badRequest(PASSWORD_MIN_MESSAGE, 'PASSWORD_TOO_SHORT');
   }
@@ -1129,14 +1137,20 @@ export async function resetUserPassword(userId: string, newPassword: string, act
 
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user) throw AppError.notFound('User not found');
+  if (isDesktop() && user.isSuperAdmin) {
+    throw AppError.forbidden('The main Admin resets their password with the recovery key', 'SUPER_ADMIN_TARGET');
+  }
 
   const passwordHash = await bcrypt.hash(newPassword, env.BCRYPT_ROUNDS);
-  await db.update(users).set({ passwordHash, updatedAt: new Date() }).where(eq(users.id, userId));
+  const ended = await db.transaction(async (tx) => {
+    await tx.update(users).set({ passwordHash, updatedAt: new Date() }).where(eq(users.id, userId));
+    return passwordChangedInTx(tx, userId);
+  });
   // An admin reset is most often a response to a suspected compromise:
   // revoke every existing refresh session so an attacker holding the old
   // credentials/cookie is logged out, matching self-service reset/change.
   await db.delete(sessions).where(eq(sessions.userId, userId));
-  await auditLog(user.tenantId, 'update', 'user_password_reset', userId, null, { email: user.email, sessionsRevoked: true }, actingUserId);
+  await auditLog(user.tenantId, 'update', 'user_password_reset', userId, null, { email: user.email, sessionsRevoked: true, ...ended }, actingUserId);
 }
 
 /**
@@ -1181,7 +1195,10 @@ export async function toggleUserActive(userId: string, actingUserId?: string) {
   }
 
   const next = !user.isActive;
-  await db.update(users).set({ isActive: next, updatedAt: new Date() }).where(eq(users.id, userId));
+  await db.transaction(async (tx) => {
+    await tx.update(users).set({ isActive: next, updatedAt: new Date() }).where(eq(users.id, userId));
+    await cancelPortalResetRequest(tx, userId);
+  });
   await auditLog(user.tenantId, 'update', 'user_active', userId, { isActive: user.isActive }, { isActive: next }, actingUserId);
   return { isActive: next };
 }
@@ -1606,7 +1623,10 @@ export async function toggleSuperAdmin(userId: string, actingUserId?: string) {
   }
 
   const next = !user.isSuperAdmin;
-  await db.update(users).set({ isSuperAdmin: next, updatedAt: new Date() }).where(eq(users.id, userId));
+  await db.transaction(async (tx) => {
+    await tx.update(users).set({ isSuperAdmin: next, updatedAt: new Date() }).where(eq(users.id, userId));
+    await cancelPortalResetRequest(tx, userId);
+  });
   await auditLog(user.tenantId, 'update', 'user_super_admin', userId, { isSuperAdmin: user.isSuperAdmin }, { isSuperAdmin: next }, actingUserId);
   return { isSuperAdmin: next };
 }

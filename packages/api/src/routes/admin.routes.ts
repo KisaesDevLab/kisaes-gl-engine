@@ -85,6 +85,7 @@ import {
 import { eq } from 'drizzle-orm';
 import { parseLimit, parseOffset } from '../utils/pagination.js';
 import { tailscaleRouter } from './tailscale.routes.js';
+import { notInDesktop } from '../desktop/features.js';
 import { isDesktop } from '../desktop/profile.js';
 import { guardAdminTenantRoute, requireWorkspaceTenantId } from '../desktop/workspace.js';
 
@@ -377,7 +378,10 @@ delegable.post(userSupport, '/users/create', validate(adminCreateUserSchema), as
 // Email the user a password-reset link — contrast with reset-password
 // above, which sets a typed-in password directly. Preferred: the admin
 // never sees or transmits a credential.
-delegable.post(userSupport, '/users/:id/send-password-reset', async (req, res) => {
+delegable.post(userSupport, '/users/:id/send-password-reset', describe({
+  summary: 'Email a user a password reset link',
+  description: 'Desktop: 403 SUPER_ADMIN_TARGET for a main Admin, who gets no emailed link (main-admin-account-v1).',
+}), async (req, res) => {
   await assertUserInScope(req, req.params['id']!, 'any');
   const result = await authService.sendPasswordResetById(req.params['id']!);
   res.json({ message: `Password reset email sent to ${result.email}` });
@@ -766,7 +770,10 @@ adminRouter.post('/tenants/:id/delete-transactions-range', async (req, res) => {
 
 // ─── User Management ────────────────────────────────────────────
 
-adminRouter.post('/users/:id/reset-password', validate(adminResetPasswordSchema), async (req, res) => {
+adminRouter.post('/users/:id/reset-password', validate(adminResetPasswordSchema), describe({
+  summary: 'Set a user\'s password',
+  description: 'Super admin. Desktop: 403 CANNOT_TARGET_SELF for the caller\'s own id, 403 SUPER_ADMIN_TARGET for a main Admin (main-admin-account-v1).',
+}), async (req, res) => {
   await adminService.resetUserPassword(req.params['id']!, req.body.password, req.userId);
   res.json({ message: 'Password reset' });
 });
@@ -867,7 +874,11 @@ adminRouter.get('/updates/check', async (req, res) => {
   res.json(result);
 });
 
-adminRouter.post('/users/:id/toggle-super-admin', async (req, res) => {
+// Desktop: the main Admin is made at first run; nobody is added or taken away.
+adminRouter.post('/users/:id/toggle-super-admin', notInDesktop('the main Admin is set at first run'), describe({
+  summary: 'Give or take away super admin rights',
+  description: 'Server only: the desktop app sets the main Admin at first run (404 NOT_AVAILABLE_IN_DESKTOP, main-admin-account-v1).',
+}), async (req, res) => {
   const result = await adminService.toggleSuperAdmin(req.params['id']!, req.userId);
   res.json(result);
 });

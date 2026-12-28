@@ -20,7 +20,7 @@ import crypto from 'node:crypto';
 import bcrypt from 'bcrypt';
 import type { Request } from 'express';
 import { and, eq, sql } from 'drizzle-orm';
-import { db } from '../db/index.js';
+import { db, type DbOrTx } from '../db/index.js';
 import { tenants, users, userTenantAccess } from '../db/schema/index.js';
 import { env } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
@@ -102,9 +102,10 @@ export async function auditTenantsForUser(
   homeTenantId: string,
   userId: string,
   contextTenantId?: string | null,
+  exec: DbOrTx = db,
 ): Promise<string[]> {
   if (!(await isWorkspaceTenant(homeTenantId))) return [homeTenantId];
-  const rows = await db.select({ tenantId: userTenantAccess.tenantId }).from(userTenantAccess)
+  const rows = await exec.select({ tenantId: userTenantAccess.tenantId }).from(userTenantAccess)
     .where(and(eq(userTenantAccess.userId, userId), eq(userTenantAccess.isActive, true)));
   const companies = [...new Set(rows.map((r) => r.tenantId).filter((t) => t !== homeTenantId))];
   if (contextTenantId && companies.includes(contextTenantId)) return [contextTenantId];

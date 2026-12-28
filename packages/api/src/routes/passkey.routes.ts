@@ -9,6 +9,8 @@ import { authenticate, requireSessionAuth } from '../middleware/auth.js';
 import * as passkeyService from '../services/passkey.service.js';
 import { setRefreshCookie } from '../utils/refresh-cookie.js';
 import { limiterDefaultKey } from '../desktop/lan-context.js';
+import { notInDesktop } from '../desktop/features.js';
+import { describe } from '../middleware/describe.js';
 
 const authLimiter = rateLimit({
   store: getRateLimitStore('passkey:auth'),
@@ -20,14 +22,21 @@ const authLimiter = rateLimit({
 
 export const passkeyRouter = Router();
 
+// The desktop app offers no passkeys: no step of signing in with one or of
+// adding one. One from before is still listed, renamed and removed.
+const notOffered = notInDesktop('passkeys; sign in with the password');
+const step = (summary: string) => describe({
+  summary, description: 'Server only: the desktop app offers no passkeys (404 NOT_AVAILABLE_IN_DESKTOP, main-admin-account-v1).',
+});
+
 // ─── Public (login flow — no auth required) ────────────────────
 
-passkeyRouter.post('/login/options', authLimiter, async (req, res) => {
+passkeyRouter.post('/login/options', notOffered, step('Start a sign-in with a passkey'), authLimiter, async (req, res) => {
   const options = await passkeyService.getAuthenticationOptions(req.body.email);
   res.json(options);
 });
 
-passkeyRouter.post('/login/verify', authLimiter, async (req, res) => {
+passkeyRouter.post('/login/verify', notOffered, step('Finish a sign-in with a passkey'), authLimiter, async (req, res) => {
   const result = await passkeyService.verifyAuthentication(req.body);
   setRefreshCookie(res, result.tokens.refreshToken);
   res.json({
@@ -44,12 +53,12 @@ passkeyRouter.post('/login/verify', authLimiter, async (req, res) => {
 
 passkeyRouter.use(authenticate, requireSessionAuth);
 
-passkeyRouter.post('/register/options', async (req, res) => {
+passkeyRouter.post('/register/options', notOffered, step('Start adding a passkey'), async (req, res) => {
   const options = await passkeyService.getRegistrationOptions(req.userId);
   res.json(options);
 });
 
-passkeyRouter.post('/register/verify', async (req, res) => {
+passkeyRouter.post('/register/verify', notOffered, step('Finish adding a passkey'), async (req, res) => {
   const { response, name } = req.body;
   const result = await passkeyService.verifyRegistration(req.userId, response, name);
   res.status(201).json(result);

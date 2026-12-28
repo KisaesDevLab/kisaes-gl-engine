@@ -13,6 +13,8 @@ import * as tfaConfigService from './tfa-config.service.js';
 import * as tfaService from './tfa.service.js';
 import * as authService from './auth.service.js';
 import { env } from '../config/env.js';
+import { noEmailedLinks } from '../desktop/main-admin-account.js';
+import { isDesktop } from '../desktop/profile.js';
 
 function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -27,7 +29,8 @@ export async function sendMagicLink(email: string, ipAddress: string, userAgent:
   // here re-opened the enumeration oracle whenever the admin set a
   // non-default expiry (registered emails answered 30, unknown 15).
   const config = await tfaConfigService.getConfig();
-  if (!user || !user.isActive) {
+  // Desktop: nor a main Admin, who gets no emailed link.
+  if (!user || !user.isActive || noEmailedLinks(user)) {
     return { sent: true, expiresInMinutes: config.magicLinkExpiryMinutes || 15 };
   }
 
@@ -124,6 +127,11 @@ export async function verifyMagicLink(token: string) {
   });
 
   if (!link) throw AppError.badRequest('Invalid or expired login link.');
+  // Desktop: no link signs a main Admin in, whenever it was made.
+  if (isDesktop()) {
+    const target = await db.query.users.findFirst({ where: eq(users.id, link.userId), columns: { isSuperAdmin: true } });
+    if (target && noEmailedLinks(target)) throw AppError.badRequest('Invalid or expired login link.');
+  }
   if (new Date() > link.expiresAt) throw AppError.badRequest('This login link has expired. Please request a new one.');
 
   // Mark as used

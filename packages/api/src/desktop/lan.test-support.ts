@@ -71,8 +71,11 @@ async function onDb<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T
   }
 }
 
-/** Fresh DB + LAN-mode app; `initialize` runs first run with OWNER and one company. */
-export async function startLanEngine(opts: { env?: Record<string, string>; initialize?: boolean } = {}): Promise<LanEngine> {
+/**
+ * Fresh DB + LAN-mode app; `initialize` runs first run with OWNER and one company.
+ * `mode`: 'desktop' is the desktop app without LAN; 'server' is server mode (no first run: the test adds its users).
+ */
+export async function startLanEngine(opts: { env?: Record<string, string>; initialize?: boolean; mode?: 'lan' | 'desktop' | 'server' } = {}): Promise<LanEngine> {
   const savedEnv = { ...process.env };
   const base = process.env['DATABASE_URL'] || 'postgresql://kisbooks:kisbooks@localhost:5434/kisbooks_test';
   const dbName = `cl_lan_${process.pid}_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
@@ -94,8 +97,10 @@ export async function startLanEngine(opts: { env?: Record<string, string>; initi
   process.env['BCRYPT_ROUNDS'] = '4';
   for (const [k, v] of Object.entries(opts.env ?? {})) process.env[k] = v;
   const profile = await import('./profile.js');
-  profile.loadDesktopProfile({
-    CL_MODE: 'desktop', CL_TOKEN: HOST_TOKEN, CL_LAN: '1', CL_LAN_TOKEN: LAN_TOKEN, CL_BIND: '127.0.0.1:0', CL_DATA_DIR: dataDir,
+  const mode = opts.mode ?? 'lan';
+  profile.loadDesktopProfile(mode === 'server' ? {} : {
+    CL_MODE: 'desktop', CL_TOKEN: HOST_TOKEN, CL_BIND: '127.0.0.1:0', CL_DATA_DIR: dataDir,
+    ...(mode === 'lan' ? { CL_LAN: '1', CL_LAN_TOKEN: LAN_TOKEN } : {}),
   });
   const { app } = await import('../app.js');
   const { setDesktopBoundAddress } = await import('../middleware/desktop-gate.js');
@@ -159,7 +164,7 @@ export async function startLanEngine(opts: { env?: Record<string, string>; initi
     onDb(dbUrl, async (c) => (await c.query(text, params as unknown[])).rows);
 
   let company = '';
-  if (opts.initialize !== false) {
+  if (opts.initialize !== false && mode !== 'server') {
     const r = await call('host', '/api/v1/desktop/initialize', {
       method: 'POST',
       body: { admin: OWNER, company: { name: 'Lan Test Co', entityType: 'llc_single', industry: 'Retail' } },

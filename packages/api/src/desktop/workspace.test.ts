@@ -766,7 +766,8 @@ describe('desktop workspace: per-user security audit rows go to the company', ()
     const ok = await recover(recoveryKey, OWNER.password);
     expect(ok.status, JSON.stringify(ok.json)).toBe(200);
     secrets.push(ok.json.recoveryKey);
-    const rot = await e.call('/api/v1/auth/recovery-key/rotate', { method: 'POST', jwt: (await login(e)).jwt });
+    const rot = await e.call('/api/v1/auth/recovery-key/rotate',
+      { method: 'POST', jwt: (await login(e)).jwt, body: { password: OWNER.password } });
     expect(rot.status, JSON.stringify(rot.json)).toBe(200);
     secrets.push(rot.json.recoveryKey);
     // The failure row is written without waiting (no email guessing by timing).

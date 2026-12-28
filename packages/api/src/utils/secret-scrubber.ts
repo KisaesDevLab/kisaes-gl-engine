@@ -100,6 +100,9 @@ const PATTERNS: Array<[RegExp, string]> = [
   [/\bgithub_pat_[A-Za-z0-9_]{22,}/g, REDACTED],
   // JWTs (header.payload.signature, header always starts eyJ)
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+/g, REDACTED],
+  // Desktop password-reset codes: the signed code and the request code.
+  [/\bVMFC1\.[A-Za-z0-9_.-]+/g, REDACTED],
+  [/\bRQ(?:[- ][A-HJ-NP-Z2-9]{5}){5}\b/gi, REDACTED],
   // scheme://user:password@host
   [/\b([a-z][a-z0-9+.-]*:\/\/[^:/\s@]*:)[^@\s/]+@/gi, `$1${REDACTED}@`],
   // Email addresses (personal data; e.g. SMTP errors echo the recipient).

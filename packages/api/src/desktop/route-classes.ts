@@ -93,6 +93,8 @@ export const LAN_HOST_RULES: readonly string[] = [
   'DELETE /api/v1/company/*',
   // Recovery key rotation, open registration, emailed password resets.
   '* /api/v1/auth/recovery-key/**',
+  // Turning the reset through the firm's page on or off, and its state (portal-reset-v1).
+  '* /api/v1/auth/portal-reset/**',
   'POST /api/v1/auth/register',
   'POST /api/v1/auth/forgot-password',
   'POST /api/v1/auth/reset-password',
