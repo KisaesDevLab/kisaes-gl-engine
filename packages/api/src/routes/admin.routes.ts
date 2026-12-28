@@ -397,7 +397,10 @@ delegable.post(userSupport, '/users/:id/unlock', async (req, res) => {
   res.json(result);
 });
 
-delegable.post(userSupport, '/users/:id/toggle-active', async (req, res) => {
+delegable.post(userSupport, '/users/:id/toggle-active', describe({
+  summary: 'Deactivate a user, or activate them again',
+  description: 'Desktop: ends their sign-ins; 409 FIRST_MAIN_ADMIN for the first main Admin, who is not deactivated (main-admin-list-v1).',
+}), async (req, res) => {
   await assertUserInScope(req, req.params['id']!, 'home');
   const result = await adminService.toggleUserActive(req.params['id']!, req.userId);
   res.json(result);
@@ -963,8 +966,12 @@ adminRouter.get('/mcp/log', async (req, res) => {
   res.json({ logs, total: countRow?.total ?? 0, limit, offset });
 });
 
-adminRouter.post('/impersonate/:userId', async (req, res) => {
-  const result = await adminService.impersonateUser(req.userId, req.params['userId']!);
+adminRouter.post('/impersonate/:userId', describe({
+  summary: 'Act as another person for an hour',
+  description: 'Super admin; not for another super admin. Desktop: the token ends with the caller\'s own sign-in, and changing the person\'s '
+    + 'password, two-step sign-in, passkeys, sign-in preference or API keys, or an AI connection, with it is 403 IMPERSONATING (main-admin-list-v1).',
+}), async (req, res) => {
+  const result = await adminService.impersonateUser(req.userId, req.params['userId']!, req.sessionChainId);
   res.json(result);
 });
 

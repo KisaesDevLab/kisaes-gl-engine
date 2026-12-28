@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Express } from 'express';
-import jwt from 'jsonwebtoken';
+import { desktopToken } from '../desktop/session.test-support.js';
 
 const TOKEN = 'integrity_' + 'i'.repeat(40);
 let dataDir = '';
@@ -87,7 +87,7 @@ beforeAll(async () => {
   workspaceId = created.workspaceTenantId;
   ownerId = created.userId;
   const { env } = await import('../config/env.js');
-  const wsJwt = jwt.sign({ userId: ownerId, tenantId: workspaceId, role: 'owner', isSuperAdmin: true }, env.JWT_SECRET, { expiresIn: '30m' });
+  const wsJwt = await desktopToken({ userId: ownerId, tenantId: workspaceId, role: 'owner', isSuperAdmin: true });
   const mk = async (name: string) => {
     const r = await fetch(`http://127.0.0.1:${port}/api/v1/tenants`, {
       method: 'POST', headers: { 'x-cl-token': TOKEN, authorization: `Bearer ${wsJwt}`, 'content-type': 'application/json' },
@@ -99,12 +99,12 @@ beforeAll(async () => {
   tenantId = await mk(`Integrity Co ${stamp}`);
   otherTenant = await mk(`Integrity Other ${stamp}`);
   companyId = (await q<{ id: string }>('SELECT id FROM companies WHERE tenant_id = $1 LIMIT 1', [tenantId]))[0]!.id;
-  ownerJwt = jwt.sign({ userId: ownerId, tenantId, role: 'owner', isSuperAdmin: true }, env.JWT_SECRET, { expiresIn: '30m' });
+  ownerJwt = await desktopToken({ userId: ownerId, tenantId, role: 'owner', isSuperAdmin: true });
   const [viewer] = await q<{ id: string }>(`INSERT INTO users (tenant_id, email, password_hash, display_name, role, is_super_admin)
     VALUES ($1, $2, 'x', 'Viewer', 'readonly', false) RETURNING id`, [workspaceId, `int-ro-${stamp}@example.test`]);
   users.push(viewer!.id);
   await q(`INSERT INTO user_tenant_access (user_id, tenant_id, role) VALUES ($1, $2, 'readonly')`, [viewer!.id, tenantId]);
-  viewerJwt = jwt.sign({ userId: viewer!.id, tenantId, role: 'readonly', isSuperAdmin: false }, env.JWT_SECRET, { expiresIn: '30m' });
+  viewerJwt = await desktopToken({ userId: viewer!.id, tenantId, role: 'readonly', isSuperAdmin: false });
 }, 120_000);
 
 afterAll(async () => {
@@ -130,6 +130,7 @@ afterAll(async () => {
     await dbm.db.execute(sql`DELETE FROM user_tenant_access WHERE user_id = ${u}`);
   }
   await dbm.db.execute(sql`DELETE FROM audit_log WHERE tenant_id = ${workspaceId}`);
+  await dbm.db.execute(sql`DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE tenant_id = ${workspaceId})`);
   await dbm.db.execute(sql`DELETE FROM users WHERE tenant_id = ${workspaceId}`);
   await dbm.db.execute(sql`DELETE FROM tenants WHERE id = ${workspaceId}`);
   (await import('../desktop/workspace.js'))._resetWorkspaceCacheForTests();

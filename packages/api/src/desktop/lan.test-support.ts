@@ -42,7 +42,7 @@ export interface LanEngine {
   dbUrl: string;
   close: () => Promise<void>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  call: (who: Who, p: string, init?: CallInit) => Promise<{ status: number; json: any; cookies: string[] }>;
+  call: (who: Who, p: string, init?: CallInit) => Promise<{ status: number; json: any; cookies: string[]; headers: Headers }>;
   /** Signs the owner in from `who`; returns the tokens. */
   login: (who: Who, cred?: { email: string; password: string }) => Promise<{ accessToken: string; refreshToken: string }>;
   query: <T = Record<string, unknown>>(text: string, params?: unknown[]) => Promise<T[]>;
@@ -131,7 +131,7 @@ export async function startLanEngine(opts: { env?: Record<string, string>; initi
     try {
       json = JSON.parse(text);
     } catch { /* not JSON */ }
-    return { status: r.status, json, cookies: r.headers.getSetCookie() };
+    return { status: r.status, json, cookies: r.headers.getSetCookie(), headers: r.headers };
   };
 
   const callRaw: LanEngine['callRaw'] = async (who, p, init) => {

@@ -5,10 +5,11 @@
 import crypto from 'crypto';
 import { Router } from 'express';
 import { eq, and, sql } from 'drizzle-orm';
-import { authenticate, requireSessionAuth } from '../middleware/auth.js';
+import { authenticate, refuseActingAs, requireSessionAuth } from '../middleware/auth.js';
 import { db } from '../db/index.js';
 import { apiKeys } from '../db/schema/index.js';
 import { auditLog } from '../middleware/audit.js';
+import { assertSessionLiveInTx, lockUserForSession } from '../desktop/main-admin-account.js';
 import { AppError } from '../utils/errors.js';
 import { validate } from '../middleware/validate.js';
 import { z } from 'zod';
@@ -77,7 +78,7 @@ function choosableScopes(role: string): string[] {
 }
 
 // Generate new API key
-apiKeysRouter.post('/', async (req, res) => {
+apiKeysRouter.post('/', refuseActingAs, async (req, res) => {
   // Only the client's owner or a super admin makes a key. Before this any
   // staff session could mint one at its own level; the role and scope
   // clamps below still apply to the owner's own requests.
@@ -129,16 +130,21 @@ apiKeysRouter.post('/', async (req, res) => {
   const keyHash = hashKey(rawKey);
   const keyPrefix = rawKey.slice(0, 12);
 
-  const [record] = await db.insert(apiKeys).values({
-    tenantId: req.tenantId,
-    userId: req.userId,
-    name,
-    keyPrefix,
-    keyHash,
-    role: requestedRole,
-    scopes: scopesToStore.join(','),
-    expiresAt: expiresAt ? new Date(expiresAt) : null,
-  }).returning();
+  const [record] = await db.transaction(async (tx) => {
+    // Desktop: in turn with whatever ends the caller's sign-ins and keys.
+    await lockUserForSession(tx, req.userId);
+    await assertSessionLiveInTx(tx, req.userId, req.sessionChainId);
+    return tx.insert(apiKeys).values({
+      tenantId: req.tenantId,
+      userId: req.userId,
+      name,
+      keyPrefix,
+      keyHash,
+      role: requestedRole,
+      scopes: scopesToStore.join(','),
+      expiresAt: expiresAt ? new Date(expiresAt) : null,
+    }).returning();
+  });
 
   // Audit only the metadata — never log keyHash/rawKey.
   if (record) {
@@ -182,7 +188,7 @@ const updateApiKeySchema = z.object({
 });
 
 // Update API key (rename, or revoke with isActive: false)
-apiKeysRouter.put('/:id', validate(updateApiKeySchema), async (req, res) => {
+apiKeysRouter.put('/:id', refuseActingAs, validate(updateApiKeySchema), async (req, res) => {
   const { name, isActive } = req.body as z.infer<typeof updateApiKeySchema>;
   const before = await db.query.apiKeys.findFirst({
     where: and(eq(apiKeys.id, req.params['id']!), eq(apiKeys.tenantId, req.tenantId), notAgentKey),
@@ -214,7 +220,7 @@ apiKeysRouter.put('/:id', validate(updateApiKeySchema), async (req, res) => {
 });
 
 // Revoke API key
-apiKeysRouter.delete('/:id', async (req, res) => {
+apiKeysRouter.delete('/:id', refuseActingAs, async (req, res) => {
   const before = await db.query.apiKeys.findFirst({
     where: and(eq(apiKeys.id, req.params['id']!), eq(apiKeys.tenantId, req.tenantId), notAgentKey),
   });

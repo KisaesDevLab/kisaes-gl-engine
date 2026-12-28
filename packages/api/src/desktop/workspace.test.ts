@@ -100,6 +100,8 @@ async function startDesktop(dbName: string): Promise<Engine> {
   process.env['DATA_DIR'] = dataDir;
   process.env['CONFIG_DIR'] = path.join(dataDir, 'config');
   process.env['BCRYPT_ROUNDS'] = '4';
+  // Each switch below starts a session (no refresh cookie), and an ended one is refused.
+  process.env['MAX_SESSIONS_PER_USER'] = '20';
   const profile = await import('./profile.js');
   profile.loadDesktopProfile({ CL_MODE: 'desktop', CL_TOKEN: TOKEN, CL_BIND: '127.0.0.1:0', CL_DATA_DIR: dataDir });
   const { app } = await import('../app.js');

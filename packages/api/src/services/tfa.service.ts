@@ -6,14 +6,14 @@ import crypto from 'crypto';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import { eq, and, or, isNull, lt, sql } from 'drizzle-orm';
-import { db } from '../db/index.js';
+import { db, type DbOrTx } from '../db/index.js';
 import { users, tfaCodes, tfaTrustedDevices } from '../db/schema/index.js';
 import { env } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
 import * as tfaConfigService from './tfa-config.service.js';
 import * as systemEmail from './system-email.service.js';
 import { auditLog } from '../middleware/audit.js';
-import { lockCheckedPassword, passwordFingerprint } from '../desktop/main-admin-account.js';
+import { lockCheckedPassword, passwordFingerprint, whilePasswordIs } from '../desktop/main-admin-account.js';
 import { isDesktop } from '../desktop/profile.js';
 
 // ─── Code Generation & Verification ────────────────────────────
@@ -52,7 +52,7 @@ export async function checkTfaRequired(userId: string, _deviceFingerprint?: stri
     // the user is left with recovery codes only (as before).
     if (config.allowedMethods.includes('email')) {
       methods = ['email'];
-      await db.update(users).set({ tfaMethods: 'email', updatedAt: new Date() }).where(eq(users.id, userId));
+      await db.update(users).set({ tfaMethods: 'email', updatedAt: new Date() }).where(whilePasswordIs(user));
     }
   }
   const emailMasked = user.email.replace(/^(.{1,2})(.*)(@.*)$/, '$1***$3');
@@ -225,7 +225,7 @@ export async function verifyCode(userId: string, code: string, method: string): 
         if (typeof step === 'number') {
           const claimed = await db.update(users)
             .set({ tfaTotpLastStep: step })
-            .where(and(eq(users.id, userId), or(isNull(users.tfaTotpLastStep), lt(users.tfaTotpLastStep, step))))
+            .where(and(whilePasswordIs(user), or(isNull(users.tfaTotpLastStep), lt(users.tfaTotpLastStep, step))))
             .returning({ id: users.id });
           if (claimed.length === 0) isValid = false;
         }
@@ -250,7 +250,7 @@ export async function verifyCode(userId: string, code: string, method: string): 
   }
 
   if (isValid) {
-    await db.update(users).set({ tfaFailedAttempts: 0, tfaLockedUntil: null }).where(eq(users.id, userId));
+    await db.update(users).set({ tfaFailedAttempts: 0, tfaLockedUntil: null }).where(whilePasswordIs(user));
     return { valid: true };
   }
 
@@ -263,7 +263,7 @@ export async function verifyCode(userId: string, code: string, method: string): 
     await auditLog(user.tenantId, 'create', 'tfa_lockout', userId, null, { attempts }, userId);
   }
 
-  await db.update(users).set(updates).where(eq(users.id, userId));
+  await db.update(users).set(updates).where(whilePasswordIs(user));
 
   return {
     valid: false,
@@ -286,7 +286,7 @@ export async function verifyRecoveryCode(userId: string, code: string): Promise<
         tfaRecoveryCodesRemaining: codes.length,
         tfaFailedAttempts: 0,
         tfaLockedUntil: null,
-      }).where(eq(users.id, userId));
+      }).where(whilePasswordIs(user));
       await auditLog(user.tenantId, 'create', 'tfa_recovery_used', userId, null, { remaining: codes.length }, userId);
       return true;
     }
@@ -372,6 +372,36 @@ export async function assertLoginTfaMethodAllowed(userId: string, method: string
   }
 }
 
+// ─── Turning it off ─────────────────────────────────────────────
+
+/** A users row without two-step sign-in. */
+export const TWO_STEP_OFF = {
+  tfaEnabled: false,
+  tfaMethods: '',
+  tfaPreferredMethod: null,
+  tfaPhone: null,
+  tfaPhoneVerified: false,
+  tfaTotpSecretEncrypted: null,
+  tfaTotpVerified: false,
+  tfaRecoveryCodesEncrypted: null,
+  tfaRecoveryCodesRemaining: 0,
+  tfaFailedAttempts: 0,
+  tfaLockedUntil: null,
+} as const;
+
+/**
+ * Turns a person's two-step sign-in off in the caller's transaction: every
+ * method, the recovery codes, codes not used yet and trusted devices. Whether
+ * it was on.
+ */
+export async function turnOffTwoStepInTx(tx: DbOrTx, userId: string): Promise<boolean> {
+  const [was] = await tx.select({ on: users.tfaEnabled }).from(users).where(eq(users.id, userId));
+  await tx.update(users).set({ ...TWO_STEP_OFF, tfaTotpLastStep: null }).where(eq(users.id, userId));
+  await tx.delete(tfaCodes).where(and(eq(tfaCodes.userId, userId), eq(tfaCodes.used, false)));
+  await revokeAllDevices(userId, tx);
+  return was?.on === true;
+}
+
 // ─── Device Trust ───────────────────────────────────────────────
 
 /**
@@ -393,7 +423,7 @@ export async function revokeDevice(userId: string, deviceId: string) {
     .where(and(eq(tfaTrustedDevices.userId, userId), eq(tfaTrustedDevices.id, deviceId)));
 }
 
-export async function revokeAllDevices(userId: string) {
-  await db.update(tfaTrustedDevices).set({ isActive: false })
+export async function revokeAllDevices(userId: string, exec: DbOrTx = db) {
+  await exec.update(tfaTrustedDevices).set({ isActive: false })
     .where(eq(tfaTrustedDevices.userId, userId));
 }

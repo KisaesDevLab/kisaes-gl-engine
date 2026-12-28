@@ -26,7 +26,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import type { Express } from 'express';
-import jwt from 'jsonwebtoken';
+import { desktopToken, endTestSessions } from './session.test-support.js';
 import pg from 'pg';
 
 const TOKEN = 'offmatrix_' + 'q'.repeat(40);
@@ -117,11 +117,7 @@ async function seed(): Promise<void> {
     role: 'owner',
     isSuperAdmin: true,
   }).returning();
-  adminJwt = jwt.sign(
-    { userId: user!.id, tenantId: tenant!.id, role: 'owner', isSuperAdmin: true },
-    process.env['JWT_SECRET']!,
-    { expiresIn: '10m' },
-  );
+  adminJwt = await desktopToken({ userId: user!.id, tenantId: tenant!.id, role: 'owner', isSuperAdmin: true });
   const svc = await import('../services/ai-config.service.js');
   await svc.getConfig(); // creates the singleton row if missing
   const row = await db.query.aiConfig.findFirst();
@@ -142,6 +138,7 @@ async function unseed(): Promise<void> {
   const { tenants, users, aiConfig } = await import('../db/schema/index.js');
   const { eq } = await import('drizzle-orm');
   if (savedAi) await db.update(aiConfig).set(savedAi);
+  await endTestSessions((await db.select({ id: tenants.id }).from(tenants).where(eq(tenants.slug, SEED))).map((t) => t.id));
   await db.delete(users).where(eq(users.email, `${SEED}@example.test`));
   await db.delete(tenants).where(eq(tenants.slug, SEED));
 }

@@ -202,9 +202,12 @@ describe.each(['desktop', 'lan'] as const)('in the desktop app (%s)', (mode) => 
         expect([r.status, r.json.error]).toEqual([401, STALE_TOKEN]);
       }
       expect(await sessionCount()).toBe(0);
-      // Neither code was used up.
-      expect(await e.query('SELECT used FROM tfa_codes')).toEqual([{ used: false }]);
-      expect(JSON.parse((await user())['tfa_recovery_codes_encrypted'])).toHaveLength(1);
+      // The recovery turned the second step off, and none of the tries brought any of it back.
+      expect(await e.query('SELECT used FROM tfa_codes')).toEqual([]);
+      expect(await user()).toMatchObject({
+        tfa_enabled: false, tfa_methods: '', tfa_recovery_codes_encrypted: null, tfa_recovery_codes_remaining: 0, tfa_failed_attempts: 0,
+      });
+      expect((await signIn(NEW_PASSWORD)).json).toMatchObject({ tokens: { accessToken: expect.any(String) } });
     });
 
     it.each(Object.keys(SECOND_STEPS))('with %s starts no session when the password is replaced meanwhile', async (step) => {
@@ -215,6 +218,7 @@ describe.each(['desktop', 'lan'] as const)('in the desktop app (%s)', (mode) => 
       expect(done!.status, JSON.stringify(done!.json)).toBe(200);
       expect([r!.status, r!.json.error]).toEqual([401, STALE_TOKEN]);
       expect(await sessionCount()).toBe(0);
+      expect(await user()).toMatchObject({ tfa_enabled: false, tfa_methods: '', tfa_recovery_codes_encrypted: null });
     });
 
     it.each(Object.keys(SECOND_STEPS))('with %s starts no session when the password is replaced after the code was right', async (step) => {
@@ -225,6 +229,7 @@ describe.each(['desktop', 'lan'] as const)('in the desktop app (%s)', (mode) => 
       expect(done!.status, JSON.stringify(done!.json)).toBe(200);
       expect([r!.status, r!.json.error]).toEqual([401, STALE_TOKEN]);
       expect(await sessionCount()).toBe(0);
+      expect(await user()).toMatchObject({ tfa_enabled: false, tfa_methods: '', tfa_recovery_codes_encrypted: null });
     });
 
     it('is refused to someone deactivated since the first', async () => {

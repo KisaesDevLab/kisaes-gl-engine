@@ -11,7 +11,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import jwt from 'jsonwebtoken';
+import { desktopToken, endTestSessions } from '../desktop/session.test-support.js';
 import { eq } from 'drizzle-orm';
 import type { Express } from 'express';
 import { db } from '../db/index.js';
@@ -27,6 +27,7 @@ let staffJwt = '';
 
 async function cleanup(): Promise<void> {
   const rows = await db.select({ id: tenants.id }).from(tenants).where(eq(tenants.slug, SLUG));
+  await endTestSessions(rows.map((t) => t.id));
   for (const t of rows) await db.delete(users).where(eq(users.tenantId, t.id));
   await db.delete(tenants).where(eq(tenants.slug, SLUG));
 }
@@ -41,8 +42,8 @@ async function seed(): Promise<void> {
     tenantId: tenant!.id, email: `staff-${SLUG}@example.com`, passwordHash: 'x', displayName: 'Staff', role: 'bookkeeper', isSuperAdmin: false,
   }).returning();
   const secret = process.env['JWT_SECRET']!;
-  adminJwt = jwt.sign({ userId: admin!.id, tenantId: tenant!.id, role: 'owner', isSuperAdmin: true }, secret, { expiresIn: '5m' });
-  staffJwt = jwt.sign({ userId: staff!.id, tenantId: tenant!.id, role: 'bookkeeper', isSuperAdmin: false }, secret, { expiresIn: '5m' });
+  adminJwt = await desktopToken({ userId: admin!.id, tenantId: tenant!.id, role: 'owner', isSuperAdmin: true });
+  staffJwt = await desktopToken({ userId: staff!.id, tenantId: tenant!.id, role: 'bookkeeper', isSuperAdmin: false });
 }
 
 async function loadApp(mode: 'desktop' | 'server'): Promise<Express> {

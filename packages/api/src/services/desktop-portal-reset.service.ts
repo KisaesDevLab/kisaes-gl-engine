@@ -62,7 +62,7 @@ export async function assertMainAdmin(userId: string): Promise<void> {
   if (!(await mainAdmin(db, userId))) throw notMainAdmin();
 }
 
-function notMainAdmin(): AppError {
+export function notMainAdmin(): AppError {
   return AppError.forbidden('Only the main Admin can do this', 'MAIN_ADMIN_REQUIRED');
 }
 

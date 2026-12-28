@@ -25,9 +25,10 @@ import { assignTenantToApplianceFirm, resolveFirmForNewClient } from './firm-pro
 import * as tenantFirmAssignmentService from './tenant-firm-assignment.service.js';
 import { isDesktop } from '../desktop/profile.js';
 import {
-  assertSessionLiveInTx, lockCheckedPassword, lockUserForSession, noEmailedLinks, passwordChangedInTx, passwordFingerprint, whilePasswordIs,
+  assertMayChangeRights, assertSessionLiveInTx, endSessionsInTx, lockCheckedPassword, lockUserForSession, lockUserRow, noEmailedLinks, passwordChangedInTx, passwordFingerprint, whilePasswordIs,
 } from '../desktop/main-admin-account.js';
 import { currentLanContext } from '../desktop/lan-context.js';
+import type { ActingSession } from '../desktop/live-session.js';
 import { assertMaintenanceAllowsChain, assertMaintenanceAllowsUser, holdChain, followHoldInTx, forgetMaintenanceCache } from '../desktop/maintenance.js';
 import { assertNotWorkspace, auditTenantsForUser, requireWorkspaceTenantId } from '../desktop/workspace.js';
 import { assertTenantNotFenced } from './tenant-portability/tenant-fence.js';
@@ -139,12 +140,12 @@ export async function issueSession(payload: JwtPayload, exec: DbOrTx = db): Prom
 /**
  * issueSession for a sign-in: on the desktop null, and no session, when the
  * password it was checked against (`checked`, its fingerprint) is no longer the
- * user's or the user is no longer active.
+ * user's, the user is no longer active, or they were a main Admin and are none now.
  */
 export async function issueSignInSession(payload: JwtPayload, checked: string | undefined): Promise<AuthTokens | null> {
   if (!isDesktop()) return issueSession(payload);
   return db.transaction(async (tx) =>
-    checked !== undefined && await lockCheckedPassword(tx, payload.userId, checked) ? issueSession(payload, tx) : null);
+    checked !== undefined && await lockCheckedPassword(tx, payload.userId, checked, !!payload.isSuperAdmin) ? issueSession(payload, tx) : null);
 }
 
 /** Unix-seconds auth_time for a JWT, defaulting to "now" for a fresh login. */
@@ -800,15 +801,8 @@ export async function login(input: LoginInput): Promise<{ user: typeof users.$in
   };
 }
 
-export async function switchTenant(
-  userId: string,
-  targetTenantId: string,
-  priorRefreshToken?: string,
-  /** `auth_time` (unix seconds) of the JWT that authorised this call. */
-  callerAuthTime?: number,
-  /** The session chain (`sid`) of the JWT that authorised this call (desktop maintenance follows it). */
-  callerChainId?: string,
-): Promise<AuthTokens> {
+/** The user and the role a switch into a company gives them, or the refusal. */
+async function companyToOpen(userId: string, targetTenantId: string): Promise<{ user: typeof users.$inferSelect; role: string }> {
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user) throw AppError.notFound('User not found');
 
@@ -842,7 +836,33 @@ export async function switchTenant(
     throw AppError.forbidden('You do not have access to this tenant');
   }
 
-  const role = access?.role || 'owner';
+  return { user, role: access?.role || 'owner' };
+}
+
+/**
+ * The company switch of a person acting as `userId` (desktop): another
+ * acting-as token for the company, tied to the same sign-in and ending when
+ * the first would. No session is made for the person acted as.
+ */
+export async function switchActingAs(userId: string, targetTenantId: string, acting: ActingSession): Promise<{ accessToken: string }> {
+  const { user, role } = await companyToOpen(userId, targetTenantId);
+  const claims = {
+    userId: user.id, tenantId: targetTenantId, role, isSuperAdmin: false,
+    impersonating: acting.adminId, acting_sid: acting.chainId, exp: acting.expiresAt,
+  };
+  return { accessToken: jwt.sign(claims, env.JWT_SECRET) };
+}
+
+export async function switchTenant(
+  userId: string,
+  targetTenantId: string,
+  priorRefreshToken?: string,
+  /** `auth_time` (unix seconds) of the JWT that authorised this call. */
+  callerAuthTime?: number,
+  /** The session chain (`sid`) of the JWT that authorised this call (desktop maintenance follows it). */
+  callerChainId?: string,
+): Promise<AuthTokens> {
+  const { user, role } = await companyToOpen(userId, targetTenantId);
   // Carry the original authentication time across the switch. A switch is
   // NOT a fresh authentication, so auth_time must never reset here —
   // otherwise a session-holder could call switch-tenant (even to the same
@@ -1295,6 +1315,8 @@ export async function changePassword(
   // user's companies from a workspace session (auditTenantsForUser).
   contextTenantId?: string | null,
   replacement?: JwtPayload,
+  /** Desktop: the caller's session chain, which must still be live for `replacement` to take its place. */
+  callerChainId?: string,
 ): Promise<AuthTokens | null> {
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user) throw AppError.notFound('User not found');
@@ -1334,6 +1356,7 @@ export async function changePassword(
     const changed = await tx.update(users).set({ passwordHash, passwordChangeRequired: false, updatedAt: new Date() })
       .where(whilePasswordIs(user)).returning({ isActive: users.isActive });
     if (isDesktop() && !changed[0]?.isActive) throw AppError.badRequest('Current password is incorrect', 'INVALID_CURRENT_PASSWORD');
+    await assertSessionLiveInTx(tx, userId, callerChainId);
     const gone = await passwordChangedInTx(tx, userId);
     return { ended: gone, tokens: isDesktop() && replacement ? await issueSession(replacement, tx) : null };
   });
@@ -1569,6 +1592,9 @@ export async function setTemporaryPassword(
  * sessions with no stored client, which refresh into home) and the API keys
  * they made for it. Run inside the transaction that flips the access row.
  * A revoked key stays revoked if access is later switched back on.
+ *
+ * Desktop: every session of theirs, since a sign-in there is for all of the
+ * person's companies.
  */
 export async function endTenantAccessInTx(
   tx: DbOrTx,
@@ -1576,19 +1602,20 @@ export async function endTenantAccessInTx(
   userId: string,
 ): Promise<{ sessionsEnded: number; apiKeysRevoked: number }> {
   const [target] = await tx.select({ homeTenantId: users.tenantId }).from(users).where(eq(users.id, userId)).limit(1);
-  const ended = await tx.delete(sessions)
+  const all = await endSessionsInTx(tx, userId);
+  const ended = all ?? (await tx.delete(sessions)
     .where(and(
       eq(sessions.userId, userId),
       target?.homeTenantId === tenantId
         ? sql`(${sessions.tenantId} = ${tenantId} OR ${sessions.tenantId} IS NULL)`
         : eq(sessions.tenantId, tenantId),
     ))
-    .returning({ id: sessions.id });
+    .returning({ id: sessions.id })).length;
   const revoked = await tx.update(apiKeys)
     .set({ isActive: false })
     .where(and(eq(apiKeys.userId, userId), eq(apiKeys.tenantId, tenantId), eq(apiKeys.isActive, true)))
     .returning({ id: apiKeys.id });
-  return { sessionsEnded: ended.length, apiKeysRevoked: revoked.length };
+  return { sessionsEnded: ended, apiKeysRevoked: revoked.length };
 }
 
 /**
@@ -1596,7 +1623,8 @@ export async function endTenantAccessInTx(
  * their sessions in it, revokes the API keys they made for it and audits.
  * Every sign-in path and the token refresh then refuse this client
  * (`resolveSignInContext`). An access token already issued can still be used
- * until it expires (JWT_ACCESS_EXPIRY, 15 minutes by default).
+ * until it expires (JWT_ACCESS_EXPIRY, 15 minutes by default); on the desktop
+ * it ends with its session.
  */
 export async function deactivateUser(tenantId: string, userId: string, actingUserId?: string) {
   if (actingUserId && actingUserId === userId) {
@@ -1606,9 +1634,11 @@ export async function deactivateUser(tenantId: string, userId: string, actingUse
     where: and(eq(userTenantAccess.userId, userId), eq(userTenantAccess.tenantId, tenantId)),
   });
   if (!access) throw AppError.notFound('User access not found');
+  await assertMayChangeRights(db, userId, actingUserId);
   if (access.role === 'owner') throw AppError.badRequest('Cannot deactivate the owner');
 
   const ended = await db.transaction(async (tx) => {
+    await lockUserRow(tx, userId);
     await tx.update(userTenantAccess).set({ isActive: false })
       .where(and(eq(userTenantAccess.userId, userId), eq(userTenantAccess.tenantId, tenantId)));
     return endTenantAccessInTx(tx, tenantId, userId);
@@ -1710,6 +1740,7 @@ export async function updateUser(
 
     const effectiveRole = access.role || target.role;
     if (effectiveRole !== input.role) {
+      await assertMayChangeRights(db, userId, actorUserId);
       if (effectiveRole === 'owner' && input.role !== 'owner') {
         // Demoting an owner is allowed only while another active owner
         // remains, so a tenant can never end up ownerless.

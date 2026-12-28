@@ -153,6 +153,10 @@ apiV2Router.get('/tenants', async (req, res) => {
 
 apiV2Router.post('/tenants/switch', requireSessionAuth, async (req, res) => {
   const { tenantId } = switchTenantBodySchema.parse(req.body);
+  if (req.acting) {
+    res.json({ tokens: await authService.switchActingAs(req.userId, tenantId, req.acting) });
+    return;
+  }
   const tokens = await authService.switchTenant(req.userId, tenantId, undefined, req.authTime, req.sessionChainId);
   res.json({ tokens });
 });

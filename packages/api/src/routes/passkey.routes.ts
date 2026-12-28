@@ -5,7 +5,7 @@
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { getRateLimitStore } from '../utils/rate-limit-store.js';
-import { authenticate, requireSessionAuth } from '../middleware/auth.js';
+import { authenticate, refuseActingAs, requireSessionAuth } from '../middleware/auth.js';
 import * as passkeyService from '../services/passkey.service.js';
 import { setRefreshCookie } from '../utils/refresh-cookie.js';
 import { limiterDefaultKey } from '../desktop/lan-context.js';
@@ -69,12 +69,12 @@ passkeyRouter.get('/me', async (req, res) => {
   res.json({ passkeys: list });
 });
 
-passkeyRouter.put('/me/:id', async (req, res) => {
+passkeyRouter.put('/me/:id', refuseActingAs, async (req, res) => {
   const pk = await passkeyService.renamePasskey(req.userId, req.params['id']!, req.body.name);
   res.json(pk);
 });
 
-passkeyRouter.delete('/me/:id', async (req, res) => {
+passkeyRouter.delete('/me/:id', refuseActingAs, async (req, res) => {
   await passkeyService.removePasskey(req.userId, req.params['id']!);
   res.json({ removed: true });
 });

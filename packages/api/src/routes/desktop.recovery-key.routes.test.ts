@@ -16,7 +16,7 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import bcrypt from 'bcrypt';
-import jwt from 'jsonwebtoken';
+import { desktopToken } from '../desktop/session.test-support.js';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Express } from 'express';
 import { db } from '../db/index.js';
@@ -46,6 +46,12 @@ async function cleanup(): Promise<void> {
   await db.delete(tenants).where(eq(tenants.slug, SLUG));
 }
 
+/** A recovery ends the sign-ins, so the tests start with new ones. */
+async function signOwnersIn(): Promise<void> {
+  ownerJwt = await desktopToken({ userId: ownerId, tenantId, role: 'owner', isSuperAdmin: true });
+  coOwnerJwt = await desktopToken({ userId: coOwnerId, tenantId, role: 'owner', isSuperAdmin: false });
+}
+
 beforeAll(async () => {
   await cleanup();
   const [tenant] = await db.insert(tenants).values({ name: 'RK Tenant', slug: SLUG }).returning();
@@ -63,9 +69,8 @@ beforeAll(async () => {
   ownerId = owner!.id;
   coOwnerId = coOwner!.id;
   const secret = process.env['JWT_SECRET']!;
-  ownerJwt = jwt.sign({ userId: ownerId, tenantId, role: 'owner', isSuperAdmin: true }, secret, { expiresIn: '5m' });
-  coOwnerJwt = jwt.sign({ userId: coOwnerId, tenantId, role: 'owner', isSuperAdmin: false }, secret, { expiresIn: '5m' });
-  bkJwt = jwt.sign({ userId: bk!.id, tenantId, role: 'bookkeeper', isSuperAdmin: false }, secret, { expiresIn: '5m' });
+  await signOwnersIn();
+  bkJwt = await desktopToken({ userId: bk!.id, tenantId, role: 'bookkeeper', isSuperAdmin: false });
 });
 
 afterAll(async () => { await cleanup(); });
@@ -168,6 +173,7 @@ describe('desktop recovery key', () => {
       expect(blob).not.toContain('a-brand-new-password-1');
 
       // Rotate: owner gets a new key, the previous one fails; a bookkeeper is 403.
+      await signOwnersIn();
       const rot = await call('/api/v1/auth/recovery-key/rotate', { method: 'POST', jwt: ownerJwt, body: { password: 'a-brand-new-password-1' } });
       expect(rot.status, rot.text).toBe(200);
       expect(rot.json.recoveryKey).toMatch(/^[A-HJ-NP-Z2-9]{5}(-[A-HJ-NP-Z2-9]{5}){4}$/);
@@ -188,6 +194,7 @@ describe('desktop recovery key', () => {
       .where(and(eq(auditLog.tenantId, tenantId), eq(auditLog.entityType, type))));
 
     beforeEach(async () => {
+      await signOwnersIn();
       await db.update(users).set({ passwordHash: await bcrypt.hash(PASSWORD, 4) }).where(eq(users.id, ownerId));
       await db.delete(auditLog).where(eq(auditLog.tenantId, tenantId));
     });

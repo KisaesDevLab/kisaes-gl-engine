@@ -15,7 +15,7 @@
  *
  * Using the key (recoverPassword) sets the new password, clears the lockout
  * and the must-change flag, ends every session, removes the user's passkeys
- * and replaces the key with a fresh one, returned once. The swap is a compare-and-set on the old hash,
+ * and two-step sign-in and replaces the key with a fresh one, returned once. The swap is a compare-and-set on the old hash,
  * so a key works once even under concurrent use. It also turns off a password
  * reset through the firm's page (portal-reset-v1) set up for the user. All of
  * it, with its audit rows, is one transaction. Keys never reach logs or audit
@@ -34,6 +34,7 @@ import { auditLog } from '../middleware/audit.js';
 import { auditTenantsForUser } from '../desktop/workspace.js';
 import { passwordChangedInTx } from '../desktop/main-admin-account.js';
 import { removePortalResetLink } from '../desktop/portal-reset-request.js';
+import { turnOffTwoStepInTx } from './tfa.service.js';
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 letters: no I, O, 0, 1
 const KEY_CHARS = 25;
@@ -145,13 +146,13 @@ export function assertNewPassword(newPassword: string): void {
 /**
  * What a recovery does to the account, shared by the recovery key and the
  * firm's reset code (portal-reset-v1): new password and recovery key, lockout
- * and must-change flag cleared, every session, passkey and API key ended, an
- * open portal reset request cancelled. False (nothing changed) when no user row
+ * and must-change flag cleared, every session, passkey and API key ended,
+ * two-step sign-in turned off, an open portal reset request cancelled. False (nothing changed) when no user row
  * matches `where`; else what the audit row adds.
  */
 export async function resetAccessInTx(
   tx: DbOrTx, where: SQL | undefined, userId: string, to: { passwordHash: string; recoveryKeyHash: string },
-): Promise<false | { passkeysRemoved?: number }> {
+): Promise<false | { passkeysRemoved?: number; twoStepTurnedOff?: true }> {
   const rows = await tx.update(users)
     .set({
       ...to, loginFailedAttempts: 0, loginLockedUntil: null,
@@ -163,7 +164,8 @@ export async function resetAccessInTx(
   await tx.delete(sessions).where(eq(sessions.userId, userId));
   // Security review S3: recovery ends every way in, API keys included.
   await tx.update(apiKeys).set({ isActive: false }).where(and(eq(apiKeys.userId, userId), eq(apiKeys.isActive, true)));
-  return passwordChangedInTx(tx, userId);
+  const twoStep = await turnOffTwoStepInTx(tx, userId);
+  return { ...await passwordChangedInTx(tx, userId), ...(twoStep ? { twoStepTurnedOff: true as const } : {}) };
 }
 
 export interface RecoverInput { email: string; recoveryKey: string; newPassword: string }

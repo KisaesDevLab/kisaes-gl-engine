@@ -21,12 +21,13 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcrypt';
 import { and, eq, sql } from 'drizzle-orm';
-import { db } from '../db/index.js';
+import { db, type DbOrTx } from '../db/index.js';
 import { apiKeys, permissionTemplates, userPermissions, users, userTenantAccess } from '../db/schema/index.js';
 import { env } from '../config/env.js';
 import { auditLog } from '../middleware/audit.js';
 import { AppError } from '../utils/errors.js';
 import { isDesktop } from '../desktop/profile.js';
+import { assertSessionLiveInTx, lockUserForSession } from '../desktop/main-admin-account.js';
 import { assertNotWorkspace, requireWorkspaceTenantId } from '../desktop/workspace.js';
 import { bumpGeneration, revokeConnectionActions } from './mcp-store.service.js';
 
@@ -79,11 +80,13 @@ function generateAgentKey(): string {
  * Mints the agent user and its API key in one transaction and returns the
  * raw key once (it is never stored or shown again). `createdBy` is the
  * signed-in human; the route has checked session auth and team_management.
+ * Desktop: `chainId` is their sign-in, which must still be live.
  */
 export async function mintAgentPrincipal(
   tenantId: string,
   input: MintAgentInput,
   createdBy: string,
+  chainId?: string,
 ): Promise<{ connection: AgentConnection; apiKey: string }> {
   if (isDesktop()) await assertNotWorkspace(tenantId);
   if (!(AGENT_ROLES as readonly string[]).includes(input.role)) {
@@ -107,6 +110,9 @@ export async function mintAgentPrincipal(
   const keyPrefix = rawKey.slice(0, 12);
 
   const result = await db.transaction(async (tx) => {
+    // Desktop: in turn with whatever ends the maker's sign-ins and connections.
+    await lockUserForSession(tx, createdBy);
+    await assertSessionLiveInTx(tx, createdBy, chainId);
     const [user] = await tx.insert(users).values({
       tenantId: workspaceId ?? tenantId,
       email: `agent-${crypto.randomUUID()}@agents.invalid`,
@@ -209,8 +215,10 @@ export async function listAgentConnections(tenantId: string): Promise<AgentConne
  * stay for the audit trail. Idempotent; 404 for an id that is not an agent of
  * this company.
  */
-export async function revokeAgentConnection(tenantId: string, agentUserId: string, revokedBy: string): Promise<{ pendingApplying: number }> {
-  return db.transaction(async (tx) => {
+export async function revokeAgentConnection(
+  tenantId: string, agentUserId: string, revokedBy: string, exec: DbOrTx = db,
+): Promise<{ pendingApplying: number }> {
+  return exec.transaction(async (tx) => {
     const [row] = await tx.select({ id: users.id, isActive: users.isActive }).from(users)
       .innerJoin(userTenantAccess, and(eq(userTenantAccess.userId, users.id), eq(userTenantAccess.tenantId, tenantId)))
       .where(and(eq(users.id, agentUserId), eq(users.userType, 'agent')))
@@ -239,6 +247,34 @@ export async function revokeAgentConnection(tenantId: string, agentUserId: strin
 }
 
 /**
+ * Turns off every AI connection with a key that this person made, or holds
+ * the current key of (they were the last to confirm it), in every company,
+ * also one that is switched off; how many. For the transaction that takes the
+ * main Admin right from them, after their users row (mintAgentPrincipal and
+ * confirmAgentConnection take it too). The audit trail says who made or
+ * confirmed one: its after_data is an object, or JSON as text, and is matched
+ * as text, since a restored row's may be anything.
+ */
+export async function revokeConnectionsOf(tx: DbOrTx, userId: string, revokedBy: string): Promise<number> {
+  const { rows } = await tx.execute<{ id: string; tenant_id: string }>(sql`
+    SELECT u.id, uta.tenant_id
+    FROM users u
+    JOIN user_tenant_access uta ON uta.user_id = u.id
+    LEFT JOIN mcp_connections mc ON mc.id = u.id AND mc.tenant_id = uta.tenant_id
+    WHERE u.user_type = 'agent' AND mc.revoking_at IS NULL
+      AND EXISTS (SELECT 1 FROM api_keys k WHERE k.user_id = u.id AND k.is_active) AND (
+      EXISTS (SELECT 1 FROM audit_log a WHERE a.tenant_id = uta.tenant_id AND a.entity_type = 'mcp_connection'
+        AND a.entity_id = u.id AND a.action = 'create' AND a.user_id = ${userId})
+      OR ${userId} = (SELECT a.user_id FROM audit_log a WHERE a.tenant_id = uta.tenant_id AND a.entity_type = 'mcp_connection'
+        AND a.entity_id = u.id AND a.action = 'update'
+        AND (a.after_data #>> '{}') ~ '"action": *"confirm"'
+        ORDER BY a.id DESC LIMIT 1))
+    ORDER BY u.id, uta.tenant_id`);
+  for (const c of rows) await revokeAgentConnection(c.tenant_id, c.id, revokedBy, tx);
+  return rows.length;
+}
+
+/**
  * "Confirm again" (U-300, Q-A11k): after a restore, a person with
  * team_management re-mints the connection's key. Every older key of the
  * agent turns off; the new key is returned once. 404 for an id that is not
@@ -248,11 +284,14 @@ export async function confirmAgentConnection(
   tenantId: string,
   agentUserId: string,
   confirmedBy: string,
+  chainId?: string,
 ): Promise<{ connection: AgentConnection; apiKey: string }> {
   const rawKey = generateAgentKey();
   const keyHash = crypto.createHash('sha256').update(rawKey).digest('hex');
   const keyPrefix = rawKey.slice(0, 12);
   await db.transaction(async (tx) => {
+    await lockUserForSession(tx, confirmedBy);
+    await assertSessionLiveInTx(tx, confirmedBy, chainId);
     const [row] = (await tx.execute<{ id: string; is_active: boolean; name: string | null; company_id: string | null; revoking: boolean }>(sql`
       SELECT u.id, (COALESCE(u.is_active, true) AND uta.is_active) AS is_active, u.display_name AS name, mc.company_id,
         (mc.revoking_at IS NOT NULL) AS revoking

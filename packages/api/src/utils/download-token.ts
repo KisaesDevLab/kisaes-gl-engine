@@ -30,6 +30,11 @@ export interface DownloadTokenClaims {
   userRole: string;
   isSuperAdmin: boolean;
   companyId: string | null;
+  /** Desktop: the API key it was made with, the session chain, or the acting person and their chain. */
+  key_id?: string;
+  sid?: string;
+  impersonating?: string;
+  acting_sid?: string;
 }
 
 export function issueDownloadToken(input: DownloadTokenClaims): { token: string; expiresIn: number } {
@@ -59,5 +64,8 @@ export function consumeDownloadToken(token: string): DownloadTokenClaims | null 
     userRole: d.userRole ?? 'owner',
     isSuperAdmin: !!d.isSuperAdmin,
     companyId: d.companyId ?? null,
+    ...(d.key_id ? { key_id: d.key_id } : {}),
+    ...(d.sid ? { sid: d.sid } : {}),
+    ...(d.impersonating ? { impersonating: d.impersonating, acting_sid: d.acting_sid } : {}),
   };
 }

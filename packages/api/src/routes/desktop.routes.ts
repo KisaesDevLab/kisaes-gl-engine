@@ -221,7 +221,7 @@ desktopRouter.post(
     description: 'Launch-token gated, no session. Body {email, recoveryKey (any case; spaces and hyphens ignored), newPassword}. '
       + 'On success: the new password is set, the lockout and must-change flag are cleared, every session of the user ends, '
       + 'the key stops working and a fresh one is returned once as recoveryKey, and a password reset through the firm\'s page '
-      + 'set up for the user is turned off. 401 INVALID_CREDENTIALS for a wrong key, an '
+      + 'set up for the user and two-step sign-in are turned off. 401 INVALID_CREDENTIALS for a wrong key, an '
       + 'unknown email or a user without a key (one audit row per wrong try, without the key); 429 RATE_LIMIT after 5 tries '
       + 'per email or 20 in all per 15 minutes. Never retried; not keyed (the reply holds a secret).',
     body: recoverPasswordSchema,
@@ -290,7 +290,8 @@ desktopRouter.post(
   describe({
     summary: 'Reset the main Admin\'s password with a code from the firm\'s page (portal-reset-v1)',
     description: 'Launch-token gated, no session. On success the same as /recover-password: the new password is set, the lockout and '
-      + 'must-change flag are cleared, every session and API key of the user ends, and a fresh recovery key is returned once. 401 '
+      + 'must-change flag are cleared, every session and API key of the user ends, two-step sign-in is turned off, and a fresh recovery key is '
+      + 'returned once. 401 '
       + 'RESET_CODE_INVALID when the code is not right for the open request; 409 RESET_REQUEST_EXPIRED when no request is open, whatever '
       + 'the code; 429 RATE_LIMIT after 5 tries in 15 minutes. Never retried; not keyed (the reply holds a secret).',
     response: z.object({ recovered: z.literal(true), email: z.string(), recoveryKey: z.string() }),

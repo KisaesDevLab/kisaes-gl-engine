@@ -298,8 +298,11 @@ describe('what cancels an open request', () => {
     }],
     ['linking again to the same firm', async () => link(await session())],
     ['deactivating the user, even when switched on again', async () => {
+      // Refused for the first main Admin.
+      await e.query('UPDATE users SET is_super_admin = false WHERE id = $1', [ownerId]);
       await (await admin()).toggleUserActive(ownerId);
-      return (await admin()).toggleUserActive(ownerId);
+      await (await admin()).toggleUserActive(ownerId);
+      return e.query('UPDATE users SET is_super_admin = true WHERE id = $1', [ownerId]);
     }],
     ['taking away main Admin, even when given back', async () => {
       await (await admin()).toggleSuperAdmin(ownerId);
