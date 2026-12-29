@@ -24,6 +24,7 @@ const SOURCE = fs.readFileSync(path.join(HERE, 'import.service.ts'), 'utf8');
 
 /** Steps that write after verification without moving money, each with its reason. */
 const UNTRACKED_ALLOWED: Record<string, string> = {
+  'call:insertUnlistedPeople': 'names of people the archive does not name: transfer_user_names rows only, no money',
   'write:UPDATE companies SET intake_settings = D': 'intake folders reset (U-93): no money, counts taken before',
   'write:DELETE FROM document_drafts WHERE tenant': 'unconverted drafts removed (U-92): no ledger rows, counts taken before',
   'write:DELETE FROM vendor_layout_templates WHER': 'learned vendor layouts removed (U-92): no money',
@@ -32,6 +33,7 @@ const UNTRACKED_ALLOWED: Record<string, string> = {
 
 /** The post-verification steps in source order: writes, each money-moving one followed by its trackBackfill. */
 const EXPECTED_STEPS = [
+  'call:insertUnlistedPeople',
   'write:UPDATE companies SET intake_settings = D',
   'write:DELETE FROM document_drafts WHERE tenant',
   'write:DELETE FROM vendor_layout_templates WHER',

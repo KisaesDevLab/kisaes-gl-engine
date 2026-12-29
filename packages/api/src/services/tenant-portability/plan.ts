@@ -1464,6 +1464,21 @@ export interface TablePlan {
   triggers: Array<{ name: string; cls: TriggerClass }>;
 }
 
+/**
+ * The columns of `t` that name a person: real FKs into users and SOFT_REFS of
+ * class identity. An AI change's connection is no person: it is a user of its
+ * archive (mcp-backup-v1) or refused.
+ */
+export function personColumns(t: TablePlan): string[] {
+  return t.softRefs.filter((s) => s.cls === 'identity' && `${t.name}.${s.column}` !== 'mcp_actions.connection_id').map((s) => s.column);
+}
+
+/** The columns of `t` that can only hold a user (single-column FKs into users). */
+export function userFkColumns(plan: PortabilityPlan, t: TablePlan): Array<{ column: string; nullable: boolean }> {
+  return plan.live.fks.filter((f) => f.table === t.name && f.refTable === 'users' && f.columns.length === 1)
+    .flatMap((f) => t.columns.filter((c) => c.name === f.columns[0]).map((c) => ({ column: c.name, nullable: c.nullable })));
+}
+
 export interface PortabilityPlan {
   /** Archived tables (tenant + child), parents first. */
   tables: TablePlan[];
