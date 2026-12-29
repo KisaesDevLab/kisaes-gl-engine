@@ -2,11 +2,12 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
+import { z } from 'zod';
 import { loginSchema, registerSchema, forgotPasswordSchema, resetPasswordSchema, changePasswordSchema, updatePreferencesSchema, createClientSchema } from '@kis-books/shared';
 import { validate } from '../middleware/validate.js';
 import { AppError } from '../utils/errors.js';
-import { authenticate, requireSessionAuth } from '../middleware/auth.js';
+import { authenticate, refuseActingAs, requireSessionAuth } from '../middleware/auth.js';
 import * as authService from '../services/auth.service.js';
 import { eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
@@ -19,6 +20,10 @@ import { getRateLimitStore } from '../utils/rate-limit-store.js';
 import { desktopOnly, notInDesktop } from '../desktop/features.js';
 import { limiterClientKey, limiterDefaultKey } from '../desktop/lan-context.js';
 import * as recoveryKeys from '../services/desktop-recovery-key.service.js';
+import * as mainAdmins from '../services/main-admins.service.js';
+import * as portalReset from '../services/desktop-portal-reset.service.js';
+import { FIRM_ID_PATTERN } from '../desktop/portal-reset-code.js';
+import { describe } from '../middleware/describe.js';
 
 // Per-IP limiter — the existing loose bound (10 requests / minute from
 // the same IP across any auth endpoint). Redis-backed when
@@ -40,6 +45,10 @@ const authLimiter = rateLimit({
 // while hammering the same target account. Keyed by normalized email
 // from the JSON body; requests without an email fall through to the
 // per-IP limiter alone.
+//
+// Prefixed so the email namespace can't collide with the IP-keyed limiters
+// sharing the same in-memory store.
+const loginAccountKey = (email: string) => `account:${email.trim().toLowerCase()}`;
 const loginAccountLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 10,
@@ -50,10 +59,8 @@ const loginAccountLimiter = rateLimit({
     const email = (req.body && typeof req.body === 'object' && 'email' in req.body
       ? String((req.body as { email?: string }).email || '')
       : ''
-    ).trim().toLowerCase();
-    // Prefix so the email namespace can't collide with the IP-keyed
-    // limiters sharing the same in-memory store.
-    return email ? `account:${email}` : limiterClientKey(req);
+    ).trim();
+    return email ? loginAccountKey(email) : limiterClientKey(req);
   },
   message: {
     error: {
@@ -109,6 +116,14 @@ const changePasswordLimiter = rateLimit({
   },
 });
 
+/**
+ * Starts an account's sign-in limit again: for a recovery (recovery key, reset
+ * code) that succeeded, so the new password signs in at once.
+ */
+export function clearLoginAccountLimit(email: string): void {
+  loginAccountLimiter.resetKey(loginAccountKey(email));
+}
+
 export const authRouter = Router();
 
 // Guard public sign-up. When a super-admin has flipped the
@@ -155,7 +170,7 @@ authRouter.post('/login', authLimiter, loginAccountLimiter, requireTurnstile(), 
 
   if (tfaCheck.required) {
     // Don't issue real tokens — return a short-lived tfa_token instead
-    const tfaToken = tfaService.generateTfaToken(result.user.id);
+    const tfaToken = tfaService.generateTfaToken(result.user.id, 'password', result.user.passwordHash);
     res.json({
       tfa_required: true,
       tfa_token: tfaToken,
@@ -184,7 +199,7 @@ authRouter.post('/tfa/verify', authLimiter, async (req, res) => {
     res.status(401).json({ error: { message: 'Missing TFA token' } }); return;
   }
 
-  const payload = tfaService.verifyTfaToken(authHeader.slice(7));
+  const payload = await tfaService.verifySignInTfaToken(authHeader.slice(7));
   if (!payload) {
     res.status(401).json({ error: { message: 'Invalid or expired TFA token' } }); return;
   }
@@ -227,17 +242,20 @@ authRouter.post('/tfa/verify', authLimiter, async (req, res) => {
   // The shared sign-in rule: refuses (403 NO_ACTIVE_ACCESS) a person whose
   // access was switched off instead of opening their home client.
   const signIn = await authService.requireSignInContext(user);
-  const { accessToken, refreshToken } = await authService.issueSession({
+  const tokens = await authService.issueSignInSession({
     userId: user.id,
     tenantId: signIn.tenantId,
     role: signIn.role,
     isSuperAdmin: user.isSuperAdmin || false,
-  });
+  }, payload.pwf);
+  if (!tokens) {
+    res.status(401).json({ error: { message: 'Invalid or expired TFA token' } }); return;
+  }
 
-  setRefreshCookie(res, refreshToken);
+  setRefreshCookie(res, tokens.refreshToken);
   res.json({
     user: sanitizeUser(user),
-    tokens: { accessToken },
+    tokens: { accessToken: tokens.accessToken },
     accessibleTenants,
   });
 });
@@ -248,7 +266,7 @@ authRouter.post('/tfa/send-code', authLimiter, async (req, res) => {
   if (!authHeader?.startsWith('Bearer ')) {
     res.status(401).json({ error: { message: 'Missing TFA token' } }); return;
   }
-  const payload = tfaService.verifyTfaToken(authHeader.slice(7));
+  const payload = await tfaService.verifySignInTfaToken(authHeader.slice(7));
   if (!payload) {
     res.status(401).json({ error: { message: 'Invalid or expired TFA token' } }); return;
   }
@@ -264,7 +282,7 @@ authRouter.post('/tfa/verify-recovery', authLimiter, async (req, res) => {
   if (!authHeader?.startsWith('Bearer ')) {
     res.status(401).json({ error: { message: 'Missing TFA token' } }); return;
   }
-  const payload = tfaService.verifyTfaToken(authHeader.slice(7));
+  const payload = await tfaService.verifySignInTfaToken(authHeader.slice(7));
   if (!payload) {
     res.status(401).json({ error: { message: 'Invalid or expired TFA token' } }); return;
   }
@@ -280,17 +298,20 @@ authRouter.post('/tfa/verify-recovery', authLimiter, async (req, res) => {
   // The shared sign-in rule: refuses (403 NO_ACTIVE_ACCESS) a person whose
   // access was switched off instead of opening their home client.
   const signIn = await authService.requireSignInContext(user);
-  const { accessToken, refreshToken } = await authService.issueSession({
+  const tokens = await authService.issueSignInSession({
     userId: user.id,
     tenantId: signIn.tenantId,
     role: signIn.role,
     isSuperAdmin: user.isSuperAdmin || false,
-  });
+  }, payload.pwf);
+  if (!tokens) {
+    res.status(401).json({ error: { message: 'Invalid or expired TFA token' } }); return;
+  }
 
-  setRefreshCookie(res, refreshToken);
+  setRefreshCookie(res, tokens.refreshToken);
   res.json({
     user: sanitizeUser(user),
-    tokens: { accessToken },
+    tokens: { accessToken: tokens.accessToken },
     accessibleTenants,
   });
 });
@@ -321,52 +342,187 @@ authRouter.post('/logout', async (req, res) => {
   res.json({ message: 'Logged out' });
 });
 
-authRouter.post('/forgot-password', authLimiter, forgotPasswordEmailLimiter, requireTurnstile(), validate(forgotPasswordSchema), async (req, res) => {
+authRouter.post('/forgot-password', authLimiter, forgotPasswordEmailLimiter, requireTurnstile(), validate(forgotPasswordSchema), describe({
+  summary: 'Email a password reset link',
+  description: 'The same answer whether or not the address has an account. Desktop: no link is sent to a main Admin (main-admin-account-v1).',
+}), async (req, res) => {
   await authService.forgotPassword(req.body.email);
   res.json({ message: 'If an account exists with that email, a reset link has been sent' });
 });
 
-authRouter.post('/reset-password', authLimiter, validate(resetPasswordSchema), async (req, res) => {
+authRouter.post('/reset-password', authLimiter, validate(resetPasswordSchema), describe({
+  summary: 'Set a new password with an emailed reset link',
+  description: '400 for an unknown, used or expired token. Desktop: a main Admin\'s token is an unknown one (main-admin-account-v1).',
+}), async (req, res) => {
   await authService.resetPassword(req.body.token, req.body.newPassword);
   res.json({ message: 'Password has been reset' });
 });
 
-authRouter.post('/change-password', authenticate, changePasswordLimiter, validate(changePasswordSchema), async (req, res) => {
-  await authService.changePassword(req.userId, req.body, req.tenantId);
+authRouter.post('/change-password', authenticate, refuseActingAs, changePasswordLimiter, validate(changePasswordSchema), async (req, res) => {
+  const session = { userId: req.userId, tenantId: req.tenantId, role: req.userRole, isSuperAdmin: !!req.isSuperAdmin };
   // changePassword revoked every session (trust-boundary event). Keep THIS
   // device signed in by minting a fresh pair under the current operating
-  // tenant/role — which also rotates this device's refresh token.
-  const tokens = await authService.issueSession({
-    userId: req.userId,
-    tenantId: req.tenantId,
-    role: req.userRole,
-    isSuperAdmin: !!req.isSuperAdmin,
-  });
+  // tenant/role — which also rotates this device's refresh token. Desktop:
+  // the change itself stored it.
+  const tokens = await authService.changePassword(req.userId, req.body, req.tenantId, session, req.sessionChainId)
+    ?? await authService.issueSession(session);
   setRefreshCookie(res, tokens.refreshToken);
   res.json({ message: 'Password changed', tokens: { accessToken: tokens.accessToken } });
 });
 
 // Desktop recovery key (U-23, recovery-key-v1): a new key for the caller,
 // returned once; the old one stops working. Owner or super admin, real
-// session only. Desktop only (404 on the server). Not keyed: the reply
-// holds a secret.
+// session only, and their current password (recovery-key-password-v1): the
+// key can set a new password, so making one takes the current password.
+// Desktop only (404 on the server). Not keyed: the reply holds a secret.
+const rotateRecoveryKeySchema = z.object({ password: z.string().min(1).max(200) }).strict();
+
 const rotateRecoveryKeyLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 10,
+  max: 5,
   standardHeaders: true,
   legacyHeaders: false,
   store: getRateLimitStore('recovery-key-rotate'),
   keyGenerator: (req) => `user:${req.userId}`,
-  message: { error: { message: 'Too many recovery key changes. Try again in 15 minutes.', code: 'RATE_LIMIT' } },
+  message: { error: { message: 'Too many attempts. Try again in 15 minutes.', code: 'RATE_LIMIT' } },
 });
 
-authRouter.post('/recovery-key/rotate', desktopOnly(), authenticate, requireSessionAuth, rotateRecoveryKeyLimiter, async (req, res) => {
+const requireRecoveryKeyOwner: RequestHandler = (req, res, next) => {
   if (!req.isSuperAdmin && req.userRole !== 'owner') {
     throw AppError.forbidden('Only an Admin can make a new recovery key', 'OWNER_REQUIRED');
   }
-  const recoveryKey = await recoveryKeys.rotateRecoveryKey(req.tenantId, req.userId);
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ recoveryKey });
+  next();
+};
+
+authRouter.post('/recovery-key/rotate', desktopOnly(), authenticate, requireSessionAuth, refuseActingAs, requireRecoveryKeyOwner, rotateRecoveryKeyLimiter,
+  validate(rotateRecoveryKeySchema), describe({
+    summary: 'Make a new recovery key (recovery-key-v1, recovery-key-password-v1, desktop)',
+    description: 'Owner or super admin (else 403 OWNER_REQUIRED). `password` is the caller\'s current one: 400 INVALID_CURRENT_PASSWORD when '
+      + 'wrong, 429 RATE_LIMIT after 5 tries in 15 minutes. The old key stops working only when this succeeds. The new key is shown once. Audited.',
+    response: z.object({ recoveryKey: z.string() }),
+  }), async (req, res) => {
+    const { password } = req.body as z.infer<typeof rotateRecoveryKeySchema>;
+    res.json({ recoveryKey: await recoveryKeys.rotateRecoveryKey(req.tenantId, req.userId, password) });
+  });
+
+// Reset through the firm's page (portal-reset-v1): the main Admin links this
+// install to a firm ahead of time. Desktop only, host only, real session
+// only. Turning it on opens a way in, so it needs the password; turning it
+// off only closes one (the recovery key stays), so it does not.
+const portalResetLinkSchema = z.object({
+  firmId: z.string().regex(FIRM_ID_PATTERN, 'not a firm id'),
+  // No control characters: it is shown on the Forgot password screen.
+  firmName: z.string().trim().min(1).max(200).regex(/^[^\p{Cc}]*$/u, 'must not contain control characters'),
+  password: z.string().min(1).max(200),
+}).strict();
+
+const portalResetLinkReply = z.object({
+  linked: z.boolean(), firmId: z.string().nullable(), firmName: z.string().nullable(), linkedAt: z.string().nullable(),
+});
+
+const portalResetLinkLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: getRateLimitStore('portal-reset-link'),
+  keyGenerator: (req) => `user:${req.userId}`,
+  message: { error: { message: 'Too many attempts. Try again in 15 minutes.', code: 'RATE_LIMIT' } },
+});
+
+const requirePortalResetAdmin: RequestHandler = async (req, res, next) => {
+  portalReset.assertPortalResetAvailable();
+  if (!req.isSuperAdmin && req.userRole !== 'owner') {
+    throw AppError.forbidden('Only an Admin can change this', 'OWNER_REQUIRED');
+  }
+  // A company's owner is not enough: the reset is for the main Admin's account.
+  await portalReset.assertMainAdmin(req.userId);
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+};
+
+const portalResetGuard = [desktopOnly(), authenticate, requireSessionAuth, requirePortalResetAdmin] as const;
+
+authRouter.get('/portal-reset', ...portalResetGuard, describe({
+  summary: 'Whether a password reset through the firm\'s page is on (portal-reset-v1, desktop)',
+  description: 'Main Admin only. Everything but `linked` is null when it is off.',
+  response: portalResetLinkReply,
+}), async (_req, res) => {
+  res.json(await portalReset.getLink());
+});
+
+authRouter.put('/portal-reset', ...portalResetGuard, portalResetLinkLimiter, validate(portalResetLinkSchema), describe({
+  summary: 'Turn on password reset through the firm\'s page (portal-reset-v1, desktop)',
+  description: 'Main Admin only (403 OWNER_REQUIRED, MAIN_ADMIN_REQUIRED). `password` is the caller\'s current one: 400 INVALID_CURRENT_PASSWORD '
+    + 'when wrong, 429 RATE_LIMIT after 5 tries in 15 minutes. Replaces an earlier link and cancels an open request. Audited.',
+  response: portalResetLinkReply,
+}), async (req, res) => {
+  const body = req.body as z.infer<typeof portalResetLinkSchema>;
+  res.json(await portalReset.linkFirm(body, { userId: req.userId, tenantId: req.tenantId }));
+});
+
+authRouter.delete('/portal-reset', ...portalResetGuard, describe({
+  summary: 'Turn off password reset through the firm\'s page (portal-reset-v1, desktop)',
+  description: 'Main Admin only; no password. Cancels an open request. Safe to repeat. Audited.',
+  response: portalResetLinkReply,
+}), async (req, res) => {
+  res.json(await portalReset.unlinkFirm({ userId: req.userId, tenantId: req.tenantId }));
+});
+
+// Who the main Admins are, and taking the right away (main-admin-list-v1,
+// desktop). Both for a signed-in main Admin; removing takes the first one's password.
+const mainAdminsReply = z.object({
+  mainAdmins: z.array(z.object({
+    id: z.string().uuid(), email: z.string(), displayName: z.string().nullable(), isActive: z.boolean(), createdAt: z.string(),
+    isFirst: z.boolean().describe('The main Admin made at first run: they alone can remove another, and cannot be removed or deactivated.'),
+    companies: z.array(z.object({ id: z.string().uuid(), name: z.string(), role: z.string() }))
+      .describe('The companies they belong to, by name, with their role there: what they keep without the right.'),
+  })).describe('Inactive ones too; the first one first.'),
+  canRemove: z.boolean().describe('Whether the caller is the first main Admin.'),
+});
+
+const removeMainAdminSchema = z.object({ password: z.string().min(1).max(200) }).strict();
+
+const removeMainAdminLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  store: getRateLimitStore('main-admin-remove'),
+  keyGenerator: (req) => `user:${req.userId}`,
+  message: { error: { message: 'Too many attempts. Try again in 15 minutes.', code: 'RATE_LIMIT' } },
+});
+
+const requireMainAdmin: RequestHandler = async (req, res, next) => {
+  await portalReset.assertMainAdmin(req.userId);
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+};
+
+const mainAdminGuard = [desktopOnly(), authenticate, requireSessionAuth, requireMainAdmin] as const;
+
+authRouter.get('/main-admins', ...mainAdminGuard, describe({
+  summary: 'The main Admins of this install (main-admin-list-v1, desktop)',
+  description: 'Main Admin only (403 MAIN_ADMIN_REQUIRED).',
+  response: mainAdminsReply,
+}), async (req, res) => {
+  res.json(await mainAdmins.listMainAdmins(req.userId));
+});
+
+authRouter.post('/main-admins/:userId/remove', ...mainAdminGuard, removeMainAdminLimiter, validate(removeMainAdminSchema), describe({
+  summary: 'Take the main Admin right from another person (main-admin-list-v1, desktop)',
+  description: 'The first main Admin only: 403 MAIN_ADMIN_REQUIRED, FIRST_MAIN_ADMIN_REQUIRED. 404 for an unknown user, 409 FIRST_MAIN_ADMIN for the '
+    + 'caller\'s own id, 409 NOT_MAIN_ADMIN for somebody who is none. `password` is the caller\'s current one: 400 INVALID_CURRENT_PASSWORD when wrong, '
+    + '429 RATE_LIMIT after 5 tries in 15 minutes. Ends the person\'s sign-ins, API keys, the AI connections they made and their link to a firm; they keep the companies they belong to '
+    + 'and may be inactive. Audited. Replies with the list after it.',
+  params: z.object({ userId: z.string().uuid() }),
+  response: mainAdminsReply,
+}), async (req, res) => {
+  const id = z.string().uuid().safeParse(req.params['userId']);
+  if (!id.success) throw AppError.notFound('User not found');
+  const { password } = req.body as z.infer<typeof removeMainAdminSchema>;
+  res.json(await mainAdmins.removeMainAdmin(id.data.toLowerCase(), password, { userId: req.userId, tenantId: req.tenantId }));
 });
 
 authRouter.get('/me', authenticate, async (req, res) => {
@@ -423,7 +579,15 @@ authRouter.get('/accessible-tenants/portal-activity', authenticate, requireSessi
   res.json({ data });
 });
 
-authRouter.post('/switch-tenant', authenticate, requireSessionAuth, async (req, res) => {
+authRouter.post('/switch-tenant', authenticate, requireSessionAuth, describe({
+  summary: 'Open another company',
+  description: 'Desktop: 401 SESSION_REVOKED when the sign-in of the access token has ended (main-admin-account-v1). Acting as another person: '
+    + 'the reply is an acting-as token for the company, with no refresh token (main-admin-list-v1).',
+}), async (req, res) => {
+  if (req.acting) {
+    res.json({ tokens: await authService.switchActingAs(req.userId, req.body.tenantId, req.acting) });
+    return;
+  }
   // Pass the current refresh cookie so switchTenant can atomically revoke
   // the pre-switch session when it mints the new one. Stops a compromised
   // token under the old tenant context from staying valid post-switch.

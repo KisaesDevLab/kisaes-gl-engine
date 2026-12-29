@@ -92,7 +92,7 @@ describe('LAN sessions (U-290)', () => {
     expect(after.json.error.code).toBe('SESSION_REVOKED');
     expect((await e.call('host', `/api/v1/desktop/sessions/${sid}`, { method: 'DELETE', jwt: host.accessToken })).status).toBe(404);
 
-    // A session JWT minted without sid (an old token) is refused in LAN mode.
+    // A session JWT without a sid is refused.
     const claims = jwt.decode(host.accessToken) as Record<string, unknown>;
     const { sid: _s, iat: _i, exp: _x, ...rest } = claims;
     const legacy = jwt.sign(rest, 'test-secret-key-for-testing-only', { expiresIn: 600 });

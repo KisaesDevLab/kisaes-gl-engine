@@ -100,6 +100,8 @@ async function startDesktop(dbName: string): Promise<Engine> {
   process.env['DATA_DIR'] = dataDir;
   process.env['CONFIG_DIR'] = path.join(dataDir, 'config');
   process.env['BCRYPT_ROUNDS'] = '4';
+  // Each switch below starts a session (no refresh cookie), and an ended one is refused.
+  process.env['MAX_SESSIONS_PER_USER'] = '20';
   const profile = await import('./profile.js');
   profile.loadDesktopProfile({ CL_MODE: 'desktop', CL_TOKEN: TOKEN, CL_BIND: '127.0.0.1:0', CL_DATA_DIR: dataDir });
   const { app } = await import('../app.js');
@@ -766,7 +768,8 @@ describe('desktop workspace: per-user security audit rows go to the company', ()
     const ok = await recover(recoveryKey, OWNER.password);
     expect(ok.status, JSON.stringify(ok.json)).toBe(200);
     secrets.push(ok.json.recoveryKey);
-    const rot = await e.call('/api/v1/auth/recovery-key/rotate', { method: 'POST', jwt: (await login(e)).jwt });
+    const rot = await e.call('/api/v1/auth/recovery-key/rotate',
+      { method: 'POST', jwt: (await login(e)).jwt, body: { password: OWNER.password } });
     expect(rot.status, JSON.stringify(rot.json)).toBe(200);
     secrets.push(rot.json.recoveryKey);
     // The failure row is written without waiting (no email guessing by timing).

@@ -1,0 +1,10 @@
+{
+  "description": "one character missing",
+  "kind": "request_code",
+  "input": {
+    "typed": "RQ-K7MD9-XHTP4-QW8NC-3VRA6-GLCF"
+  },
+  "expected": {
+    "code": null
+  }
+}

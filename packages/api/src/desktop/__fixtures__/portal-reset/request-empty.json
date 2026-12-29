@@ -1,0 +1,10 @@
+{
+  "description": "nothing",
+  "kind": "request_code",
+  "input": {
+    "typed": ""
+  },
+  "expected": {
+    "code": null
+  }
+}

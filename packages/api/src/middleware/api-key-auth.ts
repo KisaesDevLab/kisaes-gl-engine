@@ -99,6 +99,7 @@ export async function apiKeyAuth(req: Request, _res: Response, next: NextFunctio
   req.isSuperAdmin = false;
   req.impersonating = undefined;
   req.authKind = 'api_key';
+  req.apiKeyId = record.id;
 
   if (isAgent) await runAgentGate(req, agentCompanyId!);
 
@@ -121,7 +122,15 @@ export async function apiKeyAuth(req: Request, _res: Response, next: NextFunctio
  * trust a header's mere presence; authenticate still runs in full after.
  */
 export async function isLiveApiKey(key: string): Promise<boolean> {
-  const record = await db.query.apiKeys.findFirst({ where: eq(apiKeys.keyHash, hashKey(key)) });
+  return isLive(await db.query.apiKeys.findFirst({ where: eq(apiKeys.keyHash, hashKey(key)) }));
+}
+
+/** The same for the key a download token was made with. */
+export async function isLiveApiKeyId(id: string): Promise<boolean> {
+  return isLive(await db.query.apiKeys.findFirst({ where: eq(apiKeys.id, id) }));
+}
+
+function isLive(record: typeof apiKeys.$inferSelect | undefined): boolean {
   if (!record || !record.isActive) return false;
   return !(record.expiresAt && new Date() > record.expiresAt);
 }

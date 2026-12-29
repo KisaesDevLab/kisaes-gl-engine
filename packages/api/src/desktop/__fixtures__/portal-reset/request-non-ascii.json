@@ -1,0 +1,10 @@
+{
+  "description": "a non-breaking hyphen",
+  "kind": "request_code",
+  "input": {
+    "typed": "RQ\u2011K7MD9\u2011XHTP4\u2011QW8NC\u20113VRA6\u2011GLCFU"
+  },
+  "expected": {
+    "code": null
+  }
+}

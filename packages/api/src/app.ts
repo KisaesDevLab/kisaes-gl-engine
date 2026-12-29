@@ -714,8 +714,8 @@ app.use('/api/v1/auth/passkeys', passkeyRouter);
 // preferredLoginMethod is a known enum used by auth-availability to decide
 // which login UI to surface; writing an arbitrary string there wouldn't
 // grant privilege but would silently disable login hints for the user.
-import { authenticate as authMw, requireSessionAuth as sessionOnlyMw } from './middleware/auth.js';
-app.put('/api/v1/users/me/login-preference', authMw, sessionOnlyMw, async (req, res) => {
+import { authenticate as authMw, refuseActingAs as refuseActingAsMw, requireSessionAuth as sessionOnlyMw } from './middleware/auth.js';
+app.put('/api/v1/users/me/login-preference', authMw, sessionOnlyMw, refuseActingAsMw, async (req, res) => {
   const { eq } = await import('drizzle-orm');
   const { db } = await import('./db/index.js');
   const { users } = await import('./db/schema/index.js');

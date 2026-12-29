@@ -6,13 +6,15 @@ import crypto from 'crypto';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import { eq, and, or, isNull, lt, sql } from 'drizzle-orm';
-import { db } from '../db/index.js';
+import { db, type DbOrTx } from '../db/index.js';
 import { users, tfaCodes, tfaTrustedDevices } from '../db/schema/index.js';
 import { env } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
 import * as tfaConfigService from './tfa-config.service.js';
 import * as systemEmail from './system-email.service.js';
 import { auditLog } from '../middleware/audit.js';
+import { lockCheckedPassword, passwordFingerprint, whilePasswordIs } from '../desktop/main-admin-account.js';
+import { isDesktop } from '../desktop/profile.js';
 
 // ─── Code Generation & Verification ────────────────────────────
 
@@ -50,7 +52,7 @@ export async function checkTfaRequired(userId: string, _deviceFingerprint?: stri
     // the user is left with recovery codes only (as before).
     if (config.allowedMethods.includes('email')) {
       methods = ['email'];
-      await db.update(users).set({ tfaMethods: 'email', updatedAt: new Date() }).where(eq(users.id, userId));
+      await db.update(users).set({ tfaMethods: 'email', updatedAt: new Date() }).where(whilePasswordIs(user));
     }
   }
   const emailMasked = user.email.replace(/^(.{1,2})(.*)(@.*)$/, '$1***$3');
@@ -223,7 +225,7 @@ export async function verifyCode(userId: string, code: string, method: string): 
         if (typeof step === 'number') {
           const claimed = await db.update(users)
             .set({ tfaTotpLastStep: step })
-            .where(and(eq(users.id, userId), or(isNull(users.tfaTotpLastStep), lt(users.tfaTotpLastStep, step))))
+            .where(and(whilePasswordIs(user), or(isNull(users.tfaTotpLastStep), lt(users.tfaTotpLastStep, step))))
             .returning({ id: users.id });
           if (claimed.length === 0) isValid = false;
         }
@@ -248,7 +250,7 @@ export async function verifyCode(userId: string, code: string, method: string): 
   }
 
   if (isValid) {
-    await db.update(users).set({ tfaFailedAttempts: 0, tfaLockedUntil: null }).where(eq(users.id, userId));
+    await db.update(users).set({ tfaFailedAttempts: 0, tfaLockedUntil: null }).where(whilePasswordIs(user));
     return { valid: true };
   }
 
@@ -261,7 +263,7 @@ export async function verifyCode(userId: string, code: string, method: string): 
     await auditLog(user.tenantId, 'create', 'tfa_lockout', userId, null, { attempts }, userId);
   }
 
-  await db.update(users).set(updates).where(eq(users.id, userId));
+  await db.update(users).set(updates).where(whilePasswordIs(user));
 
   return {
     valid: false,
@@ -284,7 +286,7 @@ export async function verifyRecoveryCode(userId: string, code: string): Promise<
         tfaRecoveryCodesRemaining: codes.length,
         tfaFailedAttempts: 0,
         tfaLockedUntil: null,
-      }).where(eq(users.id, userId));
+      }).where(whilePasswordIs(user));
       await auditLog(user.tenantId, 'create', 'tfa_recovery_used', userId, null, { remaining: codes.length }, userId);
       return true;
     }
@@ -312,18 +314,43 @@ export type TfaTokenOrigin = 'password' | 'magic_link';
  * all — and any tfa token minted from a magic link must not be redeemable
  * through the password-login verify routes with method 'email' either.
  */
-export function generateTfaToken(userId: string, origin: TfaTokenOrigin = 'password'): string {
-  return jwt.sign({ userId, tfa_pending: true, origin }, tfaTokenSecret(), { expiresIn: 300 }); // 5 minutes
+export function generateTfaToken(userId: string, origin: TfaTokenOrigin = 'password', checkedPasswordHash?: string): string {
+  // Desktop: the token is good for the password of the first step only.
+  const pwf = isDesktop() && checkedPasswordHash !== undefined ? { pwf: passwordFingerprint(checkedPasswordHash) } : {};
+  return jwt.sign({ userId, tfa_pending: true, origin, ...pwf }, tfaTokenSecret(), { expiresIn: 300 }); // 5 minutes
 }
 
-export function verifyTfaToken(token: string): { userId: string; origin: TfaTokenOrigin } | null {
+export interface TfaTokenPayload {
+  userId: string;
+  origin: TfaTokenOrigin;
+  /** Desktop: fingerprint of the password the first step was checked against. */
+  pwf?: string;
+}
+
+export function verifyTfaToken(token: string): TfaTokenPayload | null {
   try {
     const payload = jwt.verify(token, tfaTokenSecret(), { algorithms: ['HS256'] }) as any;
     if (!payload.tfa_pending) return null;
-    return { userId: payload.userId, origin: payload.origin === 'magic_link' ? 'magic_link' : 'password' };
+    return {
+      userId: payload.userId,
+      origin: payload.origin === 'magic_link' ? 'magic_link' : 'password',
+      ...(typeof payload.pwf === 'string' ? { pwf: payload.pwf } : {}),
+    };
   } catch {
     return null;
   }
+}
+
+/**
+ * verifyTfaToken for the sign-in routes. Desktop: null too when the password
+ * was set anew or the user deactivated since the first step. Looked at before
+ * a code is tried, so none is used up; issueSignInSession looks again.
+ */
+export async function verifySignInTfaToken(token: string): Promise<TfaTokenPayload | null> {
+  const payload = verifyTfaToken(token);
+  if (!payload || !isDesktop()) return payload;
+  const { pwf } = payload;
+  return pwf !== undefined && await db.transaction((tx) => lockCheckedPassword(tx, payload.userId, pwf)) ? payload : null;
 }
 
 /**
@@ -343,6 +370,36 @@ export async function assertLoginTfaMethodAllowed(userId: string, method: string
   if (!enrolled.includes(method)) {
     throw AppError.badRequest('That verification method is not enabled for this account.', 'TFA_METHOD_NOT_ALLOWED');
   }
+}
+
+// ─── Turning it off ─────────────────────────────────────────────
+
+/** A users row without two-step sign-in. */
+export const TWO_STEP_OFF = {
+  tfaEnabled: false,
+  tfaMethods: '',
+  tfaPreferredMethod: null,
+  tfaPhone: null,
+  tfaPhoneVerified: false,
+  tfaTotpSecretEncrypted: null,
+  tfaTotpVerified: false,
+  tfaRecoveryCodesEncrypted: null,
+  tfaRecoveryCodesRemaining: 0,
+  tfaFailedAttempts: 0,
+  tfaLockedUntil: null,
+} as const;
+
+/**
+ * Turns a person's two-step sign-in off in the caller's transaction: every
+ * method, the recovery codes, codes not used yet and trusted devices. Whether
+ * it was on.
+ */
+export async function turnOffTwoStepInTx(tx: DbOrTx, userId: string): Promise<boolean> {
+  const [was] = await tx.select({ on: users.tfaEnabled }).from(users).where(eq(users.id, userId));
+  await tx.update(users).set({ ...TWO_STEP_OFF, tfaTotpLastStep: null }).where(eq(users.id, userId));
+  await tx.delete(tfaCodes).where(and(eq(tfaCodes.userId, userId), eq(tfaCodes.used, false)));
+  await revokeAllDevices(userId, tx);
+  return was?.on === true;
 }
 
 // ─── Device Trust ───────────────────────────────────────────────
@@ -366,7 +423,7 @@ export async function revokeDevice(userId: string, deviceId: string) {
     .where(and(eq(tfaTrustedDevices.userId, userId), eq(tfaTrustedDevices.id, deviceId)));
 }
 
-export async function revokeAllDevices(userId: string) {
-  await db.update(tfaTrustedDevices).set({ isActive: false })
+export async function revokeAllDevices(userId: string, exec: DbOrTx = db) {
+  await exec.update(tfaTrustedDevices).set({ isActive: false })
     .where(eq(tfaTrustedDevices.userId, userId));
 }

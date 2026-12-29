@@ -397,7 +397,7 @@ export async function runDesktopPreflight(): Promise<DesktopPreflightResult> {
   try {
     await revokeSessionsOnStart();
   } catch {
-    // Never serve with the sessions the restore brought back. A fixed
+    // Never serve with the sessions or the link the restore brought back. A fixed
     // message: the database's own error text stays out of the fatal line.
     return {
       status: 'blocked',
@@ -416,13 +416,19 @@ export async function runDesktopPreflight(): Promise<DesktopPreflightResult> {
  * serves requests, so no refresh token the restore brought back works, even
  * a row from an engine that did not record secret fingerprints. API keys
  * (agent keys included) and MCP OAuth tokens are not sessions: untouched.
- * Logs one line with the count only. Returns the count, or null when off.
+ * The main Admin's link to a firm (portal-reset-v1) goes with them, with an
+ * audit row. Logs one line with the count only. Returns the count, or null
+ * when off.
  */
 export async function revokeSessionsOnStart(): Promise<number | null> {
   const profile = desktopProfile();
   if (profile.mode !== 'desktop' || !profile.revokeSessionsOnStart) return null;
-  const r = await db.execute(sql`DELETE FROM sessions`);
-  const count = r.rowCount ?? 0;
+  const { unlinkRestored } = await import('../services/desktop-portal-reset.service.js');
+  const count = await db.transaction(async (tx) => {
+    const r = await tx.execute(sql`DELETE FROM sessions`);
+    await unlinkRestored(tx);
+    return r.rowCount ?? 0;
+  });
   console.log(JSON.stringify({ event: 'sessions_revoked', reason: 'CL_REVOKE_SESSIONS_ON_START', count }));
   return count;
 }

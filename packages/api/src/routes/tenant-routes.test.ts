@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Express } from 'express';
-import jwt from 'jsonwebtoken';
+import { desktopToken } from '../desktop/session.test-support.js';
 
 const TOKEN = 'tenantroutes_' + 'r'.repeat(40);
 let dataDir = '';
@@ -91,8 +91,8 @@ beforeAll(async () => {
   readonlyId = ro!.id;
   await dbm.db.execute(sql`INSERT INTO user_tenant_access (user_id, tenant_id, role) VALUES (${readonlyId}, ${workspaceId}, 'readonly')`);
   const { env } = await import('../config/env.js');
-  ownerJwt = jwt.sign({ userId: ownerId, tenantId: workspaceId, role: 'owner', isSuperAdmin: true }, env.JWT_SECRET, { expiresIn: '30m' });
-  readonlyJwt = jwt.sign({ userId: readonlyId, tenantId: workspaceId, role: 'readonly', isSuperAdmin: false }, env.JWT_SECRET, { expiresIn: '30m' });
+  ownerJwt = await desktopToken({ userId: ownerId, tenantId: workspaceId, role: 'owner', isSuperAdmin: true });
+  readonlyJwt = await desktopToken({ userId: readonlyId, tenantId: workspaceId, role: 'readonly', isSuperAdmin: false });
 }, 120_000);
 
 afterAll(async () => {
@@ -113,6 +113,7 @@ afterAll(async () => {
   await dbm.db.execute(sql`DELETE FROM sessions WHERE user_id IN (${ownerId}, ${readonlyId})`);
   await dbm.db.execute(sql`DELETE FROM audit_log WHERE tenant_id = ${workspaceId}`);
   await dbm.db.execute(sql`DELETE FROM user_tenant_access WHERE tenant_id = ${workspaceId}`);
+  await dbm.db.execute(sql`DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE tenant_id = ${workspaceId})`);
   await dbm.db.execute(sql`DELETE FROM users WHERE tenant_id = ${workspaceId}`);
   await dbm.db.execute(sql`DELETE FROM tenants WHERE id = ${workspaceId}`);
   const ws = await import('../desktop/workspace.js');
@@ -342,7 +343,7 @@ describe('lifecycle routes', () => {
     expect((await call('GET', '/api/v1/tenants', undefined, readonlyJwt)).json).toEqual([]);
     await dbm.db.execute(sql`DELETE FROM user_tenant_access WHERE user_id = ${readonlyId} AND tenant_id = ${companyId}`);
     // A super admin flag in an old token is not enough: the caller's own row decides.
-    const forged = jwt.sign({ userId: readonlyId, tenantId: workspaceId, role: 'readonly', isSuperAdmin: true }, (await import('../config/env.js')).env.JWT_SECRET, { expiresIn: '30m' });
+    const forged = await desktopToken({ userId: readonlyId, tenantId: workspaceId, role: 'readonly', isSuperAdmin: true });
     const forgedList = await call('GET', '/api/v1/tenants', undefined, forged);
     expect(forgedList.status).toBe(200);
     expect(forgedList.json).toEqual([]);
