@@ -1890,7 +1890,7 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * name who is not one of its users (somebody who worked in the company without an access row, a deleted user). On
    * import they are names-only people, whoever imports, never a user of the install; a person the archive does not name
    * at all (a backup made before this) is one as well, shown as "Person not named in the backup (ClientLedger)",
-   * numbered when there are more. Only a transfer file with such a person stays 422 ARCHIVE_VERIFY_FAILED.
+   * numbered when there are more. A transfer file with such a person is 422 ARCHIVE_VERIFY_FAILED.
    * companies.ai_disclosure_accepted_by and portal_settings_per_company.bill_pay_notify_user_id are empty for them, in
    * the backup already. A backup that gives check_signature_users to a person who is not one of its users is 422
    * ARCHIVE_VERIFY_FAILED (reference, check_signature_users.user_id).
