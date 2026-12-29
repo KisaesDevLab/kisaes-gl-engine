@@ -123,6 +123,13 @@ beforeAll(async () => {
     await e.query('UPDATE companies SET ai_disclosure_accepted_by = $2 WHERE id = $1', [company, second.id]);
     await e.query('UPDATE portal_settings_per_company SET bill_pay_notify_user_id = $2 WHERE company_id = $1', [company, second.id]);
     await backup(tenantId, 'of-a-user', theirs);
+
+    // Another company of Second's, with two members whose access is switched off.
+    const off = (await call('POST', '/api/v1/tenants', { name: 'Switched off' }, theirs))['id'] as string;
+    const third = await mainAdmin('Third');
+    await e.query("INSERT INTO user_tenant_access (user_id, tenant_id, role, is_active) VALUES ($1, $3, 'readonly', false), ($2, $3, 'bookkeeper', false)",
+      [made.ownerId, third.id, off]);
+    await backup(off, 'switched-off', theirs);
   } finally {
     await e.close();
   }
@@ -233,6 +240,17 @@ describe('a backup of a company somebody worked in without belonging to it', () 
     const [b] = await e.query<Json>('SELECT created_by FROM budgets WHERE tenant_id = $1', [tenantId]);
     const [a] = await e.query<Json>("SELECT user_id FROM audit_log WHERE tenant_id = $1 AND entity_type = 'user_super_admin'", [tenantId]);
     expect([b!['created_by'], a!['user_id']].sort()).toEqual(people.map((p) => p['user_id']).sort());
+  }, 120_000);
+});
+
+describe('a backup in which the access of the person restoring it is switched off', () => {
+  it('restores: they own the restored company, and everybody else has what they had', async () => {
+    const tenantId = await restored(at('switched-off'));
+    expect(await e.query('SELECT u.email, a.role, a.is_active FROM user_tenant_access a JOIN users u ON u.id = a.user_id WHERE a.tenant_id = $1 ORDER BY u.email', [tenantId])).toEqual([
+      { email: OWNER.email, role: 'owner', is_active: true },
+      { email: 'second@example.test', role: 'owner', is_active: true },
+      { email: 'third@example.test', role: 'bookkeeper', is_active: false },
+    ]);
   }, 120_000);
 });
 

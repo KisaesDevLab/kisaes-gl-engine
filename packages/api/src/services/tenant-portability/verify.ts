@@ -351,7 +351,10 @@ export async function verifyImport(input: VerifyInput): Promise<VerificationSumm
       if (exists) failures.push({ check: 'identity.access', table: 'user_tenant_access' });
       continue;
     }
-    if (row.role !== a.role || row.is_active !== (a.is_active ?? true)) failures.push({ check: 'identity.accessRole', table: 'user_tenant_access' });
+    // An importer whose own access is switched off in the archive owns the new company (identity.ts).
+    const expected = input.identity.callerAccessAdded && userId === input.callerUserId.toLowerCase()
+      ? { role: 'owner', active: true } : { role: a.role, active: a.is_active ?? true };
+    if (row.role !== expected.role || row.is_active !== expected.active) failures.push({ check: 'identity.accessRole', table: 'user_tenant_access' });
   }
   const tenantRow = (await client.query('SELECT report_settings, practice_settings, share_settings, is_workspace FROM tenants WHERE id = $1', [newTenantId])).rows[0] as Record<string, unknown>;
   for (const c of ['report_settings', 'practice_settings', 'share_settings']) {
