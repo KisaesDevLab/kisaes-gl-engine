@@ -346,8 +346,8 @@ export async function verifyImport(input: VerifyInput): Promise<VerificationSumm
     const r = await client.query('SELECT role, is_active FROM user_tenant_access WHERE user_id = $1 AND tenant_id = $2', [userId, newTenantId]);
     const row = r.rows[0] as { role: string; is_active: boolean } | undefined;
     if (!row) {
-      // Access rows whose user was never exported are skipped by the identity step.
-      const exists = (await client.query('SELECT 1 FROM users WHERE id = $1', [userId])).rows.length > 0;
+      // Access rows whose user was never exported are skipped by the identity step; one for a user of this install is refused.
+      const exists = (await client.query('SELECT 1 FROM users WHERE id = ANY($1::uuid[])', [[userId, a.user_id]])).rows.length > 0;
       if (exists) failures.push({ check: 'identity.access', table: 'user_tenant_access' });
       continue;
     }

@@ -13,7 +13,7 @@
  * email or to a names-only person, `userIdTaken`), homed in the destination workspace (desktop) or the new tenant
  * (server), never a super admin, TFA off, lockout cleared; on desktop it
  * also gets a `readonly` workspace access row. Archived access rows are
- * inserted with mapped ids, and the importing caller gets an `owner` row
+ * inserted with mapped ids, only for users matched or created here, and the importing caller gets an `owner` row
  * unless the archive already gives them access.
  *
  * Only a super admin creates user rows (`createUsers`). For any other
@@ -256,13 +256,13 @@ export async function applyIdentity(client: ArchiveClient, input: IdentityInput)
     if (isAgent) result.agentsReaddressed.push(newId);
   }
 
-  // Access rows of the company, with mapped ids.
+  // Access rows of the company, with mapped ids, for the archive's own users only.
+  const own = new Set([...result.matched, ...result.created]);
   let callerHasAccess = false;
   for (const a of input.access) {
     if (skippedUsers.has(a.user_id.toLowerCase())) continue; // user not created: no access row either
     const userId = idMap.get(a.user_id) ?? a.user_id.toLowerCase();
-    const known = (await client.query('SELECT 1 FROM users WHERE id = $1', [userId])).rows.length > 0;
-    if (!known) continue; // an access row whose user was not in the users projection (never exported): skip
+    if (!own.has(userId)) continue; // not in the users projection: no access, whoever has that id here
     const r = await client.query(
       `INSERT INTO user_tenant_access (id, user_id, tenant_id, role, is_active, created_at, last_accessed_at)
        VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, now()), $7::timestamptz)

@@ -254,6 +254,23 @@ describe('a backup in which the access of the person restoring it is switched of
   }, 120_000);
 });
 
+describe('an access row of somebody the archive does not list', () => {
+  it('gives nobody access', async () => {
+    const keeper = await mainAdmin('Keeper');
+    const crafted = async (name: string, id: string, change: Parameters<typeof unnamed>[1] = () => undefined) => unnamed(name, (part, lines) => (part === IDENTITY_ENTRIES.access
+      ? [...lines, JSON.stringify({ ...(JSON.parse(lines[0]!) as Json), id: crypto.randomUUID(), user_id: id, role: 'owner', is_active: true })] : change(part, lines)));
+    const before = await everybody();
+    // A user of this install, also when the rows name them: refused.
+    expect(await refused(await crafted('access', keeper.id))).toEqual(['user_tenant_access']);
+    expect(await refused(await crafted('access-named', keeper.id, inBudgets(keeper.id)))).toEqual(['user_tenant_access']);
+    expect(await everybody()).toBe(before);
+    // An id nobody has here: left out.
+    const tenantId = await restored(await crafted('access-nobody', crypto.randomUUID()));
+    expect(await e.query('SELECT u.email FROM user_tenant_access a JOIN users u ON u.id = a.user_id WHERE a.tenant_id = $1 ORDER BY u.email', [tenantId]))
+      .toEqual([OWNER.email, 'second@example.test'].sort((a, b) => a.localeCompare(b)).map((email) => ({ email })));
+  }, 180_000);
+});
+
 describe('an archive whose rows name', () => {
   it('a user of this install, its importer or another company\'s person credits none of them', async () => {
     const local = await mainAdmin('Local');
