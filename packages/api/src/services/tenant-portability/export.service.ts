@@ -44,7 +44,7 @@ import { USERS_PROJECTION_SQL } from './identity.js';
 import type { JobProgress } from './jobs.js';
 import {
   ARCHIVE_AUDIT_ENTITY_TYPE, EXCLUDED_TENANT_ARCHIVE_TABLES, NATURAL_KEYS, OMITTABLE_COLUMNS, OMITTABLE_ROW_FILTERS, OMITTABLE_TABLES,
-  getPortabilityPlan, identityProjectionSql, scopeSql,
+  getPortabilityPlan, identityProjectionSql, scopeSql, userFkColumns,
   type PortabilityPlan, type TablePlan,
 } from './plan.js';
 import { digestFor, fieldString, pkOfLine, rewriteField } from './remap.js';
@@ -136,7 +136,7 @@ export interface ExportOmissions {
   columns: ReadonlySet<string>;
   tables: ReadonlySet<string>;
   rowFilters: ReadonlySet<string>;
-  /** A transfer file (U-284): transfer_user_names gets a row per referenced user. */
+  /** A transfer file (U-284): transfer_user_names gets a row per referenced user, members too (no users travel). */
   transfer?: boolean;
 }
 
@@ -191,6 +191,10 @@ export function exportScopeSql(
   return keep ? `(${scope}) AND ${keep}` : scope;
 }
 
+/** Whether the user `ref` travels as a user: they have an access row here, in any state. */
+const memberSql = (ref: string) =>
+  `EXISTS (SELECT 1 FROM user_tenant_access m JOIN users mu ON mu.id = m.user_id WHERE m.tenant_id = $1 AND m.user_id = ${ref})`;
+
 /** Name of a person who travels as a name only and has no display name. */
 export const TRANSFER_UNNAMED_USER = 'ClientLedger user';
 
@@ -198,15 +202,16 @@ export const TRANSFER_UNNAMED_USER = 'ClientLedger user';
  * Every user id the exported rows reference (U-284, B1): each `identity`
  * column (real FKs into users and SOFT_REFS of class identity, arrays
  * unnested, audit_log.user_id included) of every exported table, in the
- * export's row scope; columns the export nulls and tables it leaves out
- * are skipped.
+ * export's row scope; columns the export nulls (also those that can only
+ * hold a user, tableCursorSql) and tables it leaves out are skipped.
  */
 export function referencedUserIdsSql(plan: PortabilityPlan, includeAudit: boolean, omit: ExportOmissions): string {
   const parts: string[] = [];
   for (const t of plan.tables) {
     if (t.name === 'transfer_user_names' || omit.tables.has(t.name)) continue;
+    const userOnly = userFkColumns(plan, t).filter((c) => c.nullable).map((c) => c.column);
     for (const s of t.softRefs) {
-      if (s.cls !== 'identity' || omit.columns.has(`${t.name}.${s.column}`)) continue;
+      if (s.cls !== 'identity' || userOnly.includes(s.column) || omit.columns.has(`${t.name}.${s.column}`)) continue;
       const scope = exportScopeSql(plan, t, includeAudit, omit, 'a');
       parts.push(s.isArray
         ? `SELECT u.v AS uid FROM "${t.name}" a CROSS JOIN LATERAL unnest(a."${s.column}") u(v) WHERE ${scope} AND u.v IS NOT NULL`
@@ -217,9 +222,12 @@ export function referencedUserIdsSql(plan: PortabilityPlan, includeAudit: boolea
 }
 
 /**
- * The transfer_user_names part of a transfer file: the company's own rows,
- * plus one row per referenced user id that has none, named after the user
- * (or TRANSFER_UNNAMED_USER). Same two projections as every table.
+ * The transfer_user_names part: the company's own rows, plus one row per
+ * referenced user id that has none and does not travel as a user, named after
+ * the user (or TRANSFER_UNNAMED_USER). In a transfer file that is everybody;
+ * in a backup, whoever the rows name without an access row here (a main Admin
+ * or firm staff who worked in the company, a deleted user). Same two
+ * projections as every table.
  */
 function transferNamesCursorSql(plan: PortabilityPlan, t: TablePlan, includeAudit: boolean, omit: ExportOmissions): string {
   const scope = exportScopeSql(plan, t, includeAudit, omit);
@@ -241,20 +249,26 @@ function transferNamesCursorSql(plan: PortabilityPlan, t: TablePlan, includeAudi
                 SELECT ${synthetic}
                 FROM (SELECT DISTINCT r.uid FROM (${referencedUserIdsSql(plan, includeAudit, omit)}) r) ids
                 LEFT JOIN users u ON u.id = ids.uid
-                WHERE NOT EXISTS (SELECT 1 FROM "${t.name}" x WHERE x.tenant_id = $1 AND x.user_id = ids.uid)) a
+                WHERE NOT EXISTS (SELECT 1 FROM "${t.name}" x WHERE x.tenant_id = $1 AND x.user_id = ids.uid)${omit.transfer ? '' : `
+                  AND NOT ${memberSql('ids.uid')}`}) a
           CROSS JOIN LATERAL (SELECT ${canonical}) c
           ORDER BY a."id"`;
 }
 
-/** The two-projection cursor query for a table. */
+/**
+ * The two-projection cursor query for a table. A nullable column that can
+ * only hold a user (a real FK) is NULL for somebody who does not travel as one.
+ */
 export function tableCursorSql(plan: PortabilityPlan, t: TablePlan, includeAudit: boolean, omissions: ExportOmissions = NO_OMISSIONS): string {
-  if (omissions.transfer && t.name === 'transfer_user_names') return transferNamesCursorSql(plan, t, includeAudit, omissions);
+  if (t.name === 'transfer_user_names') return transferNamesCursorSql(plan, t, includeAudit, omissions);
   const scope = exportScopeSql(plan, t, includeAudit, omissions);
   const omit = omissions.columns;
+  const userOnly = userFkColumns(plan, t).filter((c) => c.nullable).map((c) => c.column);
   const archive = t.archive.map((c) => {
     const k = `${t.name}.${c.name}`;
     const o = omit.has(k) ? OMITTABLE_COLUMNS[k] : undefined;
-    return o ? `${o.replacement}::${c.type} AS "${c.name}"` : c.select;
+    if (o) return `${o.replacement}::${c.type} AS "${c.name}"`;
+    return userOnly.includes(c.name) ? `CASE WHEN ${memberSql(`a."${c.name}"`)} THEN a."${c.name}" END AS "${c.name}"` : c.select;
   }).join(', ');
   const canonical = t.canonical.map((c) => `a."${c}"`).join(', ');
   return `SELECT row_to_json(a)::text AS line, row_to_json(c)::text AS canon

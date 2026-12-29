@@ -43,12 +43,12 @@ import { ArchiveError } from './errors.js';
 import { resolveForImport } from './files.js';
 import { computeTenantFingerprint } from './fingerprint.js';
 import { IDENTITY_ENTRIES, filePartName, tablePartName, type ArchiveManifest, type ManifestTable } from './format.js';
-import { applyIdentity, parseIdentityLine, type ArchivedAccess, type ArchivedUser } from './identity.js';
+import { applyIdentity, insertUnlistedPeople, nameUnlistedPeople, parseIdentityLine, type ArchivedAccess, type ArchivedUser } from './identity.js';
 import type { JobProgress } from './jobs.js';
-import { NATURAL_KEYS, OMITTABLE_COLUMNS, OMITTABLE_ROW_FILTERS, OMITTABLE_TABLES, getPortabilityPlan, scopeSql, type PortabilityPlan, type TablePlan } from './plan.js';
-import { IdMap, fieldString, pkOfLine, rewriteField } from './remap.js';
+import { NATURAL_KEYS, OMITTABLE_COLUMNS, OMITTABLE_ROW_FILTERS, OMITTABLE_TABLES, getPortabilityPlan, personColumns, scopeSql, userFkColumns, type PortabilityPlan, type TablePlan } from './plan.js';
+import { IdMap, fieldString, fieldUuids, pkOfLine, rewriteField } from './remap.js';
 import { applyArchiveSession, withArchiveConnection, xactLockTenantExclusive, type ArchiveClient } from './session.js';
-import { sortTb, verifyImport, type ReencryptedValue, type VerificationSummary, type WrittenFile } from './verify.js';
+import { sortTb, verifyImport, type ClearedPerson, type ReencryptedValue, type VerificationSummary, type WrittenFile } from './verify.js';
 import { computeTrialBalance, countUnbalancedTransactions } from './fingerprint.js';
 import { auditLog } from '../../middleware/audit.js';
 import {
@@ -442,13 +442,20 @@ async function importArchive(options: ImportOptions, progress?: JobProgress): Pr
     const mt = manifest.tables.find((m) => m.name === t.name);
     if (mt && !skipped.has(mt.name)) tablesInOrder.push(mt);
   }
+  // Everybody the rows name (archived ids), read in the same pass. Not for a transfer file: it names them itself.
+  const referencedPeople = new Set<string>();
   for (const mt of tablesInOrder) {
     const t = plan.byName.get(mt.name)!;
-    if (mt.pk !== 'uuid' || !t.pkColumn) continue;
+    const people = isTransfer || t.name === 'transfer_user_names' ? [] : personColumns(t).filter((c) => mt.columns.some(([name]) => name === c));
+    const pkColumn = mt.pk === 'uuid' ? t.pkColumn : null;
+    if (!pkColumn && people.length === 0) continue;
     // New ids sort as the old ones do (U-283, B2), so the stock ledger's id
     // tie-breaks keep their order and the re-walk below changes nothing.
     const ids: string[] = [];
-    for await (const line of reader.lines(tablePartName(mt.name))) ids.push(pkOfLine(line, t.pkColumn));
+    for await (const line of reader.lines(tablePartName(mt.name))) {
+      if (pkColumn) ids.push(pkOfLine(line, pkColumn));
+      for (const c of people) for (const id of fieldUuids(line, c)) referencedPeople.add(id);
+    }
     idMap.freshOrdered(ids);
   }
   const accessLinesRaw: string[] = [];
@@ -526,8 +533,9 @@ async function importArchive(options: ImportOptions, progress?: JobProgress): Pr
       // A names-only id is never also a user of the same archive (S1): an honest
       // export never writes both, so the overlap is a damaged (or crafted) file.
       const namesTable = tablesInOrder.find((m) => m.name === 'transfer_user_names');
+      const archivedUserIds = new Set(userLinesRaw.map((l) => pkOfLine(l, 'id').toLowerCase()));
+      const listedPeople = new Set(archivedUserIds);
       if (namesTable) {
-        const archivedUserIds = new Set(userLinesRaw.map((l) => pkOfLine(l, 'id').toLowerCase()));
         for await (const line of reader.lines(tablePartName('transfer_user_names'))) {
           const id = fieldString(line, 'user_id');
           if (!id || !/^[0-9a-f-]{36}$/i.test(id)) throw new ArchiveError('ARCHIVE_CORRUPT', 'The archive is damaged (transfer_user_names.user_id).');
@@ -540,18 +548,24 @@ async function importArchive(options: ImportOptions, progress?: JobProgress): Pr
             mapped = taken ? idMap.fresh(id) : id.toLowerCase();
           }
           identity.ghostIds.push(mapped);
+          identity.namesOnly.add(mapped);
+          listedPeople.add(id.toLowerCase());
         }
       }
+      nameUnlistedPeople(identity, idMap, referencedPeople, listedPeople);
       await idMap.loadInto(client);
 
       // Tables in FK order.
       const deferred: Array<{ table: string; column: string; id: string; value: string }> = [];
       const reencrypted: ReencryptedValue[] = [];
+      const cleared: ClearedPerson[] = [];
+      // A transfer file has no value in a column that can only hold a user (assertOmissionsHold): none is cleared here.
+      const withoutUser = isTransfer ? new Set<string>() : identity.namesOnly;
       for (let i = 0; i < tablesInOrder.length; i++) {
         const mt = tablesInOrder[i]!;
         const t = plan.byName.get(mt.name)!;
         step(`insert:${mt.name}`, 25 + Math.round((i / tablesInOrder.length) * 45));
-        await insertTable(client, reader, plan, t, mt, compat, idMap, newTenantId, unresolved, files, { uploadDir, providerFor }, written, deferred, identity.skipped.length > 0, reencrypted);
+        await insertTable(client, reader, plan, t, mt, compat, idMap, newTenantId, unresolved, files, { uploadDir, providerFor }, written, deferred, identity.skipped.length > 0, reencrypted, withoutUser, cleared);
       }
       for (const [col, n] of files.notBundled) warnings.push(`FILE_NOT_BUNDLED:${col}:${n}`);
       for (const d of deferred) {
@@ -578,7 +592,7 @@ async function importArchive(options: ImportOptions, progress?: JobProgress): Pr
         verification = await verifyImport({
           client, plan, manifest, compat, idMap, newTenantId,
           files: written.map((f): WrittenFile => ({ table: f.table, column: f.column, rowId: f.rowId, sha256: f.sha256, readBack: f.readBack })),
-          identity, archivedUsers, archivedAccess, archivedTenant, callerUserId: options.callerUserId, reencrypted,
+          identity, archivedUsers, archivedAccess, archivedTenant, callerUserId: options.callerUserId, reencrypted, cleared,
         });
         warnings.push(...verification.warnings);
       } catch (err) {
@@ -609,6 +623,9 @@ async function importArchive(options: ImportOptions, progress?: JobProgress): Pr
         backfills.push({ name, fields: changedMoneyFields(moneyBefore, next) });
         moneyBefore = next;
       };
+
+      // The people only the rows name, likewise after verification: names-only people from here on.
+      await insertUnlistedPeople(client, newTenantId, identity.unlisted);
 
       // Intake folders reset on request (U-93), after verification (which
       // compares the rows as archived) and before the fingerprint.
@@ -852,6 +869,8 @@ async function insertTable(
   deferred: Array<{ table: string; column: string; id: string; value: string }>,
   usersSkipped: boolean,
   reencrypted: ReencryptedValue[],
+  namesOnly: ReadonlySet<string>,
+  cleared: ClearedPerson[],
 ): Promise<void> {
   const tc = compat.tables.find((c) => c.table === mt.name)!;
   const archiveCols = new Set(mt.columns.map(([c]) => c));
@@ -893,6 +912,8 @@ async function insertTable(
   };
   const hasTenantId = archiveCols.has('tenant_id') && t.columns.some((c) => c.name === 'tenant_id');
   const reencryptCols = t.reencryptColumns.filter((c) => archiveCols.has(c));
+  // Real FKs into users: a names-only person has no users row to point at.
+  const userFkCols = userFkColumns(plan, t).filter((c) => archiveCols.has(c.column));
   for await (const raw of reader.lines(tablePartName(mt.name))) {
     let line = idMap.substitute(raw);
     const oldPk = t.pkColumn && mt.pk === 'uuid' ? pkOfLine(raw, t.pkColumn) : null;
@@ -905,6 +926,17 @@ async function insertTable(
       if (plain === null) continue;
       line = rewriteField(line, c, JSON.stringify(encrypt(plain)));
       if (newPk) reencrypted.push({ table: mt.name, column: c, pkColumn: t.pkColumn!, rowId: newPk, plain });
+    }
+    for (const { column, nullable } of userFkCols) {
+      const person = fieldString(line, column)?.toLowerCase();
+      if (!person || !namesOnly.has(person)) continue;
+      if (!nullable || !newPk) {
+        throw new ArchiveError('ARCHIVE_VERIFY_FAILED', `The archive gives ${mt.name} to a person who is not one of its users; nothing was changed.`, {
+          failures: [{ check: 'reference', table: `${mt.name}.${column}` }], tables: [`${mt.name}.${column}`],
+        });
+      }
+      line = rewriteField(line, column, 'null');
+      cleared.push({ table: mt.name, column, rowId: newPk, person });
     }
     for (const c of globalCols) {
       const v = fieldString(line, c);

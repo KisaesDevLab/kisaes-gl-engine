@@ -19,7 +19,7 @@ import type { ArchiveManifest, TrialBalanceRow } from './format.js';
 import type { ArchivedAccess, ArchivedUser, IdentityResult } from './identity.js';
 import { userRowJson } from './identity.js';
 import { scopeSql, type PortabilityPlan } from './plan.js';
-import { digestFor, isJsonbType, reorderJsonKeys, reorderJsonbFields, type IdMap } from './remap.js';
+import { digestFor, isJsonbType, pkOfLine, reorderJsonKeys, reorderJsonbFields, rewriteField, topLevelField, type IdMap } from './remap.js';
 import type { ArchiveClient } from './session.js';
 import type { CompatResult } from './compat.js';
 import { USERS_PROJECTION } from './format.js';
@@ -46,10 +46,21 @@ export interface VerifyInput {
   archivedAccess: ArchivedAccess[];
   /** The archived tenants row (after substitution), parsed. */
   archivedTenant: Record<string, unknown>;
-  /** The importing caller: with the matched and created users, the only user ids a row may reference. */
+  /** The importing caller. */
   callerUserId: string;
   /** Values encrypted again under this install's key on insert (M5), verified by decrypt-and-compare. */
   reencrypted: ReencryptedValue[];
+  /** References to names-only people left NULL on insert (a real FK into users). */
+  cleared: ClearedPerson[];
+}
+
+export interface ClearedPerson {
+  table: string;
+  column: string;
+  /** New id of the row. */
+  rowId: string;
+  /** New id of the names-only person the archive has there. */
+  person: string;
 }
 
 export interface ReencryptedValue {
@@ -216,6 +227,17 @@ export async function verifyImport(input: VerifyInput): Promise<VerificationSumm
     });
     // jsonb columns: object keys back in jsonb order over the original ids (U-91).
     const jsonbColumns = canonical.filter((c) => isJsonbType(types.get(c)!));
+    // A cleared reference is compared as the archive has it; only a value that is NULL here.
+    const cleared = new Map<string, ClearedPerson[]>();
+    for (const c of input.cleared) if (c.table === mt.name) cleared.set(c.rowId, [...(cleared.get(c.rowId) ?? []), c]);
+    const asArchived = (line: string): string => {
+      if (cleared.size === 0) return line;
+      let out = line;
+      for (const c of cleared.get(pkOfLine(line, t.pkColumn!)) ?? []) {
+        if (topLevelField(out, c.column)?.raw === 'null') out = rewriteField(out, c.column, JSON.stringify(c.person));
+      }
+      return out;
+    };
     const digest = digestFor(mt.pk);
     const cursor = `v_${mt.name}`;
     const sql = mt.pk === 'uuid'
@@ -227,7 +249,7 @@ export async function verifyImport(input: VerifyInput): Promise<VerificationSumm
       for (;;) {
         const r = await client.query(`FETCH ${FETCH} FROM ${cursor}`);
         if (r.rows.length === 0) break;
-        for (const row of r.rows as Array<{ j: string }>) digest.add(reorderJsonbFields(idMap.inverse(row.j), jsonbColumns));
+        for (const row of r.rows as Array<{ j: string }>) digest.add(reorderJsonbFields(idMap.inverse(asArchived(row.j)), jsonbColumns));
       }
     } finally {
       await client.query(`CLOSE ${cursor}`).catch(() => undefined);
@@ -250,11 +272,8 @@ export async function verifyImport(input: VerifyInput): Promise<VerificationSumm
   if (unbalanced !== manifest.unbalancedTransactions) failures.push({ check: 'unbalancedTransactions', expected: manifest.unbalancedTransactions, actual: unbalanced });
 
   // c2. References (M1): every imported row points inside the new scope, at an allowed user or a global row.
-  // A transfer file's rows name only its names-only people (U-284 E6, S2): the importer is not an allowed
-  // reference there, so a crafted file can never credit the books to the person importing them.
-  const allowedUsers = manifest.options.transfer === true
-    ? [...input.identity.matched, ...input.identity.created, ...input.identity.ghostIds]
-    : [...input.identity.matched, ...input.identity.created, ...input.identity.ghostIds, input.callerUserId];
+  // The rows name the archive's own users and names-only people (identity.ts); the importer only as one of those.
+  const allowedUsers = [...input.identity.matched, ...input.identity.created, ...input.identity.ghostIds];
   failures.push(...await verifyReferences(client, plan, newTenantId, allowedUsers, skippedTables));
 
   // c3. Re-encrypted values (M5): the stored ciphertext must decrypt to what the archive carried.
