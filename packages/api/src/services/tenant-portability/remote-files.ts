@@ -60,7 +60,7 @@ export async function openRemote(tenantId: string, record: StorageRecord | null)
     const provider = record ? await providerFromRecord(tenantId, record) : await getProviderForTenant(tenantId);
     name = provider.name;
     if (!record && name === 'local') return null;
-    const health = await within(15_000, provider.checkHealth());
+    const health = await within(8_000, provider.checkHealth());
     if (health.status === 'error') throw new Error(health.error ?? 'unhealthy');
   } catch (err) {
     console.warn(`[client-purge] tenant ${tenantId}: storage ${name} can't be reached: ${(err as Error)?.message ?? 'error'}`);
@@ -74,8 +74,11 @@ export async function openRemote(tenantId: string, record: StorageRecord | null)
   return { record, provider: name, since: new Date().toISOString() };
 }
 
-/** Removes what it can within `budgetMs` and returns the keys still there. Never throws. */
-export async function removeRemoteFiles(tenantId: string, remote: RemoteFiles, budgetMs: number): Promise<string[]> {
+/**
+ * Removes what it can within `budgetMs` and returns the keys still there. Never throws.
+ * `refused`: keys removeFiles refused on this disk; the install's cloud storage also deletes its local copy.
+ */
+export async function removeRemoteFiles(tenantId: string, remote: RemoteFiles, budgetMs: number, refused: ReadonlySet<string>): Promise<string[]> {
   let provider: StorageProvider;
   try {
     provider = remote.record
@@ -89,7 +92,7 @@ export async function removeRemoteFiles(tenantId: string, remote: RemoteFiles, b
   if (provider.name !== remote.provider) return remote.keys;
   const byId = addressesById(remote.provider);
   const target = byId ? unscopedProvider(provider) : provider;
-  const todo = remote.keys.filter((k) => byId || keyBelongsToTenant(k, tenantId));
+  const todo = remote.keys.filter((k) => byId || (keyBelongsToTenant(k, tenantId) && !refused.has(k)));
   const left: string[] = [];
   const deadline = Date.now() + budgetMs;
   let next = 0;

@@ -298,7 +298,11 @@ export async function enableTenant(tenantId: string, actingUserId?: string) {
   const tenant = await db.query.tenants.findFirst({ where: eq(tenants.id, tenantId) });
   if (!tenant) throw AppError.notFound('Tenant not found');
 
-  await db.update(users).set({ isActive: true }).where(eq(users.tenantId, tenantId));
+  // Not someone whose own access to this client was switched off (Team > Deactivate): that is not what Disable did.
+  await db.update(users).set({ isActive: true }).where(and(
+    eq(users.tenantId, tenantId),
+    sql`NOT EXISTS (SELECT 1 FROM user_tenant_access a WHERE a.user_id = ${users.id} AND a.tenant_id = ${tenantId} AND a.is_active = false)`,
+  ));
   await auditLog(tenantId, 'update', 'tenant', tenantId, { isActive: false }, { isActive: true }, actingUserId);
 }
 

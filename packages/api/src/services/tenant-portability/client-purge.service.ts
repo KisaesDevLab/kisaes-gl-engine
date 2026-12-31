@@ -62,7 +62,7 @@ export const _purgeTestHooks: { betweenPasses?: () => void | Promise<void>; befo
  * other clients' work. It asks for longer than the safe delete does: by then
  * the long part is done and giving up would throw it away. Mutable for tests.
  */
-export const purgeLimits = { lockAttempts: 60, lockRetryMs: 250, remoteBudgetMs: 60_000 };
+export const purgeLimits = { lockAttempts: 60, lockRetryMs: 250, remoteBudgetMs: 10_000 };
 
 /**
  * Rows keyed to a login, in tables without a tenant_id. client-purge.test.ts
@@ -72,7 +72,7 @@ export const purgeLimits = { lockAttempts: 60, lockRetryMs: 250, remoteBudgetMs:
 export const LOGIN_TABLES: readonly string[] = [
   'password_reset_tokens', 'magic_links', 'tfa_codes', 'tfa_trusted_devices', 'passkeys',
   'auth_identities', 'auth_sessions_oidc', 'oauth_authorization_codes', 'oauth_tokens',
-  'mcp_request_log', 'accountant_company_exclusions', 'tax_est_taxpayer_staff',
+  'mcp_request_log', 'accountant_company_exclusions', 'tax_est_taxpayer_staff', 'desktop_portal_reset',
 ];
 
 /** user_id tables without tenant_id that need no statement of their own, and why. */
@@ -491,8 +491,9 @@ export async function purgeClient(tenantIdIn: string, confirmName: string, calle
     if (!done) throw deleteIncomplete('unexpected');
     if (m) {
       const { remote: cloud, ...files } = m;
-      const pending = await removeFiles(files, null).catch(() => Math.max(1, m.keys.length + m.local.length + m.logos.length));
-      const left = cloud ? await removeRemoteFiles(tenantId, cloud, purgeLimits.remoteBudgetMs) : [];
+      const refused = new Set<string>();
+      const pending = await removeFiles(files, null, refused).catch(() => Math.max(1, m.keys.length + m.local.length + m.logos.length));
+      const left = cloud ? await removeRemoteFiles(tenantId, cloud, purgeLimits.remoteBudgetMs, refused) : [];
       done.filesPending = pending + left.length;
       // Files of a storage that knows them by id only, with no id on record: nothing here can remove those.
       if (cloud && addressesById(cloud.provider) && m.keys.length > cloud.keys.length) done.filesLeftIn = storageLabel(cloud.provider);

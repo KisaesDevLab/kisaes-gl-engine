@@ -19,6 +19,7 @@ import { eq } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import { users } from '../../db/schema/index.js';
 import { encrypt } from '../../utils/encryption.js';
+import { enableTenant } from '../admin.service.js';
 import { refresh, resolveSignInContext } from '../auth.service.js';
 import { getEffectivePermissions, getEffectivePermissionsForUser } from '../permission.service.js';
 import { assignAccountToCompany } from '../plaid-mapping.service.js';
@@ -404,6 +405,9 @@ describe('delete client completely', () => {
     expect(await signIn(staff.id)).toEqual({ tenantId: other, role: 'bookkeeper' });
     // Being at home there gives nobody more than they had there: this is what token refresh and permissions read.
     expect(await getEffectivePermissionsForUser(other, staff.id)).toEqual(await getEffectivePermissions(other, staff.id, 'bookkeeper', 'staff', false, false));
+    // Enabling that client again does not undo it.
+    await enableTenant(other);
+    expect(await getEffectivePermissionsForUser(other, switchedOff.id)).toBeNull();
     const token = `refresh-${staff.id}`;
     await q(`INSERT INTO sessions (user_id, tenant_id, role, refresh_token_hash, expires_at) VALUES ($1, $2, 'bookkeeper', $3, now() + interval '1 day')`,
       [staff.id, other, crypto.createHash('sha256').update(token).digest('hex')]);
@@ -522,6 +526,17 @@ describe('delete client completely', () => {
       await sweepTenantDeleteMarkers();
       expect([...cloud.files]).toEqual([]);
       expect(fs.existsSync(markerOf(c.id))).toBe(false);
+    });
+
+    it('never follows a link out of the client\'s folder, in the cloud either', async () => {
+      const c = await makeCloudClient(`Cloud link ${run}`);
+      const elsewhere = fs.mkdtempSync(path.join(uploadDir, 'elsewhere-'));
+      fs.writeFileSync(path.join(elsewhere, 'receipt.pdf'), 'x');
+      fs.mkdirSync(path.join(uploadDir, c.id), { recursive: true });
+      fs.symlinkSync(elsewhere, path.join(uploadDir, c.id, 'attachments'), 'junction');
+      await purgeClient(c.id, `Cloud link ${run}`, caller());
+      expect([...cloud.files]).toEqual([c.key]);
+      expect(fs.existsSync(path.join(elsewhere, 'receipt.pdf'))).toBe(true);
     });
 
     it('stops trying, and forgets the storage settings, after a week', async () => {

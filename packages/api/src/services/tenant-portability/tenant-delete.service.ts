@@ -493,8 +493,11 @@ async function logoInUse(logo: string): Promise<boolean> {
   return false;
 }
 
-/** Removes the files of a deleted company; returns how many could not be removed (the sweep retries them). */
-export async function removeFiles(marker: FileMarker, provider: StorageProvider | null): Promise<number> {
+/**
+ * Removes the files of a deleted company; returns how many could not be removed (the sweep retries them).
+ * `refused` collects the keys that lead out of the company's folders through a link: no provider may delete those.
+ */
+export async function removeFiles(marker: FileMarker, provider: StorageProvider | null, refused?: Set<string>): Promise<number> {
   let pending = 0;
   let skipped = 0;
   const root = uploadDir();
@@ -519,6 +522,7 @@ export async function removeFiles(marker: FileMarker, provider: StorageProvider 
     const local = inside(root, key);
     const r = local ? removeOwned(local, owned) : 'refused';
     tally(r);
+    if (r === 'refused') refused?.add(key);
     // A remote copy (a remote store, or the local-fallback wrapper's remote side) goes too; never after a refusal:
     // a local provider would follow the link the real-path check refused.
     if ((r === 'gone' || r === 'removed') && provider) await provider.delete(key).catch(() => undefined);
@@ -597,8 +601,9 @@ export async function sweepTenantDeleteMarkers(): Promise<number> {
     await removeStragglers(tenantId).catch(() => undefined);
     const files = { tenantId, keys: marker.keys ?? [], local: marker.local ?? [], logos: marker.logos ?? [] };
     if (marker.remote) {
-      const pending = await removeFiles(files, null);
-      let left = await removeRemoteFiles(tenantId, marker.remote, 10 * 60 * 1000);
+      const refused = new Set<string>();
+      const pending = await removeFiles(files, null, refused);
+      let left = await removeRemoteFiles(tenantId, marker.remote, 10 * 60 * 1000, refused);
       if (left.length > 0 && remoteExpired(marker.remote)) {
         console.error(`[tenant-delete] tenant ${tenantId}: gave up on ${left.length} file(s) in ${marker.remote.provider} after ${REMOTE_RETRY_DAYS} days; they are still there`);
         left = [];
