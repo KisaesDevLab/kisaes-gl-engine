@@ -174,7 +174,7 @@ export const _deleteTestHooks: {
   trace?: string[];
 } = {};
 
-function deleteIncomplete(message: string, details: Record<string, unknown> = {}): AppError {
+export function deleteIncomplete(message: string, details: Record<string, unknown> = {}): AppError {
   return new AppError(500, `The company could not be deleted; nothing was changed. (${message})`, 'DELETE_INCOMPLETE', details);
 }
 
@@ -258,24 +258,24 @@ export function deletePlanFor(plan: PortabilityPlan, tenantTables: readonly stri
 }
 
 /** The scope predicate of a plan table ($1 = tenant id). */
-function scopeOf(plan: PortabilityPlan, table: string, alias: string): string {
+export function scopeOf(plan: PortabilityPlan, table: string, alias: string): string {
   if (plan.live.tables.get(table)?.columns.some((c) => c.name === 'tenant_id')) return `${alias}."tenant_id" = $1`;
   return scopeSql(plan, table, alias);
 }
 
-async function countOf(client: ArchiveClient, text: string, params: unknown[]): Promise<number> {
+export async function countOf(client: ArchiveClient, text: string, params: unknown[]): Promise<number> {
   const r = await client.query(text, params);
   return Number((r.rows[0] as { n: string | number }).n);
 }
 
-function isLockFailure(err: unknown): boolean {
+export function isLockFailure(err: unknown): boolean {
   const code = (err as { code?: string } | null)?.code;
   return code === '55P03' || code === '40P01';
 }
 
 // ── File marker ──────────────────────────────────────────────────────
 
-interface FileMarker {
+export interface FileMarker {
   tenantId: string;
   /** Storage-provider keys (tenant-scoped provider). */
   keys: string[];
@@ -405,7 +405,7 @@ export function archiveInCompanyFolder(archivePath: string, tenantId: string): b
   return rel !== null && isOwnedUploadPath(rel, tenantId);
 }
 
-async function collectFiles(client: ArchiveClient, plan: PortabilityPlan, tenantId: string): Promise<FileMarker> {
+export async function collectFiles(client: ArchiveClient, plan: PortabilityPlan, tenantId: string): Promise<FileMarker> {
   const marker: FileMarker = { tenantId, keys: [], local: [], logos: [] };
   for (const [k, rule] of Object.entries(FILE_COLUMNS)) {
     const [table, column] = k.split('.') as [string, string];
@@ -442,14 +442,14 @@ async function collectFiles(client: ArchiveClient, plan: PortabilityPlan, tenant
   return marker;
 }
 
-function writeMarker(marker: FileMarker): void {
+export function writeMarker(marker: FileMarker): void {
   fs.mkdirSync(markerDir(), { recursive: true, mode: 0o700 });
   const tmp = `${markerPath(marker.tenantId)}.${crypto.randomUUID()}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(marker), { mode: 0o600 });
   fs.renameSync(tmp, markerPath(marker.tenantId));
 }
 
-function removeMarker(tenantId: string): void {
+export function removeMarker(tenantId: string): void {
   try {
     fs.rmSync(markerPath(tenantId), { force: true });
   } catch { /* best effort */ }
@@ -491,7 +491,7 @@ async function logoInUse(logo: string): Promise<boolean> {
 }
 
 /** Removes the files of a deleted company; returns how many could not be removed (the sweep retries them). */
-async function removeFiles(marker: FileMarker, provider: StorageProvider | null): Promise<number> {
+export async function removeFiles(marker: FileMarker, provider: StorageProvider | null): Promise<number> {
   let pending = 0;
   let skipped = 0;
   const root = uploadDir();
@@ -547,7 +547,7 @@ async function removeFiles(marker: FileMarker, provider: StorageProvider | null)
 }
 
 /** Deletes in progress in this process (the sweep leaves their markers alone). */
-const deletesRunning = new Set<string>();
+export const deletesRunning = new Set<string>();
 
 /**
  * Boot and hourly sweep: finishes a delete that committed (no tenants row):
@@ -739,7 +739,7 @@ function archiveChanged(): ArchiveError {
 }
 
 /** After an error from COMMIT: true when the tenants row is gone (it committed), null when that can't be told. */
-async function tenantRowGone(tenantId: string): Promise<boolean | null> {
+export async function tenantRowGone(tenantId: string): Promise<boolean | null> {
   try {
     return (await db.execute(sql`SELECT 1 FROM tenants WHERE id = ${tenantId}`)).rows.length === 0;
   } catch {

@@ -202,6 +202,12 @@ export const adminSetTenantFirmSchema = z.object({
 });
 export type AdminSetTenantFirmInput = z.infer<typeof adminSetTenantFirmSchema>;
 
+// DELETE /admin/tenants/:id: the client's name, typed by the operator.
+export const adminDeleteClientSchema = z.object({
+  confirmName: z.string().trim().min(1).max(255),
+});
+export type AdminDeleteClientInput = z.infer<typeof adminDeleteClientSchema>;
+
 // ─── MCP config ────────────────────────────────────────────────
 
 export const adminMcpConfigSchema = z.object({
