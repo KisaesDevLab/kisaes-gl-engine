@@ -611,15 +611,12 @@ authRouter.get('/create-tenant/eligibility', authenticate, async (req, res) => {
 });
 
 authRouter.post('/create-client', notInDesktop('practice client companies; use /api/v1/auth/create-tenant'), authenticate, requireSessionAuth, validate(createClientSchema), async (req, res) => {
-  // Only accountants, bookkeepers, and super admins can create client tenants
-  if (req.userRole !== 'accountant' && req.userRole !== 'bookkeeper' && !req.isSuperAdmin) {
-    res.status(403).json({ error: { message: 'Only accountants and super admins can create client companies' } });
-    return;
-  }
   // The new tenant is assigned to the CREATOR'S firm; the caller must
-  // already be practice staff (see the service function).
-  const { assertPracticeStaffForNewClient } = await import('../services/firm-provisioning.service.js');
+  // already be practice staff, and more than a read-only member unless they
+  // are accountant or bookkeeper here (see the service functions).
+  const { assertPracticeStaffForNewClient, assertRoleForNewClient } = await import('../services/firm-provisioning.service.js');
   await assertPracticeStaffForNewClient({ userId: req.userId, userType: req.userType, isSuperAdmin: !!req.isSuperAdmin });
+  await assertRoleForNewClient({ userId: req.userId, tenantRole: req.userRole, isSuperAdmin: !!req.isSuperAdmin, firmId: req.body.firmId });
   const result = await authService.createClientTenant(req.userId, req.body, { isSuperAdmin: !!req.isSuperAdmin });
   res.status(201).json(result);
 });

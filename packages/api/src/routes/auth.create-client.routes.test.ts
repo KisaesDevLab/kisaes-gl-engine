@@ -8,6 +8,8 @@
 //     with a valid firmId → 201
 //   - super admin with no membership → the appliance firm
 //   - the body is validated (unknown keys stripped)
+//   - firm_admin / firm_staff may create whatever their role in the open client;
+//     firm_readonly only as accountant or bookkeeper there; no membership → 403
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import 'express-async-errors';
@@ -36,6 +38,7 @@ let saId = '';
 let saToken = '';
 let firmAId = '';
 let firmBId = '';
+const extraUserIds: string[] = [];
 const createdTenantIds: string[] = [];
 
 async function startApp() {
@@ -77,7 +80,7 @@ async function seedUser(role: string, isSuperAdmin = false) {
 
 async function cleanDb() {
   const tids = [...createdTenantIds, homeTenantId].filter(Boolean);
-  const uids = [staffId, saId].filter(Boolean);
+  const uids = [staffId, saId, ...extraUserIds].filter(Boolean);
   if (uids.length) await db.delete(userTenantAccess).where(inArray(userTenantAccess.userId, uids));
   if (tids.length) {
     await db.delete(tenantFirmAssignments).where(inArray(tenantFirmAssignments.tenantId, tids));
@@ -97,6 +100,7 @@ async function cleanDb() {
     await db.delete(tenants).where(eq(tenants.id, tid));
   }
   createdTenantIds.length = 0;
+  extraUserIds.length = 0;
   homeTenantId = staffId = staffToken = saId = saToken = firmAId = firmBId = '';
 }
 
@@ -175,5 +179,53 @@ describe('POST /auth/create-client — firm routing', () => {
     const bad = await request('POST', '/api/auth/create-client', { companyName: 'X', firmId: '00000000-0000-0000-0000-000000000000' }, saToken);
     expect(bad.status).toBe(404);
     expect((await db.select().from(tenants).where(eq(tenants.name, 'X'))).length).toBe(0);
+  });
+});
+
+describe('POST /auth/create-client — who may', () => {
+  async function member(tenantRole: string, firmRole: string | null) {
+    const u = await seedUser(tenantRole);
+    extraUserIds.push(u.id);
+    if (firmRole) await db.insert(firmUsers).values({ firmId: firmAId, userId: u.id, firmRole });
+    return u;
+  }
+  const create = (token: string, extra: object = {}) =>
+    request('POST', '/api/auth/create-client', { companyName: 'Client Who', systemAccountsOnly: true, ...extra }, token);
+
+  it.each([
+    ['owner', 'firm_staff'], ['readonly', 'firm_staff'], ['owner', 'firm_admin'], ['accountant', 'firm_readonly'],
+  ])('%s in the open client, %s of the firm → 201 as accountant of the new client', async (tenantRole, firmRole) => {
+    const u = await member(tenantRole, firmRole);
+    const r = await create(u.token);
+    expect(r.status).toBe(201);
+    createdTenantIds.push(r.json.tenantId);
+    expect((await activeFirmFor(r.json.tenantId))?.firmId).toBe(firmAId);
+    const access = await db.query.userTenantAccess.findFirst({
+      where: and(eq(userTenantAccess.userId, u.id), eq(userTenantAccess.tenantId, r.json.tenantId)),
+    });
+    expect(access?.role).toBe('accountant');
+  });
+
+  it.each([
+    ['owner', 'firm_readonly', 'FIRM_ROLE_REQUIRED'], ['owner', null, 'FIRM_MEMBERSHIP_REQUIRED'], ['accountant', null, 'FIRM_MEMBERSHIP_REQUIRED'],
+  ])('%s in the open client, firm role %s → 403 %s and no client', async (tenantRole, firmRole, code) => {
+    const u = await member(tenantRole, firmRole);
+    const r = await create(u.token, { companyName: `Refused ${u.id}` });
+    expect(r.status).toBe(403);
+    expect(r.json.error.code).toBe(code);
+    expect(await db.select().from(tenants).where(eq(tenants.name, `Refused ${u.id}`))).toHaveLength(0);
+  });
+
+  it('staff of one firm, read-only in another: only the first may be named', async () => {
+    const u = await member('owner', 'firm_staff');
+    const [b] = await db.insert(firms).values({ name: 'CC Firm B', slug: `cc-firm-b-${sfx()}` }).returning();
+    firmBId = b!.id;
+    await db.insert(firmUsers).values({ firmId: firmBId, userId: u.id, firmRole: 'firm_readonly' });
+    const refused = await create(u.token, { firmId: firmBId });
+    expect(refused.status).toBe(403);
+    expect(refused.json.error.code).toBe('FIRM_ROLE_REQUIRED');
+    const ok = await create(u.token, { firmId: firmAId });
+    expect(ok.status).toBe(201);
+    createdTenantIds.push(ok.json.tenantId);
   });
 });
