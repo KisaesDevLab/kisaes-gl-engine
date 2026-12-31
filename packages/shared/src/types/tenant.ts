@@ -40,8 +40,8 @@ export interface ClientDeletionPreview {
     sharedWithAnotherClient: boolean;
     accounts: Array<{ name: string | null; mask: string | null }>;
   }>;
-  /** Saved tax estimates of the firm's taxpayers that used this client's figures (locked records, kept). */
-  taxEstimatesKept: number;
+  /** Saved tax estimates that used this client's figures; nobody could open them without the client. */
+  taxEstimatesDeleted: number;
   /** What has to be fixed first; empty when the client can be deleted. */
   blockers: Array<{ code: string; message: string }>;
 }

@@ -202,7 +202,7 @@ export async function previewClientDeletion(tenantIdIn: string, caller: ClientPu
       loginsMoved: logins.move.map(toLogin),
       loginsKept: logins.keep.map(toLogin),
       bankLoginsKept: plaid.map((p) => ({ id: p.id, institutionName: p.institution_name, sharedWithAnotherClient: p.shared, accounts: p.accounts })),
-      taxEstimatesKept: await countOf(client, 'SELECT count(*)::int AS n FROM tax_est_snapshots WHERE $1::uuid = ANY(tenant_ids)', [tenantId]),
+      taxEstimatesDeleted: await countOf(client, 'SELECT count(*)::int AS n FROM tax_est_snapshots WHERE $1::uuid = ANY(tenant_ids)', [tenantId]),
       blockers,
     };
   });
@@ -267,10 +267,31 @@ async function deleteLogins(client: ArchiveClient, plan: PortabilityPlan, ids: r
   if (gone !== ids.length) throw deleteIncomplete('logins');
 }
 
+/** The client exists and the typed name is its name (case-sensitive, trimmed). Returns the name. */
+async function assertName(client: ArchiveClient, tenantId: string, confirmName: string, lockRow: boolean): Promise<string> {
+  const t = (await client.query(`SELECT name FROM tenants WHERE id = $1${lockRow ? ' FOR UPDATE' : ''}`, [tenantId])).rows[0] as { name: string } | undefined;
+  if (!t) throw AppError.notFound('Tenant not found');
+  if (confirmName.trim() === '' || confirmName.trim() !== t.name.trim()) {
+    throw new AppError(422, 'The name typed does not match the client name.', 'CONFIRM_NAME_MISMATCH');
+  }
+  return t.name;
+}
+
+/** Which table refused, for the message and the log: names from the schema only, never a value. */
+function refusedBy(err: unknown): { table?: string; constraint?: string } {
+  const e = (err ?? {}) as { table?: unknown; constraint?: unknown };
+  return {
+    ...(typeof e.table === 'string' ? { table: e.table } : {}),
+    ...(typeof e.constraint === 'string' ? { constraint: e.constraint } : {}),
+  };
+}
+
 /** Deletes a client, its files and the logins that only had it. Keeps its bank logins connected. */
 export async function purgeClient(tenantIdIn: string, confirmName: string, caller: ClientPurgeCaller): Promise<ClientDeletionResult> {
   const tenantId = tenantIdIn.toLowerCase();
   assertTargetAllowed(tenantId, caller);
+  // The name first, before anything is fenced or locked; it is read again under the locks.
+  await withArchiveConnection((c) => assertName(c, tenantId, confirmName, false));
   const plan = await getPortabilityPlan();
   // Resolved before the rows go: the storage settings of a deleted client can't be looked up afterwards.
   const provider = await getProviderForTenant(tenantId).catch(() => null);
@@ -285,11 +306,7 @@ export async function purgeClient(tenantIdIn: string, confirmName: string, calle
       await withArchiveConnection(async (client) => {
         try {
           const dp = await beginLocked(client, plan, tenantId);
-          const t = (await client.query('SELECT name FROM tenants WHERE id = $1 FOR UPDATE', [tenantId])).rows[0] as { name: string } | undefined;
-          if (!t) throw AppError.notFound('Tenant not found');
-          if (confirmName.trim() === '' || confirmName.trim() !== t.name.trim()) {
-            throw new AppError(422, 'The name typed does not match the client name.', 'CONFIRM_NAME_MISMATCH');
-          }
+          const t = { name: await assertName(client, tenantId, confirmName, true) };
           if (activeJobResources().has(tenantId) || jobsInFlightFor(tenantId) > 0) {
             throw AppError.conflict('A backup or background task of this client is running. Try again when it is done.', 'TENANT_BUSY');
           }
@@ -316,6 +333,9 @@ export async function purgeClient(tenantIdIn: string, confirmName: string, calle
           // Install-wide rows made from this client's data. Before the plan, which only blanks the source client.
           await client.query('DELETE FROM global_rule_submissions WHERE source_tenant_id = $1', [tenantId]);
           await client.query('DELETE FROM tax_est_dashboard_summaries WHERE $1::uuid = ANY(tenant_ids)', [tenantId]);
+          // A saved estimate opens only for someone who can reach every client in it (estimate-snapshots.service.ts),
+          // so keeping these would leave the client's figures where nobody can see or remove them.
+          await client.query('DELETE FROM tax_est_snapshots WHERE $1::uuid = ANY(tenant_ids)', [tenantId]);
 
           let rowsDeleted = 0;
           for (const step of dp.steps) {
@@ -372,9 +392,10 @@ export async function purgeClient(tenantIdIn: string, confirmName: string, calle
             loginsDeleted: logins.remove.length, loginsMoved: logins.move.length, bankLoginsKept: plaid.length,
           };
           // The one record that is kept: who deleted which client and when, in the deleter's own home client.
+          // JSON as a string, like every auditLog() entry: the Audit Log screen parses that.
           const audited = await client.query(`
             INSERT INTO audit_log (tenant_id, user_id, action, entity_type, entity_id, before_data, after_data)
-            SELECT u.tenant_id, u.id, 'delete', 'tenant', $2, $3::jsonb, $4::jsonb FROM users u WHERE u.id = $1`, [
+            SELECT u.tenant_id, u.id, 'delete', 'tenant', $2, to_jsonb($3::text), to_jsonb($4::text) FROM users u WHERE u.id = $1`, [
             caller.userId, tenantId, JSON.stringify({ id: tenantId, name: t.name }),
             JSON.stringify({ rowsDeleted, loginsDeleted: result.loginsDeleted, loginsMoved: result.loginsMoved, bankLoginsKept: result.bankLoginsKept }),
           ]);
@@ -402,7 +423,8 @@ export async function purgeClient(tenantIdIn: string, confirmName: string, calle
         if (isLockFailure(err)) throw AppError.conflict('Someone is saving work right now, so nothing was deleted. Try again in a moment.', 'TENANT_BUSY', { reason: 'locks' });
         if (err instanceof AppError) throw err;
         console.error(`[client-purge] tenant ${tenantId}: rolled back:`, err);
-        throw deleteIncomplete('unexpected');
+        const by = refusedBy(err);
+        throw deleteIncomplete(by.table ? `refused by ${by.table}${by.constraint ? `, ${by.constraint}` : ''}` : 'unexpected', { ...by });
       }
     }
 

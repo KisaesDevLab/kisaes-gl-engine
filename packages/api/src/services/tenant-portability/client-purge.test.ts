@@ -123,7 +123,9 @@ function overridesFor(ids: Map<string, string>, checkKey: string): Record<string
     tax_est_account_treatment_splits: { pct: 50, amount: null, tax_year: null },
     tax_est_adjustments: { gl_linked: true, company_id: ids.get('companies'), account_id: ids.get('accounts'), start_month: 1, end_month: 12 },
     tax_est_entity_year_inputs: year,
+    tax_est_dashboard_summaries: { ...year, tenant_ids: `{${ids.get('tenants')}}` },
     tax_est_scenarios: year,
+    tax_est_snapshots: { ...year, tenant_ids: `{${ids.get('tenants')}}`, reason: 'finalize', payload_bytes: 1 },
     tax_est_payments: { ...year, source: 'manual', jurisdiction: 'federal', payment_date: '2026-06-15', amount: 5 },
     tax_est_sch_ai_snapshots: { ...year, figures: '{}', period_index: 0 },
     template_transaction_lines: { account_id: ids.get('accounts') },
@@ -133,13 +135,16 @@ function overridesFor(ids: Map<string, string>, checkKey: string): Record<string
 /** Rows of the firm the client's rows point at. They are not the client's, so they carry no marker. */
 const FIRM_TABLES = ['firms', 'tax_est_taxpayers', 'tax_est_persons', 'tax_est_scenarios'];
 
+/** Install-wide tables that can hold a client's data without a tenant_id column. */
+const SHARED_TABLES = ['global_rule_submissions', 'tax_est_snapshots', 'tax_est_dashboard_summaries', 'tax_est_taxpayer_contacts'];
+
 /** One row per client table, parents first, every foreign key between them set. Returns the tables filled and the ones refused. */
 async function fillClient(tenantId: string, userId: string, marker: string): Promise<{ filled: string[]; refused: Record<string, string> }> {
   return withArchiveConnection(async (c) => {
     const dp = deletePlanFor(plan, await tenantIdTables(c));
     // The delete order reversed is parents first.
     const order = dp.steps.filter((s) => s.kind === 'delete').map((s) => s.table).reverse();
-    const extra = [...LOGIN_TABLES, 'global_rule_submissions'].filter((t) => !order.includes(t));
+    const extra = [...LOGIN_TABLES, ...SHARED_TABLES].filter((t) => !order.includes(t));
     const ids = new Map<string, string>([['tenants', tenantId], ['users', userId]]);
     const checks = new Map<string, string[]>();
     for (const r of (await c.query(`SELECT conrelid::regclass::text AS t, pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE contype = 'c' AND connamespace = 'public'::regnamespace`)).rows as Array<{ t: string; d: string }>) {
@@ -266,7 +271,7 @@ describe('delete client completely', () => {
     const seeded = await fillClient(doomed, owner.id, mark);
     await fillClient(other, otherOwner.id, `OT${run}`);
     // The tables whose order broke the old delete must really be filled, and nearly all others too.
-    for (const t of ['accounts', 'transactions', 'journal_lines', 'projects', 'bill_captures', 'budget_periods', 'bank_statements', 'payroll_import_rows', 'portal_contacts', 'findings', 'tenant_firm_assignments', 'sessions', 'passkeys']) {
+    for (const t of ['accounts', 'transactions', 'journal_lines', 'projects', 'bill_captures', 'budget_periods', 'bank_statements', 'payroll_import_rows', 'portal_contacts', 'findings', 'tenant_firm_assignments', 'sessions', 'passkeys', ...SHARED_TABLES]) {
       expect(seeded.filled, `${t}: ${seeded.refused[t]}`).toContain(t);
     }
     expect(Object.keys(seeded.refused).length, JSON.stringify(seeded.refused, null, 1)).toBeLessThanOrEqual(3);
@@ -292,6 +297,9 @@ describe('delete client completely', () => {
     expect(await findTraces([mark, doomed, owner.id, owner.email])).toEqual(['audit_log.before_data', 'audit_log.entity_id']);
     const audits = await q<{ user_id: string; action: string; tenant_id: string }>('SELECT user_id, action, tenant_id FROM audit_log WHERE entity_id = $1', [doomed]);
     expect(audits).toEqual([{ user_id: adminId, action: 'delete', tenant_id: adminTenant }]);
+    // Stored as the Audit Log screen reads it: a JSON string.
+    const [entry] = await q<{ b: string }>('SELECT before_data AS b FROM audit_log WHERE entity_id = $1', [doomed]);
+    expect(JSON.parse(entry!.b)).toEqual({ id: doomed, name: `Doomed ${mark}` });
     expect(await rowCounts(other)).toEqual(otherBefore);
     expect(files.map((f) => fs.existsSync(f))).toEqual([false, true]);
     expect(await q('SELECT id FROM portal_identities WHERE id::text = ANY($1::text[])', [[mine, both]])).toEqual([{ id: both }]);
@@ -337,10 +345,18 @@ describe('delete client completely', () => {
   it('waits for a bank download that is under way', async () => {
     const doomed = await makeTenant(`Syncing ${run}`);
     const item = await makeItem([doomed], adminId);
-    await q(`UPDATE plaid_items SET updated_at = now() - interval '1 hour', last_sync_at = now() WHERE id = $1`, [item.id]);
+    // The real sync, stopped while it waits for Plaid.
+    let answer: (v: unknown) => void = () => undefined;
+    const asked = new Promise<void>((started) => {
+      plaidMocks.syncTransactions.mockImplementation(() => new Promise((r) => { answer = r; started(); }));
+    });
+    const sync = syncItem(item.id);
+    await asked;
     expect(await codeOf(purgeClient(doomed, `Syncing ${run}`, caller()))).toBe('TENANT_BUSY');
-    await q('UPDATE plaid_items SET updated_at = now() WHERE id = $1', [item.id]);
+    answer({ added: [], modified: [], removed: [], nextCursor: 'after' });
+    await sync;
     await purgeClient(doomed, `Syncing ${run}`, caller());
+    expect(await q('SELECT sync_cursor FROM plaid_items WHERE id = $1', [item.id])).toEqual([{ sync_cursor: null }]);
   });
 
   it('moves firm staff and shared people, deletes only logins with nothing else, as the preview said', async () => {
@@ -390,6 +406,14 @@ describe('delete client completely', () => {
     expect((await previewClientDeletion(doomed, { userId: adminId, sessionTenantId: doomed })).blockers.map((b) => b.code)).toEqual(['SWITCH_TENANT_FIRST']);
     expect(await codeOf(purgeClient(uuid(), 'x', caller()))).toBe('NOT_FOUND');
     expect(await q('SELECT id FROM tenants WHERE id = $1', [doomed])).toHaveLength(1);
+  });
+
+  it('names the table when the database refuses', async () => {
+    const doomed = await makeTenant(`Refused ${run}`);
+    _purgeTestHooks.beforeCommit = () => { throw Object.assign(new Error('fk'), { code: '23503', table: 'some_table', constraint: 'some_fkey' }); };
+    const err = await purgeClient(doomed, `Refused ${run}`, caller()).then(() => null, (e: { message: string; details?: unknown }) => e);
+    expect(err!.message).toContain('nothing was changed. (refused by some_table, some_fkey)');
+    expect(err!.details).toEqual({ table: 'some_table', constraint: 'some_fkey' });
   });
 
   it('changes nothing when it fails half way', async () => {
