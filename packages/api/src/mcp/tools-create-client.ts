@@ -5,9 +5,8 @@
 // A new client file, over MCP. Mirrors POST /auth/create-client: not in
 // desktop mode, a person's own sign-in (no API key), practice staff only.
 //
-// The route also wants the accountant or bookkeeper role in the client the
-// session is in. There is no such client here, so the rule is (owner
-// decision 2026-12-23): a super admin, or an active member of the firm the
+// The route lets every firm_admin and firm_staff member in (owner decision
+// 2026-12-31). Here the rule is stricter (owner decision 2026-12-23): a super admin, or an active member of the firm the
 // new client goes to who holds one of those roles, with active access, in
 // at least one client that firm manages. A client-type user never may, not
 // even one marked super admin. Stricter than the app: a read-only member of

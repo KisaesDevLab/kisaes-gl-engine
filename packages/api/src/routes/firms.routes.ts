@@ -45,10 +45,11 @@ firmsRouter.use(authenticate);
 
 // List firms the caller is a member of. Super-admins get every
 // firm; everyone else gets only the firms they have a
-// `firm_users` row in.
+// `firm_users` row in. Each row carries the caller's role in it;
+// super admins read as `firm_admin`, as on GET /firms/:id.
 firmsRouter.get('/', async (req, res) => {
   const firms = req.isSuperAdmin
-    ? await firmsService.listAll()
+    ? (await firmsService.listAll()).map((f) => ({ ...f, myRole: 'firm_admin' as const }))
     : await firmsService.listForUser(req.userId);
   res.json({ firms });
 });

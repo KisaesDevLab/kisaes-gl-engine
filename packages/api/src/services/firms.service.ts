@@ -7,6 +7,8 @@ import {
   APPLIANCE_FIRM_SLUG,
   type CreateFirmInput,
   type Firm,
+  type FirmRole,
+  type FirmWithMyRole,
   type UpdateFirmInput,
 } from '@kis-books/shared';
 import { db } from '../db/index.js';
@@ -87,9 +89,9 @@ export async function getBySlug(slug: string): Promise<Firm | null> {
 // "is this user practice staff" signal — so a deactivated firm drops
 // out here and its members lose the practice surfaces. Super-admins
 // call `listAll` instead (which keeps inactive firms visible).
-export async function listForUser(userId: string): Promise<Firm[]> {
+export async function listForUser(userId: string): Promise<FirmWithMyRole[]> {
   const rows = await db
-    .select({ firm: firms })
+    .select({ firm: firms, myRole: firmUsers.firmRole })
     .from(firmUsers)
     .innerJoin(firms, eq(firms.id, firmUsers.firmId))
     .where(
@@ -99,7 +101,7 @@ export async function listForUser(userId: string): Promise<Firm[]> {
         eq(firms.isActive, true),
       ),
     );
-  return rows.map((r) => mapRow(r.firm));
+  return rows.map((r) => ({ ...mapRow(r.firm), myRole: r.myRole as FirmRole }));
 }
 
 export async function listAll(): Promise<Firm[]> {

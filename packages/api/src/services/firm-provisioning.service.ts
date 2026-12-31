@@ -153,8 +153,8 @@ export async function findFirmForNewClient(
 // user. "accountant" is only a per-tenant role (any self-signup owner can
 // invite a second account as accountant), so the role alone must not be the
 // ticket in: an active firm membership is required, or a super admin. Each
-// caller adds its own role check; resolveFirmForNewClient re-checks
-// membership against an explicit firmId.
+// caller adds its own role check (the route: assertRoleForNewClient);
+// resolveFirmForNewClient re-checks membership against an explicit firmId.
 export async function assertPracticeStaffForNewClient(
   caller: { userId: string; userType?: string | null; isSuperAdmin: boolean },
 ): Promise<void> {
@@ -163,6 +163,23 @@ export async function assertPracticeStaffForNewClient(
   const memberships = await firmsService.listForUser(caller.userId);
   if (memberships.length === 0) {
     throw AppError.forbidden('Only practice staff can create client companies. Ask a firm administrator to add you to the firm first.', 'FIRM_MEMBERSHIP_REQUIRED');
+  }
+}
+
+// The role check of POST /auth/create-client, after assertPracticeStaffForNewClient
+// (owner decision 2026-12-31): every firm_admin and firm_staff member may create a
+// client for their firm, whatever their role in the client the session is in. A
+// firm_readonly member needs the accountant or bookkeeper role there.
+export async function assertRoleForNewClient(
+  caller: { userId: string; tenantRole?: string | null; isSuperAdmin: boolean; firmId?: string },
+): Promise<void> {
+  if (caller.isSuperAdmin || caller.tenantRole === 'accountant' || caller.tenantRole === 'bookkeeper') return;
+  const memberships = await firmsService.listForUser(caller.userId);
+  const candidates = caller.firmId ? memberships.filter((f) => f.id === caller.firmId) : memberships;
+  // Not a member of the named firm: resolveFirmForNewClient answers 404.
+  if (candidates.length === 0) return;
+  if (candidates.every((f) => f.myRole === 'firm_readonly')) {
+    throw AppError.forbidden('Your firm membership is read-only, so you cannot create a client company for it.', 'FIRM_ROLE_REQUIRED');
   }
 }
 
