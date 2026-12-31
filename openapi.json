@@ -8140,6 +8140,27 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "properties": {
+                  "confirmName": {
+                    "maxLength": 255,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "confirmName"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "default": {
             "description": "Response not yet documented in this specification."
@@ -8328,6 +8349,38 @@
         ],
         "x-lan": "host",
         "x-stale": "n-a"
+      }
+    },
+    "/api/v1/admin/tenants/{id}/deletion-preview": {
+      "get": {
+        "operationId": "get_api_v1_admin_tenants_by_id_deletion_preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "tags": [
+          "admin"
+        ],
+        "x-lan": "host"
       }
     },
     "/api/v1/admin/tenants/{id}/disable": {

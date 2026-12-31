@@ -26,10 +26,12 @@
  * On a desktop install (and in LAN mode) every writer goes through this one
  * engine process, so the fence is exact for HTTP. Background jobs run through
  * runTenantJob: refused while fenced, skipped once deleted, and counted in
- * flight like requests, so raiseFence waits for a job already running. A
- * server with a separate worker process is best-effort; the delete's
- * completeness scan, its post-commit re-scan and the marker sweep (which runs
- * the re-scan and the folder removal again) catch stragglers.
+ * flight like requests, so raiseFence waits for a job already running. On a
+ * server a job also holds the client's shared database lock
+ * (tenant-work-lock.ts), which a delete in another process can see. Writers
+ * that are neither (a scheduler of the worker process) are best-effort: the
+ * delete's completeness scan, its post-commit re-scan and the marker sweep
+ * (which runs the re-scan and the folder removal again) catch stragglers.
  */
 
 import crypto from 'node:crypto';
@@ -37,11 +39,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Request, Response } from 'express';
 import { AppError } from '../../utils/errors.js';
+import { isDesktop } from '../../desktop/profile.js';
 
 const fenced = new Set<string>();
 const deletedIds = new Set<string>();
 let deletedLoaded = false;
 const inFlight = new Map<string, number>();
+/** How a counted request leaves the count early (releaseLiveStream). */
+const finishOf = new WeakMap<object, () => void>();
 const jobsInFlight = new Map<string, number>();
 /** How long raiseFence waits for requests in flight on the target (mutable for tests). */
 export const tenantFenceLimits = { drainMs: 5_000 };
@@ -129,6 +134,16 @@ export function tenantFenceGate(req: Request, res: Response): void {
   };
   res.on('finish', finish);
   res.on('close', finish);
+  finishOf.set(res, finish);
+}
+
+/**
+ * For a live event stream, once it is open: it only reads and can stay open
+ * for half an hour, so a delete doesn't wait for it. The stream ends itself
+ * when isTenantFenced says so.
+ */
+export function releaseLiveStream(res: Response): void {
+  finishOf.get(res)?.();
 }
 
 /**
@@ -136,7 +151,9 @@ export function tenantFenceGate(req: Request, res: Response): void {
  * (undefined), one of a fenced tenant fails the attempt with TENANT_BUSY (the
  * backend retries it), and a running job is counted in flight until it ends,
  * so raiseFence waits for it. The check and the count happen synchronously,
- * before the job's first await.
+ * before the job's first await. On a server the job also holds the client's
+ * shared database lock and is skipped when the client's row is gone: the
+ * deleted set of a separate worker process does not know a later delete.
  */
 export async function runTenantJob<T>(tenantId: string, fn: () => Promise<T>): Promise<T | undefined> {
   const id = norm(tenantId);
@@ -145,7 +162,9 @@ export async function runTenantJob<T>(tenantId: string, fn: () => Promise<T>): P
   if (fenced.has(id)) throw tenantBusy();
   jobsInFlight.set(id, (jobsInFlight.get(id) ?? 0) + 1);
   try {
-    return await fn();
+    if (isDesktop()) return await fn();
+    const { withTenantWorkLock } = await import('./tenant-work-lock.js');
+    return await withTenantWorkLock([id], fn);
   } finally {
     const n = (jobsInFlight.get(id) ?? 1) - 1;
     if (n <= 0) jobsInFlight.delete(id);

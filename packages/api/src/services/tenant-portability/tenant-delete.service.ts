@@ -79,6 +79,7 @@ import { assertNotWorkspace, getWorkspaceTenantId } from '../../desktop/workspac
 import { readSchemaInfo } from '../../startup/schema-info.js';
 import { getProviderForTenant } from '../storage/storage-provider.factory.js';
 import type { StorageProvider } from '../storage/storage-provider.interface.js';
+import { REMOTE_RETRY_DAYS, remoteExpired, removeRemoteFiles, type RemoteFiles } from './remote-files.js';
 import { closingPasswordMatches } from '../closing-password.service.js';
 import { auditLog } from '../../middleware/audit.js';
 import { ArchiveReader } from './archive-reader.js';
@@ -174,7 +175,7 @@ export const _deleteTestHooks: {
   trace?: string[];
 } = {};
 
-function deleteIncomplete(message: string, details: Record<string, unknown> = {}): AppError {
+export function deleteIncomplete(message: string, details: Record<string, unknown> = {}): AppError {
   return new AppError(500, `The company could not be deleted; nothing was changed. (${message})`, 'DELETE_INCOMPLETE', details);
 }
 
@@ -258,24 +259,24 @@ export function deletePlanFor(plan: PortabilityPlan, tenantTables: readonly stri
 }
 
 /** The scope predicate of a plan table ($1 = tenant id). */
-function scopeOf(plan: PortabilityPlan, table: string, alias: string): string {
+export function scopeOf(plan: PortabilityPlan, table: string, alias: string): string {
   if (plan.live.tables.get(table)?.columns.some((c) => c.name === 'tenant_id')) return `${alias}."tenant_id" = $1`;
   return scopeSql(plan, table, alias);
 }
 
-async function countOf(client: ArchiveClient, text: string, params: unknown[]): Promise<number> {
+export async function countOf(client: ArchiveClient, text: string, params: unknown[]): Promise<number> {
   const r = await client.query(text, params);
   return Number((r.rows[0] as { n: string | number }).n);
 }
 
-function isLockFailure(err: unknown): boolean {
+export function isLockFailure(err: unknown): boolean {
   const code = (err as { code?: string } | null)?.code;
   return code === '55P03' || code === '40P01';
 }
 
 // ── File marker ──────────────────────────────────────────────────────
 
-interface FileMarker {
+export interface FileMarker {
   tenantId: string;
   /** Storage-provider keys (tenant-scoped provider). */
   keys: string[];
@@ -283,6 +284,8 @@ interface FileMarker {
   local: string[];
   /** `/uploads/logos/<name>` values, removed only when no remaining row uses them. */
   logos: string[];
+  /** Delete client completely only: files outside the upload folder, with what a retry needs. */
+  remote?: RemoteFiles;
 }
 
 function uploadDir(): string {
@@ -405,7 +408,7 @@ export function archiveInCompanyFolder(archivePath: string, tenantId: string): b
   return rel !== null && isOwnedUploadPath(rel, tenantId);
 }
 
-async function collectFiles(client: ArchiveClient, plan: PortabilityPlan, tenantId: string): Promise<FileMarker> {
+export async function collectFiles(client: ArchiveClient, plan: PortabilityPlan, tenantId: string): Promise<FileMarker> {
   const marker: FileMarker = { tenantId, keys: [], local: [], logos: [] };
   for (const [k, rule] of Object.entries(FILE_COLUMNS)) {
     const [table, column] = k.split('.') as [string, string];
@@ -442,14 +445,14 @@ async function collectFiles(client: ArchiveClient, plan: PortabilityPlan, tenant
   return marker;
 }
 
-function writeMarker(marker: FileMarker): void {
+export function writeMarker(marker: FileMarker): void {
   fs.mkdirSync(markerDir(), { recursive: true, mode: 0o700 });
   const tmp = `${markerPath(marker.tenantId)}.${crypto.randomUUID()}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(marker), { mode: 0o600 });
   fs.renameSync(tmp, markerPath(marker.tenantId));
 }
 
-function removeMarker(tenantId: string): void {
+export function removeMarker(tenantId: string): void {
   try {
     fs.rmSync(markerPath(tenantId), { force: true });
   } catch { /* best effort */ }
@@ -490,8 +493,11 @@ async function logoInUse(logo: string): Promise<boolean> {
   return false;
 }
 
-/** Removes the files of a deleted company; returns how many could not be removed (the sweep retries them). */
-async function removeFiles(marker: FileMarker, provider: StorageProvider | null): Promise<number> {
+/**
+ * Removes the files of a deleted company; returns how many could not be removed (the sweep retries them).
+ * `refused` collects the keys that lead out of the company's folders through a link: no provider may delete those.
+ */
+export async function removeFiles(marker: FileMarker, provider: StorageProvider | null, refused?: Set<string>): Promise<number> {
   let pending = 0;
   let skipped = 0;
   const root = uploadDir();
@@ -516,6 +522,7 @@ async function removeFiles(marker: FileMarker, provider: StorageProvider | null)
     const local = inside(root, key);
     const r = local ? removeOwned(local, owned) : 'refused';
     tally(r);
+    if (r === 'refused') refused?.add(key);
     // A remote copy (a remote store, or the local-fallback wrapper's remote side) goes too; never after a refusal:
     // a local provider would follow the link the real-path check refused.
     if ((r === 'gone' || r === 'removed') && provider) await provider.delete(key).catch(() => undefined);
@@ -547,7 +554,7 @@ async function removeFiles(marker: FileMarker, provider: StorageProvider | null)
 }
 
 /** Deletes in progress in this process (the sweep leaves their markers alone). */
-const deletesRunning = new Set<string>();
+export const deletesRunning = new Set<string>();
 
 /**
  * Boot and hourly sweep: finishes a delete that committed (no tenants row):
@@ -592,8 +599,23 @@ export async function sweepTenantDeleteMarkers(): Promise<number> {
     }
     if (!isDeletedTenant(tenantId)) markTenantDeleted(tenantId);
     await removeStragglers(tenantId).catch(() => undefined);
+    const files = { tenantId, keys: marker.keys ?? [], local: marker.local ?? [], logos: marker.logos ?? [] };
+    if (marker.remote) {
+      const refused = new Set<string>();
+      const pending = await removeFiles(files, null, refused);
+      let left = await removeRemoteFiles(tenantId, marker.remote, 10 * 60 * 1000, refused);
+      if (left.length > 0 && remoteExpired(marker.remote)) {
+        console.error(`[tenant-delete] tenant ${tenantId}: gave up on ${left.length} file(s) in ${marker.remote.provider} after ${REMOTE_RETRY_DAYS} days; they are still there`);
+        left = [];
+      }
+      if (left.length > 0) writeMarker({ ...files, remote: { ...marker.remote, keys: left } });
+      else if (pending > 0) writeMarker(files);
+      else removeMarker(tenantId);
+      handled++;
+      continue;
+    }
     const provider = await getProviderForTenant(tenantId).catch(() => null);
-    const pending = await removeFiles({ tenantId, keys: marker.keys ?? [], local: marker.local ?? [], logos: marker.logos ?? [] }, provider);
+    const pending = await removeFiles(files, provider);
     if (pending === 0) removeMarker(tenantId);
     handled++;
   }
@@ -739,7 +761,7 @@ function archiveChanged(): ArchiveError {
 }
 
 /** After an error from COMMIT: true when the tenants row is gone (it committed), null when that can't be told. */
-async function tenantRowGone(tenantId: string): Promise<boolean | null> {
+export async function tenantRowGone(tenantId: string): Promise<boolean | null> {
   try {
     return (await db.execute(sql`SELECT 1 FROM tenants WHERE id = ${tenantId}`)).rows.length === 0;
   } catch {

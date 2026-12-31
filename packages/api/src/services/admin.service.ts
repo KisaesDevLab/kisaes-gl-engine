@@ -2,7 +2,7 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
-import { eq, and, ne, sql, count, type SQL } from 'drizzle-orm';
+import { eq, and, sql, count, type SQL } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcrypt';
 import {
@@ -17,7 +17,7 @@ import {
   type JwtPayload,
 } from '@kis-books/shared';
 import { db } from '../db/index.js';
-import { tenants, users, sessions, companies, transactions, accounts, contacts, systemSettings, accountantCompanyExclusions, userTenantAccess, plaidItems, plaidAccounts } from '../db/schema/index.js';
+import { tenants, users, sessions, companies, transactions, accounts, contacts, systemSettings, accountantCompanyExclusions, userTenantAccess } from '../db/schema/index.js';
 import { env } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
 import { clearAccessCache } from './access-cache.js';
@@ -298,287 +298,12 @@ export async function enableTenant(tenantId: string, actingUserId?: string) {
   const tenant = await db.query.tenants.findFirst({ where: eq(tenants.id, tenantId) });
   if (!tenant) throw AppError.notFound('Tenant not found');
 
-  await db.update(users).set({ isActive: true }).where(eq(users.tenantId, tenantId));
+  // Not someone whose own access to this client was switched off (Team > Deactivate): that is not what Disable did.
+  await db.update(users).set({ isActive: true }).where(and(
+    eq(users.tenantId, tenantId),
+    sql`NOT EXISTS (SELECT 1 FROM user_tenant_access a WHERE a.user_id = ${users.id} AND a.tenant_id = ${tenantId} AND a.is_active = false)`,
+  ));
   await auditLog(tenantId, 'update', 'tenant', tenantId, { isActive: false }, { isActive: true }, actingUserId);
-}
-
-/**
- * Before a tenant is hard-deleted, deprovision any Plaid Items that this
- * tenant is the SOLE consumer of.
- *
- * plaid_items / plaid_accounts are system-scoped (no tenant_id, no FK
- * cascade — migration 0031). deleteTenant's dynamic sweep deletes this
- * tenant's tenant-scoped `plaid_account_mappings` rows but leaves the
- * parent Item live and BILLABLE on Plaid forever. This function calls
- * Plaid's itemRemove for every Item that, once this tenant's mappings are
- * gone, would have NO remaining consumer in any other tenant — mirroring
- * plaid-connection.deleteConnection's soft-delete (accounts deactivated,
- * item marked removed, token wiped). Returns the count actually removed.
- *
- * Ordering: this MUST run BEFORE the destructive sweep (it needs the
- * mappings + access tokens, which the sweep deletes) and BEFORE the DB
- * transaction (a Plaid network hiccup must never leave a half-deleted
- * tenant).
- *
- * Failure tolerance (differs from deleteConnection, which aborts on a
- * Plaid error): a Plaid API failure here must NOT block the tenant
- * deletion — the tenant delete is the bigger operation. On failure we
- * loud-log and leave the Item row INTACT and NOT-removed, so a super
- * admin can find and retry it from the connections page. Marking it
- * removed locally would hide a still-live, still-billable Item from the
- * manual-cleanup path. Only a SUCCESSFUL itemRemove marks the row removed.
- */
-async function deprovisionOrphanedPlaidItems(
-  tenantId: string,
-  actingUserId: string,
-): Promise<number> {
-  // 1. Distinct parent Plaid Items this tenant maps accounts into.
-  const itemRows = await db.execute(sql`
-    SELECT DISTINCT pa.plaid_item_id AS item_id
-    FROM plaid_account_mappings pam
-    JOIN plaid_accounts pa ON pa.id = pam.plaid_account_id
-    WHERE pam.tenant_id = ${tenantId}
-  `);
-  const itemIds = (itemRows.rows as { item_id: string }[]).map((r) => r.item_id);
-  if (itemIds.length === 0) return 0;
-
-  // Dynamic imports mirror the pattern used elsewhere in this file and keep
-  // the Plaid SDK out of admin.service's static import graph (avoids any
-  // circular-import surprise via plaid-client.service).
-  const plaidClient = await import('./plaid-client.service.js');
-  const { decrypt } = await import('../utils/encryption.js');
-
-  let deprovisioned = 0;
-  for (const itemId of itemIds) {
-    // 2. Does ANY other tenant still consume this Item? If so, leave it —
-    // it's still legitimately in use (and legitimately billable).
-    const otherRows = await db.execute(sql`
-      SELECT 1
-      FROM plaid_account_mappings pam
-      JOIN plaid_accounts pa ON pa.id = pam.plaid_account_id
-      WHERE pa.plaid_item_id = ${itemId} AND pam.tenant_id <> ${tenantId}
-      LIMIT 1
-    `);
-    if (otherRows.rows.length > 0) continue;
-
-    const item = await db.query.plaidItems.findFirst({ where: eq(plaidItems.id, itemId) });
-    // Already removed / token wiped → nothing left to deprovision.
-    if (!item || item.itemStatus === 'removed' || item.accessTokenEncrypted === 'REMOVED') continue;
-
-    // 3. Deprovision on Plaid, then mirror deleteConnection's soft-delete.
-    try {
-      const accessToken = decrypt(item.accessTokenEncrypted);
-      await plaidClient.removeItem(accessToken);
-      // Only reached on a SUCCESSFUL removal — safe to mark removed now.
-      await db.update(plaidAccounts).set({ isActive: false }).where(eq(plaidAccounts.plaidItemId, item.id));
-      await db.update(plaidItems).set({
-        itemStatus: 'removed',
-        removedAt: new Date(),
-        removedBy: actingUserId,
-        accessTokenEncrypted: 'REMOVED',
-        updatedAt: new Date(),
-      }).where(eq(plaidItems.id, item.id));
-      deprovisioned++;
-    } catch (err) {
-      // Item is STILL LIVE on Plaid — do NOT mark it removed. Loud-log so
-      // it's findable/retryable via the connections page.
-      console.error(
-        `[deleteTenant] Plaid itemRemove failed for item ${item.id} — MANUAL DEPROVISION NEEDED:`,
-        err,
-      );
-    }
-  }
-  return deprovisioned;
-}
-
-/**
- * Hard-delete a tenant and ALL its scoped data.
- *
- * This is a destructive, irreversible operation. The flow:
- *
- *   1. Find users whose HOME tenant_id is the one being deleted. These
- *      need to be re-homed to another tenant they have access to before
- *      we can drop the tenant row (the FK from users.tenant_id to
- *      tenants.id is NOT NULL and has no ON DELETE CASCADE).
- *
- *   2. If any home user has no other active tenant access, REJECT the
- *      deletion with a clear error message naming the stuck users. The
- *      operator must either grant them access to another tenant or
- *      delete them via /admin/users first.
- *
- *   3. Inside a single db.transaction:
- *      a. Reassign each home user's tenant_id to one of their other
- *         accessible tenants.
- *      b. Drop user_tenant_access rows for this tenant.
- *      c. Discover every table in the public schema that has a
- *         `tenant_id` column and DELETE from it scoped to this
- *         tenant. Most tables have no FK constraints (only auth.ts
- *         declares FKs against tenants/users), so deletion order
- *         doesn't matter — but the dynamic discovery means we don't
- *         have to maintain a hardcoded list as new schemas are added.
- *      d. Finally DELETE FROM tenants.
- *
- *   4. After the transaction commits, write an audit log entry under
- *      the DELETER'S tenant_id (the deleted tenant's audit_log rows
- *      are gone, so the entry has to live somewhere else).
- *
- * Returns the count of users that were re-homed so the UI can show a
- * meaningful confirmation message.
- */
-export async function deleteTenant(
-  tenantId: string,
-  deletingUserId: string,
-): Promise<{ deleted: true; tenantId: string; tenantName: string; usersReassigned: number }> {
-  // UUID format check up front. The DB column is `uuid` and will reject
-  // malformed input at parse time, but we validate here so a malformed
-  // id never reaches the parameterized raw DELETE below (defense in
-  // depth for CLAUDE.md rule #17).
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantId)) {
-    throw AppError.badRequest('Invalid tenant id format');
-  }
-
-  const tenant = await db.query.tenants.findFirst({ where: eq(tenants.id, tenantId) });
-  if (!tenant) throw AppError.notFound('Tenant not found');
-
-  // 0. Safety gate: refuse to delete an active tenant. The caller must
-  // first POST /admin/tenants/:id/disable (which flips every user in
-  // the tenant to is_active=false). That's our proxy for "tenant is
-  // offline" — no new sessions can mint, no new writes can land, so
-  // the deletion below isn't racing live user traffic.
-  //
-  // Without this gate, a user posting an invoice concurrently with the
-  // delete would INSERT a journal_line row whose tenant_id immediately
-  // becomes a dangling reference after the transaction commits (most
-  // tenant-scoped tables have no FK to tenants).
-  const activeUsers = await db.select({ id: users.id, email: users.email })
-    .from(users)
-    .where(and(eq(users.tenantId, tenantId), eq(users.isActive, true)));
-  if (activeUsers.length > 0) {
-    throw AppError.badRequest(
-      `Cannot delete an active tenant. Disable the tenant first (POST /admin/tenants/${tenantId}/disable), ` +
-      `which will deactivate all ${activeUsers.length} user(s), then retry the deletion.`,
-    );
-  }
-
-  // 1. Find users whose HOME tenant_id is this tenant.
-  const homeUsers = await db.select({ id: users.id, email: users.email })
-    .from(users)
-    .where(eq(users.tenantId, tenantId));
-
-  // 2. For each, find another active tenant they have access to.
-  type Reassignment = { userId: string; email: string; newHomeTenantId: string | null };
-  const reassignments: Reassignment[] = [];
-  for (const u of homeUsers) {
-    const other = await db.select({ tenantId: userTenantAccess.tenantId })
-      .from(userTenantAccess)
-      .where(and(
-        eq(userTenantAccess.userId, u.id),
-        ne(userTenantAccess.tenantId, tenantId),
-        eq(userTenantAccess.isActive, true),
-      ))
-      .limit(1);
-    reassignments.push({
-      userId: u.id,
-      email: u.email,
-      newHomeTenantId: other[0]?.tenantId || null,
-    });
-  }
-
-  // 3. Reject if any home user has nowhere to go.
-  const stranded = reassignments.filter((r) => r.newHomeTenantId === null);
-  if (stranded.length > 0) {
-    const list = stranded.map((s) => s.email).join(', ');
-    throw AppError.badRequest(
-      `Cannot delete tenant: ${stranded.length} user(s) would be stranded with no tenant access (${list}). ` +
-      `Grant them access to another tenant first, or delete those users via /admin/users.`,
-    );
-  }
-
-  const beforeSnapshot = {
-    id: tenant.id,
-    name: tenant.name,
-    slug: tenant.slug,
-    homeUserCount: homeUsers.length,
-  };
-
-  // 3.5. Deprovision Plaid Items this tenant is the SOLE consumer of, so a
-  // deleted tenant never leaves an orphaned, still-billable Plaid Item.
-  // Done BEFORE the sweep (needs the mappings + tokens it would delete) and
-  // BEFORE the transaction (a Plaid hiccup must not half-delete the tenant).
-  // Failures are tolerated inside the helper — they never block the delete.
-  const plaidItemsDeprovisioned = await deprovisionOrphanedPlaidItems(tenantId, deletingUserId);
-
-  // 4. Atomic deletion.
-  await db.transaction(async (tx) => {
-    // 4a. Re-home each user to one of their other accessible tenants.
-    for (const r of reassignments) {
-      if (r.newHomeTenantId) {
-        await tx.update(users)
-          .set({ tenantId: r.newHomeTenantId, updatedAt: new Date() })
-          .where(eq(users.id, r.userId));
-      }
-    }
-
-    // 4b. Drop access junction rows for this tenant.
-    await tx.delete(userTenantAccess).where(eq(userTenantAccess.tenantId, tenantId));
-
-    // 4c. Dynamically discover all tables with a tenant_id column and
-    // delete from each. Skips tenants/users/user_tenant_access because
-    // those need special handling above (FK from users.tenant_id, and
-    // we already dropped the access rows).
-    // Join information_schema.tables and filter to BASE TABLE — otherwise
-    // VIEWS that expose a tenant_id column (e.g. conditional_rule_stats,
-    // an aggregate view with GROUP BY) get matched too, and `DELETE FROM
-    // <view>` fails with "cannot delete from view" (SQLSTATE 55000),
-    // aborting the whole transaction and 500-ing the delete.
-    const tablesResult = await tx.execute(sql`
-      SELECT c.table_name
-      FROM information_schema.columns c
-      JOIN information_schema.tables t
-        ON t.table_schema = c.table_schema AND t.table_name = c.table_name
-      WHERE c.column_name = 'tenant_id'
-        AND c.table_schema = 'public'
-        AND t.table_type = 'BASE TABLE'
-        AND c.table_name NOT IN ('tenants', 'users', 'user_tenant_access')
-      ORDER BY c.table_name
-    `);
-
-    for (const row of tablesResult.rows as { table_name: string }[]) {
-      const tableName = row.table_name;
-      // Table identifier comes from information_schema, but we still
-      // regex-check it before concatenation because `sql.identifier`
-      // accepts any string and a malformed name would produce invalid
-      // SQL. The tenant_id is passed as a *parameter* via the sql``
-      // template — NOT interpolated — so even if tenantId somehow
-      // contained SQL metacharacters there's no injection path.
-      if (!/^[a-z_][a-z0-9_]*$/.test(tableName)) {
-        throw new Error(`Refusing to delete from suspicious table: ${tableName}`);
-      }
-      await tx.execute(
-        sql`DELETE FROM ${sql.identifier(tableName)} WHERE tenant_id = ${tenantId}`,
-      );
-    }
-
-    // 4d. Finally delete the tenant row itself.
-    await tx.delete(tenants).where(eq(tenants.id, tenantId));
-  });
-  clearAccessCache();
-
-  // 5. Write the audit log entry under the deleter's tenant (the deleted
-  // tenant's audit_log rows are gone). After the reassignment, the
-  // deleter's users.tenant_id may have changed if they were one of the
-  // home users — re-fetch to get the post-reassignment value.
-  const deleter = await db.query.users.findFirst({ where: eq(users.id, deletingUserId) });
-  if (deleter) {
-    await auditLog(deleter.tenantId, 'delete', 'tenant', tenantId, { ...beforeSnapshot, plaidItemsDeprovisioned }, null, deletingUserId);
-  }
-
-  return {
-    deleted: true,
-    tenantId,
-    tenantName: tenant.name,
-    usersReassigned: reassignments.length,
-  };
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -589,7 +314,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * company-scoped accounts/contacts, etc.) and then the company itself. The
  * tenant, its users, and any OTHER companies are untouched.
  *
- * Mirrors deleteTenant's dynamic sweep but scoped to company_id. company_id is
+ * A dynamic sweep of every table, scoped to company_id. company_id is
  * a globally-unique UUID that always references companies.id, and we verify the
  * company belongs to the tenant up front, so a bare `WHERE company_id = ?` can
  * never touch another tenant's rows. Refuses to delete the tenant's only

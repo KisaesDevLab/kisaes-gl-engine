@@ -60,6 +60,7 @@ const NEVER_DELEGABLE = [
   'POST /users/:id/toggle-super-admin',
   'POST /users/:id/reset-password',
   'DELETE /tenants/:id',
+  'GET /tenants/:id/deletion-preview',
   'DELETE /tenants/:id/chart-of-accounts',
   'DELETE /tenants/:id/transactions',
   'DELETE /tenants/:id/companies/:companyId',

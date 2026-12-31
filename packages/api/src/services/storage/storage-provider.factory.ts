@@ -67,6 +67,16 @@ export async function getProviderForTenant(tenantId: string): Promise<StoragePro
     return provider;
   }
 
+  const provider = await providerFromRecord(tenantId, record);
+  providerCache.set(tenantId, { provider, expiresAt: Date.now() + CACHE_TTL });
+  return provider;
+}
+
+/**
+ * The provider a storage_providers row describes, tenant-scoped and not
+ * cached. Also for a client whose row is gone (tenant-portability/remote-files.ts).
+ */
+export async function providerFromRecord(tenantId: string, record: typeof storageProviders.$inferSelect): Promise<StorageProvider> {
   const config = (record.config || {}) as Record<string, any>;
   let provider: StorageProvider;
 
@@ -128,9 +138,7 @@ export async function getProviderForTenant(tenantId: string): Promise<StoragePro
   }
 
   // Tenant scope for every provider kind (local keys are also scoped inside LocalProvider).
-  provider = new TenantScopedProvider(provider, tenantId);
-  providerCache.set(tenantId, { provider, expiresAt: Date.now() + CACHE_TTL });
-  return provider;
+  return new TenantScopedProvider(provider, tenantId);
 }
 
 export function invalidateProviderCache(tenantId: string) {

@@ -8,11 +8,14 @@
 
 import { EventEmitter } from 'node:events';
 import type { Request, Response } from 'express';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   _inFlightFor, _resetTenantFenceForTests, _simulateRestartForTests, assertTenantNotFenced, isDeletedTenant, isTenantFenced,
-  jobsInFlightFor, liftFence, markTenantDeleted, pruneDeletedTenants, raiseFence, runTenantJob, tenantFenceGate, tenantFenceLimits,
+  jobsInFlightFor, liftFence, markTenantDeleted, pruneDeletedTenants, raiseFence, releaseLiveStream, runTenantJob, tenantFenceGate, tenantFenceLimits,
 } from './tenant-fence.js';
+
+// The company here is made up; the database lock has its own test (client-purge.test.ts).
+vi.mock('./tenant-work-lock.js', () => ({ withTenantWorkLock: (_ids: string[], fn: () => unknown) => fn() }));
 
 const T = '11111111-2222-4333-8444-555555555555';
 
@@ -60,6 +63,18 @@ describe('tenant fence (tenant-delete-v1)', () => {
     expect(isTenantFenced(T)).toBe(false);
     res.emit('close');
     res.emit('finish'); // counted once
+    expect(_inFlightFor(T)).toBe(0);
+  });
+
+  it('does not wait for a live event stream', async () => {
+    tenantFenceLimits.drainMs = 60;
+    const res = fakeRes();
+    tenantFenceGate(fakeReq('/api/v1/tb/stream'), res);
+    expect(_inFlightFor(T)).toBe(1);
+    releaseLiveStream(res);
+    await raiseFence(T);
+    expect(isTenantFenced(T)).toBe(true);
+    res.emit('close'); // not counted down twice
     expect(_inFlightFor(T)).toBe(0);
   });
 
@@ -113,9 +128,9 @@ describe('tenant fence (tenant-delete-v1)', () => {
     expect(ran).toBe(false);
   });
 
-  it('M2: report-pack runs through the fence on a desktop (tenant looked up from the run)', async () => {
+  it('M2: report-pack runs through the fence (tenant looked up from the run)', async () => {
     const { JOB_HANDLERS } = await import('../../queue/handlers.js');
-    // Not a desktop here: the server path is unchanged (no lookup; a missing run is skipped by the service).
+    // No such run: nothing to look up, and the service skips it.
     await expect(JOB_HANDLERS['report-pack']({ runId: T } as never, {} as never)).resolves.toBeUndefined();
   });
 

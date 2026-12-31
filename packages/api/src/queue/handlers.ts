@@ -23,23 +23,21 @@ import { runBillCaptureJob } from '../services/bill-capture.service.js';
 import { generateReportPackRun } from '../services/report-pack-generate.service.js';
 import { executeRun } from '../services/tax-estimator/tax-param-ai-check.service.js';
 import { runTenantJob } from '../services/tenant-portability/tenant-fence.js';
-import { isDesktop } from '../desktop/profile.js';
 import { db } from '../db/index.js';
 import { sql } from 'drizzle-orm';
 
 /**
  * U-05 E5b (tenant-delete-v1): a job of a company being deleted fails the attempt (the backend retries it later),
  * a job of a deleted company does nothing, and a running job is counted so the delete waits for it (runTenantJob).
- * The sets live in this process (the desktop's in-process worker); a separate worker process (the server's BullMQ
- * worker) sees them empty, so nothing changes there.
+ * The sets live in this process; on a server the job also holds the client's shared database lock, which a delete in
+ * the API process respects (tenant-work-lock.ts).
  */
 async function tenantJob<T>(tenantId: string, fn: () => Promise<T>): Promise<void> {
   await runTenantJob(tenantId, fn);
 }
 
-/** The tenant of a report pack run (desktop only: a company delete runs there; the server path is unchanged). */
+/** The tenant of a report pack run. */
 async function reportPackRunTenant(runId: string): Promise<string | null> {
-  if (!isDesktop()) return null;
   const r = await db.execute(sql`SELECT tenant_id::text AS t FROM report_pack_runs WHERE id::text = ${runId}`);
   return (r.rows[0] as { t: string } | undefined)?.t ?? null;
 }

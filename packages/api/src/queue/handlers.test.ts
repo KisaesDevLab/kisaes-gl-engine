@@ -24,6 +24,8 @@ vi.mock('../services/ai-statement-parser.service.js', () => ({ runStatementParse
 vi.mock('../services/bill-capture.service.js', () => ({ runBillCaptureJob: svc.runBillCaptureJob }));
 vi.mock('../services/report-pack-generate.service.js', () => ({ generateReportPackRun: svc.generateReportPackRun }));
 vi.mock('../services/tax-estimator/tax-param-ai-check.service.js', () => ({ executeRun: svc.executeRun }));
+// The clients here are made up; the lock and the "still exists" check have their own test (client-purge.test.ts).
+vi.mock('../services/tenant-portability/tenant-work-lock.js', () => ({ withTenantWorkLock: (_ids: string[], fn: () => unknown) => fn() }));
 
 import { JOB_HANDLERS } from './handlers.js';
 import { JOB_NAMES, type JobContext } from './job-queue.js';

@@ -77,6 +77,8 @@ import {
   adminTfaSmsTestSchema,
   adminCreateClientSchema,
   adminSetTenantFirmSchema,
+  adminDeleteClientSchema,
+  type AdminDeleteClientInput,
   adminCreateUserSchema,
   adminMcpConfigSchema,
   adminPlaidConfigSchema,
@@ -88,6 +90,7 @@ import { tailscaleRouter } from './tailscale.routes.js';
 import { notInDesktop } from '../desktop/features.js';
 import { isDesktop } from '../desktop/profile.js';
 import { guardAdminTenantRoute, requireWorkspaceTenantId } from '../desktop/workspace.js';
+import { previewClientDeletion, purgeClient } from '../services/tenant-portability/client-purge.service.js';
 
 export const adminRouter = Router();
 adminRouter.use(authenticate);
@@ -697,14 +700,23 @@ adminRouter.put('/settings/application', validate(adminApplicationSettingsSchema
 
 // ─── Firms (admin overview) ─────────────────────────────────────
 
-// Hard-delete a tenant and all its scoped data. Destructive and
-// irreversible — see deleteTenant() in admin.service.ts for the full
-// safety logic. Requires super admin (already enforced by the
-// requireSuperAdmin middleware applied to the whole router).
-adminRouter.delete('/tenants/:id', async (req, res) => {
+// Delete client completely: every record and file of the client, and the
+// logins that only had it. Its bank logins (Plaid) stay connected so they can
+// be mapped to another client. Irreversible; see client-purge.service.ts.
+// The preview changes nothing and lists what stands in the way.
+adminRouter.get('/tenants/:id/deletion-preview', async (req, res) => {
   await guardAdminTenantRoute(req.params['id'], 'safe-delete');
-  const result = await adminService.deleteTenant(req.params['id']!, req.userId);
-  res.json({ message: 'Tenant deleted', ...result });
+  res.json(await previewClientDeletion(req.params['id']!, { userId: req.userId, sessionTenantId: req.tenantId }));
+});
+
+// The desktop refusal comes before the body check: that app deletes a
+// company its own way, whatever is sent here.
+adminRouter.delete('/tenants/:id', async (req, _res, next) => {
+  await guardAdminTenantRoute(req.params['id'], 'safe-delete');
+  next();
+}, validate(adminDeleteClientSchema), async (req, res) => {
+  const { confirmName } = req.body as AdminDeleteClientInput;
+  res.json(await purgeClient(req.params['id']!, confirmName, { userId: req.userId, sessionTenantId: req.tenantId }));
 });
 
 // Delete a tenant's entire chart of accounts — only when it has no

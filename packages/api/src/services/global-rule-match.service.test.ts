@@ -10,7 +10,7 @@
 // writes per-client mappings that the resolver then uses.
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, ne, eq, inArray } from 'drizzle-orm';
 import type { Action, ConditionalRule } from '@kis-books/shared';
 import { db } from '../db/index.js';
 import {
@@ -263,7 +263,8 @@ describe('saveGlobalMatches', () => {
 // starter "Utilities" with no mapping.
 describe('standard account tags', () => {
   const seeded = async (tenantId: string, name: string) => {
-    const [row] = await db.select().from(accounts).where(and(eq(accounts.tenantId, tenantId), eq(accounts.name, name)));
+    // Not the "Utilities" the setup adds by hand under the same name.
+    const [row] = await db.select().from(accounts).where(and(eq(accounts.tenantId, tenantId), eq(accounts.name, name), ne(accounts.id, srcAccount)));
     return row!;
   };
   const ruleOn = async (accountId: string) => {

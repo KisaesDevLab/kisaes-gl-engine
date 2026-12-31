@@ -308,19 +308,31 @@ async function start() {
       } catch (err) {
         console.error('Tenant archive sweep failed:', errorSummaryForLog(err));
       }
-      // U-05 E5b, on its own (an archive sweep failure must not skip it): settle company deletes cut short and drop
-      // deleted ids whose company a whole-database restore brought back.
-      try {
-        const { sweepTenantDeleteMarkers } = await import('./services/tenant-portability/tenant-delete.service.js');
-        const deletes = await sweepTenantDeleteMarkers();
-        if (deletes > 0) console.log(`[tenant-delete] sweep handled ${deletes} delete marker(s)`);
-      } catch (err) {
-        console.error('Tenant delete sweep failed:', errorSummaryForLog(err));
-      }
     };
     await sweepArchives();
     setInterval(() => { void sweepArchives(); }, 60 * 60 * 1000).unref();
   }
+
+  // U-05 E5b and "Delete client completely", every install, at boot and hourly: settle deletes cut short, retry the
+  // files that could not be removed, and drop deleted ids whose company a whole-database restore brought back.
+  // Not awaited: a retry against a client's cloud storage must not hold up the start.
+  let sweepingDeletes = false;
+  const sweepDeletes = async () => {
+    if (sweepingDeletes) return;
+    sweepingDeletes = true;
+    try {
+      const { sweepTenantDeleteMarkers } = await import('./services/tenant-portability/tenant-delete.service.js');
+      const deletes = await sweepTenantDeleteMarkers();
+      if (deletes > 0) console.log(`[tenant-delete] sweep handled ${deletes} delete marker(s)`);
+    } catch (err) {
+      console.error('Tenant delete sweep failed:', errorSummaryForLog(err));
+    } finally {
+      sweepingDeletes = false;
+    }
+  };
+  if (isDesktop()) await sweepDeletes();
+  else void sweepDeletes();
+  setInterval(() => { void sweepDeletes(); }, 60 * 60 * 1000).unref();
 
   // Background work that starts once the HTTP server is listening.
   const startBackground = () => {
