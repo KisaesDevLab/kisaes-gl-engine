@@ -16,6 +16,7 @@ export interface ClientDeletionLogin {
   id: string;
   email: string;
   displayName: string | null;
+  /** Can sign in after the delete. False: switched off already, or their access to the client they move to is. */
   isActive: boolean;
   /** The client this person's login moves to; null when it does not move. */
   movesTo: string | null;
@@ -28,7 +29,7 @@ export interface ClientDeletionPreview {
   counts: { companies: number; transactions: number; contacts: number; attachments: number };
   /** People who can open nothing but this client. */
   loginsDeleted: ClientDeletionLogin[];
-  /** People whose home is this client and who can open another one. */
+  /** People whose home is this client and who have another one. */
   loginsMoved: ClientDeletionLogin[];
   /** People at home elsewhere: they only lose access to this client. */
   loginsKept: ClientDeletionLogin[];
@@ -54,6 +55,8 @@ export interface ClientDeletionResult {
   loginsDeleted: number;
   loginsMoved: number;
   bankLoginsKept: number;
-  /** Files that could not be removed yet; the hourly sweep retries them. */
+  /** Files that could not be removed yet; the hourly sweep retries them for up to 7 days. */
   filesPending: number;
+  /** A cloud storage that still holds files only the client can remove (we have no id for them); null: none. */
+  filesLeftIn: string | null;
 }

@@ -19,14 +19,15 @@ import { eq } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import { users } from '../../db/schema/index.js';
 import { encrypt } from '../../utils/encryption.js';
-import { resolveSignInContext } from '../auth.service.js';
+import { refresh, resolveSignInContext } from '../auth.service.js';
+import { getEffectivePermissions, getEffectivePermissionsForUser } from '../permission.service.js';
 import { assignAccountToCompany } from '../plaid-mapping.service.js';
 import { syncItem } from '../plaid-sync.service.js';
-import { LOGIN_TABLES, LOGIN_TABLES_COVERED, _purgeTestHooks, previewClientDeletion, purgeClient } from './client-purge.service.js';
+import { LOGIN_TABLES, LOGIN_TABLES_COVERED, _purgeTestHooks, previewClientDeletion, purgeClient, purgeLimits } from './client-purge.service.js';
 import { CHILD_TABLES, CROSS_TENANT_COLUMNS, getPortabilityPlan, type PortabilityPlan } from './plan.js';
-import { withArchiveConnection, type ArchiveClient } from './session.js';
-import { deletePlanFor, tenantIdTables } from './tenant-delete.service.js';
-import { isTenantFenced } from './tenant-fence.js';
+import { acquireSharedTenantLock, releaseSharedTenantLock, withArchiveConnection, type ArchiveClient } from './session.js';
+import { deletePlanFor, sweepTenantDeleteMarkers, tenantIdTables } from './tenant-delete.service.js';
+import { isTenantFenced, runTenantJob } from './tenant-fence.js';
 
 const plaidMocks = vi.hoisted(() => ({ removeItem: vi.fn(), syncTransactions: vi.fn() }));
 vi.mock('../plaid-client.service.js', async (importOriginal) => {
@@ -37,6 +38,20 @@ vi.mock('../plaid-client.service.js', async (importOriginal) => {
     syncTransactions: (...a: unknown[]) => plaidMocks.syncTransactions(...a),
   };
 });
+
+/** Stands in for a client's Dropbox: which files it holds, and whether it answers. */
+const cloud = vi.hoisted(() => ({ files: new Set<string>(), up: true, failDeletes: false }));
+vi.mock('../storage/dropbox.provider.js', () => ({
+  DropboxProvider: class {
+    readonly name = 'dropbox';
+    readonly requiresOAuth = true;
+    async checkHealth() { return cloud.up ? { status: 'healthy' } : { status: 'error', error: 'expired' }; }
+    async delete(key: string) {
+      if (!cloud.up || cloud.failDeletes) throw new Error('Dropbox API error: 503');
+      cloud.files.delete(key);
+    }
+  },
+}));
 
 const run = crypto.randomUUID().slice(0, 6);
 const uuid = () => crypto.randomUUID();
@@ -241,6 +256,9 @@ beforeAll(async () => {
 
 afterEach(() => {
   delete _purgeTestHooks.beforeCommit;
+  delete _purgeTestHooks.betweenPasses;
+  Object.assign(cloud, { up: true, failDeletes: false });
+  cloud.files.clear();
   plaidMocks.removeItem.mockReset();
   plaidMocks.syncTransactions.mockReset();
 });
@@ -352,6 +370,8 @@ describe('delete client completely', () => {
     });
     const sync = syncItem(item.id);
     await asked;
+    // However long it takes, whatever a webhook writes meanwhile, and on a first import too.
+    await q(`UPDATE plaid_items SET last_sync_at = now() - interval '3 minutes', updated_at = now(), sync_cursor = NULL WHERE id = $1`, [item.id]);
     expect(await codeOf(purgeClient(doomed, `Syncing ${run}`, caller()))).toBe('TENANT_BUSY');
     answer({ added: [], modified: [], removed: [], nextCursor: 'after' });
     await sync;
@@ -372,6 +392,7 @@ describe('delete client completely', () => {
     expect(preview.blockers).toEqual([]);
     expect(preview.loginsDeleted.map((u) => u.id)).toEqual([only.id]);
     expect(preview.loginsMoved.map((u) => [u.id, u.movesTo])).toEqual([[staff.id, `People B ${run}`], [switchedOff.id, `People B ${run}`]]);
+    expect(preview.loginsMoved.map((u) => u.isActive)).toEqual([true, false]);
     expect(preview.loginsKept.map((u) => u.id)).toEqual([visitor.id]);
     expect(await q('SELECT id FROM tenants WHERE id = $1', [doomed])).toHaveLength(1);
 
@@ -381,13 +402,23 @@ describe('delete client completely', () => {
     expect(left.map((u) => u.id)).toEqual([staff.id, switchedOff.id, visitor.id]);
     const signIn = async (id: string) => resolveSignInContext((await db.query.users.findFirst({ where: eq(users.id, id) }))!);
     expect(await signIn(staff.id)).toEqual({ tenantId: other, role: 'bookkeeper' });
-    // Access that was switched off elsewhere stays off.
+    // Being at home there gives nobody more than they had there: this is what token refresh and permissions read.
+    expect(await getEffectivePermissionsForUser(other, staff.id)).toEqual(await getEffectivePermissions(other, staff.id, 'bookkeeper', 'staff', false, false));
+    const token = `refresh-${staff.id}`;
+    await q(`INSERT INTO sessions (user_id, tenant_id, role, refresh_token_hash, expires_at) VALUES ($1, $2, 'bookkeeper', $3, now() + interval '1 day')`,
+      [staff.id, other, crypto.createHash('sha256').update(token).digest('hex')]);
+    const claims = JSON.parse(Buffer.from((await refresh(token)).accessToken.split('.')[1]!, 'base64url').toString()) as { tenantId: string; role: string };
+    expect(claims).toMatchObject({ tenantId: other, role: 'bookkeeper' });
+    // Access that was switched off elsewhere stays off, and no owner email of that client goes to them.
     expect(await signIn(switchedOff.id)).toMatchObject({ code: 'NO_ACTIVE_ACCESS' });
+    expect(await getEffectivePermissionsForUser(other, switchedOff.id)).toBeNull();
+    expect(await q('SELECT role, is_active FROM users WHERE id = $1', [switchedOff.id])).toEqual([{ role: 'readonly', is_active: false }]);
   });
 
   it('refuses to strand firm staff or a super admin, and says who', async () => {
     const doomed = await makeTenant(`Stuck ${run}`);
-    const staff = await makeUser(doomed, 'stuck-staff');
+    const other = await makeTenant(`Stuck other ${run}`);
+    const staff = await makeUser(doomed, 'stuck-staff', { access: [[doomed, 'accountant', true], [other, 'accountant', false]] });
     await makeFirmStaff(staff.id);
     const sup = await makeUser(doomed, 'stuck-super', { superAdmin: true });
     const [blocker] = (await previewClientDeletion(doomed, caller())).blockers;
@@ -397,6 +428,112 @@ describe('delete client completely', () => {
     expect(await codeOf(purgeClient(doomed, `Stuck ${run}`, caller()))).toBe('STAFF_WITHOUT_OTHER_CLIENT');
     expect(isTenantFenced(doomed)).toBe(false);
     await q('UPDATE users SET is_super_admin = false WHERE id = $1', [sup.id]);
+  });
+
+  it('waits for a job of another process, and a job that starts later finds the client gone', async () => {
+    const doomed = await makeTenant(`Worker ${run}`);
+    // The worker container: only its database lock is visible here.
+    await withArchiveConnection(async (worker) => {
+      await acquireSharedTenantLock(worker, doomed);
+      expect(await codeOf(purgeClient(doomed, `Worker ${run}`, caller()))).toBe('TENANT_BUSY');
+      expect(isTenantFenced(doomed)).toBe(false);
+      await releaseSharedTenantLock(worker, doomed);
+    });
+    let ran = 0;
+    await runTenantJob(doomed, async () => { ran++; });
+    _purgeTestHooks.betweenPasses = async () => {
+      const { withTenantWorkLock } = await import('./tenant-work-lock.js');
+      expect(await codeOf(withTenantWorkLock([doomed], async () => { ran++; }))).toBe('TENANT_BUSY');
+    };
+    await purgeClient(doomed, `Worker ${run}`, caller());
+    // As a worker whose own deleted list is out of date.
+    const { withTenantWorkLock } = await import('./tenant-work-lock.js');
+    expect(await withTenantWorkLock([doomed], async () => { ran++; })).toBeUndefined();
+    expect(ran).toBe(1);
+  });
+
+  it('lets other clients save during the long part, and removes what another process wrote meanwhile', async () => {
+    const doomed = await makeTenant(`Long ${run}`);
+    const other = await makeTenant(`Long other ${run}`);
+    const contact = (t: string) => q(`INSERT INTO contacts (tenant_id, display_name, contact_type) VALUES ($1, 'Late', 'customer')`, [t]);
+    await contact(doomed);
+    let wrote = false;
+    _purgeTestHooks.betweenPasses = async () => {
+      await contact(other);
+      await contact(doomed);
+      wrote = true;
+    };
+    expect(await purgeClient(doomed, `Long ${run}`, caller())).toMatchObject({ rowsDeleted: 2 });
+    expect(wrote).toBe(true);
+    expect(await q('SELECT count(*)::int AS n FROM contacts WHERE tenant_id = $1', [doomed])).toEqual([{ n: 0 }]);
+    expect(await q('SELECT count(*)::int AS n FROM contacts WHERE tenant_id = $1', [other])).toEqual([{ n: 1 }]);
+  });
+
+  it('changes nothing when others keep saving and the tables never come free', async () => {
+    const doomed = await makeTenant(`Busy ${run}`);
+    await q(`INSERT INTO contacts (tenant_id, display_name, contact_type) VALUES ($1, 'Kept', 'customer')`, [doomed]);
+    const before = { ...purgeLimits };
+    Object.assign(purgeLimits, { lockAttempts: 3, lockRetryMs: 10 });
+    try {
+      await withArchiveConnection(async (busy) => {
+        await busy.query('BEGIN');
+        await busy.query('LOCK TABLE contacts IN ROW EXCLUSIVE MODE');
+        expect(await codeOf(purgeClient(doomed, `Busy ${run}`, caller()))).toBe('TENANT_BUSY');
+        await busy.query('ROLLBACK');
+      });
+    } finally {
+      Object.assign(purgeLimits, before);
+    }
+    expect(await q('SELECT display_name FROM contacts WHERE tenant_id = $1', [doomed])).toEqual([{ display_name: 'Kept' }]);
+  });
+
+  describe('with files in the client\'s own cloud storage', () => {
+    const markerOf = (t: string) => path.join(uploadDir, '.tenant-deletes', `${t}.json`);
+    async function makeCloudClient(name: string): Promise<{ id: string; key: string }> {
+      const id = await makeTenant(name);
+      const key = `${id}/attachments/receipt.pdf`;
+      cloud.files.add(key);
+      await q(`INSERT INTO storage_providers (tenant_id, provider, is_active, access_token_encrypted, token_expires_at) VALUES ($1, 'dropbox', true, $2, now() + interval '3 hours')`, [id, encrypt('tok')]);
+      await q(`INSERT INTO attachments (tenant_id, file_name, file_path, attachable_type, attachable_id, storage_key, storage_provider) VALUES ($1, 'receipt.pdf', '', 'transaction', $2, $3, 'dropbox')`, [id, uuid(), key]);
+      return { id, key };
+    }
+
+    it('refuses before deleting anything when the storage can\'t be reached', async () => {
+      const c = await makeCloudClient(`Cloud down ${run}`);
+      cloud.up = false;
+      expect(await codeOf(purgeClient(c.id, `Cloud down ${run}`, caller()))).toBe('STORAGE_UNREACHABLE');
+      expect(await q('SELECT id FROM tenants WHERE id = $1', [c.id])).toHaveLength(1);
+      expect(isTenantFenced(c.id)).toBe(false);
+      cloud.up = true;
+      expect(await purgeClient(c.id, `Cloud down ${run}`, caller())).toMatchObject({ filesPending: 0, filesLeftIn: null });
+      expect([...cloud.files]).toEqual([]);
+      // The settings are not kept once no file needs them.
+      expect(fs.readFileSync(markerOf(c.id), 'utf8')).not.toContain('access');
+    });
+
+    it('counts a file it could not remove, and the sweep removes it later', async () => {
+      const c = await makeCloudClient(`Cloud flaky ${run}`);
+      cloud.failDeletes = true;
+      expect(await purgeClient(c.id, `Cloud flaky ${run}`, caller())).toMatchObject({ filesPending: 1 });
+      await sweepTenantDeleteMarkers();
+      expect([...cloud.files]).toEqual([c.key]);
+      expect(fs.existsSync(markerOf(c.id))).toBe(true);
+      cloud.failDeletes = false;
+      await sweepTenantDeleteMarkers();
+      expect([...cloud.files]).toEqual([]);
+      expect(fs.existsSync(markerOf(c.id))).toBe(false);
+    });
+
+    it('stops trying, and forgets the storage settings, after a week', async () => {
+      const c = await makeCloudClient(`Cloud gone ${run}`);
+      cloud.failDeletes = true;
+      await purgeClient(c.id, `Cloud gone ${run}`, caller());
+      const m = JSON.parse(fs.readFileSync(markerOf(c.id), 'utf8')) as { remote: { since: string } };
+      m.remote.since = new Date(Date.now() - 8 * 86_400_000).toISOString();
+      fs.writeFileSync(markerOf(c.id), JSON.stringify(m));
+      await sweepTenantDeleteMarkers();
+      expect(fs.existsSync(markerOf(c.id))).toBe(false);
+    });
   });
 
   it('refuses a wrong name, the client the caller has open and an unknown client', async () => {

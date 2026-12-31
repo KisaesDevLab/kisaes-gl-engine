@@ -48,6 +48,7 @@ import { authorizeLockDateChange, canChangeClosingDate, resetNeedsAccountPasswor
 import { fsRouter } from './tb-fs.routes.js';
 import { agentNotAllowed, isAgentPrincipal } from '../services/principal-context.js';
 import { ownerOnlyGates } from '../services/owner-only-gates.js';
+import { isTenantFenced, releaseLiveStream } from '../services/tenant-portability/tenant-fence.js';
 
 // Trial Balance module router (docs/tb/BUILD_PLAN.md). Firm-side only:
 // client-type users get a 404 (surface hidden, same pattern as
@@ -375,6 +376,7 @@ tbRouter.get('/stream', async (req, res) => {
 
   const tenantId = req.tenantId;
   const companyId = req.companyId!;
+  releaseLiveStream(res);
   let last = await balanceEngine.getGlVersionStamp(tenantId, companyId);
   res.write(`event: stamp\ndata: ${JSON.stringify({ glVersionStamp: last })}\n\n`);
 
@@ -383,6 +385,11 @@ tbRouter.get('/stream', async (req, res) => {
   const MAX_MS = 30 * 60 * 1000;
   const poll = setInterval(async () => {
     if (closed) return;
+    if (isTenantFenced(tenantId)) {
+      cleanup();
+      res.end();
+      return;
+    }
     try {
       const current = await balanceEngine.getGlVersionStamp(tenantId, companyId);
       if (closed) return;

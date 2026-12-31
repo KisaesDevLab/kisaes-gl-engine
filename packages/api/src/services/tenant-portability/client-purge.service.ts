@@ -17,24 +17,33 @@
  *     plaid_accounts stay, itemRemove is never called. The sync cursor of an
  *     item no other client uses is cleared, so the client it is mapped to
  *     next can download the available history again;
- *   - portal logins (portal_identities) left with no contact go.
+ *   - portal logins (portal_identities) left with no contact go;
+ *   - two passes in one transaction. The first deletes the client's rows with
+ *     no table locks, so other clients keep saving. The second takes them,
+ *     repeats the (now nearly empty) deletes for anything written meanwhile,
+ *     settles the logins, scans and commits. Work in other processes is kept
+ *     out by the client's lock (tenant-work-lock.ts);
+ *   - files in cloud storage are counted and retried (remote-files.ts).
  *
- * Every decision about a login is made inside the transaction, under the
- * locks; the preview is information only.
+ * Every decision about a login is made under the table locks; the preview is
+ * information only.
  */
 
+import { and, eq } from 'drizzle-orm';
+import { db } from '../../db/index.js';
+import { storageProviders } from '../../db/schema/index.js';
 import { AppError } from '../../utils/errors.js';
 import type { ClientDeletionLogin, ClientDeletionPreview, ClientDeletionResult } from '@kis-books/shared';
 import { isDesktop } from '../../desktop/profile.js';
 import { clearAccessCache } from '../access-cache.js';
-import { getProviderForTenant } from '../storage/storage-provider.factory.js';
 import { activeJobResources } from './jobs.js';
 import { CHILD_TABLES, CROSS_TENANT_COLUMNS, getPortabilityPlan, type PortabilityPlan } from './plan.js';
-import { applyArchiveSession, TENANT_LOCK_NAMESPACE, withArchiveConnection, xactLockTenantExclusive, type ArchiveClient } from './session.js';
+import { addressesById, openRemote, removeRemoteFiles, storageLabel, type RemoteFiles, type StorageRecord } from './remote-files.js';
+import { applyArchiveSession, TENANT_LOCK_NAMESPACE, tryExclusiveTenantLock, withArchiveConnection, type ArchiveClient } from './session.js';
 import { jobsInFlightFor, liftFence, markTenantDeleted, raiseFence, tenantBusy } from './tenant-fence.js';
 import {
   collectFiles, countOf, deleteIncomplete, deletePlanFor, deletesRunning, isLockFailure, removeFiles, removeMarker, removeStragglers,
-  scopeOf, tenantDeleteLimits, tenantIdTables, tenantRowGone, writeMarker, type DeletePlan, type FileMarker,
+  scopeOf, tenantIdTables, tenantRowGone, writeMarker, type DeletePlan, type FileMarker,
 } from './tenant-delete.service.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -45,8 +54,15 @@ export interface ClientPurgeCaller {
   sessionTenantId: string;
 }
 
-/** Test hooks (an interrupted purge must change nothing). */
-export const _purgeTestHooks: { beforeCommit?: () => void | Promise<void> } = {};
+/** Test hooks: between the passes (no table locks held), and just before COMMIT (an interrupted purge must change nothing). */
+export const _purgeTestHooks: { betweenPasses?: () => void | Promise<void>; beforeCommit?: () => void | Promise<void> } = {};
+
+/**
+ * The table locks are taken with NOWAIT, so the purge never queues in front of
+ * other clients' work. It asks for longer than the safe delete does: by then
+ * the long part is done and giving up would throw it away. Mutable for tests.
+ */
+export const purgeLimits = { lockAttempts: 60, lockRetryMs: 250, remoteBudgetMs: 60_000 };
 
 /**
  * Rows keyed to a login, in tables without a tenant_id. client-purge.test.ts
@@ -78,13 +94,16 @@ interface LoginRow {
   is_home: boolean;
   new_home: string | null;
   new_home_name: string | null;
+  new_home_role: string | null;
+  /** Access to the new home is on. */
+  new_home_on: boolean | null;
 }
 
 interface LoginPlan {
   remove: LoginRow[];
   move: LoginRow[];
   keep: LoginRow[];
-  /** Firm staff or super admins homed here with no other client to move to. */
+  /** Firm staff or super admins homed here who can open no other client. */
   stuck: LoginRow[];
 }
 
@@ -92,7 +111,9 @@ interface LoginPlan {
  * Everybody homed in the client or with an access row on it, sorted into what
  * happens to them. A login is deleted only when it is not a super admin, was
  * never firm staff and has no access row for any other client, on or off, and
- * no other home.
+ * no other home. Someone whose access elsewhere is all switched off moves there
+ * with the login switched off: that client's history keeps its author, and
+ * being at home there gives back nothing.
  */
 async function planLogins(client: ArchiveClient, tenantId: string): Promise<LoginPlan> {
   const r = await client.query(`
@@ -101,10 +122,10 @@ async function planLogins(client: ArchiveClient, tenantId: string): Promise<Logi
            COALESCE(u.is_super_admin, false) AS is_super_admin,
            EXISTS (SELECT 1 FROM firm_users f WHERE f.user_id = u.id) AS is_firm,
            u.tenant_id = $1 AS is_home,
-           o.tenant_id::text AS new_home, o.name AS new_home_name
+           o.tenant_id::text AS new_home, o.name AS new_home_name, o.role AS new_home_role, o.is_on AS new_home_on
     FROM users u
     LEFT JOIN LATERAL (
-      SELECT a.tenant_id, t.name FROM user_tenant_access a JOIN tenants t ON t.id = a.tenant_id
+      SELECT a.tenant_id, t.name, a.role, a.is_active IS TRUE AS is_on FROM user_tenant_access a JOIN tenants t ON t.id = a.tenant_id
       WHERE a.user_id = u.id AND a.tenant_id <> $1
       ORDER BY (a.is_active IS TRUE) DESC, a.last_accessed_at DESC NULLS LAST, t.name, t.id
       LIMIT 1
@@ -114,7 +135,7 @@ async function planLogins(client: ArchiveClient, tenantId: string): Promise<Logi
   const out: LoginPlan = { remove: [], move: [], keep: [], stuck: [] };
   for (const u of r.rows as LoginRow[]) {
     if (!u.is_home) out.keep.push(u);
-    else if (u.new_home) out.move.push(u);
+    else if (u.new_home_on || (u.new_home && !u.is_super_admin && !u.is_firm)) out.move.push(u);
     else if (u.is_super_admin || u.is_firm) out.stuck.push(u);
     else out.remove.push(u);
   }
@@ -125,7 +146,6 @@ interface PlaidPlanRow {
   id: string;
   institution_name: string | null;
   shared: boolean;
-  syncing: boolean;
   accounts: Array<{ name: string | null; mask: string | null }>;
 }
 
@@ -133,22 +153,20 @@ interface PlaidPlanRow {
  * The live bank logins connected to this client: through a mapping, or (when
  * nothing is mapped) through the activity log or the invite that made them.
  * `shared`: another client uses an account of the same login.
- * `syncing`: a sync claimed it and has not written its result (plaid-sync.service.ts).
  */
-async function planPlaid(client: ArchiveClient, tenantId: string, lock: boolean): Promise<PlaidPlanRow[]> {
+async function planPlaid(client: ArchiveClient, tenantId: string): Promise<PlaidPlanRow[]> {
   const ids = (await client.query(`
     SELECT i.id::text AS id FROM plaid_items i
     WHERE i.removed_at IS NULL AND i.id IN (
       SELECT pa.plaid_item_id FROM plaid_account_mappings m JOIN plaid_accounts pa ON pa.id = m.plaid_account_id WHERE m.tenant_id = $1
       UNION SELECT plaid_item_id FROM plaid_item_activity WHERE tenant_id = $1 AND action = 'item_created'
       UNION SELECT connected_plaid_item_id FROM bank_connect_invites WHERE tenant_id = $1 AND connected_plaid_item_id IS NOT NULL
-    ) ORDER BY i.id${lock ? ' FOR UPDATE OF i' : ''}`, [tenantId])).rows as Array<{ id: string }>;
+    ) ORDER BY i.id`, [tenantId])).rows as Array<{ id: string }>;
   if (ids.length === 0) return [];
   const r = await client.query(`
     SELECT i.id::text AS id, i.institution_name,
       EXISTS (SELECT 1 FROM plaid_account_mappings m JOIN plaid_accounts pa ON pa.id = m.plaid_account_id
               WHERE pa.plaid_item_id = i.id AND m.tenant_id <> $1) AS shared,
-      COALESCE(i.last_sync_at > now() - interval '2 minutes' AND i.updated_at < i.last_sync_at, false) AS syncing,
       COALESCE((SELECT json_agg(json_build_object('name', pa.name, 'mask', pa.mask) ORDER BY pa.name, pa.id)
                 FROM plaid_accounts pa WHERE pa.plaid_item_id = i.id AND pa.is_active IS NOT FALSE
                   AND NOT EXISTS (SELECT 1 FROM plaid_account_mappings m WHERE m.plaid_account_id = pa.id AND m.tenant_id <> $1)), '[]'::json) AS accounts
@@ -172,7 +190,8 @@ function assertTargetAllowed(tenantId: string, caller: ClientPurgeCaller): void 
 }
 
 const toLogin = (u: LoginRow): ClientDeletionLogin => ({
-  id: u.id, email: u.email, displayName: u.display_name, isActive: u.is_active, movesTo: u.is_home ? u.new_home_name : null,
+  id: u.id, email: u.email, displayName: u.display_name, movesTo: u.is_home ? u.new_home_name : null,
+  isActive: u.is_active && !(u.is_home && u.new_home && !u.new_home_on),
 });
 
 /** What "Delete client completely" would do right now. Changes nothing. */
@@ -190,7 +209,7 @@ export async function previewClientDeletion(tenantIdIn: string, caller: ClientPu
     if (!t) throw AppError.notFound('Tenant not found');
     const n = (table: string) => countOf(client, `SELECT count(*)::int AS n FROM ${table} WHERE tenant_id = $1`, [tenantId]);
     const logins = await planLogins(client, tenantId);
-    const plaid = await planPlaid(client, tenantId, false);
+    const plaid = await planPlaid(client, tenantId);
     if (logins.stuck.length > 0) blockers.push({ code: 'STAFF_WITHOUT_OTHER_CLIENT', message: stuckMessage(logins.stuck) });
     return {
       tenantId,
@@ -208,36 +227,71 @@ export async function previewClientDeletion(tenantIdIn: string, caller: ClientPu
   });
 }
 
-/** Takes every lock of the purge in one transaction (left open), retrying a busy table as the safe delete does. */
-async function beginLocked(client: ArchiveClient, plan: PortabilityPlan, tenantId: string): Promise<DeletePlan> {
-  for (let attempt = 1; ; attempt++) {
-    await client.query('BEGIN');
-    await applyArchiveSession(client);
-    await client.query("SET LOCAL mybooks.desktop = 'off'");
-    await client.query("SET LOCAL mybooks.share_audit_retention = 'on'");
-    await client.query("SET LOCAL lock_timeout = '5s'");
-    await client.query('SELECT pg_advisory_xact_lock($1, hashtext($2::text))', [TENANT_LOCK_NAMESPACE, 'tenant-delete']);
-    await xactLockTenantExclusive(client, tenantId);
-    const companies = (await client.query('SELECT id::text AS id FROM companies WHERE tenant_id = $1', [tenantId])).rows as Array<{ id: string }>;
-    for (const c of companies) {
-      for (const k of [`import-batch:${c.id}`, `import-fence:${c.id}`]) {
-        const got = (await client.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS ok', [k])).rows[0] as { ok: boolean };
-        if (!got.ok) throw AppError.conflict('An import is running for this client. Try again when it has finished.', 'IMPORT_RUNNING');
-      }
-    }
-    const dp = deletePlanFor(plan, await tenantIdTables(client));
-    try {
-      // `users` and `firm_users` too: nobody becomes staff, gets access or signs up here while logins are decided.
-      const tables = [...new Set([...dp.lockTables, 'users', 'firm_users', 'plaid_accounts'])].sort();
-      await client.query(`LOCK TABLE ${tables.map((t) => `"${t}"`).join(', ')} IN SHARE ROW EXCLUSIVE MODE NOWAIT`);
-      return dp;
-    } catch (err) {
-      if (!isLockFailure(err)) throw err;
-      await client.query('ROLLBACK');
-      if (attempt >= tenantDeleteLimits.lockAttempts) throw err;
-      await new Promise((r) => setTimeout(r, tenantDeleteLimits.lockRetryMs));
+/** Opens the transaction and keeps other work on this client out. No table is locked yet. */
+async function begin(client: ArchiveClient, tenantId: string): Promise<void> {
+  await client.query('BEGIN');
+  await applyArchiveSession(client);
+  await client.query("SET LOCAL mybooks.desktop = 'off'");
+  await client.query("SET LOCAL mybooks.share_audit_retention = 'on'");
+  await client.query("SET LOCAL lock_timeout = '5s'");
+  await client.query('SELECT pg_advisory_xact_lock($1, hashtext($2::text))', [TENANT_LOCK_NAMESPACE, 'tenant-delete']);
+  if (!(await tryExclusiveTenantLock(client, tenantId))) {
+    throw AppError.conflict('A background task or a bank download of this client is running. Try again in a few minutes.', 'TENANT_BUSY', { reason: 'jobs-running' });
+  }
+  const companies = (await client.query('SELECT id::text AS id FROM companies WHERE tenant_id = $1', [tenantId])).rows as Array<{ id: string }>;
+  for (const c of companies) {
+    for (const k of [`import-batch:${c.id}`, `import-fence:${c.id}`]) {
+      const got = (await client.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS ok', [k])).rows[0] as { ok: boolean };
+      if (!got.ok) throw AppError.conflict('An import is running for this client. Try again when it has finished.', 'IMPORT_RUNNING');
     }
   }
+}
+
+/** The table locks of the second pass, until COMMIT. A busy table gives back what was taken, and all are asked for again. */
+async function lockTables(client: ArchiveClient, dp: DeletePlan): Promise<void> {
+  // `users` and `firm_users` too: nobody becomes staff, gets access or signs up here while logins are decided.
+  const tables = [...new Set([...dp.lockTables, 'users', 'firm_users', 'plaid_accounts'])].sort();
+  for (let attempt = 1; ; attempt++) {
+    await client.query('SAVEPOINT cl_purge_locks');
+    try {
+      await client.query(`LOCK TABLE ${tables.map((t) => `"${t}"`).join(', ')} IN SHARE ROW EXCLUSIVE MODE NOWAIT`);
+      return;
+    } catch (err) {
+      if (!isLockFailure(err) || attempt >= purgeLimits.lockAttempts) throw err;
+      await client.query('ROLLBACK TO SAVEPOINT cl_purge_locks');
+      await new Promise((r) => setTimeout(r, purgeLimits.lockRetryMs));
+    }
+  }
+}
+
+/** Records the parents of the child tables for the leftover scan, then deletes the client's rows in plan order. Returns how many. */
+async function deleteRows(client: ArchiveClient, plan: PortabilityPlan, dp: DeletePlan, tenantId: string): Promise<number> {
+  for (const parent of [...new Set(dp.childTables.map((c) => CHILD_TABLES[c]!.parent))].sort()) {
+    await client.query(`INSERT INTO cl_purge_parents (tbl, id) SELECT $2, p."id"::text FROM "${parent}" p WHERE ${scopeOf(plan, parent, 'p')}`, [tenantId, parent]);
+  }
+  let n = 0;
+  for (const step of dp.steps) {
+    if (step.kind === 'null-deferred') {
+      await client.query(`UPDATE "${step.table}" a SET ${step.columns.map((c) => `"${c}" = NULL`).join(', ')} WHERE ${scopeOf(plan, step.table, 'a')}`, [tenantId]);
+    } else {
+      n += (await client.query(`DELETE FROM "${step.table}" a WHERE ${scopeOf(plan, step.table, 'a')}`, [tenantId])).rowCount ?? 0;
+    }
+  }
+  return n;
+}
+
+const merged = (a: readonly string[], b: readonly string[]): string[] => [...new Set([...a, ...b])].sort();
+
+/** The client's files as its rows name them now, added to `found`. Read before the rows go. */
+async function addFiles(client: ArchiveClient, plan: PortabilityPlan, tenantId: string, remote: Omit<RemoteFiles, 'keys'> | null, found: FileMarker | null): Promise<FileMarker> {
+  const now = await collectFiles(client, plan, tenantId);
+  const keys = !remote ? [] : addressesById(remote.provider)
+    ? ((await client.query('SELECT provider_file_id AS k FROM attachments WHERE tenant_id = $1 AND storage_provider = $2 AND provider_file_id IS NOT NULL', [tenantId, remote.provider])).rows as Array<{ k: string }>).map((x) => x.k)
+    : now.keys;
+  return {
+    tenantId, keys: merged(found?.keys ?? [], now.keys), local: merged(found?.local ?? [], now.local), logos: merged(found?.logos ?? [], now.logos),
+    ...(remote ? { remote: { ...remote, keys: merged(found?.remote?.keys ?? [], keys) } } : {}),
+  };
 }
 
 /** Deletes the logins and everything keyed to them. Their rows in this client are gone already. */
@@ -293,8 +347,9 @@ export async function purgeClient(tenantIdIn: string, confirmName: string, calle
   // The name first, before anything is fenced or locked; it is read again under the locks.
   await withArchiveConnection((c) => assertName(c, tenantId, confirmName, false));
   const plan = await getPortabilityPlan();
-  // Resolved before the rows go: the storage settings of a deleted client can't be looked up afterwards.
-  const provider = await getProviderForTenant(tenantId).catch(() => null);
+  // Before anything is deleted: its settings go with the client, and files nobody can reach would stay for good.
+  const storage = await db.query.storageProviders.findFirst({ where: and(eq(storageProviders.tenantId, tenantId), eq(storageProviders.isActive, true)) }) as StorageRecord | undefined;
+  const remote = await openRemote(tenantId, storage ?? null);
   if (deletesRunning.has(tenantId)) throw tenantBusy();
   deletesRunning.add(tenantId);
   let marker = null as FileMarker | null;
@@ -305,7 +360,8 @@ export async function purgeClient(tenantIdIn: string, confirmName: string, calle
     try {
       await withArchiveConnection(async (client) => {
         try {
-          const dp = await beginLocked(client, plan, tenantId);
+          await begin(client, tenantId);
+          const dp = deletePlanFor(plan, await tenantIdTables(client));
           const t = { name: await assertName(client, tenantId, confirmName, true) };
           if (activeJobResources().has(tenantId) || jobsInFlightFor(tenantId) > 0) {
             throw AppError.conflict('A backup or background task of this client is running. Try again when it is done.', 'TENANT_BUSY');
@@ -313,23 +369,26 @@ export async function purgeClient(tenantIdIn: string, confirmName: string, calle
           if (await countOf(client, `SELECT count(*)::int AS n FROM import_batches WHERE tenant_id = $1 AND status IN ('committing', 'undoing')`, [tenantId]) > 0) {
             throw AppError.conflict('An import is running for this client. Try again when it has finished.', 'IMPORT_RUNNING');
           }
-          const logins = await planLogins(client, tenantId);
-          if (logins.stuck.length > 0) throw AppError.conflict(stuckMessage(logins.stuck), 'STAFF_WITHOUT_OTHER_CLIENT');
-          const plaid = await planPlaid(client, tenantId, true);
-          if (plaid.some((x) => x.syncing)) {
-            throw AppError.conflict('Bank transactions are being downloaded for this client. Try again in two minutes.', 'TENANT_BUSY', { reason: 'bank-sync' });
-          }
-          marker = await collectFiles(client, plan, tenantId);
+          const settleLogins = async (): Promise<LoginPlan> => {
+            const l = await planLogins(client, tenantId);
+            if (l.stuck.length > 0) throw AppError.conflict(stuckMessage(l.stuck), 'STAFF_WITHOUT_OTHER_CLIENT');
+            return l;
+          };
+          await settleLogins();
+          const plaid = await planPlaid(client, tenantId);
+          marker = await addFiles(client, plan, tenantId, remote, null);
           const portalIds = ((await client.query(`
             SELECT identity_id::text AS id FROM portal_contacts WHERE tenant_id = $1 AND identity_id IS NOT NULL
             UNION SELECT identity_id::text FROM portal_contact_sessions WHERE tenant_id = $1 AND identity_id IS NOT NULL`, [tenantId])).rows as Array<{ id: string }>).map((x) => x.id);
 
-          // Parents of the child tables, recorded for the leftover scan.
           await client.query('CREATE TEMP TABLE cl_purge_parents (tbl text NOT NULL, id text NOT NULL) ON COMMIT DROP');
-          for (const parent of [...new Set(dp.childTables.map((c) => CHILD_TABLES[c]!.parent))].sort()) {
-            await client.query(`INSERT INTO cl_purge_parents (tbl, id) SELECT $2, p."id"::text FROM "${parent}" p WHERE ${scopeOf(plan, parent, 'p')}`, [tenantId, parent]);
-          }
+          let rowsDeleted = await deleteRows(client, plan, dp, tenantId);
+          await _purgeTestHooks.betweenPasses?.();
 
+          // Second pass: from here to COMMIT nobody else saves. What another process wrote meanwhile goes too.
+          await lockTables(client, dp);
+          const logins = await settleLogins();
+          marker = await addFiles(client, plan, tenantId, remote, marker);
           // Install-wide rows made from this client's data. Before the plan, which only blanks the source client.
           await client.query('DELETE FROM global_rule_submissions WHERE source_tenant_id = $1', [tenantId]);
           await client.query('DELETE FROM tax_est_dashboard_summaries WHERE $1::uuid = ANY(tenant_ids)', [tenantId]);
@@ -337,14 +396,7 @@ export async function purgeClient(tenantIdIn: string, confirmName: string, calle
           // so keeping these would leave the client's figures where nobody can see or remove them.
           await client.query('DELETE FROM tax_est_snapshots WHERE $1::uuid = ANY(tenant_ids)', [tenantId]);
 
-          let rowsDeleted = 0;
-          for (const step of dp.steps) {
-            if (step.kind === 'null-deferred') {
-              await client.query(`UPDATE "${step.table}" a SET ${step.columns.map((c) => `"${c}" = NULL`).join(', ')} WHERE ${scopeOf(plan, step.table, 'a')}`, [tenantId]);
-            } else {
-              rowsDeleted += (await client.query(`DELETE FROM "${step.table}" a WHERE ${scopeOf(plan, step.table, 'a')}`, [tenantId])).rowCount ?? 0;
-            }
-          }
+          rowsDeleted += await deleteRows(client, plan, dp, tenantId);
           for (const c of dp.crossTenant) {
             await client.query(c.action === 'set-null'
               ? `UPDATE "${c.table}" SET "${c.column}" = NULL WHERE "${c.column}" = $1`
@@ -353,7 +405,10 @@ export async function purgeClient(tenantIdIn: string, confirmName: string, calle
 
           // Logins: move, take the access rows away, delete.
           for (const u of logins.move) {
-            await client.query('UPDATE users SET tenant_id = $2, updated_at = now() WHERE id = $1', [u.id, u.new_home]);
+            // The role too: for the home client it is read from this row (auth.service refresh, permission.service),
+            // and theirs in the deleted client must not follow them.
+            await client.query(`UPDATE users SET tenant_id = $2, role = COALESCE(NULLIF($3, ''), role), is_active = is_active AND $4, updated_at = now() WHERE id = $1`,
+              [u.id, u.new_home, u.new_home_role, u.new_home_on === true]);
           }
           await client.query('DELETE FROM user_tenant_access WHERE tenant_id = $1', [tenantId]);
           await deleteLogins(client, plan, logins.remove.map((u) => u.id));
@@ -365,10 +420,9 @@ export async function purgeClient(tenantIdIn: string, confirmName: string, calle
           }
 
           // Bank logins: still connected, unassigned. A shared one keeps its cursor: it is the other client's too.
-          const resettable = plaid.filter((x) => !x.shared).map((x) => x.id);
-          if (resettable.length > 0) {
-            await client.query('UPDATE plaid_items SET sync_cursor = NULL, last_sync_at = NULL, updated_at = now() WHERE id::text = ANY($1::text[])', [resettable]);
-          }
+          // This client's mappings are gone, so any that is left is another client's.
+          await client.query(`UPDATE plaid_items i SET sync_cursor = NULL, last_sync_at = NULL, updated_at = now() WHERE i.id::text = ANY($1::text[])
+            AND NOT EXISTS (SELECT 1 FROM plaid_account_mappings m JOIN plaid_accounts pa ON pa.id = m.plaid_account_id WHERE pa.plaid_item_id = i.id)`, [plaid.map((x) => x.id)]);
 
           if ((await client.query('DELETE FROM tenants WHERE id = $1', [tenantId])).rowCount !== 1) throw deleteIncomplete('tenant row');
 
@@ -388,7 +442,7 @@ export async function purgeClient(tenantIdIn: string, confirmName: string, calle
           if (left.length > 0) throw deleteIncomplete('rows left', { tables: left.sort() });
 
           result = {
-            tenantId, tenantName: t.name, rowsDeleted, filesPending: 0,
+            tenantId, tenantName: t.name, rowsDeleted, filesPending: 0, filesLeftIn: null,
             loginsDeleted: logins.remove.length, loginsMoved: logins.move.length, bankLoginsKept: plaid.length,
           };
           // The one record that is kept: who deleted which client and when, in the deleter's own home client.
@@ -435,8 +489,19 @@ export async function purgeClient(tenantIdIn: string, confirmName: string, calle
     const m = marker as FileMarker | null;
     const done = result as ClientDeletionResult | null;
     if (!done) throw deleteIncomplete('unexpected');
-    done.filesPending = m ? await removeFiles(m, provider).catch(() => Math.max(1, m.keys.length + m.local.length + m.logos.length)) : 0;
-    if (done.filesPending === 0) removeMarker(tenantId);
+    if (m) {
+      const { remote: cloud, ...files } = m;
+      const pending = await removeFiles(files, null).catch(() => Math.max(1, m.keys.length + m.local.length + m.logos.length));
+      const left = cloud ? await removeRemoteFiles(tenantId, cloud, purgeLimits.remoteBudgetMs) : [];
+      done.filesPending = pending + left.length;
+      // Files of a storage that knows them by id only, with no id on record: nothing here can remove those.
+      if (cloud && addressesById(cloud.provider) && m.keys.length > cloud.keys.length) done.filesLeftIn = storageLabel(cloud.provider);
+      // The marker stays, without the storage settings once they are not needed: the hourly sweep looks once more for
+      // rows and files another process still wrote, retries what is left, and removes it.
+      try {
+        writeMarker(left.length > 0 ? { ...files, remote: { ...cloud!, keys: left } } : files);
+      } catch { /* the one written before COMMIT is still there */ }
+    }
     console.log(`[client-purge] tenant ${tenantId} deleted: ${done.rowsDeleted} rows, ${done.loginsDeleted} logins deleted, ${done.bankLoginsKept} bank logins kept`);
     return done;
   } finally {

@@ -12,6 +12,9 @@ import { parseCheckNumber } from '../utils/check-number.js';
 import * as plaidClient from './plaid-client.service.js';
 import * as bankConnectionService from './bank-connection.service.js';
 import type { CleansingAggregate } from './bank-feed.service.js';
+import { isDesktop } from '../desktop/profile.js';
+import { AppError } from '../utils/errors.js';
+import { withTenantWorkLock } from './tenant-portability/tenant-work-lock.js';
 
 interface RoutingEntry {
   tenantId: string;
@@ -33,7 +36,31 @@ export interface SyncItemOptions {
   refreshWaitMs?: number;
 }
 
-export async function syncItem(itemId: string, opts: SyncItemOptions = {}) {
+type SyncItemResult = Awaited<ReturnType<typeof syncItemLocked>>;
+
+/**
+ * On a server a sync holds the shared lock of every client it writes to
+ * (tenant-work-lock.ts), from before it reads the mappings until the cursor is
+ * saved, so a client can't be deleted, nor its bank login handed on, half way.
+ * While one of them is being deleted the item is skipped; the next sync gets it.
+ */
+export async function syncItem(itemId: string, opts: SyncItemOptions = {}): Promise<SyncItemResult> {
+  if (isDesktop()) return syncItemLocked(itemId, opts, null);
+  const mapped = await db.selectDistinct({ tenantId: plaidAccountMappings.tenantId }).from(plaidAccountMappings)
+    .innerJoin(plaidAccounts, eq(plaidAccounts.id, plaidAccountMappings.plaidAccountId))
+    .where(eq(plaidAccounts.plaidItemId, itemId));
+  if (mapped.length === 0) return { added: 0, modified: 0, removed: 0 };
+  try {
+    return await withTenantWorkLock(mapped.map((m) => m.tenantId), (live) => syncItemLocked(itemId, opts, live))
+      ?? { added: 0, modified: 0, removed: 0 };
+  } catch (err) {
+    if (err instanceof AppError && err.code === 'TENANT_BUSY') return { added: 0, modified: 0, removed: 0, skipped: true };
+    throw err;
+  }
+}
+
+/** `live`: the clients whose lock is held; an account mapped to any other is left for the next sync. Null: no locks (desktop). */
+async function syncItemLocked(itemId: string, opts: SyncItemOptions, live: ReadonlySet<string> | null) {
   const item = await db.query.plaidItems.findFirst({ where: eq(plaidItems.id, itemId) });
   if (!item || item.itemStatus === 'removed') return { added: 0, modified: 0, removed: 0 };
 
@@ -74,7 +101,7 @@ export async function syncItem(itemId: string, opts: SyncItemOptions = {}) {
       const mapping = await db.query.plaidAccountMappings.findFirst({
         where: and(eq(plaidAccountMappings.plaidAccountId, acct.id), eq(plaidAccountMappings.isSyncEnabled, true)),
       });
-      if (mapping) {
+      if (mapping && (!live || live.has(mapping.tenantId))) {
         const connectionId = await bankConnectionService.getOrCreatePlaidConnection(
           mapping.tenantId,
           mapping.mappedAccountId,
@@ -377,7 +404,6 @@ export async function resetAndResyncItem(itemId: string, tenantId: string, opts:
     ))
     .limit(1);
   if (owned.length === 0) {
-    const { AppError } = await import('../utils/errors.js');
     throw AppError.notFound('Plaid connection not found for this tenant');
   }
 

@@ -46,6 +46,7 @@ import { log } from '../utils/logger.js';
 import { db } from '../db/index.js';
 import { companies } from '../db/schema/index.js';
 import { eq, and } from 'drizzle-orm';
+import { isTenantFenced, releaseLiveStream } from '../services/tenant-portability/tenant-fence.js';
 
 export const aiRouter = Router();
 
@@ -405,8 +406,9 @@ aiRouter.get('/parse/statement/:jobId/progress', authenticate, requireBankingFor
   // Up-front heartbeat so proxies don't kill the connection before the first event.
   res.write(': heartbeat\n\n');
 
+  releaseLiveStream(res);
   let lastSerialized = '';
-  while (!cancelled && Date.now() - startedAt < MAX_DURATION_MS) {
+  while (!cancelled && !isTenantFenced(req.tenantId) && Date.now() - startedAt < MAX_DURATION_MS) {
     const row = await aiOrchestrator.getJobForTenant(req.tenantId, jobId);
     if (!row) {
       res.write(`event: error\ndata: ${JSON.stringify({ message: 'job not found' })}\n\n`);

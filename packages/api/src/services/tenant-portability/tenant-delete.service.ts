@@ -79,6 +79,7 @@ import { assertNotWorkspace, getWorkspaceTenantId } from '../../desktop/workspac
 import { readSchemaInfo } from '../../startup/schema-info.js';
 import { getProviderForTenant } from '../storage/storage-provider.factory.js';
 import type { StorageProvider } from '../storage/storage-provider.interface.js';
+import { REMOTE_RETRY_DAYS, remoteExpired, removeRemoteFiles, type RemoteFiles } from './remote-files.js';
 import { closingPasswordMatches } from '../closing-password.service.js';
 import { auditLog } from '../../middleware/audit.js';
 import { ArchiveReader } from './archive-reader.js';
@@ -283,6 +284,8 @@ export interface FileMarker {
   local: string[];
   /** `/uploads/logos/<name>` values, removed only when no remaining row uses them. */
   logos: string[];
+  /** Delete client completely only: files outside the upload folder, with what a retry needs. */
+  remote?: RemoteFiles;
 }
 
 function uploadDir(): string {
@@ -592,8 +595,22 @@ export async function sweepTenantDeleteMarkers(): Promise<number> {
     }
     if (!isDeletedTenant(tenantId)) markTenantDeleted(tenantId);
     await removeStragglers(tenantId).catch(() => undefined);
+    const files = { tenantId, keys: marker.keys ?? [], local: marker.local ?? [], logos: marker.logos ?? [] };
+    if (marker.remote) {
+      const pending = await removeFiles(files, null);
+      let left = await removeRemoteFiles(tenantId, marker.remote, 10 * 60 * 1000);
+      if (left.length > 0 && remoteExpired(marker.remote)) {
+        console.error(`[tenant-delete] tenant ${tenantId}: gave up on ${left.length} file(s) in ${marker.remote.provider} after ${REMOTE_RETRY_DAYS} days; they are still there`);
+        left = [];
+      }
+      if (left.length > 0) writeMarker({ ...files, remote: { ...marker.remote, keys: left } });
+      else if (pending > 0) writeMarker(files);
+      else removeMarker(tenantId);
+      handled++;
+      continue;
+    }
     const provider = await getProviderForTenant(tenantId).catch(() => null);
-    const pending = await removeFiles({ tenantId, keys: marker.keys ?? [], local: marker.local ?? [], logos: marker.logos ?? [] }, provider);
+    const pending = await removeFiles(files, provider);
     if (pending === 0) removeMarker(tenantId);
     handled++;
   }

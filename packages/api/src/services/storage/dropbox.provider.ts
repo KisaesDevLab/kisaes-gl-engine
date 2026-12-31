@@ -69,7 +69,15 @@ export class DropboxProvider implements StorageProvider {
   }
 
   async delete(key: string): Promise<void> {
-    await this.apiCall('https://api.dropboxapi.com/2/files/delete_v2', { path: this.fullPath(key) });
+    try {
+      await this.apiCall('https://api.dropboxapi.com/2/files/delete_v2', { path: this.fullPath(key) });
+    } catch (err) {
+      // 409 also means "no such file". Already gone is success, as with the other providers.
+      if ((err as { status?: number }).status !== 409) throw err;
+      const gone = await this.apiCall('https://api.dropboxapi.com/2/files/get_metadata', { path: this.fullPath(key) })
+        .then(() => false, (e: { status?: number }) => e.status === 409);
+      if (!gone) throw err;
+    }
   }
 
   async exists(key: string): Promise<boolean> {
