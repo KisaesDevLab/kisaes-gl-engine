@@ -22,7 +22,7 @@
 
 import { Router } from 'express';
 import { z } from 'zod';
-import { authenticate, requireSessionAuth } from '../middleware/auth.js';
+import { authenticate, refuseActingAs, requireSessionAuth } from '../middleware/auth.js';
 import { requireTenantCapability } from '../middleware/firm-capabilities.js';
 import { validate } from '../middleware/validate.js';
 import { companyContext } from '../middleware/company.js';
@@ -61,7 +61,7 @@ export const createConnectionSchema = z.object({
   templateId: z.string().uuid().nullable().optional().describe('A permission template of this company; needs role bookkeeper.'),
 }).strict();
 
-mcpConnectionsRouter.post('/', companyContext, validate(createConnectionSchema), describe({
+mcpConnectionsRouter.post('/', refuseActingAs, companyContext, validate(createConnectionSchema), describe({
   summary: 'Create an AI connection: an agent user and its API key (agent-principal-v1)',
   description: 'Session only, team_management. The key (apiKey) is returned once and never again. The agent cannot sign in; '
     + 'its role is read live on every request. 400 AGENT_TEMPLATE_ROLE when templateId is sent without role bookkeeper. '
@@ -72,7 +72,7 @@ mcpConnectionsRouter.post('/', companyContext, validate(createConnectionSchema),
   response: z.object({ connection: connectionView, apiKey: z.string() }),
 }), async (req, res) => {
   const body = req.body as z.infer<typeof createConnectionSchema>;
-  const result = await mintAgentPrincipal(req.tenantId, { name: body.name, companyId: req.companyId, role: body.role, templateId: body.templateId ?? null }, req.userId);
+  const result = await mintAgentPrincipal(req.tenantId, { name: body.name, companyId: req.companyId, role: body.role, templateId: body.templateId ?? null }, req.userId, req.sessionChainId);
   res.setHeader('Cache-Control', 'no-store');
   res.status(201).json(result);
 });
@@ -85,7 +85,7 @@ mcpConnectionsRouter.get('/', describe({
   res.json({ connections: await listAgentConnections(req.tenantId) });
 });
 
-mcpConnectionsRouter.delete('/:id', describe({
+mcpConnectionsRouter.delete('/:id', refuseActingAs, describe({
   summary: 'Remove an AI connection: its key stops working at once (agent-principal-v1)',
   description: 'mcp-store-v1: its waiting, claimed, accepted and interrupted changes become rejected. A change still applying finishes or '
     + 'fails first (pendingApplying > 0): until then the key may only finish it; then it turns off.',
@@ -99,7 +99,7 @@ mcpConnectionsRouter.delete('/:id', describe({
   res.json({ revoked: true, pendingApplying });
 });
 
-mcpConnectionsRouter.post('/:id/confirm', describe({
+mcpConnectionsRouter.post('/:id/confirm', refuseActingAs, describe({
   summary: 'Confirm an AI connection again after a restore: a new key (mcp-store-v1)',
   description: 'Session only, team_management. Every older key of the connection turns off; apiKey is returned once. '
     + '404 for a removed connection; 409 MCP_CONNECTION_UNBOUND for one made before connections were bound to a company.',
@@ -109,7 +109,7 @@ mcpConnectionsRouter.post('/:id/confirm', describe({
 }), async (req, res) => {
   const id = req.params['id']!;
   if (!z.string().uuid().safeParse(id).success) throw AppError.notFound('AI connection not found');
-  const result = await confirmAgentConnection(req.tenantId, id, req.userId);
+  const result = await confirmAgentConnection(req.tenantId, id, req.userId, req.sessionChainId);
   res.setHeader('Cache-Control', 'no-store');
   res.json(result);
 });

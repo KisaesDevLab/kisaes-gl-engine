@@ -2,6 +2,8 @@
 // Licensed under the PolyForm Internal Use License 1.0.0.
 // See LICENSE and NOTICE.md for terms.
 
+import { PORTAL_RESET_KEYS } from './portal-reset-keys.js';
+
 /**
  * Capabilities the engine advertises on GET /api/v1/desktop/info. A client
  * gates a feature on the presence of its name; a missing array means none.
@@ -1495,8 +1497,11 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * INVALID_CREDENTIALS for a wrong key, an unknown email or a user without a key; 429 RATE_LIMIT after 5 tries per
    * email or 20 in all per 15 minutes. Audit rows update user_password_recovery {sessionsRevoked, lockoutCleared,
    * recoveryKeyRotated} and user_password_recovery_failed {reason: wrong_key | no_key | inactive}; never the key.
-   * POST /auth/recovery-key/rotate (owner or super admin, session only; else 403 OWNER_REQUIRED): {recoveryKey},
-   * the old key stops working; audit row update user_recovery_key {rotated: true}. Desktop only: the server has
+   * It also turns off a password reset through the firm's page set up for the user (portal-reset-v1) and
+   * their two-step sign-in (main-admin-list-v1; twoStepTurnedOff: true in the audit row when it was on).
+   * POST /auth/recovery-key/rotate {password} (owner or super admin, session only; else 403 OWNER_REQUIRED):
+   * {recoveryKey}, the old key stops working; audit row update user_recovery_key {rotated: true}. It asks for the
+   * caller's current password since recovery-key-password-v1; before, it took no body. Desktop only: the server has
    * neither route.
    */
   'recovery-key-v1',
@@ -1886,6 +1891,14 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * 422 ARCHIVE_CORRUPT (details.omitted names the table or column) when a transfer-omitted table has rows or a
    * cleared column has a value, whatever the file's own `omitted` says; a transfer's rows may not name the importer;
    * the scrub writes names literally and removes account numbers inside check settings.
+   * Backups name such people too (no new flag): table transfer_user_names of any archive has a row per person its rows
+   * name who is not one of its users (somebody who worked in the company without an access row, a deleted user). On
+   * import they are names-only people, whoever imports, never a user of the install; a person the archive does not name
+   * at all (a backup made before this) is one as well, shown as "Person not named in the backup (ClientLedger)",
+   * numbered when there are more. A transfer file with such a person is 422 ARCHIVE_VERIFY_FAILED.
+   * companies.ai_disclosure_accepted_by and portal_settings_per_company.bill_pay_notify_user_id are empty for them, in
+   * the backup already. A backup that gives check_signature_users to a person who is not one of its users is 422
+   * ARCHIVE_VERIFY_FAILED (reference, check_signature_users.user_id).
    */
   'tenant-archive-transfer-v1',
   /**
@@ -1914,9 +1927,19 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
   /**
    * U-290 (ClientLedger P33; migration 0285_session_chains, additive + rollback). Access tokens carry `sid`, the
    * session chain (sign-in plus every refresh rotation and tenant switch after it). Sessions store the LAN device
-   * they were created from (X-CL-Device; none for the host app). In LAN mode every authenticated request needs a
-   * live session of its chain from the same device: else 401 SESSION_REVOKED (ended, evicted, or a token without
-   * sid) or SESSION_DEVICE_MISMATCH; refresh and switch-tenant from another device are 401 SESSION_DEVICE_MISMATCH.
+   * they were created from (X-CL-Device; none for the host app). Every request with an access token needs a live
+   * session of its chain from the same device, in every desktop mode (main-admin-list-v1): else
+   * 401 SESSION_REVOKED (ended, evicted, or a token without sid) or SESSION_DEVICE_MISMATCH. A token for acting as
+   * another person (POST /admin/impersonate/{userId}) needs the acting main Admin's own session instead: it ends when
+   * they sign out, are deactivated or lose the main Admin right; a switch-tenant with it answers {tokens: {accessToken}}
+   * only, ending at the same time, and stores no session. With it these are 403 IMPERSONATING: changing the password, a new
+   * recovery key, any change of two-step sign-in, a passkey or PUT /users/me/login-preference, a temporary password for
+   * somebody, making, changing or revoking an API key, making, confirming or removing an AI connection. A download token
+   * (POST /downloads/token) ends with the session or the API key it was made with.
+   * Deactivating a person (POST /admin/users/{id}/toggle-active) or ending their access to a company (POST
+   * /company/users/{id}/deactivate, /admin/users/{id}/toggle-tenant-access) ends every session of theirs; none comes back
+   * when it is switched on again.
+   * In LAN mode refresh and switch-tenant from another device are 401 SESSION_DEVICE_MISMATCH.
    * API keys from a workstation are 401 API_KEY_NOT_ON_LAN. MAX_SESSIONS_PER_USER comes from env (default 3; the
    * LAN host sets 6). Host-only, super admin: GET /desktop/sessions {sessions: [{id, userId, email, displayName,
    * deviceId, signedInAt, lastRefreshAt, expiresAt, current}]}, DELETE /desktop/sessions/:id {revoked} (404 when not
@@ -2720,6 +2743,7 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * secret (the server) nothing changes; a server operator who rotates JWT_SECRET now signs everyone out at their
    * next refresh (before, only access tokens were refused). Switch-tenant treats a prior refresh token from another
    * secret as absent (its chain and auth time are not carried on; the row is still deleted). API keys (agent keys) and MCP OAuth tokens are not sessions: unchanged.
+   * CL_REVOKE_SESSIONS_ON_START also removes the main Admin's link to a firm (portal-reset-v1), in the same transaction.
    */
   'session-secret-generation-v1',
   /**
@@ -3103,4 +3127,98 @@ export const DESKTOP_CAPABILITIES: readonly string[] = [
    * now answer CLOSE_SIGNED_OFF for a date in a month whose close has both sign-offs, and TB_COMPLETE in a completed year.
    */
   'mcp-practice-v1',
+  /**
+   * A new recovery key needs the password (ClientLedger; no migration). POST /auth/recovery-key/rotate takes a strict
+   * body {password}, the caller's current one, and answers {recoveryKey} as before. A missing password or any other field
+   * is 400 VALIDATION_ERROR; there is no form without a body any more. A wrong one is 400 INVALID_CURRENT_PASSWORD with an
+   * audit row update user_recovery_key_failed {reason: wrong_password}, and the old key keeps working; it does not count
+   * toward the sign-in lockout. 429 RATE_LIMIT after 5 tries per user in 15 minutes, whatever their outcome (was 10). The
+   * new key and its audit row are written in one transaction. An open portal reset request is left alone.
+   */
+  'recovery-key-password-v1',
+  /**
+   * The main Admin's account in the desktop app (ClientLedger; no migration; the server is unchanged). Refused with 404
+   * NOT_AVAILABLE_IN_DESKTOP: POST /admin/users/{id}/toggle-super-admin (the main Admin is set at first run) and, for
+   * everyone, POST /auth/passkeys/register/options, register/verify, login/options and login/verify. GET, PUT and DELETE
+   * /auth/passkeys/me stay, for one from before. GET /auth/methods answers loginMethods {password: true, magicLink: false,
+   * passkey: false} whatever the settings say. No emailed link is made or accepted for a main Admin: POST
+   * /auth/forgot-password answers as for an unknown address and sends nothing, POST /auth/reset-password answers 400 as for
+   * an unknown token (a link made earlier too), and POST /admin/users/{id}/send-password-reset is 403 SUPER_ADMIN_TARGET.
+   * Other people's reset links work as before. POST /admin/users/{id}/reset-password is 403 SUPER_ADMIN_TARGET for a main
+   * Admin (CANNOT_TARGET_SELF stays for the caller's own id). A new password, however it is set (change, recovery key,
+   * portal reset, admin reset, temporary password, emailed link), deletes the user's passkeys in the same transaction and
+   * adds passkeysRemoved: n to its audit row when there were any. It also ends every sign-in from before: POST
+   * /auth/switch-tenant and /v2/tenants/switch with the access token of an ended session are 401 SESSION_REVOKED (refresh or
+   * sign in again), as every request is (lan-sessions-v1). What was checked against the old password ends with it, also
+   * when it is under way: a sign-in is 401 INVALID_CREDENTIALS, POST /auth/tfa/verify, /tfa/verify-recovery and
+   * /tfa/send-code with an earlier tfa_token are 401 as for an expired one (no code is used up; also for a user deactivated
+   * since), POST /auth/change-password is 400 INVALID_CURRENT_PASSWORD (as for a user deactivated meanwhile) and changes nothing, and a failed sign-in does not
+   * count toward the lockout. An emailed reset link sets one password, however many requests use it at once. After a recovery
+   * with the recovery key or a reset code the account's sign-in limit (429 ACCOUNT_RATE_LIMIT) starts again.
+   * Two-step sign-in (/users/me/tfa) takes the caller's current password (main-admin-list-v1): POST /enable, /disable,
+   * /methods/email, /methods/sms, /methods/sms/verify, /methods/totp, /methods/totp/verify and /recovery-codes, and
+   * DELETE /methods/email, /methods/sms and /methods/totp, need {password} beside their own fields, else 400 VALIDATION_ERROR; a wrong one is 400 INVALID_CURRENT_PASSWORD with an audit
+   * row update user_two_step_password_failed {reason: wrong_password}; 429 RATE_LIMIT after 5 wrong ones in 15 minutes
+   * (right ones do not count). The recovery key and a reset code turn it off, with its codes and trusted devices; a password
+   * change leaves it on.
+   */
+  'main-admin-account-v1',
+  /**
+   * The main Admins of a desktop install (ClientLedger; no migration; the server has neither route). GET /auth/main-admins
+   * (session of an active main Admin, else 403 MAIN_ADMIN_REQUIRED; no API keys; no-store) -> {mainAdmins: [{id, email,
+   * displayName, isActive, createdAt, isFirst, companies: [{id, name, role}]}], canRemove}: inactive ones too, the first one
+   * first; companies are the ones they belong to, by name, which they keep without the right. The first main Admin
+   * is the one made at first run: the oldest main Admin whose account was made on this install (one that came with an
+   * imported company and is older than the install is after them), then by id. canRemove: the caller is the first one.
+   * POST /auth/main-admins/{userId}/remove {password} -> the same shape after it. 403 MAIN_ADMIN_REQUIRED,
+   * FIRST_MAIN_ADMIN_REQUIRED; 404 for an unknown user; 409 FIRST_MAIN_ADMIN for the caller's own id; 409 NOT_MAIN_ADMIN;
+   * 400 INVALID_CURRENT_PASSWORD (audit row update user_main_admin_removal_failed); 400 VALIDATION_ERROR for a missing
+   * password or another field; 429 RATE_LIMIT after 5 tries in 15 minutes, whatever their outcome. In that order, except
+   * that the limit and the body come before the person is looked at. An inactive one can be removed. One transaction takes
+   * the right away, ends the person's sessions, turns off their API keys and, in every company, the AI connections with a key,
+   * switched off or not, that they made or were the last to confirm, by the audit trail (as DELETE
+   * /mcp-connections/{id}), removes their link to a firm with an open request (audit row user_portal_reset_link {linked: false, firmId, firmName, reason: "main_admin_removed"}) and writes the audit
+   * row update user_super_admin {isSuperAdmin: false, sessionsEnded, keysRevoked, aiConnectionsEnded}. In a company the first main Admin does
+   * not belong to, the audit rows of all this have no user and name them in after_data.by. They are
+   * then an ordinary user with the companies they belong to, readonly in the workspace as everyone but a main Admin is
+   * (POST /admin/users/{id}/set-role leaves that). What they have under way is refused or ended; a sign-in that
+   * waits for its second step is completed as an ordinary user. For the first main Admin 409 FIRST_MAIN_ADMIN: deactivating
+   * them (POST /admin/users/{id}/toggle-active) and, by anybody else, changing their role, giving them a company or
+   * ending their membership of one (POST /admin/users/{id}/set-role, /toggle-tenant-access, /grant-tenant-access with
+   * another role or where they have none, PATCH /company/users/{id} with another role, POST
+   * /company/users/{id}/deactivate). POST /admin/users/{id}/grant-tenant-access is 409 WORKSPACE_TENANT for the workspace. A full database restore brings back the main Admins, API keys and AI
+   * connections of the day of the backup: look at the list after one. In LAN mode
+   * both routes are for the host computer only (403 HOST_ONLY).
+   */
+  'main-admin-list-v1',
 ];
+
+/**
+ * ClientLedger password reset through the firm's page (migration 0317 desktop_portal_reset, additive + rollback).
+ * Advertised only while the engine ships a trusted signing key (desktop/portal-reset-keys.ts), so it is not in the
+ * list above; without one every route below is 409 PORTAL_RESET_UNAVAILABLE. Desktop only, host only.
+ * PUT /auth/portal-reset {firmId, firmName, password} (session of the main Admin, i.e. an active super admin; no API
+ * keys): links the install to a firm -> {linked, firmId, firmName, linkedAt}; 403 OWNER_REQUIRED / MAIN_ADMIN_REQUIRED,
+ * 400 INVALID_CURRENT_PASSWORD, 429 RATE_LIMIT after 5 tries per 15 minutes. GET answers the same shape (nulls when
+ * off); DELETE unlinks (no password; safe to repeat). POST /desktop/portal-reset/request {} (launch token, no session)
+ * -> {requestCode, expiresInMinutes: 60, firmName}; 409 PORTAL_RESET_OFF when nothing is linked. A new request replaces
+ * the open one. POST /desktop/portal-reset/complete {resetCode, newPassword} -> {recovered: true, email, recoveryKey},
+ * with the effects of /desktop/recover-password; 401 RESET_CODE_INVALID for a code that is not right for the open
+ * request, 409 RESET_REQUEST_EXPIRED when no request is open (expired, used, cancelled, or the engine was restarted
+ * since). Linking, unlinking, deactivating or demoting the user, any change of their password (their own, or one set by
+ * an administrator) and the recovery key cancel an open request. The recovery key also removes the user's link, so the
+ * person turns it on again afterwards (GET answers linked: false); a completed reset keeps it. The first start after a full
+ * database restore (CL_REVOKE_SESSIONS_ON_START) removes the link too. The admin reset, POST
+ * /admin/users/:id/reset-password, refuses the caller's own id on the desktop (403 CANNOT_TARGET_SELF; use Change
+ * password). Audit rows (update): user_portal_reset_link {linked, firmId, firmName, reason?},
+ * user_portal_reset_link_failed, user_portal_reset_request, and user_password_recovery / user_password_recovery_failed
+ * with method "portal_reset"; never a code. A link the recovery key removed has reason "recovery_key", one
+ * removed after a restore "restore", one of a removed main Admin "main_admin_removed". Links, unlinks and
+ * completions are written in the same transaction as the change.
+ */
+export const PORTAL_RESET_CAPABILITY = 'portal-reset-v1';
+
+/** What GET /desktop/info advertises. */
+export function advertisedCapabilities(): string[] {
+  return PORTAL_RESET_KEYS.length > 0 ? [...DESKTOP_CAPABILITIES, PORTAL_RESET_CAPABILITY] : [...DESKTOP_CAPABILITIES];
+}

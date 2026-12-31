@@ -239,6 +239,7 @@ export const EXCLUDED_TENANT_ARCHIVE_TABLES: Record<string, ExcludedTable> = {
   plaid_items: { category: 'secret', scope: 'none', reason: 'Plaid item access tokens' },
   oauth_clients: { category: 'secret', scope: 'none', reason: 'OAuth client secrets' },
   oauth_tokens: { category: 'secret', scope: 'none', reason: 'OAuth access and refresh token hashes' },
+  desktop_portal_reset: { category: 'secret', scope: 'none', reason: 'firm link and open password-reset request of this install (0317, portal-reset-v1)' },
   auth_identities: { category: 'job-bookkeeping', scope: 'none', reason: 'single sign-on identity links of this install (0300); a restored company signs in again and is linked anew' },
   auth_settings: { category: 'job-bookkeeping', scope: 'none', reason: 'single sign-on settings of this install (0300; its client secret is wrapped with the install key)' },
   auth_revocations: { category: 'job-bookkeeping', scope: 'none', reason: 'single sign-on sign-out list of this install (0300); entries live minutes' },
@@ -1461,6 +1462,21 @@ export interface TablePlan {
   globalFks: Array<{ column: string; refTable: string; refColumn: string; strategy: GlobalRefStrategy; nullable: boolean }>;
   nulledReferences: Array<{ column: string; target: string }>;
   triggers: Array<{ name: string; cls: TriggerClass }>;
+}
+
+/**
+ * The columns of `t` that name a person: real FKs into users and SOFT_REFS of
+ * class identity. An AI change's connection is no person: it is a user of its
+ * archive (mcp-backup-v1) or refused.
+ */
+export function personColumns(t: TablePlan): string[] {
+  return t.softRefs.filter((s) => s.cls === 'identity' && `${t.name}.${s.column}` !== 'mcp_actions.connection_id').map((s) => s.column);
+}
+
+/** The columns of `t` that can only hold a user (single-column FKs into users). */
+export function userFkColumns(plan: PortabilityPlan, t: TablePlan): Array<{ column: string; nullable: boolean }> {
+  return plan.live.fks.filter((f) => f.table === t.name && f.refTable === 'users' && f.columns.length === 1)
+    .flatMap((f) => t.columns.filter((c) => c.name === f.columns[0]).map((c) => ({ column: c.name, nullable: c.nullable })));
 }
 
 export interface PortabilityPlan {

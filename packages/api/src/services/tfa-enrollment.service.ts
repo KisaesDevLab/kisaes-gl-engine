@@ -7,12 +7,30 @@ import bcrypt from 'bcrypt';
 import { eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { users } from '../db/schema/index.js';
+import { whilePasswordIs } from '../desktop/main-admin-account.js';
 import { AppError } from '../utils/errors.js';
 import { auditLog } from '../middleware/audit.js';
 import * as tfaConfigService from './tfa-config.service.js';
 import * as tfaService from './tfa.service.js';
 import { env } from '../config/env.js';
 import { encrypt, decrypt } from '../utils/encryption.js';
+import { wrongPassword } from './desktop-recovery-key.service.js';
+
+/**
+ * The caller as they were when their password was checked (desktop; the route
+ * does it for every change that takes one). Absent on the server.
+ */
+export type CheckedUser = { id: string; passwordHash: string };
+
+/**
+ * Writes the caller's two-step settings; on the desktop only while the
+ * password that was checked is still theirs (else 400 INVALID_CURRENT_PASSWORD).
+ */
+async function saveTwoStep(userId: string, set: Partial<typeof users.$inferInsert>, checked: CheckedUser | undefined): Promise<void> {
+  const rows = await db.update(users).set({ ...set, updatedAt: new Date() })
+    .where(checked ? whilePasswordIs(checked) : eq(users.id, userId)).returning({ id: users.id });
+  if (checked && rows.length === 0) throw wrongPassword();
+}
 
 // Column name includes "Encrypted" but earlier versions stored the raw
 // TOTP secret. We now encrypt at rest and decrypt on verify. To remain
@@ -49,7 +67,7 @@ async function generateRecoveryCodes(): Promise<{ plaintext: string[]; hashes: s
   return { plaintext: codes, hashes };
 }
 
-export async function enableTfa(userId: string): Promise<string[]> {
+export async function enableTfa(userId: string, checked?: CheckedUser): Promise<string[]> {
   const available = await tfaConfigService.isTfaAvailable();
   if (!available) throw AppError.badRequest('Two-factor authentication is not enabled for this system');
 
@@ -65,13 +83,12 @@ export async function enableTfa(userId: string): Promise<string[]> {
   const hadMethods = (before.tfaMethods || '').split(',').filter(Boolean).length > 0;
   const seedEmail = !hadMethods && await tfaConfigService.isMethodAvailable('email');
 
-  await db.update(users).set({
+  await saveTwoStep(userId, {
     tfaEnabled: true,
     tfaRecoveryCodesEncrypted: JSON.stringify(hashes),
     tfaRecoveryCodesRemaining: 10,
     ...(seedEmail ? { tfaMethods: 'email' } : {}),
-    updatedAt: new Date(),
-  }).where(eq(users.id, userId));
+  }, checked);
 
   await auditLog(before.tenantId, 'create', 'tfa_enabled', userId, null, null, userId);
   if (seedEmail) await auditLog(before.tenantId, 'create', 'tfa_method_added', userId, null, { method: 'email', seeded: true }, userId);
@@ -79,27 +96,14 @@ export async function enableTfa(userId: string): Promise<string[]> {
   return plaintext;
 }
 
-export async function disableTfa(userId: string, password: string): Promise<void> {
+export async function disableTfa(userId: string, password: string, checked?: CheckedUser): Promise<void> {
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user) throw AppError.notFound('User not found');
 
   const valid = await bcrypt.compare(password, user.passwordHash);
   if (!valid) throw AppError.unauthorized('Invalid password');
 
-  await db.update(users).set({
-    tfaEnabled: false,
-    tfaMethods: '',
-    tfaPreferredMethod: null,
-    tfaPhone: null,
-    tfaPhoneVerified: false,
-    tfaTotpSecretEncrypted: null,
-    tfaTotpVerified: false,
-    tfaRecoveryCodesEncrypted: null,
-    tfaRecoveryCodesRemaining: 0,
-    tfaFailedAttempts: 0,
-    tfaLockedUntil: null,
-    updatedAt: new Date(),
-  }).where(eq(users.id, userId));
+  await saveTwoStep(userId, tfaService.TWO_STEP_OFF, checked);
 
   await tfaService.revokeAllDevices(userId);
   await auditLog(user.tenantId, 'create', 'tfa_disabled', userId, null, null, userId);
@@ -115,50 +119,47 @@ function removeMethod(current: string, method: string): string {
   return current.split(',').filter((m) => m && m !== method).join(',');
 }
 
-export async function addEmailMethod(userId: string): Promise<void> {
+export async function addEmailMethod(userId: string, checked?: CheckedUser): Promise<void> {
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user) throw AppError.notFound('User not found');
 
-  await db.update(users).set({
+  await saveTwoStep(userId, {
     tfaMethods: addMethod(user.tfaMethods || '', 'email'),
-    updatedAt: new Date(),
-  }).where(eq(users.id, userId));
+  }, checked);
 
   await auditLog(user.tenantId, 'create', 'tfa_method_added', userId, null, { method: 'email' }, userId);
 }
 
-export async function addSmsMethod(userId: string, phoneNumber: string): Promise<void> {
+export async function addSmsMethod(userId: string, phoneNumber: string, checked?: CheckedUser): Promise<void> {
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user) throw AppError.notFound('User not found');
 
-  await db.update(users).set({
+  await saveTwoStep(userId, {
     tfaPhone: phoneNumber,
     tfaPhoneVerified: false,
-    updatedAt: new Date(),
-  }).where(eq(users.id, userId));
+  }, checked);
 
   // Send verification code
   await tfaService.generateAndSendCode(userId, 'sms');
 }
 
-export async function verifySmsSetup(userId: string, code: string): Promise<boolean> {
+export async function verifySmsSetup(userId: string, code: string, checked?: CheckedUser): Promise<boolean> {
   const result = await tfaService.verifyCode(userId, code, 'sms');
   if (!result.valid) return false;
 
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user) return false;
 
-  await db.update(users).set({
+  await saveTwoStep(userId, {
     tfaPhoneVerified: true,
     tfaMethods: addMethod(user.tfaMethods || '', 'sms'),
-    updatedAt: new Date(),
-  }).where(eq(users.id, userId));
+  }, checked);
 
   await auditLog(user.tenantId, 'create', 'tfa_method_added', userId, null, { method: 'sms' }, userId);
   return true;
 }
 
-export async function addTotpMethod(userId: string): Promise<{ secret: string; qrUri: string }> {
+export async function addTotpMethod(userId: string, checked?: CheckedUser): Promise<{ secret: string; qrUri: string }> {
   const { generateSecret, generateURI, NobleCryptoPlugin, ScureBase32Plugin } = await import('otplib');
   const plugins = { crypto: new NobleCryptoPlugin(), base32: new ScureBase32Plugin() };
   const secret = generateSecret(plugins);
@@ -166,19 +167,18 @@ export async function addTotpMethod(userId: string): Promise<{ secret: string; q
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user) throw AppError.notFound('User not found');
 
-  await db.update(users).set({
+  await saveTwoStep(userId, {
     // AES-256-GCM at rest via utils/encryption.encrypt. DB compromise
     // no longer yields every user's TOTP generator.
     tfaTotpSecretEncrypted: encrypt(secret),
     tfaTotpVerified: false,
-    updatedAt: new Date(),
-  }).where(eq(users.id, userId));
+  }, checked);
 
   const qrUri = generateURI({ label: user.email, issuer: 'Vibe MyBooks', secret });
   return { secret, qrUri };
 }
 
-export async function verifyTotpSetup(userId: string, code: string): Promise<boolean> {
+export async function verifyTotpSetup(userId: string, code: string, checked?: CheckedUser): Promise<boolean> {
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user || !user.tfaTotpSecretEncrypted) return false;
 
@@ -189,44 +189,38 @@ export async function verifyTotpSetup(userId: string, code: string): Promise<boo
   const valid = result.valid;
   if (!valid) return false;
 
-  await db.update(users).set({
+  await saveTwoStep(userId, {
     tfaTotpVerified: true,
     tfaMethods: addMethod(user.tfaMethods || '', 'totp'),
     // Record the accepted step so the enrolment code can't be replayed at
     // the login step-up a moment later (tfa.service replay guard).
     tfaTotpLastStep: (result as { timeStep?: number }).timeStep ?? null,
-    updatedAt: new Date(),
-  }).where(eq(users.id, userId));
+  }, checked);
 
   await auditLog(user.tenantId, 'create', 'tfa_method_added', userId, null, { method: 'totp' }, userId);
   return true;
 }
 
-export async function removeMethodFromUser(userId: string, method: string): Promise<void> {
+export async function removeMethodFromUser(userId: string, method: string, checked?: CheckedUser): Promise<void> {
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user) throw AppError.notFound('User not found');
 
   const updates: any = {
     tfaMethods: removeMethod(user.tfaMethods || '', method),
-    updatedAt: new Date(),
   };
 
   if (method === 'sms') { updates.tfaPhone = null; updates.tfaPhoneVerified = false; }
   if (method === 'totp') { updates.tfaTotpSecretEncrypted = null; updates.tfaTotpVerified = false; }
 
-  await db.update(users).set(updates).where(eq(users.id, userId));
+  // Auto-disable TFA if no methods left
+  if (updates.tfaMethods === '') updates.tfaEnabled = false;
 
-  // If no methods remain, warn
-  const remaining = updates.tfaMethods.split(',').filter(Boolean);
-  if (remaining.length === 0) {
-    // Auto-disable TFA if no methods left
-    await db.update(users).set({ tfaEnabled: false }).where(eq(users.id, userId));
-  }
+  await saveTwoStep(userId, updates, checked);
 
   await auditLog(user.tenantId, 'create', 'tfa_method_removed', userId, null, { method }, userId);
 }
 
-export async function regenerateRecoveryCodes(userId: string, password: string): Promise<string[]> {
+export async function regenerateRecoveryCodes(userId: string, password: string, checked?: CheckedUser): Promise<string[]> {
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user) throw AppError.notFound('User not found');
 
@@ -235,11 +229,10 @@ export async function regenerateRecoveryCodes(userId: string, password: string):
 
   const { plaintext, hashes } = await generateRecoveryCodes();
 
-  await db.update(users).set({
+  await saveTwoStep(userId, {
     tfaRecoveryCodesEncrypted: JSON.stringify(hashes),
     tfaRecoveryCodesRemaining: 10,
-    updatedAt: new Date(),
-  }).where(eq(users.id, userId));
+  }, checked);
 
   return plaintext;
 }

@@ -6,17 +6,18 @@
 // POST /desktop/recover-password and POST /auth/recovery-key/rotate. A key
 // works once (the reply carries a fresh one), a wrong key is 401 and audited
 // without the key, recovery clears the lockout and ends sessions, rotation
-// makes the old key fail, and the server mounts neither route.
+// needs the password and makes the old key fail, and the server mounts
+// neither route.
 // (/desktop/initialize returning the key: desktop/workspace.test.ts.)
 
-import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import bcrypt from 'bcrypt';
-import jwt from 'jsonwebtoken';
-import { and, eq, inArray } from 'drizzle-orm';
+import { desktopToken } from '../desktop/session.test-support.js';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Express } from 'express';
 import { db } from '../db/index.js';
 import { auditLog, sessions, tenants, users } from '../db/schema/index.js';
@@ -25,11 +26,14 @@ const TOKEN = 'rktest_' + 'k'.repeat(44);
 const SLUG = 'rk-routes-test';
 const OWNER_EMAIL = `owner-${SLUG}@example.com`;
 const BK_EMAIL = `bk-${SLUG}@example.com`;
+const CO_PASSWORD = 'co-owner-password-1';
 
 let tenantId = '';
 let ownerId = '';
 let ownerJwt = '';
 let bkJwt = '';
+let coOwnerId = '';
+let coOwnerJwt = '';
 
 async function cleanup(): Promise<void> {
   const rows = await db.select({ id: tenants.id }).from(tenants).where(eq(tenants.slug, SLUG));
@@ -42,6 +46,12 @@ async function cleanup(): Promise<void> {
   await db.delete(tenants).where(eq(tenants.slug, SLUG));
 }
 
+/** A recovery ends the sign-ins, so the tests start with new ones. */
+async function signOwnersIn(): Promise<void> {
+  ownerJwt = await desktopToken({ userId: ownerId, tenantId, role: 'owner', isSuperAdmin: true });
+  coOwnerJwt = await desktopToken({ userId: coOwnerId, tenantId, role: 'owner', isSuperAdmin: false });
+}
+
 beforeAll(async () => {
   await cleanup();
   const [tenant] = await db.insert(tenants).values({ name: 'RK Tenant', slug: SLUG }).returning();
@@ -52,10 +62,15 @@ beforeAll(async () => {
   const [bk] = await db.insert(users).values({
     tenantId, email: BK_EMAIL, passwordHash: 'x', displayName: 'BK', role: 'bookkeeper',
   }).returning();
+  // An owner who is not a super admin.
+  const [coOwner] = await db.insert(users).values({
+    tenantId, email: `co-${SLUG}@example.com`, passwordHash: await bcrypt.hash(CO_PASSWORD, 4), displayName: 'Co-owner', role: 'owner',
+  }).returning();
   ownerId = owner!.id;
+  coOwnerId = coOwner!.id;
   const secret = process.env['JWT_SECRET']!;
-  ownerJwt = jwt.sign({ userId: ownerId, tenantId, role: 'owner', isSuperAdmin: true }, secret, { expiresIn: '5m' });
-  bkJwt = jwt.sign({ userId: bk!.id, tenantId, role: 'bookkeeper', isSuperAdmin: false }, secret, { expiresIn: '5m' });
+  await signOwnersIn();
+  bkJwt = await desktopToken({ userId: bk!.id, tenantId, role: 'bookkeeper', isSuperAdmin: false });
 });
 
 afterAll(async () => { await cleanup(); });
@@ -158,7 +173,8 @@ describe('desktop recovery key', () => {
       expect(blob).not.toContain('a-brand-new-password-1');
 
       // Rotate: owner gets a new key, the previous one fails; a bookkeeper is 403.
-      const rot = await call('/api/v1/auth/recovery-key/rotate', { method: 'POST', jwt: ownerJwt });
+      await signOwnersIn();
+      const rot = await call('/api/v1/auth/recovery-key/rotate', { method: 'POST', jwt: ownerJwt, body: { password: 'a-brand-new-password-1' } });
       expect(rot.status, rot.text).toBe(200);
       expect(rot.json.recoveryKey).toMatch(/^[A-HJ-NP-Z2-9]{5}(-[A-HJ-NP-Z2-9]{5}){4}$/);
       expect((await recover(call, ok.json.recoveryKey, 'third-new-password-3')).status).toBe(401);
@@ -166,6 +182,87 @@ describe('desktop recovery key', () => {
       expect(bk.status).toBe(403);
       expect(bk.json.error.code).toBe('OWNER_REQUIRED');
       expect((await recover(call, rot.json.recoveryKey, 'third-new-password-3')).status).toBe(200);
+    });
+  });
+
+  describe('a new key needs the password', () => {
+    const rotate = (call: Call, token: string, body?: unknown) => call('/api/v1/auth/recovery-key/rotate', { method: 'POST', jwt: token, body });
+    const PASSWORD = 'rotate-password-123';
+    const answer = (r: { status: number; json: any }) => [r.status, r.json?.error?.code];
+    const hashOf = async (id: string) => (await db.select({ h: users.recoveryKeyHash }).from(users).where(eq(users.id, id)))[0]!.h;
+    const auditsOf = async (type: string) => (await db.select().from(auditLog)
+      .where(and(eq(auditLog.tenantId, tenantId), eq(auditLog.entityType, type))));
+
+    beforeEach(async () => {
+      await signOwnersIn();
+      await db.update(users).set({ passwordHash: await bcrypt.hash(PASSWORD, 4) }).where(eq(users.id, ownerId));
+      await db.delete(auditLog).where(eq(auditLog.tenantId, tenantId));
+    });
+
+    it('works with the right one, for a super admin and for an owner who is not one', async () => {
+      const { hashRecoveryKey } = await import('../services/desktop-recovery-key.service.js');
+      const app = await loadApp('desktop');
+      await withServer(app, async (call) => {
+        for (const [token, id, password] of [[ownerJwt, ownerId, PASSWORD], [coOwnerJwt, coOwnerId, CO_PASSWORD]] as const) {
+          const r = await rotate(call, token, { password });
+          expect(r.status, r.text).toBe(200);
+          expect(Object.keys(r.json)).toEqual(['recoveryKey']);
+          expect(await hashOf(id)).toBe(hashRecoveryKey(r.json.recoveryKey));
+        }
+      });
+      const rows = await auditsOf('user_recovery_key');
+      expect(rows.map((r) => r.userId).sort()).toEqual([ownerId, coOwnerId].sort());
+      expect(JSON.stringify(rows)).not.toContain(PASSWORD);
+    });
+
+    it('refuses a wrong or missing one, or another field; the old key still works', async () => {
+      const { issueRecoveryKey } = await import('../services/desktop-recovery-key.service.js');
+      const key = await issueRecoveryKey(ownerId);
+      const before = await hashOf(ownerId);
+      const app = await loadApp('desktop');
+      await withServer(app, async (call) => {
+        expect(answer(await rotate(call, ownerJwt, { password: 'not-my-password' }))).toEqual([400, 'INVALID_CURRENT_PASSWORD']);
+        for (const body of [undefined, {}, { password: '' }, { password: PASSWORD, extra: 1 }]) {
+          expect(answer(await rotate(call, ownerJwt, body))).toEqual([400, 'VALIDATION_ERROR']);
+        }
+        expect(await hashOf(ownerId)).toBe(before);
+        expect(await auditsOf('user_recovery_key')).toEqual([]);
+        const failed = await auditsOf('user_recovery_key_failed');
+        expect(failed.map((r) => [r.userId, typeof r.afterData === 'string' ? JSON.parse(r.afterData) : r.afterData]))
+          .toEqual([[ownerId, { reason: 'wrong_password' }]]);
+        expect(JSON.stringify(failed)).not.toContain('not-my-password');
+        const [u] = await db.select().from(users).where(eq(users.id, ownerId));
+        expect([u!.loginFailedAttempts, u!.loginLockedUntil]).toEqual([0, null]);
+        // Those were five tries: the sixth is refused, whatever the password.
+        expect(answer(await rotate(call, ownerJwt, { password: PASSWORD }))).toEqual([429, 'RATE_LIMIT']);
+        expect((await recover(call, key)).status).toBe(200);
+      });
+    });
+
+    it('a bookkeeper is 403, with or without a password', async () => {
+      const app = await loadApp('desktop');
+      await withServer(app, async (call) => {
+        for (const body of [undefined, { password: PASSWORD }]) {
+          expect(answer(await rotate(call, bkJwt, body))).toEqual([403, 'OWNER_REQUIRED']);
+        }
+      });
+    });
+
+    it('changes nothing when its audit row cannot be written', async () => {
+      const { issueRecoveryKey } = await import('../services/desktop-recovery-key.service.js');
+      const key = await issueRecoveryKey(ownerId);
+      const app = await loadApp('desktop');
+      await withServer(app, async (call) => {
+        await db.execute(sql`CREATE FUNCTION refuse_rk_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit refused'; END $$`);
+        await db.execute(sql`CREATE TRIGGER refuse_rk_audit BEFORE INSERT ON audit_log FOR EACH ROW WHEN (NEW.entity_type = 'user_recovery_key') EXECUTE FUNCTION refuse_rk_audit()`);
+        try {
+          expect((await rotate(call, ownerJwt, { password: PASSWORD })).status).toBe(500);
+        } finally {
+          await db.execute(sql`DROP TRIGGER refuse_rk_audit ON audit_log`);
+          await db.execute(sql`DROP FUNCTION refuse_rk_audit()`);
+        }
+        expect((await recover(call, key)).status).toBe(200);
+      });
     });
   });
 

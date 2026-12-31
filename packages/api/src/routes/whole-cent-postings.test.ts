@@ -19,7 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Express } from 'express';
-import jwt from 'jsonwebtoken';
+import { desktopToken } from '../desktop/session.test-support.js';
 import {
   hasSubCent, createDepositSchema, createJournalEntrySchema, writeCheckSchema, createBillSchema,
   payBillsSchema, createTransferSchema, createExpenseSchema, createCustomerRefundSchema,
@@ -78,7 +78,7 @@ beforeAll(async () => {
   workspaceId = created.workspaceTenantId;
   ownerId = created.userId;
   const { env } = await import('../config/env.js');
-  const wsJwt = jwt.sign({ userId: ownerId, tenantId: workspaceId, role: 'owner', isSuperAdmin: true }, env.JWT_SECRET, { expiresIn: '30m' });
+  const wsJwt = await desktopToken({ userId: ownerId, tenantId: workspaceId, role: 'owner', isSuperAdmin: true });
   const r = await fetch(`http://127.0.0.1:${port}/api/v1/tenants`, {
     method: 'POST', headers: { 'x-cl-token': TOKEN, authorization: `Bearer ${wsJwt}`, 'content-type': 'application/json' },
     body: JSON.stringify({ name: `Whole Cent Co ${stamp}`, businessType: 'default' }),
@@ -86,7 +86,7 @@ beforeAll(async () => {
   expect(r.status).toBe(201);
   tenantId = ((await r.json()) as { id: string }).id;
   companyId = (await q<{ id: string }>('SELECT id FROM companies WHERE tenant_id = $1 LIMIT 1', [tenantId]))[0]!.id;
-  ownerJwt = jwt.sign({ userId: ownerId, tenantId, role: 'owner', isSuperAdmin: true }, env.JWT_SECRET, { expiresIn: '30m' });
+  ownerJwt = await desktopToken({ userId: ownerId, tenantId, role: 'owner', isSuperAdmin: true });
   const one = async (where: string) => (await q<{ id: string }>(`SELECT id FROM accounts WHERE tenant_id = $1 AND is_active AND ${where} ORDER BY account_number NULLS LAST, id LIMIT 2`, [tenantId]));
   const banks = await one(`detail_type = 'bank'`);
   ids.bank = banks[0]!.id;
@@ -122,6 +122,7 @@ afterAll(async () => {
   await dbm.db.execute(sql`DELETE FROM sessions WHERE user_id = ${ownerId}`);
   await dbm.db.execute(sql`DELETE FROM user_tenant_access WHERE user_id = ${ownerId}`);
   await dbm.db.execute(sql`DELETE FROM audit_log WHERE tenant_id = ${workspaceId}`);
+  await dbm.db.execute(sql`DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE tenant_id = ${workspaceId})`);
   await dbm.db.execute(sql`DELETE FROM users WHERE tenant_id = ${workspaceId}`);
   await dbm.db.execute(sql`DELETE FROM tenants WHERE id = ${workspaceId}`);
   (await import('../desktop/workspace.js'))._resetWorkspaceCacheForTests();

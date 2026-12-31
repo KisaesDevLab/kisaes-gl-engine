@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Express } from 'express';
-import jwt from 'jsonwebtoken';
+import { desktopToken } from '../desktop/session.test-support.js';
 import { closeAutoBound, mcpAutoBind } from './mcp.test-support.js';
 
 const TOKEN = 'agentallow_' + 'a'.repeat(40);
@@ -85,7 +85,7 @@ beforeAll(async () => {
   workspaceId = created.workspaceTenantId;
   ownerId = created.userId;
   const { env } = await import('../config/env.js');
-  const wsJwt = jwt.sign({ userId: ownerId, tenantId: workspaceId, role: 'owner', isSuperAdmin: true }, env.JWT_SECRET, { expiresIn: '30m' });
+  const wsJwt = await desktopToken({ userId: ownerId, tenantId: workspaceId, role: 'owner', isSuperAdmin: true });
   const r = await fetch(`http://127.0.0.1:${port}/api/v1/tenants`, {
     method: 'POST', headers: { 'x-cl-token': TOKEN, authorization: `Bearer ${wsJwt}`, 'content-type': 'application/json' },
     body: JSON.stringify({ name: `U299 Co ${stamp}`, businessType: 'default' }),
@@ -95,7 +95,7 @@ beforeAll(async () => {
   companyId = (await q<{ id: string }>('SELECT id FROM companies WHERE tenant_id = $1 LIMIT 1', [tenantId]))[0]!.id;
   // A second company in the same file: the connection must never reach it.
   otherCompanyId = (await q<{ id: string }>(`INSERT INTO companies (tenant_id, business_name) VALUES ($1, 'Other Co') RETURNING id`, [tenantId]))[0]!.id;
-  ownerJwt = jwt.sign({ userId: ownerId, tenantId, role: 'owner', isSuperAdmin: true }, env.JWT_SECRET, { expiresIn: '30m' });
+  ownerJwt = await desktopToken({ userId: ownerId, tenantId, role: 'owner', isSuperAdmin: true });
   const m = await call('POST', '/api/v1/mcp-connections', { name: 'Claude', role: 'accountant' });
   expect(m.status, JSON.stringify(m.json)).toBe(201);
   agent = { id: m.json['connection'].id, key: m.json['apiKey'] };
@@ -134,6 +134,7 @@ afterAll(async () => {
     await dbm.db.execute(sql`DELETE FROM user_tenant_access WHERE user_id = ${u}`);
   }
   await dbm.db.execute(sql`DELETE FROM audit_log WHERE tenant_id = ${workspaceId}`);
+  await dbm.db.execute(sql`DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE tenant_id = ${workspaceId})`);
   await dbm.db.execute(sql`DELETE FROM users WHERE tenant_id = ${workspaceId}`);
   await dbm.db.execute(sql`DELETE FROM tenants WHERE id = ${workspaceId}`);
   (await import('../desktop/workspace.js'))._resetWorkspaceCacheForTests();

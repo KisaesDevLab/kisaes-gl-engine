@@ -18,6 +18,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Express, Request } from 'express';
 import jwt from 'jsonwebtoken';
+import { desktopToken } from '../desktop/session.test-support.js';
 
 const TOKEN = 'tenantdelete_' + 't'.repeat(40);
 let dataDir = '';
@@ -72,8 +73,8 @@ async function q<T>(text: string, params: unknown[] = []): Promise<T[]> {
   return (await dbm.db.execute(query)).rows as T[];
 }
 
-function jwtFor(userId: string, tenantId: string, isSuperAdmin = true, role = 'owner'): string {
-  return jwt.sign({ userId, tenantId, role, isSuperAdmin }, jwtSecret, { expiresIn: '30m' });
+function jwtFor(userId: string, tenantId: string, isSuperAdmin = true, role = 'owner'): Promise<string> {
+  return desktopToken({ userId, tenantId, role, isSuperAdmin });
 }
 
 async function makeUser(role: 'admin' | 'owner', tenantId: string): Promise<string> {
@@ -167,7 +168,7 @@ beforeAll(async () => {
   ownerId = created.userId;
   const { env } = await import('../config/env.js');
   jwtSecret = env.JWT_SECRET;
-  ownerJwt = jwtFor(ownerId, workspaceId);
+  ownerJwt = await jwtFor(ownerId, workspaceId);
 }, 120_000);
 
 afterEach(() => {
@@ -197,6 +198,7 @@ afterAll(async () => {
   }
   await dbm.db.execute(sql`DELETE FROM audit_log WHERE tenant_id = ${workspaceId}`);
   await dbm.db.execute(sql`DELETE FROM user_tenant_access WHERE tenant_id = ${workspaceId}`);
+  await dbm.db.execute(sql`DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE tenant_id = ${workspaceId})`);
   await dbm.db.execute(sql`DELETE FROM users WHERE tenant_id = ${workspaceId}`);
   await dbm.db.execute(sql`DELETE FROM tenants WHERE id = ${workspaceId}`);
   const ws = await import('../desktop/workspace.js');
@@ -257,14 +259,14 @@ describe('safe company delete (tenant-delete-v1)', () => {
     // The workspace; the caller's own session company.
     r = await call('POST', `/api/v1/tenants/${workspaceId}/delete`, body(a, backupA));
     expect([r.status, codeOf(r)]).toEqual([409, 'WORKSPACE_TENANT']);
-    r = await call('POST', url, body(a, backupA), jwtFor(ownerId, a.id));
+    r = await call('POST', url, body(a, backupA), await jwtFor(ownerId, a.id));
     expect([r.status, codeOf(r)]).toEqual([409, 'SWITCH_TENANT_FIRST']);
     // Permission: an admin of the company is not its owner; a stranger has no access.
     const admin = await makeUser('admin', a.id);
-    r = await call('POST', url, body(a, backupA), jwtFor(admin, workspaceId, false, 'admin'));
+    r = await call('POST', url, body(a, backupA), await jwtFor(admin, workspaceId, false, 'admin'));
     expect([r.status, codeOf(r)]).toEqual([403, 'TENANT_OWNER_REQUIRED']);
     const stranger = await makeUser('owner', b.id);
-    r = await call('POST', url, body(a, backupA), jwtFor(stranger, workspaceId, false, 'owner'));
+    r = await call('POST', url, body(a, backupA), await jwtFor(stranger, workspaceId, false, 'owner'));
     expect([r.status, codeOf(r)]).toEqual([403, 'TENANT_OWNER_REQUIRED']);
     // A user homed in the company.
     const [homed] = await q<{ id: string }>(`INSERT INTO users (tenant_id, email, password_hash, display_name, role) VALUES ($1, $2, 'x', 'H', 'admin') RETURNING id`,
@@ -304,7 +306,7 @@ describe('safe company delete (tenant-delete-v1)', () => {
     });
 
     // Nothing changed (the access rows this test granted aside).
-    const { user_tenant_access: _granted, ...after } = await tenantRowCounts(a.id);
+    const { user_tenant_access: _granted, sessions: _ownerThere, ...after } = await tenantRowCounts(a.id);
     const { user_tenant_access: _had, ...was } = before;
     expect(after).toEqual(was);
     expect(fs.existsSync(a.attachmentFile)).toBe(true);
@@ -341,7 +343,7 @@ describe('safe company delete (tenant-delete-v1)', () => {
   it('H1: ten wrong closing-date passwords lock the user out (429); other refusals never count', async () => {
     const url = `/api/v1/tenants/${a.id}/delete`;
     const guesser = await makeUser('owner', a.id);
-    const tok = jwtFor(guesser, workspaceId, false, 'owner');
+    const tok = await jwtFor(guesser, workspaceId, false, 'owner');
     for (let i = 0; i < 12; i++) {
       const r = await call('POST', url, body(a, backupA, { confirmName: 'not the name', closingPassword: 'whatever it is' }), tok);
       expect([r.status, codeOf(r)]).toEqual([422, 'CONFIRM_NAME_MISMATCH']);
@@ -392,7 +394,7 @@ describe('safe company delete (tenant-delete-v1)', () => {
     expect(audit[0]!.user_id).toBe(ownerId);
 
     // A session left in the deleted company is refused; it can still switch away.
-    const left = jwtFor(ownerId, a.id);
+    const left = await jwtFor(ownerId, a.id);
     const after = await call('GET', '/api/v1/accounts', undefined, left);
     expect([after.status, codeOf(after)]).toEqual([409, 'TENANT_DELETED']);
     const again = await call('POST', `/api/v1/tenants/${a.id}/delete`, body(a, backupA));
@@ -424,7 +426,7 @@ describe('safe company delete (tenant-delete-v1)', () => {
     expect(fs.existsSync(c.attachmentFile)).toBe(true);
     expect(fs.existsSync(path.join(process.env['UPLOAD_DIR']!, '.tenant-deletes', `${c.id}.json`))).toBe(false);
     // The fence was lifted: the company is usable again.
-    const open = await call('GET', '/api/v1/accounts', undefined, jwtFor(ownerId, c.id));
+    const open = await call('GET', '/api/v1/accounts', undefined, await jwtFor(ownerId, c.id));
     expect(open.status).toBe(200);
 
     delete del._deleteTestHooks.afterStep;
@@ -553,7 +555,7 @@ describe('safe company delete (tenant-delete-v1)', () => {
     expect(await tenantRowCounts(f.id)).toEqual({});
     expect(fs.existsSync(f.attachmentFile)).toBe(false);
     expect(fs.existsSync(path.join(process.env['UPLOAD_DIR']!, '.tenant-deletes', `${f.id}.json`))).toBe(false);
-    const left = await call('GET', '/api/v1/accounts', undefined, jwtFor(ownerId, f.id));
+    const left = await call('GET', '/api/v1/accounts', undefined, await jwtFor(ownerId, f.id));
     expect([left.status, codeOf(left)]).toEqual([409, 'TENANT_DELETED']);
   }, 300_000);
 

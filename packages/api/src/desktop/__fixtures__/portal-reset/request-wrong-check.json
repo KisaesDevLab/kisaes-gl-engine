@@ -1,0 +1,10 @@
+{
+  "description": "the last check character is wrong",
+  "kind": "request_code",
+  "input": {
+    "typed": "RQ-K7MD9-XHTP4-QW8NC-3VRA6-GLCFA"
+  },
+  "expected": {
+    "code": null
+  }
+}

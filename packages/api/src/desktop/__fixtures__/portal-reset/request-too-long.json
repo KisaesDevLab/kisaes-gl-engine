@@ -1,0 +1,10 @@
+{
+  "description": "one character too many",
+  "kind": "request_code",
+  "input": {
+    "typed": "RQ-K7MD9-XHTP4-QW8NC-3VRA6-GLCFUA"
+  },
+  "expected": {
+    "code": null
+  }
+}

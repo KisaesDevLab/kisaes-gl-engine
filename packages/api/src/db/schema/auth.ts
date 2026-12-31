@@ -3,7 +3,7 @@
 // See LICENSE and NOTICE.md for terms.
 
 import {
-  bigint, pgTable, uuid, varchar, boolean, integer, timestamp, uniqueIndex, jsonb, text } from 'drizzle-orm/pg-core';
+  bigint, pgTable, smallint, uuid, varchar, boolean, integer, timestamp, uniqueIndex, jsonb, text } from 'drizzle-orm/pg-core';
 
 export const tenants = pgTable('tenants', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -82,6 +82,19 @@ export const users = pgTable('users', {
 }, (table) => ({
   tenantEmailIdx: uniqueIndex('users_tenant_email_idx').on(table.tenantId, table.email),
 }));
+
+// Desktop: the install's link to a firm for resetting the main Admin's lost
+// password, and the open request (portal-reset-v1, migration 0317). One row
+// at most. The request code itself is never stored (desktop/portal-reset-request.ts).
+export const desktopPortalReset = pgTable('desktop_portal_reset', {
+  id: smallint('id').primaryKey().default(1),
+  userId: uuid('user_id').notNull(),
+  firmId: varchar('firm_id', { length: 31 }).notNull(),
+  firmName: varchar('firm_name', { length: 200 }).notNull(),
+  linkedAt: timestamp('linked_at', { withTimezone: true }).notNull().defaultNow(),
+  requestHash: varchar('request_hash', { length: 64 }),
+  requestExpiresAt: timestamp('request_expires_at', { withTimezone: true }),
+});
 
 export const passwordResetTokens = pgTable('password_reset_tokens', {
   id: uuid('id').primaryKey().defaultRandom(),

@@ -1,0 +1,16 @@
+{
+  "description": "a firm id with a dot",
+  "kind": "reset_code",
+  "trusted_keys": {
+    "ktest": "TidtxsyXHGUirkj2GwCDsk48ynTZgjuPkmmcDCIvN9c"
+  },
+  "input": {
+    "code": "VMFC1.ktest.h-v2ZOpANgznBMj_9Ec8VWfm5c9Tqyt271rDUHZGVDAwF0_ca39E7pbA7vmYTmQQtH08m8kCRrHSeF3JqajgBQ",
+    "firm_id": "firm_01J.X",
+    "request_code": "RQ-K7MD9-XHTP4-QW8NC-3VRA6-GLCFU"
+  },
+  "expected": {
+    "ok": false,
+    "reason": "bad_signature"
+  }
+}

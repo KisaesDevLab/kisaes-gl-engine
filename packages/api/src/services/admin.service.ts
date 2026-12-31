@@ -22,6 +22,9 @@ import { env } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
 import { clearAccessCache } from './access-cache.js';
 import { isDesktop } from '../desktop/profile.js';
+import { cancelPortalResetRequest } from '../desktop/portal-reset-request.js';
+import { assertMayChangeRights, assertMayDeactivate, endSessionsInTx, lockUserRow, passwordChangedInTx } from '../desktop/main-admin-account.js';
+import { assertNotWorkspace, isWorkspaceTenant } from '../desktop/workspace.js';
 import { hasSessionSecret } from '../desktop/session-secrets.js';
 import { assertSmtpPasswordNotStoredInDesktop } from './company.service.js';
 import { auditLog } from '../middleware/audit.js';
@@ -839,8 +842,14 @@ export async function listAllUsers(options: AdminListOptions = {}) {
  * /admin/users/:id/reset-password. Enforces a minimum length of 12
  * to line up with the register/reset-password flow; longer complexity
  * checks are left to the registration schema to avoid drift.
+ * In the desktop app it is for people who are not a main Admin: the caller's own
+ * password is changed with Change password, which asks for the current one, and
+ * a main Admin's is reset with the recovery key. The server is unchanged.
  */
 export async function resetUserPassword(userId: string, newPassword: string, actingUserId?: string) {
+  if (isDesktop() && actingUserId && actingUserId === userId) {
+    throw AppError.forbidden('Use Change password for your own account', 'CANNOT_TARGET_SELF');
+  }
   if (typeof newPassword !== 'string' || newPassword.length < PASSWORD_MIN_LENGTH) {
     throw AppError.badRequest(PASSWORD_MIN_MESSAGE, 'PASSWORD_TOO_SHORT');
   }
@@ -850,14 +859,20 @@ export async function resetUserPassword(userId: string, newPassword: string, act
 
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user) throw AppError.notFound('User not found');
+  if (isDesktop() && user.isSuperAdmin) {
+    throw AppError.forbidden('The main Admin resets their password with the recovery key', 'SUPER_ADMIN_TARGET');
+  }
 
   const passwordHash = await bcrypt.hash(newPassword, env.BCRYPT_ROUNDS);
-  await db.update(users).set({ passwordHash, updatedAt: new Date() }).where(eq(users.id, userId));
+  const ended = await db.transaction(async (tx) => {
+    await tx.update(users).set({ passwordHash, updatedAt: new Date() }).where(eq(users.id, userId));
+    return passwordChangedInTx(tx, userId);
+  });
   // An admin reset is most often a response to a suspected compromise:
   // revoke every existing refresh session so an attacker holding the old
   // credentials/cookie is logged out, matching self-service reset/change.
   await db.delete(sessions).where(eq(sessions.userId, userId));
-  await auditLog(user.tenantId, 'update', 'user_password_reset', userId, null, { email: user.email, sessionsRevoked: true }, actingUserId);
+  await auditLog(user.tenantId, 'update', 'user_password_reset', userId, null, { email: user.email, sessionsRevoked: true, ...ended }, actingUserId);
 }
 
 /**
@@ -902,8 +917,15 @@ export async function toggleUserActive(userId: string, actingUserId?: string) {
   }
 
   const next = !user.isActive;
-  await db.update(users).set({ isActive: next, updatedAt: new Date() }).where(eq(users.id, userId));
-  await auditLog(user.tenantId, 'update', 'user_active', userId, { isActive: user.isActive }, { isActive: next }, actingUserId);
+  if (!next) await assertMayDeactivate(db, userId);
+  const sessionsEnded = await db.transaction(async (tx) => {
+    await tx.update(users).set({ isActive: next, updatedAt: new Date() }).where(eq(users.id, userId));
+    const ended = next ? null : await endSessionsInTx(tx, userId);
+    await cancelPortalResetRequest(tx, userId);
+    return ended;
+  });
+  await auditLog(user.tenantId, 'update', 'user_active', userId, { isActive: user.isActive },
+    { isActive: next, ...(sessionsEnded === null ? {} : { sessionsEnded }) }, actingUserId);
   return { isActive: next };
 }
 
@@ -913,10 +935,12 @@ export async function toggleTenantAccess(userId: string, tenantId: string, actin
   });
   if (!access) throw AppError.notFound('User does not have access to this tenant');
   const newActive = !access.isActive;
+  if (!newActive) await assertMayChangeRights(db, userId, actingUserId);
   // Switching access off also ends the person's sessions in this client and
   // revokes the API keys they made for it, as Team > Deactivate does.
   const { endTenantAccessInTx } = await import('./auth.service.js');
   const ended = await db.transaction(async (tx) => {
+    await lockUserRow(tx, userId);
     await tx.update(userTenantAccess).set({ isActive: newActive })
       .where(eq(userTenantAccess.id, access.id));
     return newActive ? null : endTenantAccessInTx(tx, tenantId, userId);
@@ -943,10 +967,13 @@ export async function grantTenantAccess(
   if (!user) throw AppError.notFound('User not found');
   const tenant = await db.query.tenants.findFirst({ where: eq(tenants.id, tenantId) });
   if (!tenant) throw AppError.notFound('Tenant not found');
+  // Desktop: access is to a company; everybody is in the workspace already.
+  if (isDesktop()) await assertNotWorkspace(tenantId);
 
   const existing = await db.query.userTenantAccess.findFirst({
     where: and(eq(userTenantAccess.userId, userId), eq(userTenantAccess.tenantId, tenantId)),
   });
+  if (existing?.role !== role) await assertMayChangeRights(db, userId, actingUserId);
   if (existing) {
     if (existing.isActive && existing.role === role) {
       return { granted: false, alreadyActive: true, role };
@@ -1327,7 +1354,10 @@ export async function toggleSuperAdmin(userId: string, actingUserId?: string) {
   }
 
   const next = !user.isSuperAdmin;
-  await db.update(users).set({ isSuperAdmin: next, updatedAt: new Date() }).where(eq(users.id, userId));
+  await db.transaction(async (tx) => {
+    await tx.update(users).set({ isSuperAdmin: next, updatedAt: new Date() }).where(eq(users.id, userId));
+    await cancelPortalResetRequest(tx, userId);
+  });
   await auditLog(user.tenantId, 'update', 'user_super_admin', userId, { isSuperAdmin: user.isSuperAdmin }, { isSuperAdmin: next }, actingUserId);
   return { isSuperAdmin: next };
 }
@@ -1362,7 +1392,11 @@ export async function getSystemStats() {
 
 // ─── Impersonation ───────────────────────────────────────────────
 
-export async function impersonateUser(adminUserId: string, targetUserId: string) {
+/**
+ * A one-hour token to act as another person. Desktop: tied to the acting
+ * person's own sign-in (`adminChainId`), and ends with it (desktop/live-session.ts).
+ */
+export async function impersonateUser(adminUserId: string, targetUserId: string, adminChainId?: string) {
   const targetUser = await db.query.users.findFirst({ where: eq(users.id, targetUserId) });
   if (!targetUser) throw AppError.notFound('Target user not found');
 
@@ -1380,12 +1414,13 @@ export async function impersonateUser(adminUserId: string, targetUserId: string)
   }
 
   // Create a JWT with the target user's context but flag it as impersonation
-  const jwtPayload: JwtPayload = {
+  const jwtPayload: JwtPayload & { acting_sid?: string } = {
     userId: targetUser.id,
     tenantId: targetUser.tenantId,
     role: targetUser.role,
     isSuperAdmin: false, // Don't give impersonated session super admin powers
     impersonating: adminUserId, // Track who's impersonating
+    ...(isDesktop() ? { acting_sid: adminChainId } : {}),
   };
 
   // Short-lived token for impersonation (1 hour)
@@ -1412,12 +1447,16 @@ export async function setUserRole(userId: string, role: string, actingUserId?: s
   if (actingUserId && actingUserId === userId) {
     throw AppError.badRequest('You cannot change your own role', 'CANNOT_CHANGE_OWN_ROLE');
   }
+  await assertMayChangeRights(db, userId, actingUserId);
+  const inWorkspace = await isWorkspaceTenant(user.tenantId);
   await db.transaction(async (tx) => {
-    await tx.update(users).set({ role, updatedAt: new Date() }).where(eq(users.id, userId));
+    const [now] = await tx.update(users).set({ role, updatedAt: new Date() }).where(eq(users.id, userId))
+      .returning({ isSuperAdmin: users.isSuperAdmin });
     // Keep the home-tenant access row in sync: the Team page and a
     // switched-tenant refresh read user_tenant_access.role first, so
     // updating only users.role leaves the change invisible there.
-    await tx.update(userTenantAccess).set({ role })
+    // Desktop: in the workspace everyone but a main Admin is readonly.
+    await tx.update(userTenantAccess).set({ role: inWorkspace && !now?.isSuperAdmin ? 'readonly' : role })
       .where(and(eq(userTenantAccess.userId, userId), eq(userTenantAccess.tenantId, user.tenantId)));
   });
   await auditLog(user.tenantId, 'update', 'user_role', userId, { role: user.role }, { role }, actingUserId);

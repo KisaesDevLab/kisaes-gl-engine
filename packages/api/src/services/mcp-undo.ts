@@ -216,14 +216,15 @@ export async function stepTargets(exec: DbOrTx, actionId: string, steps: readonl
     FROM mcp_action_steps WHERE action_id = ${actionId} ORDER BY step`);
   const rec = new Map(r.rows.map((x) => [x.step, (x.entity_ids ?? []).map((e) => e.toLowerCase())]));
   const out: StepTargets[] = [];
-  for (const [i, s] of steps.entries()) {
+  // The steps of a restored row may be any JSON: what is no step names no record.
+  for (const [i, s] of (Array.isArray(steps) ? steps as readonly store.StoredStep[] : []).entries()) {
     if (i >= nextStep && !rec.has(i)) continue;
     let ids = rec.get(i) ?? [];
-    if (ids.length === 0) {
+    if (ids.length === 0 && typeof s?.path === 'string') {
       const path = s.path.split('?')[0]!.replace(/\{step:(\d+)\}/g, (_m, n: string) => rec.get(Number(n))?.[0] ?? '');
       ids = path.split('/').filter((seg) => UUID_RE.test(seg)).map((x) => x.toLowerCase());
     }
-    out.push({ step: i, template: s.template, cls: s.cls, stepKind: s.stepKind, targets: [...new Set(ids)] });
+    out.push({ step: i, template: s?.template, cls: s?.cls, stepKind: s?.stepKind, targets: [...new Set(ids)] });
   }
   return out;
 }

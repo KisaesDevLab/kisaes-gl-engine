@@ -7,6 +7,7 @@ import { db } from '../db/index.js';
 import { users, passkeys, tfaConfig } from '../db/schema/index.js';
 import * as tfaConfigService from './tfa-config.service.js';
 import { isSmtpConfigured } from './system-email.service.js';
+import { isDesktop } from '../desktop/profile.js';
 
 // ─── Cached System Capabilities ────────────────────────────────
 
@@ -33,6 +34,8 @@ export async function getSystemCapabilities() {
 // ─── Effective Methods (admin toggles × infrastructure) ────────
 
 export async function getEffectiveLoginMethods() {
+  // The desktop app offers the password only, whatever the settings say.
+  if (isDesktop()) return { password: true, magicLink: false, passkey: false };
   const caps = await getSystemCapabilities();
   const config = await getPasswordlessConfig();
 
