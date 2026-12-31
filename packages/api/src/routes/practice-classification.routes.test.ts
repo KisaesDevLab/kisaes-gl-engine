@@ -122,7 +122,8 @@ async function seedFeedItemWithState(tId: string, bucket: string, confidence: nu
   const [item] = await db.insert(bankFeedItems).values({
     tenantId: tId,
     bankConnectionId: conn!.id,
-    feedDate: new Date().toISOString().slice(0, 10),
+    // Fixed: the period in these tests ends (exclusive) on 2026-12-31, so "today" fell out of it from that day on.
+    feedDate: '2026-06-15',
     description: 'Test Vendor Co',
     amount: '42.5000',
     status: 'pending',
