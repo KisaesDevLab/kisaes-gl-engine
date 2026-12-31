@@ -4,15 +4,16 @@
 
 import type { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import { and, eq, sql } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import type { JwtPayload } from '@kis-books/shared';
 import { env } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
 import { db } from '../db/index.js';
-import { users, sessions } from '../db/schema/index.js';
-import { apiKeyAuth } from './api-key-auth.js';
+import { users } from '../db/schema/index.js';
+import { apiKeyAuth, isLiveApiKeyId } from './api-key-auth.js';
 import { consumeDownloadToken } from '../utils/download-token.js';
-import { desktopProfile, isDesktop } from '../desktop/profile.js';
+import { isDesktop } from '../desktop/profile.js';
+import { actingAdminSession, assertLiveSession, userWithSession, type ActingSession, type LiveSession } from '../desktop/live-session.js';
 import { workspaceFence } from '../desktop/workspace.js';
 import { tenantFenceGate } from '../services/tenant-portability/tenant-fence.js';
 import { hiddenAccountIdsFor, refuseHiddenIds, refuseUnconvertedReport, runAsViewer } from '../services/visibility.js';
@@ -34,6 +35,10 @@ declare global {
       userType: 'staff' | 'client';
       isSuperAdmin: boolean;
       impersonating?: string;
+      /** Desktop, with `impersonating`: the acting main Admin's own sign-in. */
+      acting?: ActingSession;
+      /** The API key of the request (authKind 'api_key'). */
+      apiKeyId?: string;
       /** JWT `iat` claim in seconds. Set by authenticate() — used by
        *  requireSuperAdmin to enforce the admin idle-timeout bound. */
       tokenIssuedAt?: number;
@@ -122,26 +127,6 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
   });
 }
 
-/**
- * Desktop LAN mode (U-290, lan-sessions-v1): the access token's session
- * chain must still have a live row, created from this request's device
- * (none for the host app). Revoking a session (deleting its rows) or
- * evicting it therefore ends its access tokens at the next request.
- */
-async function assertLiveSession(userId: string, sid: string | undefined, device: string | undefined): Promise<void> {
-  if (!sid || !UUID_RE.test(sid)) throw AppError.unauthorized('Sign in again.', 'SESSION_REVOKED');
-  const [row] = await db.select({ deviceId: sessions.deviceId })
-    .from(sessions)
-    .where(and(eq(sessions.chainId, sid), eq(sessions.userId, userId), sql`${sessions.expiresAt} > NOW()`))
-    .limit(1);
-  if (!row) throw AppError.unauthorized('This sign-in has ended. Sign in again.', 'SESSION_REVOKED');
-  if ((row.deviceId ?? null) !== (device ?? null)) {
-    throw AppError.unauthorized('This sign-in belongs to another computer. Sign in again.', 'SESSION_DEVICE_MISMATCH');
-  }
-}
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 async function authenticatePrincipal(req: Request, res: Response, next: NextFunction) {
   const hasApiKey = !!req.headers['x-api-key'];
   const hasJwt = !!req.headers.authorization?.startsWith('Bearer ');
@@ -185,8 +170,16 @@ async function authenticatePrincipal(req: Request, res: Response, next: NextFunc
     if (!payload) throw AppError.unauthorized('Invalid or expired download token');
     // Security review S3: a token minted before its user was turned off or given a temporary password stops
     // working at once, as the session it came from does.
-    const dlUser = await db.query.users.findFirst({ where: eq(users.id, payload.userId) });
+    // Desktop: the same goes for the sign-in or the API key it was made with.
+    const { user: dlUser, session: dlSession } = isDesktop()
+      ? await userWithSession(payload.userId, payload.sid)
+      : { user: await db.query.users.findFirst({ where: eq(users.id, payload.userId) }), session: null };
     assertUserUsable(req, dlUser);
+    if (isDesktop()) {
+      if (payload.impersonating && !(await actingAdminSession(payload.impersonating, payload.acting_sid))) assertLiveSession(null, undefined);
+      if (payload.sid && !dlSession) assertLiveSession(null, undefined);
+      if (payload.key_id && !(await isLiveApiKeyId(payload.key_id))) throw AppError.unauthorized('API key has been revoked');
+    }
     // U-297: an agent user never holds a session, so no download token either.
     if (dlUser?.userType === 'agent') throw AppError.unauthorized('Invalid or expired download token');
     req.userId = payload.userId;
@@ -195,7 +188,7 @@ async function authenticatePrincipal(req: Request, res: Response, next: NextFunc
     // Download tokens are issued only to staff sessions; clients have no
     // PDF-export surface in /portal. Default 'staff' is safe.
     req.userType = 'staff';
-    req.isSuperAdmin = payload.isSuperAdmin;
+    req.isSuperAdmin = payload.isSuperAdmin && (!isDesktop() || dlUser?.isSuperAdmin === true);
     req.authKind = 'download_token';
     // U-90 review L1: a token issued for a company works in that company
     // only; an X-Company-Id header or ?_company= on the URL is ignored.
@@ -219,10 +212,10 @@ async function authenticatePrincipal(req: Request, res: Response, next: NextFunc
   }
 
   const token = authHeader.slice(7);
-  let sid: string | undefined;
+  let session: LiveSession | null = null;
   try {
     const payload = jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] }) as JwtPayload & {
-      iat?: number; typ?: string; tfa_pending?: boolean; checks_stepup?: boolean;
+      iat?: number; exp?: number; typ?: string; tfa_pending?: boolean; checks_stepup?: boolean; acting_sid?: string;
     };
 
     // Session-SHAPE validation. Several special-purpose token families are
@@ -238,8 +231,20 @@ async function authenticatePrincipal(req: Request, res: Response, next: NextFunc
       throw AppError.unauthorized('Invalid or expired token');
     }
 
-    // Verify user is still active
-    const user = await db.query.users.findFirst({ where: eq(users.id, payload.userId) });
+    const sid = typeof payload.sid === 'string' ? payload.sid : undefined;
+
+    // Verify user is still active. Desktop: and look up the sign-in behind the
+    // token (lan-sessions-v1), the acting person's own for acting as another.
+    let user: typeof users.$inferSelect | undefined;
+    if (isDesktop()) {
+      ({ user, session } = await userWithSession(payload.userId, sid));
+      if (payload.impersonating !== undefined) {
+        session = await actingAdminSession(payload.impersonating, payload.acting_sid);
+        req.acting = { adminId: payload.impersonating, chainId: payload.acting_sid ?? '', expiresAt: payload.exp ?? 0 };
+      }
+    } else {
+      user = await db.query.users.findFirst({ where: eq(users.id, payload.userId) });
+    }
     // U-230: after a temporary password (desktop only) the session may only
     // change the password, read /auth/me and sign out until it does.
     assertUserUsable(req, user);
@@ -259,7 +264,6 @@ async function authenticatePrincipal(req: Request, res: Response, next: NextFunc
     req.tokenIssuedAt = typeof payload.iat === 'number' ? payload.iat : undefined;
     req.authTime = typeof payload.auth_time === 'number' ? payload.auth_time : undefined;
     req.authKind = 'session';
-    sid = typeof payload.sid === 'string' ? payload.sid : undefined;
     req.sessionChainId = sid;
     // A host sign-in extension (single sign-on) may have signed this user
     // out at its identity provider after the token was issued.
@@ -274,7 +278,7 @@ async function authenticatePrincipal(req: Request, res: Response, next: NextFunc
   // Desktop: the workspace fence runs outside the token try/catch so a
   // database error is not reported as an invalid token.
   if (isDesktop()) {
-    if (desktopProfile().lan) await assertLiveSession(req.userId, sid, req.lanDevice);
+    assertLiveSession(session, req.lanDevice);
     await workspaceFence(req);
     next();
   }
@@ -344,6 +348,18 @@ export function assertAdminSessionFresh(req: Request): void {
 export function requireSessionAuth(req: Request, _res: Response, next: NextFunction) {
   if (req.authKind && req.authKind !== 'session') {
     throw AppError.forbidden('This action requires an interactive session (not an API key or download token)', 'SESSION_AUTH_REQUIRED');
+  }
+  next();
+}
+
+/**
+ * Refuse a person acting as somebody else where the change would outlast it:
+ * the account's password or sign-in settings, a key, an AI connection. Desktop
+ * only; the server is unchanged. Mount after authenticate().
+ */
+export function refuseActingAs(req: Request, _res: Response, next: NextFunction) {
+  if (isDesktop() && req.impersonating) {
+    throw AppError.forbidden('Sign in as yourself to do this', 'IMPERSONATING');
   }
   next();
 }

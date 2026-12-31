@@ -35,6 +35,7 @@ import { AppError } from '../utils/errors.js';
 import { scanJsonKeys } from '../utils/json-dup-keys.js';
 import { DESKTOP_CAPABILITIES } from '../desktop/capabilities.js';
 import { mcpAgentRuleOf, mcpClassForBody, type McpActionClass, type McpStepKind } from '../desktop/route-classes.js';
+import type { AuditActor } from '../desktop/workspace.js';
 import { hiddenAccountIdsFor, sensitiveAccountError, transactionsTouchingHidden } from './visibility.js';
 
 // ── Constants ────────────────────────────────────────────────────────
@@ -245,7 +246,8 @@ export async function finishPendingRevoke(tx: Tx, tenantId: string, connectionId
  * `applying` finishes or compensates, then the key deactivates). Returns the
  * number of rows still applying; 0 means the key is off now.
  */
-export async function revokeConnectionActions(tx: Tx, tenantId: string, connectionId: string, userId: string): Promise<number> {
+export async function revokeConnectionActions(tx: Tx, tenantId: string, connectionId: string, actor: AuditActor): Promise<number> {
+  const { userId, ...by } = actor;
   const rows = await tx.execute<{ id: string; status: string; steps: StoredStep[]; next_step: number }>(sql`
     SELECT id, status, steps, next_step FROM mcp_actions WHERE connection_id = ${connectionId} AND tenant_id = ${tenantId}
       AND status IN ('waiting', 'claimed', 'accepted', 'interrupted', 'applying') FOR UPDATE`);
@@ -254,10 +256,10 @@ export async function revokeConnectionActions(tx: Tx, tenantId: string, connecti
     if (row.status === 'applying') { applying++; continue; }
     if (await hasCommittedSteps(tx, row)) {
       // Part of it is in the books: Needs attention (a person can undo it), never Rejected.
-      await failPartlyDone(tx, tenantId, row, userId, 'connection_removed', 'The AI connection was removed after part of this change was done.');
+      await failPartlyDone(tx, tenantId, row, userId, 'connection_removed', 'The AI connection was removed after part of this change was done.', by);
       continue;
     }
-    await transition(tx, tenantId, row.id, row.status, 'rejected', userId, { reason: 'connection_removed' },
+    await transition(tx, tenantId, row.id, row.status, 'rejected', userId, { reason: 'connection_removed', ...by },
       sql`, reason = 'The AI connection was removed.', claimed_by = NULL, claimed_at = NULL, claim_touched_at = NULL`);
   }
   if (applying > 0) {
@@ -281,11 +283,11 @@ export async function hasCommittedSteps(exec: DbOrTx, row: { id: string; next_st
  */
 async function failPartlyDone(
   tx: Tx, tenantId: string, row: { id: string; status: string; steps: StoredStep[]; next_step: number },
-  userId: string, why: string, reason: string,
+  userId: string | undefined, why: string, reason: string, by: Omit<AuditActor, 'userId'> = {},
 ): Promise<{ compensated: number[]; notReversed: number[] }> {
   const { compensationOf } = await import('./mcp-undo.js');
   const comp = await compensationOf(tx, row);
-  await transition(tx, tenantId, row.id, row.status, 'failed', userId, { reason: why, ...comp },
+  await transition(tx, tenantId, row.id, row.status, 'failed', userId, { reason: why, ...comp, ...by },
     sql`, reason = ${reason}, claimed_by = NULL, claimed_at = NULL, claim_touched_at = NULL`);
   return comp;
 }

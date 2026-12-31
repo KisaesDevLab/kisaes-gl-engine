@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Express } from 'express';
-import jwt from 'jsonwebtoken';
+import { desktopToken } from '../desktop/session.test-support.js';
 
 const TOKEN = 'testrestore_' + 't'.repeat(40);
 let dataDir = '';
@@ -105,7 +105,7 @@ beforeAll(async () => {
   workspaceId = created.workspaceTenantId;
   ownerId = created.userId;
   const { env } = await import('../config/env.js');
-  ownerJwt = jwt.sign({ userId: ownerId, tenantId: workspaceId, role: 'owner', isSuperAdmin: true }, env.JWT_SECRET, { expiresIn: '30m' });
+  ownerJwt = await desktopToken({ userId: ownerId, tenantId: workspaceId, role: 'owner', isSuperAdmin: true });
 }, 120_000);
 
 afterAll(async () => {
@@ -128,6 +128,7 @@ afterAll(async () => {
   }
   await dbm.db.execute(sql`DELETE FROM audit_log WHERE tenant_id = ${workspaceId}`);
   await dbm.db.execute(sql`DELETE FROM user_tenant_access WHERE tenant_id = ${workspaceId}`);
+  await dbm.db.execute(sql`DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE tenant_id = ${workspaceId})`);
   await dbm.db.execute(sql`DELETE FROM users WHERE tenant_id = ${workspaceId}`);
   await dbm.db.execute(sql`DELETE FROM tenants WHERE id = ${workspaceId}`);
   const ws = await import('../desktop/workspace.js');
@@ -266,8 +267,8 @@ describe('test restore (U-296)', () => {
 
   it('uses the backup permission on the source tenant (Q-P34v)', async () => {
     const { env } = await import('../config/env.js');
-    const sign = (id: string) => jwt.sign({ userId: id, tenantId: workspaceId, role: 'admin', isSuperAdmin: false }, env.JWT_SECRET, { expiresIn: '30m' });
-    adminJwt = sign(await makeUser('admin', companyTenant));
+    const sign = (id: string) => desktopToken({ userId: id, tenantId: workspaceId, role: 'admin', isSuperAdmin: false });
+    adminJwt = await sign(await makeUser('admin', companyTenant));
     // An admin of the source company may test its backup.
     const ok = await call('POST', '/api/v1/tenant-archives/test-restore', { path: archivePath, passphrase: PASS }, adminJwt);
     expect(ok.status).toBe(202);
@@ -277,7 +278,7 @@ describe('test restore (U-296)', () => {
     // An admin of another company only: refused once the source is known.
     const other = await call('POST', '/api/v1/tenants', { name: `TR Other ${stamp}`, businessType: 'default' });
     tenantsToClean.push(other.json['id'] as string);
-    otherAdminJwt = sign(await makeUser('admin', other.json['id'] as string));
+    otherAdminJwt = await sign(await makeUser('admin', other.json['id'] as string));
     const no = await call('POST', '/api/v1/tenant-archives/test-restore', { path: archivePath, passphrase: PASS }, otherAdminJwt);
     expect(no.status).toBe(202);
     const noJob = await waitJob(no.json['jobId'] as string, otherAdminJwt);
@@ -287,7 +288,7 @@ describe('test restore (U-296)', () => {
     const [plain] = await q<{ id: string }>(`INSERT INTO users (tenant_id, email, password_hash, display_name, role, is_super_admin)
       VALUES ($1, $2, 'x', 'Plain', 'readonly', false) RETURNING id`, [workspaceId, `tr-plain-${stamp}@example.test`]);
     extraUsers.push(plain!.id);
-    const refused = await call('POST', '/api/v1/tenant-archives/test-restore', { path: archivePath, passphrase: PASS }, sign(plain!.id));
+    const refused = await call('POST', '/api/v1/tenant-archives/test-restore', { path: archivePath, passphrase: PASS }, await sign(plain!.id));
     expect(refused.status).toBe(403);
   }, 300_000);
 });

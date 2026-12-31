@@ -226,6 +226,12 @@ export function fieldString(line: string, name: string): string | null {
   return span.raw;
 }
 
+/** The uuids of the field's value, a uuid or an array of them (lower-cased); none when absent or null. */
+export function fieldUuids(line: string, name: string): string[] {
+  const span = topLevelField(line, name);
+  return span ? (span.raw.match(UUID_TOKEN_RE) ?? []).map((id) => id.toLowerCase()) : [];
+}
+
 /** Rewrites the field's raw JSON value. The field must exist. */
 export function rewriteField(line: string, name: string, rawJson: string): string {
   const span = topLevelField(line, name);

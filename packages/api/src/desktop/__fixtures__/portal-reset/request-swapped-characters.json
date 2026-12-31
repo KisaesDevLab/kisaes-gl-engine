@@ -1,0 +1,10 @@
+{
+  "description": "two characters swapped",
+  "kind": "request_code",
+  "input": {
+    "typed": "RQ-7KMD9-XHTP4-QW8NC-3VRA6-GLCFU"
+  },
+  "expected": {
+    "code": null
+  }
+}

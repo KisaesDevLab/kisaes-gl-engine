@@ -15,20 +15,17 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import archiver from 'archiver';
-import * as unzipper from 'unzipper';
 import { sql } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import { encrypt } from '../../utils/encryption.js';
 import { userDisplayNameSql, userDisplayNames } from '../../utils/user-display-name.js';
 import { loadDesktopProfile, _resetDesktopProfileForTests } from '../../desktop/profile.js';
 import { ArchiveReader } from './archive-reader.js';
-import { encryptEntryBuffer, NoncePrefixRegistry, openEnvelope, validateEnvelope } from './archive-crypto.js';
+import { rewriteParts as rewriteArchiveParts } from './archive-rewrite.test-support.js';
 import { ArchiveError } from './errors.js';
 import { runExport, type ExportResult } from './export.service.js';
 import { NOT_A_TRANSFER_FILE_MESSAGE, runImport } from './import.service.js';
-import { ENVELOPE_ENTRY, IDENTITY_ENTRIES, MANIFEST_ENTRY, tablePartName, zipEntryName, type ArchiveManifest } from './format.js';
-import { digestFor } from './remap.js';
+import { IDENTITY_ENTRIES, tablePartName, type ArchiveManifest } from './format.js';
 import { _resetJobsForTests, assertArchiveJobAllowed, startJob, waitForJob } from './jobs.js';
 import { hiddenAccountIdsFor } from '../visibility.js';
 import type { Request } from 'express';
@@ -139,80 +136,10 @@ async function plaintext(file: string): Promise<string> {
   return out.join('\n');
 }
 
-async function rewriteManifest(src: string, dst: string, mutate: (m: ArchiveManifest) => void): Promise<void> {
-  const d = await unzipper.Open.file(src);
-  const envelope = validateEnvelope(JSON.parse((await d.files.find((f) => f.path === ENVELOPE_ENTRY)!.buffer()).toString('utf8')));
-  const key = openEnvelope(envelope, PASS);
-  const manifest = JSON.parse(JSON.stringify((await ArchiveReader.open(src, PASS)).manifest)) as ArchiveManifest;
-  mutate(manifest);
-  const out = archiver('zip', { store: true });
-  const stream = fs.createWriteStream(dst);
-  const done = new Promise<void>((resolve, reject) => {
-    stream.on('close', resolve);
-    out.on('error', reject);
-  });
-  out.pipe(stream);
-  for (const f of d.files) if (f.path !== MANIFEST_ENTRY) out.append(await f.buffer(), { name: f.path });
-  out.append(encryptEntryBuffer(key, envelope.archiveId, MANIFEST_ENTRY.slice(0, -'.enc'.length), Buffer.from(JSON.stringify(manifest), 'utf8'), new NoncePrefixRegistry()), { name: MANIFEST_ENTRY });
-  await out.finalize();
-  await done;
-}
-
-/**
- * A crafted copy of an archive (E6): `edit` may return new lines for any
- * table or identity part (undefined keeps it); sizes, hashes, row counts and
- * content digests are recomputed so only the engine's own rules can refuse it.
- */
-async function rewriteParts(
-  src: string,
-  dst: string,
-  edit: (part: string, lines: string[]) => string[] | undefined,
-  mutate: (m: ArchiveManifest) => void = () => undefined,
-): Promise<void> {
-  const d = await unzipper.Open.file(src);
-  const envelope = validateEnvelope(JSON.parse((await d.files.find((f) => f.path === ENVELOPE_ENTRY)!.buffer()).toString('utf8')));
-  const key = openEnvelope(envelope, PASS);
-  const reader = await ArchiveReader.open(src, PASS);
-  const manifest = JSON.parse(JSON.stringify(reader.manifest)) as ArchiveManifest;
-  const changed: Record<string, Buffer> = {};
-  const body = (lines: string[]) => Buffer.from(lines.map((l) => `${l}\n`).join(''), 'utf8');
-  for (const t of manifest.tables) {
-    const part = tablePartName(t.name);
-    const lines: string[] = [];
-    for await (const l of reader.lines(part)) lines.push(l);
-    const next = edit(part, lines);
-    if (!next) continue;
-    const b = body(next);
-    const digest = digestFor(t.pk);
-    for (const l of next) digest.add(l);
-    Object.assign(t, { sha256: crypto.createHash('sha256').update(b).digest('hex'), bytes: b.length, rows: next.length, contentDigest: digest.hex() });
-    changed[part] = b;
-  }
-  for (const [part, p] of Object.entries(manifest.identity.parts)) {
-    const lines: string[] = [];
-    for await (const l of reader.lines(part)) lines.push(l);
-    const next = edit(part, lines);
-    if (!next) continue;
-    const b = body(next);
-    Object.assign(p, { sha256: crypto.createHash('sha256').update(b).digest('hex'), bytes: b.length, rows: next.length });
-    changed[part] = b;
-  }
-  mutate(manifest);
-  const out = archiver('zip', { store: true });
-  const stream = fs.createWriteStream(dst);
-  const done = new Promise<void>((resolve, reject) => {
-    stream.on('close', resolve);
-    out.on('error', reject);
-  });
-  out.pipe(stream);
-  const registry = new NoncePrefixRegistry();
-  const skip = new Set([MANIFEST_ENTRY, ...Object.keys(changed).map(zipEntryName)]);
-  for (const f of d.files) if (!skip.has(f.path)) out.append(await f.buffer(), { name: f.path });
-  for (const [part, b] of Object.entries(changed)) out.append(encryptEntryBuffer(key, envelope.archiveId, part, b, registry), { name: zipEntryName(part) });
-  out.append(encryptEntryBuffer(key, envelope.archiveId, MANIFEST_ENTRY.slice(0, -'.enc'.length), Buffer.from(JSON.stringify(manifest), 'utf8'), registry), { name: MANIFEST_ENTRY });
-  await out.finalize();
-  await done;
-}
+/** rewriteParts of archive-rewrite.test-support.ts, with this file's passphrase. */
+const rewriteParts = (
+  src: string, dst: string, edit: (part: string, lines: string[]) => string[] | undefined, mutate?: (m: ArchiveManifest) => void,
+): Promise<void> => rewriteArchiveParts(src, dst, PASS, edit, mutate);
 
 beforeAll(async () => {
   plan = await buildPortabilityPlan(db);
@@ -354,9 +281,35 @@ describe('transfer import (U-284)', () => {
     expect(err.statusCode).toBe(422);
     expect(err.message).toBe(NOT_A_TRANSFER_FILE_MESSAGE);
     const crafted = path.join(work, 'crafted.zip');
-    await rewriteManifest(backup.path, crafted, (m) => { m.options.transfer = true; });
+    await rewriteParts(backup.path, crafted, () => undefined, (m) => { m.options.transfer = true; });
     await expectCode(runImport({ filePath: crafted, passphrase: PASS, callerUserId: s.firmId }), 'ARCHIVE_CORRUPT');
   }, 120_000);
+});
+
+describe('a backup on a server', () => {
+  it('names firm staff who worked in the books without belonging to them; whoever imports it gets no record of theirs', async () => {
+    const [b] = await q<{ id: string }>(`INSERT INTO budgets (tenant_id, company_id, name, fiscal_year, created_by) VALUES ($1, $2, 'By the firm', 2027, $3) RETURNING id`,
+      [s.tenantId, s.companyId, s.firmId]);
+    try {
+      const backup = await runExport(s.tenantId, s.ownerId, { passphrase: PASS });
+      const unnamed = path.join(work, 'server-unnamed.zip');
+      await rewriteParts(backup.path, unnamed, (part) => (part === tablePartName('transfer_user_names') ? [] : undefined));
+      for (const [file, name] of [[backup.path, 'Firm Staff'], [unnamed, 'Person not named in the backup']] as const) {
+        for (const callerUserId of [s.firm2Id, s.firmId]) {
+          const r = await runImport({ filePath: file, passphrase: PASS, callerUserId });
+          tenants.push(r.tenantId);
+          expect(r.verification.identity).toEqual({ matched: 2, created: 0 });
+          const by = await q<{ id: string; who: string }>(`SELECT b.created_by AS id, ${userDisplayNameSql('b.created_by', 'b.tenant_id')} AS who FROM budgets b WHERE b.tenant_id = $1 ORDER BY b.fiscal_year, b.name`, [r.tenantId]);
+          expect(by.map((x) => x.who)).toEqual(['Bob Books', `${name} (ClientLedger)`]);
+          expect([s.firmId, s.firm2Id]).not.toContain(by[1]!.id);
+          const access = await q<{ user_id: string }>(`SELECT user_id FROM user_tenant_access WHERE tenant_id = $1`, [r.tenantId]);
+          expect(access.map((x) => x.user_id).sort()).toEqual([s.ownerId, s.bookId, callerUserId].sort());
+        }
+      }
+    } finally {
+      await q(`DELETE FROM budgets WHERE id = $1`, [b!.id]);
+    }
+  }, 300_000);
 });
 
 describe('P32 review fixes (U-284 E6)', () => {
@@ -450,6 +403,15 @@ describe('P32 review fixes (U-284 E6)', () => {
     }
   }, 240_000);
 
+  it('S2: a transfer file with a person in a column that can only hold a user is refused', async () => {
+    const crafted = path.join(work, 's2-user-column.zip');
+    await rewriteParts(transfer.path, crafted, (part, lines) => (part === tablePartName('companies')
+      ? lines.map((l) => l.replace(/"ai_disclosure_accepted_by":null/, `"ai_disclosure_accepted_by":"${s.ownerId}"`)) : undefined));
+    const before = (await q<{ n: number }>(`SELECT count(*)::int AS n FROM tenants`))[0]!.n;
+    await expect(runImport({ filePath: crafted, passphrase: PASS, callerUserId: s.firmId, transferOnly: true })).rejects.toThrow(/ai_disclosure_accepted_by/);
+    expect((await q<{ n: number }>(`SELECT count(*)::int AS n FROM tenants`))[0]!.n).toBe(before);
+  }, 120_000);
+
   it('U-343: a transfer file carrying simple_mode on is ARCHIVE_CORRUPT; a backup keeps it on', async () => {
     const crafted = path.join(work, 'u343-simple-mode.zip');
     let edited = false;
@@ -475,7 +437,11 @@ describe('P32 review fixes (U-284 E6)', () => {
     const err = await expectCode(runImport({ filePath: crafted, passphrase: PASS, callerUserId: s.firmId, transferOnly: true }), 'ARCHIVE_VERIFY_FAILED');
     expect((err.details as { failures: Array<{ check: string; table?: string }> }).failures).toContainEqual(expect.objectContaining({ check: 'reference', table: 'budgets.created_by' }));
     expect((await q<{ n: number }>(`SELECT count(*)::int AS n FROM user_tenant_access WHERE user_id = $1`, [s.firmId]))[0]!.n).toBe(tenantsBefore);
-  }, 180_000);
+    // Nor to anybody else it does not name.
+    await rewriteParts(transfer.path, crafted, (part, lines) => (part === tablePartName('budgets') ? lines.map((l) => l.split(s.bookId).join(crypto.randomUUID())) : undefined));
+    const err2 = await expectCode(runImport({ filePath: crafted, passphrase: PASS, callerUserId: s.firmId, transferOnly: true }), 'ARCHIVE_VERIFY_FAILED');
+    expect((err2.details as { tables: string[] }).tables).toEqual(['budgets.created_by']);
+  }, 240_000);
 
   it('S3: userDisplayNames shows users by name and names-only people as "Name (ClientLedger)", per tenant', async () => {
     const r = await runImport({ filePath: transfer.path, passphrase: PASS, callerUserId: s.firmId, transferOnly: true });

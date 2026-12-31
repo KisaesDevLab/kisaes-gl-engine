@@ -4938,6 +4938,7 @@
     },
     "/api/v1/admin/impersonate/{userId}": {
       "post": {
+        "description": "Super admin; not for another super admin. Desktop: the token ends with the caller's own sign-in, and changing the person's password, two-step sign-in, passkeys, sign-in preference or API keys, or an AI connection, with it is 403 IMPERSONATING (main-admin-list-v1).",
         "operationId": "post_api_v1_admin_impersonate_by_userId",
         "parameters": [
           {
@@ -4962,6 +4963,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Act as another person for an hour",
         "tags": [
           "admin"
         ],
@@ -9592,6 +9594,7 @@
     },
     "/api/v1/admin/users/{id}/reset-password": {
       "post": {
+        "description": "Super admin. Desktop: 403 CANNOT_TARGET_SELF for the caller's own id, 403 SUPER_ADMIN_TARGET for a main Admin (main-admin-account-v1).",
         "operationId": "post_api_v1_admin_users_by_id_reset_password",
         "parameters": [
           {
@@ -9637,6 +9640,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Set a user's password",
         "tags": [
           "admin"
         ],
@@ -9646,6 +9650,7 @@
     },
     "/api/v1/admin/users/{id}/send-password-reset": {
       "post": {
+        "description": "Desktop: 403 SUPER_ADMIN_TARGET for a main Admin, who gets no emailed link (main-admin-account-v1).",
         "operationId": "post_api_v1_admin_users_by_id_send_password_reset",
         "parameters": [
           {
@@ -9670,6 +9675,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Email a user a password reset link",
         "tags": [
           "admin"
         ],
@@ -9769,6 +9775,7 @@
     },
     "/api/v1/admin/users/{id}/toggle-active": {
       "post": {
+        "description": "Desktop: ends their sign-ins; 409 FIRST_MAIN_ADMIN for the first main Admin, who is not deactivated (main-admin-list-v1).",
         "operationId": "post_api_v1_admin_users_by_id_toggle_active",
         "parameters": [
           {
@@ -9793,6 +9800,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Deactivate a user, or activate them again",
         "tags": [
           "admin"
         ],
@@ -9802,6 +9810,7 @@
     },
     "/api/v1/admin/users/{id}/toggle-super-admin": {
       "post": {
+        "description": "Server only: the desktop app sets the main Admin at first run (404 NOT_AVAILABLE_IN_DESKTOP, main-admin-account-v1).",
         "operationId": "post_api_v1_admin_users_by_id_toggle_super_admin",
         "parameters": [
           {
@@ -9826,6 +9835,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Give or take away super admin rights",
         "tags": [
           "admin"
         ],
@@ -13736,6 +13746,7 @@
     },
     "/api/v1/auth/forgot-password": {
       "post": {
+        "description": "The same answer whether or not the address has an account. Desktop: no link is sent to a main Admin (main-admin-account-v1).",
         "operationId": "post_api_v1_auth_forgot_password",
         "requestBody": {
           "content": {
@@ -13762,6 +13773,7 @@
             "description": "Response not yet documented in this specification."
           }
         },
+        "summary": "Email a password reset link",
         "tags": [
           "auth"
         ],
@@ -13866,6 +13878,263 @@
           "auth"
         ],
         "x-lan": "host"
+      }
+    },
+    "/api/v1/auth/main-admins": {
+      "get": {
+        "description": "Main Admin only (403 MAIN_ADMIN_REQUIRED).",
+        "operationId": "get_api_v1_auth_main_admins",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "canRemove": {
+                      "description": "Whether the caller is the first main Admin.",
+                      "type": "boolean"
+                    },
+                    "mainAdmins": {
+                      "description": "Inactive ones too; the first one first.",
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "companies": {
+                            "description": "The companies they belong to, by name, with their role there: what they keep without the right.",
+                            "items": {
+                              "additionalProperties": true,
+                              "properties": {
+                                "id": {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                "name": {
+                                  "type": "string"
+                                },
+                                "role": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "name",
+                                "role"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          "createdAt": {
+                            "type": "string"
+                          },
+                          "displayName": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "email": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "isActive": {
+                            "type": "boolean"
+                          },
+                          "isFirst": {
+                            "description": "The main Admin made at first run: they alone can remove another, and cannot be removed or deactivated.",
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "email",
+                          "displayName",
+                          "isActive",
+                          "createdAt",
+                          "isFirst",
+                          "companies"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "mainAdmins",
+                    "canRemove"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "The main Admins of this install (main-admin-list-v1, desktop)",
+        "tags": [
+          "auth"
+        ],
+        "x-lan": "host"
+      }
+    },
+    "/api/v1/auth/main-admins/{userId}/remove": {
+      "post": {
+        "description": "The first main Admin only: 403 MAIN_ADMIN_REQUIRED, FIRST_MAIN_ADMIN_REQUIRED. 404 for an unknown user, 409 FIRST_MAIN_ADMIN for the caller's own id, 409 NOT_MAIN_ADMIN for somebody who is none. `password` is the caller's current one: 400 INVALID_CURRENT_PASSWORD when wrong, 429 RATE_LIMIT after 5 tries in 15 minutes. Ends the person's sign-ins, API keys, the AI connections they made and their link to a firm; they keep the companies they belong to and may be inactive. Audited. Replies with the list after it.",
+        "operationId": "post_api_v1_auth_main_admins_by_userId_remove",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "userId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "password": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "password"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "canRemove": {
+                      "description": "Whether the caller is the first main Admin.",
+                      "type": "boolean"
+                    },
+                    "mainAdmins": {
+                      "description": "Inactive ones too; the first one first.",
+                      "items": {
+                        "additionalProperties": true,
+                        "properties": {
+                          "companies": {
+                            "description": "The companies they belong to, by name, with their role there: what they keep without the right.",
+                            "items": {
+                              "additionalProperties": true,
+                              "properties": {
+                                "id": {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                "name": {
+                                  "type": "string"
+                                },
+                                "role": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "name",
+                                "role"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          "createdAt": {
+                            "type": "string"
+                          },
+                          "displayName": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "email": {
+                            "type": "string"
+                          },
+                          "id": {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          "isActive": {
+                            "type": "boolean"
+                          },
+                          "isFirst": {
+                            "description": "The main Admin made at first run: they alone can remove another, and cannot be removed or deactivated.",
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "email",
+                          "displayName",
+                          "isActive",
+                          "createdAt",
+                          "isFirst",
+                          "companies"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "mainAdmins",
+                    "canRemove"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Take the main Admin right from another person (main-admin-list-v1, desktop)",
+        "tags": [
+          "auth"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
       }
     },
     "/api/v1/auth/me": {
@@ -13982,12 +14251,14 @@
     },
     "/api/v1/auth/passkeys/login/options": {
       "post": {
+        "description": "Server only: the desktop app offers no passkeys (404 NOT_AVAILABLE_IN_DESKTOP, main-admin-account-v1).",
         "operationId": "post_api_v1_auth_passkeys_login_options",
         "responses": {
           "default": {
             "description": "Response not yet documented in this specification."
           }
         },
+        "summary": "Start a sign-in with a passkey",
         "tags": [
           "auth"
         ],
@@ -13997,12 +14268,14 @@
     },
     "/api/v1/auth/passkeys/login/verify": {
       "post": {
+        "description": "Server only: the desktop app offers no passkeys (404 NOT_AVAILABLE_IN_DESKTOP, main-admin-account-v1).",
         "operationId": "post_api_v1_auth_passkeys_login_verify",
         "responses": {
           "default": {
             "description": "Response not yet documented in this specification."
           }
         },
+        "summary": "Finish a sign-in with a passkey",
         "tags": [
           "auth"
         ],
@@ -14098,6 +14371,7 @@
     },
     "/api/v1/auth/passkeys/register/options": {
       "post": {
+        "description": "Server only: the desktop app offers no passkeys (404 NOT_AVAILABLE_IN_DESKTOP, main-admin-account-v1).",
         "operationId": "post_api_v1_auth_passkeys_register_options",
         "responses": {
           "default": {
@@ -14112,6 +14386,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Start adding a passkey",
         "tags": [
           "auth"
         ],
@@ -14121,6 +14396,7 @@
     },
     "/api/v1/auth/passkeys/register/verify": {
       "post": {
+        "description": "Server only: the desktop app offers no passkeys (404 NOT_AVAILABLE_IN_DESKTOP, main-admin-account-v1).",
         "operationId": "post_api_v1_auth_passkeys_register_verify",
         "responses": {
           "default": {
@@ -14135,6 +14411,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Finish adding a passkey",
         "tags": [
           "auth"
         ],
@@ -14142,10 +14419,51 @@
         "x-stale": "n-a"
       }
     },
-    "/api/v1/auth/recovery-key/rotate": {
-      "post": {
-        "operationId": "post_api_v1_auth_recovery_key_rotate",
+    "/api/v1/auth/portal-reset": {
+      "delete": {
+        "description": "Main Admin only; no password. Cancels an open request. Safe to repeat. Audited.",
+        "operationId": "delete_api_v1_auth_portal_reset",
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "firmId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "firmName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "linked": {
+                      "type": "boolean"
+                    },
+                    "linkedAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "linked",
+                    "firmId",
+                    "firmName",
+                    "linkedAt"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
           "default": {
             "description": "Response not yet documented in this specification."
           }
@@ -14158,6 +14476,230 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Turn off password reset through the firm's page (portal-reset-v1, desktop)",
+        "tags": [
+          "auth"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      },
+      "get": {
+        "description": "Main Admin only. Everything but `linked` is null when it is off.",
+        "operationId": "get_api_v1_auth_portal_reset",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "firmId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "firmName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "linked": {
+                      "type": "boolean"
+                    },
+                    "linkedAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "linked",
+                    "firmId",
+                    "firmName",
+                    "linkedAt"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Whether a password reset through the firm's page is on (portal-reset-v1, desktop)",
+        "tags": [
+          "auth"
+        ],
+        "x-lan": "host"
+      },
+      "put": {
+        "description": "Main Admin only (403 OWNER_REQUIRED, MAIN_ADMIN_REQUIRED). `password` is the caller's current one: 400 INVALID_CURRENT_PASSWORD when wrong, 429 RATE_LIMIT after 5 tries in 15 minutes. Replaces an earlier link and cancels an open request. Audited.",
+        "operationId": "put_api_v1_auth_portal_reset",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "firmId": {
+                    "pattern": "^firm_[0-9A-Z]{26}$",
+                    "type": "string"
+                  },
+                  "firmName": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "pattern": "^[^\\p{Cc}]*$",
+                    "type": "string"
+                  },
+                  "password": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "firmId",
+                  "firmName",
+                  "password"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "firmId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "firmName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "linked": {
+                      "type": "boolean"
+                    },
+                    "linkedAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "linked",
+                    "firmId",
+                    "firmName",
+                    "linkedAt"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Turn on password reset through the firm's page (portal-reset-v1, desktop)",
+        "tags": [
+          "auth"
+        ],
+        "x-lan": "host",
+        "x-stale": "n-a"
+      }
+    },
+    "/api/v1/auth/recovery-key/rotate": {
+      "post": {
+        "description": "Owner or super admin (else 403 OWNER_REQUIRED). `password` is the caller's current one: 400 INVALID_CURRENT_PASSWORD when wrong, 429 RATE_LIMIT after 5 tries in 15 minutes. The old key stops working only when this succeeds. The new key is shown once. Audited.",
+        "operationId": "post_api_v1_auth_recovery_key_rotate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "password": {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "password"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "recoveryKey": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "recoveryKey"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "description": "Response not yet documented in this specification."
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Make a new recovery key (recovery-key-v1, recovery-key-password-v1, desktop)",
         "tags": [
           "auth"
         ],
@@ -14238,6 +14780,7 @@
     },
     "/api/v1/auth/reset-password": {
       "post": {
+        "description": "400 for an unknown, used or expired token. Desktop: a main Admin's token is an unknown one (main-admin-account-v1).",
         "operationId": "post_api_v1_auth_reset_password",
         "requestBody": {
           "content": {
@@ -14270,6 +14813,7 @@
             "description": "Response not yet documented in this specification."
           }
         },
+        "summary": "Set a new password with an emailed reset link",
         "tags": [
           "auth"
         ],
@@ -14279,6 +14823,7 @@
     },
     "/api/v1/auth/switch-tenant": {
       "post": {
+        "description": "Desktop: 401 SESSION_REVOKED when the sign-in of the access token has ended (main-admin-account-v1). Acting as another person: the reply is an acting-as token for the company, with no refresh token (main-admin-list-v1).",
         "operationId": "post_api_v1_auth_switch_tenant",
         "responses": {
           "default": {
@@ -14293,6 +14838,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Open another company",
         "tags": [
           "auth"
         ],
@@ -120832,6 +121378,7 @@
     },
     "/api/v1/users/me/tfa/disable": {
       "post": {
+        "description": "Desktop: `password` is the caller's current one (main-admin-list-v1): 400 INVALID_CURRENT_PASSWORD when wrong, 429 RATE_LIMIT after 5 wrong ones in 15 minutes.",
         "operationId": "post_api_v1_users_me_tfa_disable",
         "responses": {
           "default": {
@@ -120846,6 +121393,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Turn off two-step sign-in",
         "tags": [
           "users"
         ],
@@ -120855,6 +121403,7 @@
     },
     "/api/v1/users/me/tfa/enable": {
       "post": {
+        "description": "Desktop: `password` is the caller's current one (main-admin-list-v1): 400 INVALID_CURRENT_PASSWORD when wrong, 429 RATE_LIMIT after 5 wrong ones in 15 minutes.",
         "operationId": "post_api_v1_users_me_tfa_enable",
         "responses": {
           "default": {
@@ -120869,6 +121418,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Turn on two-step sign-in",
         "tags": [
           "users"
         ],
@@ -120878,6 +121428,7 @@
     },
     "/api/v1/users/me/tfa/methods/email": {
       "delete": {
+        "description": "Desktop: `password` is the caller's current one (main-admin-list-v1): 400 INVALID_CURRENT_PASSWORD when wrong, 429 RATE_LIMIT after 5 wrong ones in 15 minutes.",
         "operationId": "delete_api_v1_users_me_tfa_methods_email",
         "responses": {
           "default": {
@@ -120892,6 +121443,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Remove codes by email",
         "tags": [
           "users"
         ],
@@ -120899,6 +121451,7 @@
         "x-stale": "n-a"
       },
       "post": {
+        "description": "Desktop: `password` is the caller's current one (main-admin-list-v1): 400 INVALID_CURRENT_PASSWORD when wrong, 429 RATE_LIMIT after 5 wrong ones in 15 minutes.",
         "operationId": "post_api_v1_users_me_tfa_methods_email",
         "responses": {
           "default": {
@@ -120913,6 +121466,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Add codes by email",
         "tags": [
           "users"
         ],
@@ -120922,6 +121476,7 @@
     },
     "/api/v1/users/me/tfa/methods/sms": {
       "delete": {
+        "description": "Desktop: `password` is the caller's current one (main-admin-list-v1): 400 INVALID_CURRENT_PASSWORD when wrong, 429 RATE_LIMIT after 5 wrong ones in 15 minutes.",
         "operationId": "delete_api_v1_users_me_tfa_methods_sms",
         "responses": {
           "default": {
@@ -120936,6 +121491,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Remove the phone",
         "tags": [
           "users"
         ],
@@ -120943,6 +121499,7 @@
         "x-stale": "n-a"
       },
       "post": {
+        "description": "Desktop: `password` is the caller's current one (main-admin-list-v1): 400 INVALID_CURRENT_PASSWORD when wrong, 429 RATE_LIMIT after 5 wrong ones in 15 minutes.",
         "operationId": "post_api_v1_users_me_tfa_methods_sms",
         "responses": {
           "default": {
@@ -120957,6 +121514,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Set the phone for codes by text message",
         "tags": [
           "users"
         ],
@@ -120966,6 +121524,7 @@
     },
     "/api/v1/users/me/tfa/methods/sms/verify": {
       "post": {
+        "description": "Desktop: `password` is the caller's current one (main-admin-list-v1): 400 INVALID_CURRENT_PASSWORD when wrong, 429 RATE_LIMIT after 5 wrong ones in 15 minutes.",
         "operationId": "post_api_v1_users_me_tfa_methods_sms_verify",
         "responses": {
           "default": {
@@ -120980,6 +121539,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Verify the phone",
         "tags": [
           "users"
         ],
@@ -120989,6 +121549,7 @@
     },
     "/api/v1/users/me/tfa/methods/totp": {
       "delete": {
+        "description": "Desktop: `password` is the caller's current one (main-admin-list-v1): 400 INVALID_CURRENT_PASSWORD when wrong, 429 RATE_LIMIT after 5 wrong ones in 15 minutes.",
         "operationId": "delete_api_v1_users_me_tfa_methods_totp",
         "responses": {
           "default": {
@@ -121003,6 +121564,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Remove the authenticator app",
         "tags": [
           "users"
         ],
@@ -121010,6 +121572,7 @@
         "x-stale": "n-a"
       },
       "post": {
+        "description": "Desktop: `password` is the caller's current one (main-admin-list-v1): 400 INVALID_CURRENT_PASSWORD when wrong, 429 RATE_LIMIT after 5 wrong ones in 15 minutes.",
         "operationId": "post_api_v1_users_me_tfa_methods_totp",
         "responses": {
           "default": {
@@ -121024,6 +121587,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Set up an authenticator app",
         "tags": [
           "users"
         ],
@@ -121033,6 +121597,7 @@
     },
     "/api/v1/users/me/tfa/methods/totp/verify": {
       "post": {
+        "description": "Desktop: `password` is the caller's current one (main-admin-list-v1): 400 INVALID_CURRENT_PASSWORD when wrong, 429 RATE_LIMIT after 5 wrong ones in 15 minutes.",
         "operationId": "post_api_v1_users_me_tfa_methods_totp_verify",
         "responses": {
           "default": {
@@ -121047,6 +121612,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Verify the authenticator app",
         "tags": [
           "users"
         ],
@@ -121079,6 +121645,7 @@
     },
     "/api/v1/users/me/tfa/recovery-codes": {
       "post": {
+        "description": "Desktop: `password` is the caller's current one (main-admin-list-v1): 400 INVALID_CURRENT_PASSWORD when wrong, 429 RATE_LIMIT after 5 wrong ones in 15 minutes.",
         "operationId": "post_api_v1_users_me_tfa_recovery_codes",
         "responses": {
           "default": {
@@ -121093,6 +121660,7 @@
             "ApiKeyAuth": []
           }
         ],
+        "summary": "Make new two-step recovery codes",
         "tags": [
           "users"
         ],

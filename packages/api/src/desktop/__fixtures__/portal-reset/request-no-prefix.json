@@ -1,0 +1,10 @@
+{
+  "description": "25 characters without RQ, as a recovery key has",
+  "kind": "request_code",
+  "input": {
+    "typed": "K7MD9-XHTP4-QW8NC-3VRA6-GLCFU"
+  },
+  "expected": {
+    "code": null
+  }
+}

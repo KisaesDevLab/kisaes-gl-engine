@@ -13,7 +13,7 @@ import type { Express } from 'express';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import bcrypt from 'bcrypt';
-import jwt from 'jsonwebtoken';
+import { desktopToken, endTestSessions } from '../desktop/session.test-support.js';
 import { eq, inArray } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { tenants, users, companies, coaTemplatesTable } from '../db/schema/index.js';
@@ -63,7 +63,7 @@ beforeEach(async () => {
     role: 'readonly',
     displayName: 'Viewer',
   }).returning();
-  token = jwt.sign({ userId: u!.id, tenantId, role: 'readonly', isSuperAdmin: false }, process.env['JWT_SECRET']!, { expiresIn: '5m' });
+  token = await desktopToken({ userId: u!.id, tenantId, role: 'readonly', isSuperAdmin: false });
   await db.insert(coaTemplatesTable).values([
     { slug: VISIBLE, label: 'CL Read Visible', accounts: ACCOUNTS as unknown as never, isBuiltin: false, isHidden: false },
     { slug: HIDDEN, label: 'CL Read Hidden', accounts: ACCOUNTS as unknown as never, isBuiltin: false, isHidden: true },
@@ -72,6 +72,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await db.delete(coaTemplatesTable).where(inArray(coaTemplatesTable.slug, [VISIBLE, HIDDEN]));
+  await endTestSessions([tenantId]);
   await db.delete(users).where(eq(users.tenantId, tenantId));
   await db.delete(tenants).where(eq(tenants.id, tenantId));
 });

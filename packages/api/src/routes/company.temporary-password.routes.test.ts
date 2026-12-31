@@ -13,7 +13,7 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import bcrypt from 'bcrypt';
-import jwt from 'jsonwebtoken';
+import { desktopToken } from '../desktop/session.test-support.js';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { Express } from 'express';
 import { db } from '../db/index.js';
@@ -51,7 +51,7 @@ async function addUser(key: string, tenant: string, role: string, extra: Record<
   }).returning();
   await db.insert(userTenantAccess).values({ userId: u!.id, tenantId: tenant, role });
   ids[key] = u!.id;
-  jwts[key] = jwt.sign({ userId: u!.id, tenantId: tenant, role, isSuperAdmin: !!extra['isSuperAdmin'] }, process.env['JWT_SECRET']!, { expiresIn: '10m' });
+  jwts[key] = await desktopToken({ userId: u!.id, tenantId: tenant, role, isSuperAdmin: !!extra['isSuperAdmin'] });
 }
 
 beforeAll(async () => {

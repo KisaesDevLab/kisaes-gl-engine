@@ -14,7 +14,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Express } from 'express';
-import jwt from 'jsonwebtoken';
+import { desktopToken } from '../desktop/session.test-support.js';
 import { eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { PERMISSION_RESOURCES, type PermissionMap, type ResourceDef, type ResourceKey } from '@kis-books/shared';
@@ -86,8 +86,8 @@ export async function startSensitiveHarness(slugPrefix: string): Promise<Sensiti
   const [bkTpl] = await db.insert(permissionTemplates).values({ tenantId, name: 'Everything but sensitive', permissions: bkMap }).returning();
   await db.insert(userPermissions).values({ tenantId, userId: bk!.id, templateId: bkTpl!.id });
   const tokens: Record<Who, string> = {
-    owner: jwt.sign({ userId: owner!.id, tenantId, role: 'owner', isSuperAdmin: false }, process.env['JWT_SECRET']!, { expiresIn: '10m' }),
-    bk: jwt.sign({ userId: bk!.id, tenantId, role: 'bookkeeper', isSuperAdmin: false }, process.env['JWT_SECRET']!, { expiresIn: '10m' }),
+    owner: await desktopToken({ userId: owner!.id, tenantId, role: 'owner', isSuperAdmin: false }),
+    bk: await desktopToken({ userId: bk!.id, tenantId, role: 'bookkeeper', isSuperAdmin: false }),
   };
 
   const mk = async (name: string, accountType: string, accountNumber: string, extra: Record<string, unknown> = {}) =>

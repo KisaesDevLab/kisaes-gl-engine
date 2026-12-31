@@ -28,7 +28,7 @@ import {
   formDesignSchema,
   FORM_LAYOUT_TYPES,
 } from '@kis-books/shared';
-import { authenticate, requireSessionAuth } from '../middleware/auth.js';
+import { authenticate, refuseActingAs, requireSessionAuth } from '../middleware/auth.js';
 import { notInDesktop } from '../desktop/features.js';
 import { setCompanyMcpAccess } from '../services/mcp-access.service.js';
 import { requireTenantCapability } from '../middleware/firm-capabilities.js';
@@ -765,7 +765,7 @@ companyRouter.post('/users/:userId/unlock', requireTeamManagement, async (req, r
 // server, which has no must-change screen). Owner-parity; never for
 // yourself, a user outside this tenant or a super admin (403). Returned once
 // and never stored; not keyed (the reply holds a secret).
-companyRouter.post('/users/:userId/temporary-password', desktopOnly(), requireTeamManagement, describe({
+companyRouter.post('/users/:userId/temporary-password', desktopOnly(), refuseActingAs, requireTeamManagement, describe({
   summary: 'Set a temporary password for a team member (temp-password-v1, desktop only)',
   description: 'Response {temporaryPassword} (16 characters, shown once). The user must choose a new password at the next sign-in '
     + '(passwordChangeRequired; until then every route but change-password, me, logout and refresh is 403 PASSWORD_CHANGE_REQUIRED). '

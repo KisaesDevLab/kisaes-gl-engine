@@ -1,0 +1,16 @@
+{
+  "description": "signed for another request",
+  "kind": "reset_code",
+  "trusted_keys": {
+    "ktest": "TidtxsyXHGUirkj2GwCDsk48ynTZgjuPkmmcDCIvN9c"
+  },
+  "input": {
+    "code": "VMFC1.ktest.4bRCk3_GK82RTvZufKWwYlEV3uhPdQQTrcgWmtpq02qGL07S4UjVHitLPOzBwv7WVRuu2TcHFWIJTlKCLjM2CQ",
+    "firm_id": "firm_01JABCDEFGHJKMNPQRSTVWXYZ0",
+    "request_code": "RQ-ABCDE-FGHJK-LMNPQ-RSTUV-JRQHW"
+  },
+  "expected": {
+    "ok": false,
+    "reason": "bad_signature"
+  }
+}

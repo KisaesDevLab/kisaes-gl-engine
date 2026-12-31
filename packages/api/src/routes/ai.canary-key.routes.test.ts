@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { format } from 'node:util';
-import jwt from 'jsonwebtoken';
+import { desktopToken } from '../desktop/session.test-support.js';
 import { eq, sql } from 'drizzle-orm';
 import type { Express } from 'express';
 
@@ -99,7 +99,7 @@ beforeAll(async () => {
   tenantId = tenant!.id;
   const [admin] = await db.insert(users).values({ tenantId, email: `${SLUG}@example.com`, passwordHash: 'x', displayName: 'Owner', role: 'owner', isSuperAdmin: true }).returning();
   userId = admin!.id;
-  adminJwt = jwt.sign({ userId, tenantId, role: 'owner', isSuperAdmin: true }, process.env['JWT_SECRET']!, { expiresIn: '5m' });
+  adminJwt = await desktopToken({ userId, tenantId, role: 'owner', isSuperAdmin: true });
   fs.rmSync(path.dirname(LOG_FILE), { recursive: true, force: true });
 });
 

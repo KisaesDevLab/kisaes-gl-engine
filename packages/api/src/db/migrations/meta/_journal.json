@@ -2220,6 +2220,13 @@
       "when": 1796542960000,
       "tag": "0316_mcp_practice_confirmations",
       "breakpoints": true
+    },
+    {
+      "idx": 317,
+      "version": "7",
+      "when": 1796543020000,
+      "tag": "0317_desktop_portal_reset",
+      "breakpoints": true
     }
   ]
 }

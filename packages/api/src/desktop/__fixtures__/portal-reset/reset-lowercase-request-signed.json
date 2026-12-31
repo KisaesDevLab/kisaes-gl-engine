@@ -1,0 +1,16 @@
+{
+  "description": "signed over a request that is not canonical",
+  "kind": "reset_code",
+  "trusted_keys": {
+    "ktest": "TidtxsyXHGUirkj2GwCDsk48ynTZgjuPkmmcDCIvN9c"
+  },
+  "input": {
+    "code": "VMFC1.ktest.ByNTt2WjO-du0FK3_ObGdhYBedjXcL6ZuV5jN3kXn2kg0tdOB0cAnaMxuIN8FHNCDXyhDn_KbTP6smW53tySDw",
+    "firm_id": "firm_01JABCDEFGHJKMNPQRSTVWXYZ0",
+    "request_code": "RQ-K7MD9-XHTP4-QW8NC-3VRA6-GLCFU"
+  },
+  "expected": {
+    "ok": false,
+    "reason": "bad_signature"
+  }
+}

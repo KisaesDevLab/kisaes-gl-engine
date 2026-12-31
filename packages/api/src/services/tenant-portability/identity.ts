@@ -13,7 +13,7 @@
  * email or to a names-only person, `userIdTaken`), homed in the destination workspace (desktop) or the new tenant
  * (server), never a super admin, TFA off, lockout cleared; on desktop it
  * also gets a `readonly` workspace access row. Archived access rows are
- * inserted with mapped ids, and the importing caller gets an `owner` row
+ * inserted with mapped ids, only for users matched or created here, and the importing caller gets an `owner` row
  * unless the archive already gives them access.
  *
  * Only a super admin creates user rows (`createUsers`). For any other
@@ -24,12 +24,18 @@
  * validated against the closed lists below before any insert (an archive
  * never mints a role the engine does not know).
  *
+ * A person the rows name but the archive does not list as a user becomes a
+ * names-only person of the new tenant, whoever imports: never a user, and
+ * never the id of a user of this install (nameUnlistedPeople). A transfer
+ * file names everybody itself, so there such a reference is refused (M1).
+ *
  * Scratch mode (E5b) is not available here: the caller refuses it first.
  */
 
 import crypto from 'node:crypto';
 import { TENANT_ACCESS_ROLES } from '@kis-books/shared';
 import { USERS_PROJECTION } from './format.js';
+import { NEVER_REMAPPED_UUIDS } from './plan.js';
 import type { IdMap } from './remap.js';
 import type { ArchiveClient } from './session.js';
 import { ArchiveError } from './errors.js';
@@ -72,6 +78,10 @@ export interface IdentityInput {
 export interface IdentityResult {
   matched: string[];
   created: string[];
+  /** New ids of the names-only people: the archive's transfer_user_names, then `unlisted`. No users row may be behind one. */
+  namesOnly: Set<string>;
+  /** New ids of the people the rows name and the archive does not (nameUnlistedPeople). */
+  unlisted: string[];
   /** Archived user ids (lower-cased) skipped because the caller may not create users. */
   skipped: string[];
   /**
@@ -180,7 +190,7 @@ export async function userRowJson(client: ArchiveClient, userId: string): Promis
 /** Runs the identity step inside the import transaction. */
 export async function applyIdentity(client: ArchiveClient, input: IdentityInput): Promise<IdentityResult> {
   const { idMap, newTenantId, workspaceTenantId } = input;
-  const result: IdentityResult = { matched: [], created: [], skipped: [], ghostIds: [], matchedRowsBefore: {}, accessRows: 0, callerAccessAdded: false, agentsReaddressed: [] };
+  const result: IdentityResult = { matched: [], created: [], namesOnly: new Set(), unlisted: [], skipped: [], ghostIds: [], matchedRowsBefore: {}, accessRows: 0, callerAccessAdded: false, agentsReaddressed: [] };
   // Validate every identity row before the first insert (fail closed).
   for (const u of input.users) validateArchivedUser(u);
   for (const a of input.access) validateArchivedAccess(a);
@@ -246,13 +256,13 @@ export async function applyIdentity(client: ArchiveClient, input: IdentityInput)
     if (isAgent) result.agentsReaddressed.push(newId);
   }
 
-  // Access rows of the company, with mapped ids.
+  // Access rows of the company, with mapped ids, for the archive's own users only.
+  const own = new Set([...result.matched, ...result.created]);
   let callerHasAccess = false;
   for (const a of input.access) {
     if (skippedUsers.has(a.user_id.toLowerCase())) continue; // user not created: no access row either
     const userId = idMap.get(a.user_id) ?? a.user_id.toLowerCase();
-    const known = (await client.query('SELECT 1 FROM users WHERE id = $1', [userId])).rows.length > 0;
-    if (!known) continue; // an access row whose user was not in the users projection (never exported): skip
+    if (!own.has(userId)) continue; // not in the users projection: no access, whoever has that id here
     const r = await client.query(
       `INSERT INTO user_tenant_access (id, user_id, tenant_id, role, is_active, created_at, last_accessed_at)
        VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, now()), $7::timestamptz)
@@ -271,6 +281,35 @@ export async function applyIdentity(client: ArchiveClient, input: IdentityInput)
     result.callerAccessAdded = true;
   }
   return result;
+}
+
+/**
+ * People the archive's rows name (`referenced`, archived ids) that it neither
+ * lists as users nor names in transfer_user_names: each gets a fresh id, so no
+ * row lands on a user of this install and nobody created later takes it over.
+ * An id the map already knows is that of a row, and a reserved one nobody's:
+ * both are left for the reference check (M1) to refuse. For before the inserts.
+ */
+export function nameUnlistedPeople(identity: IdentityResult, idMap: IdMap, referenced: Iterable<string>, listed: ReadonlySet<string>): void {
+  for (const id of referenced) {
+    if (listed.has(id) || idMap.has(id) || NEVER_REMAPPED_UUIDS.includes(id)) continue;
+    const fresh = idMap.fresh(id);
+    identity.unlisted.push(fresh);
+    identity.namesOnly.add(fresh);
+    identity.ghostIds.push(fresh);
+  }
+}
+
+/** How a person the archive does not name is shown; numbered when there are more. */
+export const UNLISTED_PERSON = 'Person not named in the backup';
+
+/** The transfer_user_names rows of the unlisted people. After the content verification: the archive has no such rows. */
+export async function insertUnlistedPeople(client: ArchiveClient, newTenantId: string, unlisted: readonly string[]): Promise<void> {
+  const names = unlisted.map((_id, i) => (unlisted.length === 1 ? UNLISTED_PERSON : `${UNLISTED_PERSON} (${i + 1})`));
+  await client.query(
+    'INSERT INTO transfer_user_names (tenant_id, user_id, display_name) SELECT $1, * FROM unnest($2::uuid[], $3::text[])',
+    [newTenantId, unlisted, names],
+  );
 }
 
 /**

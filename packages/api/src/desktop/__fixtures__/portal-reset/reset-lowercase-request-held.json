@@ -1,0 +1,16 @@
+{
+  "description": "the verifier holds a request that is not canonical",
+  "kind": "reset_code",
+  "trusted_keys": {
+    "ktest": "TidtxsyXHGUirkj2GwCDsk48ynTZgjuPkmmcDCIvN9c"
+  },
+  "input": {
+    "code": "VMFC1.ktest.ByNTt2WjO-du0FK3_ObGdhYBedjXcL6ZuV5jN3kXn2kg0tdOB0cAnaMxuIN8FHNCDXyhDn_KbTP6smW53tySDw",
+    "firm_id": "firm_01JABCDEFGHJKMNPQRSTVWXYZ0",
+    "request_code": "rq-k7md9-xhtp4-qw8nc-3vra6-glcfu"
+  },
+  "expected": {
+    "ok": false,
+    "reason": "bad_signature"
+  }
+}
