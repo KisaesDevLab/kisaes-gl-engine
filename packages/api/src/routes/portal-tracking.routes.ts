@@ -62,15 +62,18 @@ export function resolveRedirectTarget(to: string): URL | null {
 
 portalTrackingRouter.get('/track/:sendId/click', async (req, res) => {
   const to = (req.query['to'] as string | undefined) ?? '';
+  let target = resolveRedirectTarget(to);
   try {
-    await remSvc.recordClick(req.params['sendId']!);
+    const { tenantId } = await remSvc.recordClick(req.params['sendId']!);
+    // The one other place a link may go: the firm's own portal, where it
+    // shows this client's books (Vibe PM peer).
+    if (!target && tenantId) target = await remSvc.peerRedirectTarget(tenantId, to);
   } catch {
     // see open.gif handler — fall through to redirect
   }
-  // Anything not on the portal's own origin (different host, missing
-  // scheme, javascript:, data:) is rejected so a tampered link can't
-  // turn our domain into a phishing redirector.
-  const target = resolveRedirectTarget(to);
+  // Anything else (different host, missing scheme, javascript:, data:) is
+  // rejected so a tampered link can't turn our domain into a phishing
+  // redirector.
   if (!target) {
     res.status(400).send('Invalid redirect target');
     return;

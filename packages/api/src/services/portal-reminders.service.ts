@@ -25,6 +25,7 @@ import { isEnabled } from './feature-flags.service.js';
 import { auditLog } from '../middleware/audit.js';
 import { escapeHtml } from './report-export.service.js';
 import { createReminderSettingsReader, openTrackingPixelHtml } from './portal-reminder-settings.js';
+import { peerPageForTenant, peerPortalLink } from './peer-portal-link.service.js';
 
 // VIBE_MYBOOKS_PRACTICE_BUILD_PLAN Phase 13 — automated reminders.
 // Scan job + dispatch + suppression. Email-first; SMS deferred until
@@ -101,7 +102,17 @@ function portalLinkBase(): string {
 // tenant slug rename until the process restarted.
 const SLUG_CACHE_TTL_MS = 5 * 60 * 1000;
 const tenantSlugCache = new Map<string, { slug: string; at: number }>();
-async function portalLoginLink(linkBase: string, tenantId: string): Promise<string> {
+//
+// `about` names who the message is for and which companies it is about: when all
+// of them are shown in the firm's own portal, the link goes there instead. Left
+// out (the invitation), it is always the MyBooks sign-in page.
+async function portalLoginLink(
+  linkBase: string,
+  tenantId: string,
+  about?: { contactId: string; companyIds: string[] },
+): Promise<string> {
+  const peer = about ? await peerPortalLink(tenantId, about.contactId, about.companyIds) : null;
+  if (peer) return peer;
   const cached = tenantSlugCache.get(tenantId);
   let slug = cached && Date.now() - cached.at < SLUG_CACHE_TTL_MS ? cached.slug : undefined;
   if (slug === undefined) {
@@ -225,6 +236,8 @@ export interface ReminderCandidate {
   triggerType: string;
   channel: 'email' | 'sms';
   questionIds: string[];
+  /** The companies those questions are about. */
+  companyIds: string[];
   maxPerWeek: number;
 }
 
@@ -366,6 +379,7 @@ export async function scanForReminders(tenantId?: string): Promise<ReminderCandi
       const existing = byContact.get(row.contactId);
       if (existing) {
         existing.questionIds.push(row.questionId);
+        if (row.companyId) existing.companyIds.push(row.companyId);
       } else {
         byContact.set(row.contactId, {
           scheduleId: sched.id,
@@ -376,6 +390,7 @@ export async function scanForReminders(tenantId?: string): Promise<ReminderCandi
           triggerType: sched.triggerType,
           channel: 'email',
           questionIds: [row.questionId],
+          companyIds: row.companyId ? [row.companyId] : [],
           maxPerWeek: sched.maxPerWeek,
         });
       }
@@ -457,7 +472,7 @@ export async function dispatch(tenantId?: string): Promise<DispatchResult> {
     const sendId = sendRow[0]?.id;
     if (!sendId) continue;
 
-    const portalLink = await portalLoginLink(linkBase, c.tenantId);
+    const portalLink = await portalLoginLink(linkBase, c.tenantId, c);
     const trackedClick = `${linkBase}/api/portal/track/${sendId}/click?to=${encodeURIComponent(portalLink)}`;
     const firstName = c.contactFirstName ?? '';
     const openCount = c.questionIds.length;
@@ -527,14 +542,33 @@ export async function recordOpen(sendId: string): Promise<void> {
   });
 }
 
-export async function recordClick(sendId: string): Promise<{ to: string | null }> {
+export async function recordClick(sendId: string): Promise<{ tenantId: string | null }> {
   const send = await db.query.reminderSends.findFirst({ where: eq(reminderSends.id, sendId) });
-  if (!send) return { to: null };
+  if (!send) return { tenantId: null };
   await db
     .update(reminderSends)
     .set({ clickedAt: send.clickedAt ?? new Date() })
     .where(eq(reminderSends.id, sendId));
-  return { to: null };
+  return { tenantId: send.tenantId };
+}
+
+/**
+ * Where a click on a link to the firm's own portal goes: that page, only when
+ * it is the Bookkeeping page of the firm this message was sent for. The peer
+ * may have been turned off since: then the MyBooks sign-in page, so an old
+ * email still opens something. Anything else is null, and refused.
+ */
+export async function peerRedirectTarget(tenantId: string, to: string): Promise<URL | null> {
+  let target: URL;
+  try {
+    target = new URL(to);
+  } catch {
+    return null;
+  }
+  const peer = await peerPageForTenant(tenantId);
+  if (!peer || target.username || target.password) return null;
+  if (target.origin !== peer.page.origin || target.pathname !== peer.page.pathname) return null;
+  return peer.isEnabled ? target : new URL(await portalLoginLink(portalLinkBase(), tenantId));
 }
 
 // 13.6 / 13.9 — STOP keyword (TCPA hard requirement). Adds a
@@ -839,6 +873,7 @@ export interface DocRequestCandidate {
   contactPhone: string | null;
   contactFirstName: string | null;
   documentRequestId: string;
+  companyId: string | null;
   description: string;
   periodLabel: string;
   dueDate: Date | null;
@@ -892,15 +927,18 @@ export function renderSmsBody(
 ): string {
   const STOP_FOOTER = ' Reply STOP to opt out.';
   const SINGLE_SEGMENT_BUDGET = 160;
-  const rendered = template.replace(/\{(\w+)\}/g, (_m, key: string) => {
-    const v = vars[key];
-    return v === undefined ? '' : String(v);
-  }).trim();
+  const rendered = renderTemplate(template, vars).trim();
   if (allowMultiSegment) {
     return `${rendered}${STOP_FOOTER}`;
   }
   const bodyBudget = SINGLE_SEGMENT_BUDGET - STOP_FOOTER.length;
   let body = rendered;
+  if (body.length > bodyBudget) {
+    // Cutting drops a whole link. One to the firm's own portal still opens the
+    // right page without the client it names, so that goes first.
+    const link = String(vars['portal_link'] ?? '').replace(/(\/bookkeeping)\?client=[^&#]*$/, '$1');
+    body = renderTemplate(template, { ...vars, portal_link: link }).trim();
+  }
   if (body.length > bodyBudget) {
     body = body.slice(0, bodyBudget - 1).replace(/\s+\S*$/, '') + '…';
   }
@@ -990,6 +1028,7 @@ export async function scanDocRequestReminders(tenantId?: string): Promise<DocReq
         contactPhone: row.contactPhone,
         contactFirstName: row.contactFirstName,
         documentRequestId: row.documentRequestId,
+        companyId: row.companyId,
         description: row.description,
         periodLabel: row.periodLabel,
         dueDate: row.dueDate,
@@ -1015,6 +1054,7 @@ async function sendDocRequestNotice(
   contactPhone: string | null,
   contactFirstName: string | null,
   documentRequestId: string,
+  companyId: string | null,
   description: string,
   periodLabel: string,
   dueDate: Date | null,
@@ -1046,7 +1086,9 @@ async function sendDocRequestNotice(
   if (!sendId) return 'error';
 
   const linkBase = portalLinkBase();
-  const portalLink = await portalLoginLink(linkBase, tenantId);
+  const portalLink = await portalLoginLink(linkBase, tenantId, {
+    contactId, companyIds: companyId ? [companyId] : [],
+  });
   const firstName = contactFirstName ?? '';
   const dueDateStr = dueDate ? dueDate.toISOString().slice(0, 10) : '';
 
@@ -1298,6 +1340,7 @@ export async function dispatchDocRequests(tenantId?: string): Promise<DispatchRe
         c.contactPhone,
         c.contactFirstName,
         c.documentRequestId,
+        c.companyId,
         c.description,
         c.periodLabel,
         c.dueDate,
@@ -1383,7 +1426,7 @@ export async function sendOpenerForDocRequest(
   for (const channel of channels) {
     const result = await sendDocRequestNotice(
       tenantId, null, r.d.contactId, r.contactEmail, r.contactPhone,
-      r.contactFirstName, r.d.id, r.d.description, r.d.periodLabel, r.d.dueDate,
+      r.contactFirstName, r.d.id, r.d.companyId, r.d.description, r.d.periodLabel, r.d.dueDate,
       true, 9999, channel,
     );
     outcomes.push(result);
@@ -1400,7 +1443,7 @@ export async function sendOpenerForDocRequest(
   ) {
     outcomes.push(await sendDocRequestNotice(
       tenantId, null, r.d.contactId, r.contactEmail, r.contactPhone,
-      r.contactFirstName, r.d.id, r.d.description, r.d.periodLabel, r.d.dueDate,
+      r.contactFirstName, r.d.id, r.d.companyId, r.d.description, r.d.periodLabel, r.d.dueDate,
       true, 9999, 'email',
     ));
   }
@@ -1471,6 +1514,7 @@ export async function forceNudgeForDocRequest(
     r.contactPhone,
     r.contactFirstName,
     r.d.id,
+    r.d.companyId,
     r.d.description,
     r.d.periodLabel,
     r.d.dueDate,

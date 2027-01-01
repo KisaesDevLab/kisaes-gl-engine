@@ -206,7 +206,6 @@ export async function sendReportPublishedNotice(
   ]);
   const contacts = onlyContactId === undefined ? eligible : eligible.filter((c) => c.id === onlyContactId);
   const linkBase = portalLinkBase();
-  const portalLink = await portalLoginLink(linkBase, tenantId);
   // Always resolved, so the answer can say whether a mail service exists
   // even when there was nobody to write to.
   const mailer = await getMailer();
@@ -226,6 +225,7 @@ export async function sendReportPublishedNotice(
     const sendId = sendRow?.id;
     if (!sendId) { results.push({ contactId: c.id, name, outcome: 'error', error: 'could not record the send' }); continue; }
 
+    const portalLink = await portalLoginLink(linkBase, tenantId, { contactId: c.id, companyIds: [inst.companyId] });
     const { subject, text } = composeNotice(template, inst, c, portalLink);
     const trackedClick = `${linkBase}/api/portal/track/${sendId}/click?to=${encodeURIComponent(portalLink)}`;
     const escaped = escapeHtml(text).replace(

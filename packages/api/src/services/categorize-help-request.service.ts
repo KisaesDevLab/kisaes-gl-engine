@@ -405,7 +405,6 @@ export async function sendHelpRequest(
   }
 
   const linkBase = portalLinkBase();
-  const portalLink = await portalLoginLink(linkBase, tenantId);
   const note = (input.note ?? '').trim();
 
   const sms = channels.includes('sms') ? await smsAvailability(tenantId) : { available: false, reason: null };
@@ -422,6 +421,7 @@ export async function sendHelpRequest(
 
   const results: HelpSendResult['results'] = [];
   for (const c of targets) {
+    const portalLink = await portalLoginLink(linkBase, tenantId, { contactId: c.id, companyIds: [companyId] });
     const vars = {
       first_name: c.firstName ?? '',
       firm_name: firmName,
