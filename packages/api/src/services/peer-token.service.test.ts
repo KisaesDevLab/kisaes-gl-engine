@@ -65,9 +65,8 @@ async function reason(token: string, opts?: Parameters<typeof verifyPeerToken>[1
   catch (err) { if (err instanceof PeerTokenError) return err.reason; throw err; }
 }
 
+// recordPeerError is fire-and-forget on the verify path: expect.poll waits for it to land.
 async function lastError(): Promise<string | null> {
-  // recordPeerError is fire-and-forget on the verify path; let it land.
-  await new Promise((r) => setTimeout(r, 60));
   const [row] = await db.select({ e: firmPeers.lastError }).from(firmPeers).where(eq(firmPeers.firmId, firmId));
   return row?.e ?? null;
 }
@@ -133,7 +132,7 @@ describe('verifyPeerToken', () => {
 
   it('rejects alg/key mismatch (RS256 token against an EC key)', async () => {
     expect(await reason(mint({ key: rsa.privateKey, alg: 'RS256' }))).toBe('sig_invalid');
-    expect(await lastError()).toBe('sig_invalid');
+    await expect.poll(lastError, { timeout: 5_000 }).toBe('sig_invalid');
   });
 
   it('rejects a bad signature', async () => {
@@ -161,7 +160,7 @@ describe('verifyPeerToken', () => {
   it('rejects expired, over-long lifetime and future nbf', async () => {
     const now = Math.floor(Date.now() / 1000);
     expect(await reason(mint({ iat: now - 600, ttl: 120 }))).toBe('expired');
-    expect(await lastError()).toBe('expired');
+    await expect.poll(lastError, { timeout: 5_000 }).toBe('expired');
     expect(await reason(mint({ ttl: 900 }))).toBe('sig_invalid');
     expect(await reason(mint({ nbf: now + 600, ttl: 900 }))).toBe('sig_invalid');
     expect(await reason(mint({ nbf: now + 120 }))).toBe('sig_invalid');
@@ -177,7 +176,7 @@ describe('verifyPeerToken', () => {
     const t = mint();
     expect(await reason(t)).toBe('ok');
     expect(await reason(t)).toBe('replay');
-    expect(await lastError()).toBe('replay');
+    await expect.poll(lastError, { timeout: 5_000 }).toBe('replay');
   });
 
   it('consumeJti:false does not burn the jti', async () => {
@@ -233,7 +232,7 @@ describe('verifyPeerToken with JWKS', () => {
     expect(await reason(mint({ kid: 'k1' }))).toBe('ok');
     expect(fetches).toBe(1);
     expect(await reason(mint({ kid: 'nope' }))).toBe('unknown_kid');
-    expect(await lastError()).toBe('unknown_kid');
+    await expect.poll(lastError, { timeout: 5_000 }).toBe('unknown_kid');
     expect(await reason(mint())).toBe('unknown_kid'); // no kid at all
   });
 
@@ -242,7 +241,7 @@ describe('verifyPeerToken with JWKS', () => {
     expect(await reason(mint({ kid: 'k1' }))).toBe('jwks_fetch_failed');
     expect(await reason(mint({ kid: 'k1' }))).toBe('jwks_fetch_failed');
     expect(fetches).toBe(1);
-    expect(await lastError()).toBe('jwks_fetch_failed');
+    await expect.poll(lastError, { timeout: 5_000 }).toBe('jwks_fetch_failed');
   });
 
   it('the real fetcher refuses http and private hosts before dialing', async () => {
