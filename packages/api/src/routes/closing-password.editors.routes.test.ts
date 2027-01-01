@@ -92,7 +92,8 @@ async function withPassword() {
 
 async function auditRows(entityType: string) {
   const rows = await db.select().from(auditLog)
-    .where(and(eq(auditLog.tenantId, tenantId), eq(auditLog.entityType, entityType)));
+    .where(and(eq(auditLog.tenantId, tenantId), eq(auditLog.entityType, entityType)))
+    .orderBy(auditLog.id);
   return rows.map((r) => ({
     userId: r.userId,
     after: (typeof r.afterData === 'string' ? JSON.parse(r.afterData) : r.afterData) as Record<string, unknown> | null,
