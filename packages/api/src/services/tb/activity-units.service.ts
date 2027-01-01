@@ -17,7 +17,7 @@ import type { z } from 'zod';
 import { createActivityUnitSchema } from '@kis-books/shared';
 import { AppError } from '../../utils/errors.js';
 import { auditLog } from '../../middleware/audit.js';
-import { latestVersionForYear } from './tax-code-seed.service.js';
+import { newestVersionThroughYear } from './tax-code-seed.service.js';
 import { resolveOwner } from './firm-tax-codes.service.js';
 
 type CreateUnitInput = z.infer<typeof createActivityUnitSchema>;
@@ -380,14 +380,7 @@ export async function isCodeAssignable(tenantId: string, companyId: string, q: A
   }
 
   if (!q.seedCode || !q.seedActivityType) return { ok: false, reason: 'No code reference given' };
-  let versionId = profile.pinnedSeedVersionId;
-  if (!versionId) {
-    const today = new Date().toISOString().slice(0, 10);
-    // Latest version for the current tax year, else the latest year available.
-    const currentYear = Number(today.slice(0, 4));
-    const latest = await latestVersionForYear(currentYear) ?? await latestVersionForYear(currentYear - 1);
-    versionId = latest?.id ?? null;
-  }
+  const versionId = profile.pinnedSeedVersionId ?? (await newestVersionThroughYear())?.id ?? null;
   if (!versionId) return { ok: false, reason: 'No tax code seed imported' };
 
   const candidates = await db.select().from(taxCodes)

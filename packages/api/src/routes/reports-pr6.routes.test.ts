@@ -251,11 +251,11 @@ describe('S1: fiscal_year_start (retail calendars)', () => {
       expect(r.status, `${q} ${JSON.stringify(r.body)}`).toBe(status);
       expect(r.body.error.details.param).toBe('fiscal_year_start');
     };
-    await err('/trial-balance?exact=1&end_date=2026-01-24&fiscal_year_start=2026-02-01');
-    await err('/trial-balance?exact=1&end_date=2027-03-01&fiscal_year_start=2025-12-28');
+    await err('/trial-balance?exact=1&start_date=2026-01-01&end_date=2026-01-24&fiscal_year_start=2026-02-01');
+    await err('/trial-balance?exact=1&start_date=2026-01-01&end_date=2027-03-01&fiscal_year_start=2025-12-28');
     await err('/balance-sheet?exact=1&as_of_date=2026-01-24&fiscal_year_start=2025-12-28,2024-12-29');
     await err('/general-ledger?exact=1&start_date=2026-01-01&end_date=2026-01-24&fiscal_year_start=soon');
-    await err('/trial-balance?end_date=2026-01-24&fiscal_year_start=2025-12-28');
+    await err('/trial-balance?start_date=2026-01-01&end_date=2026-01-24&fiscal_year_start=2025-12-28');
     await err('/balance-sheet?exact=1&as_of_date=2026-01-24&compare=previous_year&fiscal_year_start=2025-12-28');
     // A column's prior as-of not covered by the list.
     await err('/balance-sheet?exact=1&period_ranges=2025-12-28..2026-01-24&prior=year&fiscal_year_start=2025-12-28');
@@ -279,7 +279,7 @@ describe('S2: tag filters on balance reports', () => {
     }
     // The tag split still works on both.
     expect((await get(`/balance-sheet?exact=1&as_of_date=2026-01-31&tag_split=1&tag_group_id=${group!.id}`)).status).toBe(200);
-    expect((await get(`/trial-balance?exact=1&end_date=2026-01-31&tag_split=1&tag_group_id=${group!.id}`)).status).toBe(200);
+    expect((await get(`/trial-balance?exact=1&start_date=2026-01-01&end_date=2026-01-31&tag_split=1&tag_group_id=${group!.id}`)).status).toBe(200);
   });
 
   it('a tag-filtered cash Trial Balance (service and legacy route) keeps whole transactions, so debits = credits', async () => {

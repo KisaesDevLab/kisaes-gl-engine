@@ -13,7 +13,7 @@ import ExcelJS from 'exceljs';
 import { eq } from 'drizzle-orm';
 import { db, pool } from '../../db/index.js';
 import { firmTaxCodes, taxCodes, taxCodeSeedVersions, tenants } from '../../db/schema/index.js';
-import { importSeed, parseSeedWorkbook, latestVersionForYear, browseCodes } from './tax-code-seed.service.js';
+import { importSeed, parseSeedWorkbook, latestVersionForYear, newestVersionThroughYear, browseCodes } from './tax-code-seed.service.js';
 import { createFirmCode, listFirmCodes, updateFirmCode } from './firm-tax-codes.service.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -131,6 +131,14 @@ describe('importSeed', () => {
     expect(v1?.version).toBe(2);
     const versions = await db.select().from(taxCodeSeedVersions).where(eq(taxCodeSeedVersions.taxYear, TY));
     expect(versions).toHaveLength(2);
+  });
+
+  it('newestVersionThroughYear takes the newest year up to the one given, and its newest version', async () => {
+    expect(await newestVersionThroughYear(TY)).toMatchObject({ taxYear: TY, version: 2 });
+    expect(await newestVersionThroughYear(TY + 5)).toMatchObject({ taxYear: TY, version: 2 });
+    // A later year's codes are never used early.
+    expect((await newestVersionThroughYear(TY - 1))?.taxYear).not.toBe(TY);
+    expect(await newestVersionThroughYear(1999)).toBeNull();
   });
 
   it('browseCodes filters and paginates', async () => {

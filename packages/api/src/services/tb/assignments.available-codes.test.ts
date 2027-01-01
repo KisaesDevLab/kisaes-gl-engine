@@ -6,7 +6,7 @@
 // profile's entity activity + 'common' + live activity-unit types.
 // Without the filter every code shows once per seed activity type.
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -15,6 +15,7 @@ import { db, pool } from '../../db/index.js';
 import { activityUnits, companies, companyTaxProfiles, tenants } from '../../db/schema/index.js';
 import { importSeed } from './tax-code-seed.service.js';
 import { listAvailableCodes } from './assignments.service.js';
+import { isCodeAssignable } from './activity-units.service.js';
 
 const SEED_FILE_PATH = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'db', 'seeds', 'tax-codes', '2025', 'tax-codes.xlsx');
 
@@ -58,5 +59,20 @@ describe('listAvailableCodes activity scoping', () => {
     const activities = new Set(result.seedCodes.map((c) => c.activityType));
     expect(activities.has('rental')).toBe(true);
     expect(activities.has('farm')).toBe(false);
+  });
+
+  // On Jan 1 2027 every company without a pinned version lost its codes:
+  // only the current and the previous year were looked at.
+  it('keeps the newest codes there are when neither this year nor last year has any', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2035-01-01T12:00:00Z') });
+    try {
+      const { seedCodes } = await listAvailableCodes(tenantId, companyId);
+      const code = seedCodes.find((c) => c.activityType === 'business')!;
+      expect(await isCodeAssignable(tenantId, companyId, {
+        seedCode: code.code, seedActivityType: 'business', activityUnitType: 'common',
+      })).toEqual({ ok: true });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
