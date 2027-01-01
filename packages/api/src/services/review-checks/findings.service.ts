@@ -226,7 +226,9 @@ export async function list(
     .leftJoin(txnContact, eq(txnContact.id, transactions.contactId))
     .leftJoin(vendorContact, eq(vendorContact.id, findings.vendorId))
     .where(and(...conditions))
-    .orderBy(desc(findings.createdAt), desc(findings.id))
+    // By the millisecond, as the cursor compares: by the microsecond, two findings of one
+    // millisecond could stand the other way round and the second was on no page.
+    .orderBy(sql`date_trunc('milliseconds', ${findings.createdAt}) DESC`, desc(findings.id))
     .limit(limit + 1);
 
   const hasMore = rows.length > limit;

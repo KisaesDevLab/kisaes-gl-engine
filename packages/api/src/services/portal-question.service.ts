@@ -423,13 +423,13 @@ export async function listPendingBatches(tenantId: string): Promise<PendingBatch
 async function questionAudience(
   tenantId: string,
   filter: { questionIds?: string[]; unnotified?: boolean },
-): Promise<Array<{ questionId: string; contactId: string; email: string; firstName: string | null }>> {
+): Promise<Array<{ questionId: string; companyId: string; contactId: string; email: string; firstName: string | null }>> {
   const idClause = filter.questionIds?.length
     ? sql`AND q.id IN (${sql.join(filter.questionIds.map((id) => sql`${id}`), sql`, `)})`
     : sql``;
   const notifiedClause = filter.unnotified ? sql`AND q.notified_at IS NULL` : sql``;
   const rows = await db.execute(sql`
-    SELECT q.id AS question_id, pc.id AS contact_id, pc.email, pc.first_name
+    SELECT q.id AS question_id, q.company_id, pc.id AS contact_id, pc.email, pc.first_name
     FROM portal_questions q
     JOIN portal_contact_companies pcc ON pcc.company_id = q.company_id
     JOIN portal_contacts pc ON pc.id = pcc.contact_id AND pc.tenant_id = q.tenant_id
@@ -443,6 +443,7 @@ async function questionAudience(
   `);
   return (rows.rows as Array<Record<string, unknown>>).map((r) => ({
     questionId: String(r['question_id']),
+    companyId: String(r['company_id']),
     contactId: String(r['contact_id']),
     email: String(r['email']),
     firstName: (r['first_name'] as string | null) ?? null,
@@ -480,11 +481,17 @@ export async function sendQuestionNotices(
   }
 
   const audience = await questionAudience(tenantId, { questionIds: ids });
-  const byContact = new Map<string, { email: string; firstName: string | null; questionIds: string[] }>();
+  const byContact = new Map<string, { email: string; firstName: string | null; questionIds: string[]; companyIds: string[] }>();
   for (const row of audience) {
     const entry = byContact.get(row.contactId);
-    if (entry) entry.questionIds.push(row.questionId);
-    else byContact.set(row.contactId, { email: row.email, firstName: row.firstName, questionIds: [row.questionId] });
+    if (entry) {
+      entry.questionIds.push(row.questionId);
+      entry.companyIds.push(row.companyId);
+    } else {
+      byContact.set(row.contactId, {
+        email: row.email, firstName: row.firstName, questionIds: [row.questionId], companyIds: [row.companyId],
+      });
+    }
   }
   const reachable = new Set(audience.map((a) => a.questionId));
 
@@ -493,7 +500,6 @@ export async function sendQuestionNotices(
   const reminders = await import('./portal-reminders.service.js');
   const mailer = await reminders.getMailer();
   const linkBase = reminders.portalLinkBase();
-  const portalLink = await reminders.portalLoginLink(linkBase, tenantId);
   const firmName = await reminders.resolveFirmName(tenantId);
 
   const results: QuestionNoticeResult['results'] = [];
@@ -502,6 +508,7 @@ export async function sendQuestionNotices(
       results.push({ contactId, email: c.email, questionCount: c.questionIds.length, outcome: 'suppressed' });
       continue;
     }
+    const portalLink = await reminders.portalLoginLink(linkBase, tenantId, { contactId, companyIds: c.companyIds });
     const vars = {
       first_name: c.firstName ?? '',
       open_count: c.questionIds.length,
