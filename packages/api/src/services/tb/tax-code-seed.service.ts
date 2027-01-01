@@ -11,7 +11,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import ExcelJS from 'exceljs';
-import { and, desc, eq, ilike, or, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, lte, or, sql } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import { accountTaxAssignments, taxCodeSeedVersions, taxCodes } from '../../db/schema/index.js';
 import { AppError } from '../../utils/errors.js';
@@ -238,6 +238,17 @@ export async function latestVersionForYear(taxYear: number) {
   const [v] = await db.select().from(taxCodeSeedVersions)
     .where(eq(taxCodeSeedVersions.taxYear, taxYear))
     .orderBy(desc(taxCodeSeedVersions.version)).limit(1);
+  return v ?? null;
+}
+
+// The codes a company without a pinned version uses: the newest version of
+// the newest tax year imported, never a later year than the one given. A
+// year's codes can come long after the year begins, so any earlier year
+// serves until then.
+export async function newestVersionThroughYear(taxYear: number = new Date().getUTCFullYear()) {
+  const [v] = await db.select().from(taxCodeSeedVersions)
+    .where(lte(taxCodeSeedVersions.taxYear, taxYear))
+    .orderBy(desc(taxCodeSeedVersions.taxYear), desc(taxCodeSeedVersions.version)).limit(1);
   return v ?? null;
 }
 

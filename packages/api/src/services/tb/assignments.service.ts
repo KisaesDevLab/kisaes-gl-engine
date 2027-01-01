@@ -14,23 +14,21 @@ import {
 import type { TbCopyAssignmentsInput } from '@kis-books/shared';
 import { AppError } from '../../utils/errors.js';
 import { auditLog } from '../../middleware/audit.js';
-import { latestVersionForYear } from './tax-code-seed.service.js';
+import { newestVersionThroughYear } from './tax-code-seed.service.js';
 import { resolveOwner } from './firm-tax-codes.service.js';
 import { isCodeAssignable } from './activity-units.service.js';
 import { isBalanceSheetType } from './activity-view.service.js';
 import { loadResolveContext, type ResolveContext } from './diagnostics.service.js';
 
 // Resolve the seed version an entity reads codes from: pinned, else
-// latest for the current calendar year, else the newest year available.
+// the newest imported tax year up to the current calendar year.
 export async function resolveSeedVersionId(tenantId: string, companyId: string): Promise<string | null> {
   const [profile] = await db.select().from(companyTaxProfiles)
     .where(and(eq(companyTaxProfiles.tenantId, tenantId), eq(companyTaxProfiles.companyId, companyId)))
     .limit(1);
   if (!profile) return null;
   if (profile.pinnedSeedVersionId) return profile.pinnedSeedVersionId;
-  const year = new Date().getUTCFullYear();
-  const latest = await latestVersionForYear(year) ?? await latestVersionForYear(year - 1);
-  return latest?.id ?? null;
+  return (await newestVersionThroughYear())?.id ?? null;
 }
 
 // The filtered code list for this company: seed rows valid for its
