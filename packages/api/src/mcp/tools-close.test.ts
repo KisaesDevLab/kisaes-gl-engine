@@ -184,6 +184,17 @@ describe('close review tools', () => {
     expect([page.total, page.findings.length]).toEqual([2, 1]);
     const next = data<{ findings: unknown[]; next_cursor: null }>(await call('list_review_findings', { month: MONTH, limit: 1, cursor: page.next_cursor }));
     expect([next.findings.length, next.next_cursor]).toEqual([1, null]);
+    // Two of one millisecond, the newer with the lower id: both are on a page.
+    const [low, high] = [a, all.findings.map((f) => String(f['id'])).find((i) => i !== a)!].sort() as [string, string];
+    await db.update(findings).set({ createdAt: sql`'2026-06-01 10:00:00.123900+00'::timestamptz` }).where(eq(findings.id, low));
+    await db.update(findings).set({ createdAt: sql`'2026-06-01 10:00:00.123100+00'::timestamptz` }).where(eq(findings.id, high));
+    const seen: string[] = [];
+    for (let cursor: string | null | undefined = undefined; cursor !== null && seen.length < 5;) {
+      const got: { findings: Array<{ id: string }>; next_cursor: string | null } = data(await call('list_review_findings', { month: MONTH, limit: 1, ...(cursor ? { cursor } : {}) }));
+      seen.push(...got.findings.map((f) => f.id));
+      cursor = got.next_cursor;
+    }
+    expect(seen.sort()).toEqual([low, high]);
     expect(failure(await call('list_review_findings', { month: MONTH, cursor: 'x|y' }))).toMatch(/^INVALID_PARAMS: cursor/);
     expect(data(await call('list_review_findings', { month: MONTH, severity: 'high' }))).toMatchObject({ total: 1 });
 
